@@ -1479,9 +1479,14 @@ func (s *Server) supervisorRepoAllowed(w http.ResponseWriter, r *http.Request, p
 }
 
 // signInAuditTimeout bounds the audit write of a browser sign-in (admin
-// token or OIDC) and the revocation of an OIDC session whose audit write
-// failed. A variable so tests can shorten it.
-var signInAuditTimeout = 3 * time.Second
+// token or OIDC), fallback audit writes, and the revocation of an OIDC
+// session whose audit write failed. signInStoreTimeout bounds OIDC session
+// store reads, writes and revocations so a store that drops packets cannot
+// hang OIDC sign-in or session checks. Variables so tests can shorten them.
+var (
+	signInAuditTimeout = 3 * time.Second
+	signInStoreTimeout = 3 * time.Second
+)
 
 // handleSessionCreate exchanges {"token":"..."} for the session cookie.
 func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {

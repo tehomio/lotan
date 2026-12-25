@@ -1072,3 +1072,189 @@ func TestOIDCSignInWhoseAuditStallsIsUndoneWithinABound(t *testing.T) {
 		})
 	}
 }
+
+// stalledSessionStore stalls selected session-store methods until ctx ends.
+type stalledSessionStore struct {
+	hubstore.Store
+	stallCreate     bool
+	stallLookup     bool
+	stallRevokeHash bool
+	stallGet        bool
+}
+
+func (s *stalledSessionStore) CreateSession(ctx context.Context, in hubstore.NewSession) (hubstore.Session, error) {
+	if s.stallCreate {
+		<-ctx.Done()
+		return hubstore.Session{}, ctx.Err()
+	}
+	return s.Store.CreateSession(ctx, in)
+}
+
+func (s *stalledSessionStore) LookupSessionByHash(ctx context.Context, hash string, now time.Time) (hubstore.Session, error) {
+	if s.stallLookup {
+		<-ctx.Done()
+		return hubstore.Session{}, ctx.Err()
+	}
+	return s.Store.LookupSessionByHash(ctx, hash, now)
+}
+
+func (s *stalledSessionStore) RevokeSessionByHash(ctx context.Context, hash string, now time.Time) error {
+	if s.stallRevokeHash {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return s.Store.RevokeSessionByHash(ctx, hash, now)
+}
+
+func (s *stalledSessionStore) GetSession(ctx context.Context, sessionID string) (hubstore.Session, error) {
+	if s.stallGet {
+		<-ctx.Done()
+		return hubstore.Session{}, ctx.Err()
+	}
+	return s.Store.GetSession(ctx, sessionID)
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+func TestOIDCSessionStoreStallsReturnWithinBound(t *testing.T) {
+	type callResult struct {
+		status int
+		body   string
+	}
+	doBounded := func(t *testing.T, method, url, host string, hdr map[string]string, bound time.Duration) callResult {
+		t.Helper()
+		done := make(chan callResult, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		go func() {
+			req, _ := http.NewRequestWithContext(ctx, method, url, nil)
+			req.Host = host
+			for k, v := range hdr {
+				req.Header.Set(k, v)
+			}
+			resp, err := noRedirect.Do(req)
+			if err != nil {
+				done <- callResult{body: err.Error()}
+				return
+			}
+			b, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			done <- callResult{resp.StatusCode, string(b)}
+		}()
+		select {
+		case res := <-done:
+			return res
+		case <-time.After(bound):
+			cancel()
+			t.Fatalf("%s %s did not answer within %v", method, url, bound)
+			return callResult{}
+		}
+	}
+
+	// Well under the real 3s bound, so only the shortened timeout answers in time.
+	const bound = 2 * time.Second
+
+	t.Run("stalled CreateSession returns 503", func(t *testing.T) {
+		shortenSignInStoreTimeout(t, 20*time.Millisecond)
+		st := &stalledSessionStore{Store: openTestStore(t), stallCreate: true}
+		h := startOIDCHub(t, "", Options{Store: st})
+		path, hdr := h.startSignIn(hostA, ada, "", "")
+		res := doBounded(t, http.MethodGet, h.base+path, hostA, hdr, bound)
+		if res.status != http.StatusServiceUnavailable || !strings.Contains(res.body, "unavailable") {
+			t.Fatalf("callback with stalled CreateSession = %d %s, want 503 unavailable", res.status, res.body)
+		}
+	})
+
+	t.Run("stalled LookupSessionByHash on callback and api", func(t *testing.T) {
+		shortenSignInStoreTimeout(t, 20*time.Millisecond)
+		st := &stalledSessionStore{Store: openTestStore(t)}
+		h := startOIDCHub(t, "", Options{Store: st})
+		priorCookie := h.session(hostA, ada)
+		path, hdr := h.startSignIn(hostA, ada, "", "")
+		hdr["Cookie"] = hdr["Cookie"] + "; " + priorCookie
+
+		st.stallLookup = true
+		res := doBounded(t, http.MethodGet, h.base+path, hostA, hdr, bound)
+		if res.status != http.StatusFound {
+			t.Fatalf("callback with stalled LookupSessionByHash = %d %s, want 302", res.status, res.body)
+		}
+		apiRes := doBounded(t, http.MethodGet, h.base+"/api/v1/clients", hostA, map[string]string{"Cookie": priorCookie}, bound)
+		if apiRes.status != http.StatusServiceUnavailable {
+			t.Fatalf("GET /api/v1/clients with stalled LookupSessionByHash = %d %s, want 503", apiRes.status, apiRes.body)
+		}
+	})
+
+	t.Run("stalled RevokeSessionByHash on callback and sign-out", func(t *testing.T) {
+		shortenSignInStoreTimeout(t, 20*time.Millisecond)
+		st := &stalledSessionStore{Store: openTestStore(t)}
+		h := startOIDCHub(t, "", Options{Store: st})
+		priorCookie := h.session(hostA, ada)
+		path, hdr := h.startSignIn(hostA, ada, "", "")
+		hdr["Cookie"] = hdr["Cookie"] + "; " + priorCookie
+
+		st.stallRevokeHash = true
+		res := doBounded(t, http.MethodGet, h.base+path, hostA, hdr, bound)
+		if res.status != http.StatusFound {
+			t.Fatalf("callback with stalled RevokeSessionByHash = %d %s, want 302", res.status, res.body)
+		}
+		outRes := doBounded(t, http.MethodDelete, h.base+"/api/v1/auth/session", hostA, as(priorCookie, hostA), bound)
+		if outRes.status != http.StatusNoContent {
+			t.Fatalf("sign-out with stalled RevokeSessionByHash = %d %s, want 204", outRes.status, outRes.body)
+		}
+	})
+
+	t.Run("stalled GetSession in sessionLive returns within bound", func(t *testing.T) {
+		shortenSignInStoreTimeout(t, 20*time.Millisecond)
+		st := &stalledSessionStore{Store: openTestStore(t), stallGet: true}
+		h := startOIDCHub(t, "", Options{Store: st})
+		p := Principal{
+			Role: RoleOperator, Name: "oidc:ada", Subject: ada.Subject,
+			viaOIDC: true, sessionID: "sess-stalled", sessionEnd: h.clock.Now().Add(time.Hour),
+		}
+		done := make(chan bool, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		go func() {
+			done <- h.srv.sessionLive(ctx, p)
+		}()
+		select {
+		case live := <-done:
+			if !live {
+				t.Fatal("sessionLive returned false on transient store timeout, want true")
+			}
+		case <-time.After(bound):
+			cancel()
+			t.Fatalf("sessionLive did not return within %v on stalled GetSession", bound)
+		}
+	})
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#The admin token remains a fallback
+func TestAdminTokenUnaffectedByStalledSessionStore(t *testing.T) {
+	st := &stalledSessionStore{
+		Store:           openTestStore(t),
+		stallCreate:     true,
+		stallLookup:     true,
+		stallRevokeHash: true,
+		stallGet:        true,
+	}
+	h := startOIDCHub(t, "", Options{Store: st})
+	client := &http.Client{Timeout: 2 * time.Second}
+
+	// Admin-token sign-in succeeds and sets session cookie without touching session store.
+	resp := doReq(t, client, http.MethodPost, h.base+"/api/v1/auth/session", `{"token":"`+testToken+`"}`, nil)
+	if resp.StatusCode != http.StatusNoContent || len(resp.Cookies()) != 1 {
+		t.Fatalf("admin-token sign-in with stalled session store = %d cookies %v, want 204", resp.StatusCode, resp.Cookies())
+	}
+	adminCookie := resp.Cookies()[0].Name + "=" + resp.Cookies()[0].Value
+
+	// Admin-token bearer and cookie API calls succeed without touching session store.
+	for name, hdr := range map[string]map[string]string{
+		"bearer": {"Authorization": "Bearer " + testToken},
+		"cookie": {"Cookie": adminCookie},
+	} {
+		r := doReq(t, client, http.MethodGet, h.base+"/api/v1/clients", "", hdr)
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("admin %s GET /api/v1/clients with stalled session store = %d, want 200", name, r.StatusCode)
+		}
+	}
+}

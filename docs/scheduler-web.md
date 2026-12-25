@@ -479,7 +479,12 @@ reauth_window = "15m"                           # default 15m
   or `absolute_timeout` after sign-in, whichever comes first; there are no
   refresh tokens, so a removed group takes effect at expiry or revocation.
   `DELETE /api/v1/auth/session` signs out (revokes the session and clears the
-  cookie); without `--oidc-config` it touches no session store. An admin with
+  cookie); without `--oidc-config` it touches no session store. OIDC session
+  store lookups, creations, revocations, and open-stream re-checks are bounded
+  at 3 seconds, so a database that stops answering fails fast (`503 unavailable`
+  on lookup or create) instead of hanging sign-in or API requests; admin-token
+  sign-in and admin-token API calls do not touch the session store and stay
+  unaffected. An admin with
   an all-repository credential lists sessions with `GET /api/v1/sessions` (`HubSessionList`, never a secret) and revokes one or
   every session of a person with `POST /api/v1/sessions/revoke`
   `{"sessionId":"..."}` or `{"subject":"..."}` (`{"revoked":N}`); the person's
@@ -523,18 +528,29 @@ reauth_window = "15m"                           # default 15m
   it cannot pose as an admin's answer), and it authorizes no merge, deploy,
   release, token or other privileged action; those still need an admin to
   decide the approval card. An answer to a worker question carries the
-  answering person and role the same way. An operator cannot answer an
-  admin-only question (`lotan ask --admin-only`, which the `lotan-deploy`
-  "Approve this deploy?" gate uses for every deploy, with or without a deploy
-  bead) nor any question from a run that works a deploy bead: the client
-  refuses it (`409 refused`, or `503 unavailable` when the tracker cannot say
-  whether the bead is a deploy bead), writes nothing, and the question stays
-  pending for an admin. The asking worker also ignores a non-admin answer to
-  an admin-only question, so an operator's answer never approves a deploy. Keep `roles.operator` empty until
-  the hub, every supervisor and every client are upgraded, since an older
-  supervisor ignores the marker and steers on an operator's answer as before,
-  and an older hub or client sends or records no role, which counts as an
-  admin's answer.
+  answering person and role the same way. A supervisor token (`role=supervisor`)
+  may answer routine (`!admin_only`) worker questions without a tracker lookup,
+  is refused on `admin_only` questions, and never approves a deploy. An operator
+  cannot answer an admin-only question (`lotan ask --admin-only`, which the
+  `lotan-deploy` "Approve this deploy?" gate uses for every deploy, with or
+  without a deploy bead) nor any question from a run that works a deploy bead:
+  the client refuses it (`409 refused`, or `503 unavailable` when the tracker
+  cannot say whether the bead is a deploy bead), writes nothing, and the
+  question stays pending for an admin. The asking worker also ignores a
+  non-admin answer to an admin-only question, so an operator's or supervisor's
+  answer never approves a deploy. To prevent older clients from accepting
+  non-admin answers without enforcing roles, the hub refuses non-admin
+  (`operator`, `supervisor`, or other non-admin role) worker answers targeting
+  clients older than `0.27.1` with `409 refused` (audited as denied
+  `question.answer`, nothing relayed; admin answers remain allowed). The version
+  gate follows the same admission rules as `Register` (failing closed on an
+  empty version): pre-release `0.27.1-nightly.*` builds are refused, while
+  unparseable versions (such as `dev`) are admitted. Rollout order: keep
+  `roles.operator` empty until the hub, every supervisor and every client are
+  upgraded, upgrade the hub first and upgrade clients promptly
+  (`[update] follow = "hub"`), and until a client is upgraded the workaround for
+  a refused supervisor relay is to answer the question directly in the hub UI
+  (as an admin).
 - **Re-authentication.** For an OIDC session, minting or revoking tokens,
   starting or attaching a terminal, deploying (and granting the blanket deploy
   authorization), rollback, rotating a credential
@@ -566,8 +582,15 @@ reauth_window = "15m"                           # default 15m
   (`auth.sign_in`, refusals of a verified identity as `denied`),
   re-authentications (`auth.reauthenticate`), token mints and revocations
   (`token.mint`, `token.revoke`), terminal starts and attaches
-  (`terminal.start`, `terminal.attach`) are recorded for every credential, and
-  any change by an OIDC session whose handler writes no row of its own is
+  (`terminal.start`, `terminal.attach`), and worker question answers
+  (`question.answer`, naming the run and question id in target and detail
+  without raw answer text) are recorded for every credential (OIDC, admin token,
+  and supervisor token) whenever a store is configured; worker answer relay and
+  audit writes (and fallback `api.request` writes) are decoupled from request
+  cancellation and bounded at 3 seconds so a closed browser tab cannot drop the
+  audit row (if a post-ack `question.answer` audit write fails, the hub logs an
+  error and returns `500 audit-failed`). Any other change by an OIDC session
+  whose handler writes no row of its own is
   recorded as `api.request` with the route and outcome. One exception: an
   admin-token sign-in proceeds when its audit row cannot be written, and the hub
   logs an error (`admin-token sign-in allowed but its audit row was not
