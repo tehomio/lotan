@@ -1362,6 +1362,11 @@ func TestParseSupervisorConfigRefusesInvalidVaultPoliciesAndPreflight(t *testing
 			doc:     baseVault + "[[repos.\"org/app\".deploy.preflight_vault]]\npath = \"app/secret\"\nseed_mode = \"overwrite\"\n",
 			wantErr: "seed_mode",
 		},
+		{
+			name:    "path-only preflight_vault add-missing-keys with auto_seed",
+			doc:     baseVault + "[[repos.\"org/app\".deploy.preflight_vault]]\npath = \"app/secret\"\nauto_seed_mechanical = true\nseed_mode = \"add-missing-keys\"\n",
+			wantErr: "requires a registered secret_id",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

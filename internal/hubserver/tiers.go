@@ -105,9 +105,10 @@ var operatorRoutes = map[string]bool{
 // pending release-train card), waivers, supervisor-held approvals and the
 // routes that steer the supervisor: messages, control (including
 // self_release), release ownership, bead edits (create, labels, close),
-// credential rotation (admin-only: it is in neither viewerRoutes nor
-// operatorRoutes), and resuming a release run, confirming its operator step or
-// unfreezing a release plan (each lets the run merge, release or roll out).
+// credential rotation and Vault mechanical seeding (admin-only: neither is in
+// viewerRoutes or operatorRoutes), and resuming a release run, confirming its
+// operator step or unfreezing a release plan (each lets the run merge, release
+// or roll out).
 // Dangerous approval cards, including security-cve-merge and security-rotate,
 // are checked in handleApprovalDecide and an admin's escalation answer, which
 // steers like a message, in handleSupervisorEscalationAnswer. The admin token
@@ -134,6 +135,7 @@ var stepUpRoutes = map[string]bool{
 	"PATCH /api/v1/repos/{repoId}/beads/{beadId}":                             true,
 	"POST /api/v1/repos/{repoId}/beads/{beadId}/close":                        true,
 	"POST /api/v1/repos/{repoId}/security/rotate":                             true,
+	"POST /api/v1/repos/{repoId}/vault/seed":                                  true,
 	"POST /api/v1/repos/{repoId}/release-runs/{runId}/resume":                 true,
 	"POST /api/v1/repos/{repoId}/release-runs/{runId}/steps/{stepId}/confirm": true,
 	"POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze":             true,

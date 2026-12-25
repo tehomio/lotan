@@ -237,10 +237,17 @@ func (s *Server) handleWorkerVaultProbe(ctx context.Context, c *conn, req *hubpb
 		}
 	}
 
-	if s.opts.Vault == nil || s.opts.Store == nil {
+	if s.opts.Vault == nil {
 		send(&hubpb.VaultProbeResponse{
 			ErrorCode:    hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE,
 			ErrorMessage: "vault is not configured on this hub",
+		})
+		return
+	}
+	if s.opts.Store == nil {
+		send(&hubpb.VaultProbeResponse{
+			ErrorCode:    hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE,
+			ErrorMessage: "hub store is not configured",
 		})
 		return
 	}
@@ -358,6 +365,17 @@ func (s *Server) handleWorkerVaultProbe(ctx context.Context, c *conn, req *hubpb
 	if err != nil {
 		if errors.Is(err, hubvault.ErrPathNotAllowed) || errors.Is(err, hubvault.ErrHumanSecretDenied) {
 			refuse(err.Error())
+			return
+		}
+		if errors.Is(err, hubvault.ErrUnsupportedKVVersion) {
+			audit(AuditEvent{
+				Repo: repo.HubRepoID, Action: actionVaultProbe, Target: target,
+				Outcome: AuditDenied, Reason: err.Error(), Detail: leaseDetail,
+			})
+			send(&hubpb.VaultProbeResponse{
+				ErrorCode:    hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED,
+				ErrorMessage: err.Error(),
+			})
 			return
 		}
 		audit(AuditEvent{
@@ -497,12 +515,18 @@ func vaultErrorStatus(err error) (status int, code string) {
 		return http.StatusForbidden, "human-secret-denied"
 	case errors.Is(err, hubvault.ErrPathNotAllowed):
 		return http.StatusForbidden, "path-not-allowed"
+	case errors.Is(err, hubvault.ErrAddMissingKeysUnregistered):
+		return http.StatusForbidden, "seed-mode-not-allowed"
 	case errors.Is(err, hubvault.ErrAlreadyExists):
 		return http.StatusConflict, "already-exists"
 	case errors.Is(err, hubvault.ErrCASConflict):
 		return http.StatusConflict, "cas-conflict"
 	case errors.Is(err, hubvault.ErrPartialPairExists):
 		return http.StatusConflict, "partial-pair-exists"
+	case errors.Is(err, hubvault.ErrSecretDeleted):
+		return http.StatusConflict, "secret-deleted"
+	case errors.Is(err, hubvault.ErrUnsupportedKVVersion):
+		return http.StatusUnprocessableEntity, "unsupported-kv-version"
 	case errors.Is(err, hubvault.ErrReauth):
 		return http.StatusServiceUnavailable, "unavailable"
 	default:
@@ -512,7 +536,7 @@ func vaultErrorStatus(err error) (status int, code string) {
 
 func (s *Server) writeVaultError(w http.ResponseWriter, r *http.Request, ev AuditEvent, err error) {
 	status, code := vaultErrorStatus(err)
-	if status == http.StatusForbidden || status == http.StatusConflict {
+	if status == http.StatusForbidden || status == http.StatusConflict || status == http.StatusUnprocessableEntity {
 		s.deny(w, r, ev, status, code, err.Error())
 		return
 	}

@@ -89,6 +89,7 @@ func TestVaultHTTPRoutesStatusProbeSeedAndErrors(t *testing.T) {
 	}{
 		{"path-not-allowed", hubvault.ErrPathNotAllowed, http.StatusForbidden, "path-not-allowed", AuditDenied},
 		{"human-secret-denied", hubvault.ErrHumanSecretDenied, http.StatusForbidden, "human-secret-denied", AuditDenied},
+		{"unsupported-kv-version", hubvault.ErrUnsupportedKVVersion, http.StatusUnprocessableEntity, "unsupported-kv-version", AuditDenied},
 		{"vault-reauth", hubvault.ErrReauth, http.StatusServiceUnavailable, "unavailable", AuditFailed},
 		{"vault-generic", errors.New("vault unreachable"), http.StatusBadGateway, "vault-error", AuditFailed},
 	} {
@@ -162,9 +163,12 @@ func TestVaultHTTPRoutesStatusProbeSeedAndErrors(t *testing.T) {
 	}{
 		{"human-secret-denied", hubvault.ErrHumanSecretDenied, http.StatusForbidden, "human-secret-denied", AuditDenied},
 		{"path-not-allowed", hubvault.ErrPathNotAllowed, http.StatusForbidden, "path-not-allowed", AuditDenied},
+		{"seed-mode-not-allowed", hubvault.ErrAddMissingKeysUnregistered, http.StatusForbidden, "seed-mode-not-allowed", AuditDenied},
 		{"already-exists", hubvault.ErrAlreadyExists, http.StatusConflict, "already-exists", AuditDenied},
 		{"cas-conflict", hubvault.ErrCASConflict, http.StatusConflict, "cas-conflict", AuditDenied},
 		{"partial-pair-exists", hubvault.ErrPartialPairExists, http.StatusConflict, "partial-pair-exists", AuditDenied},
+		{"secret-deleted", hubvault.ErrSecretDeleted, http.StatusConflict, "secret-deleted", AuditDenied},
+		{"unsupported-kv-version", hubvault.ErrUnsupportedKVVersion, http.StatusUnprocessableEntity, "unsupported-kv-version", AuditDenied},
 		{"reauth", hubvault.ErrReauth, http.StatusServiceUnavailable, "unavailable", AuditFailed},
 	} {
 		vault.seedFn = func(context.Context, hubstore.Repo, hubvault.SeedRequest) (hubvault.SeedResult, error) {
@@ -173,6 +177,10 @@ func TestVaultHTTPRoutesStatusProbeSeedAndErrors(t *testing.T) {
 		code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/vault/seed", testToken, `{"secretId":"app-ssh"}`)
 		if code != tc.wantHTTP || resp["error"] != tc.wantCode {
 			t.Fatalf("seed %s = %d %v, want %d %s", tc.name, code, resp, tc.wantHTTP, tc.wantCode)
+		}
+		rows := auditRows(t, base, testToken, "action=vault.seed&hub_repo_id="+actionRepo)
+		if !hasAudit(rows, actionVaultSeed, tc.wantOut, RoleAdmin, "") {
+			t.Fatalf("seed %s missing %s audit row in %v", tc.name, tc.wantOut, rows)
 		}
 	}
 
@@ -677,5 +685,117 @@ func TestWorkerVaultProbeAuditTargetScrubbedAndBounded(t *testing.T) {
 		if strings.Contains(s, leaked) {
 			t.Fatalf("worker vault.probe audit rows leaked %q", leaked)
 		}
+	}
+}
+
+func TestWorkerVaultProbeUnsupportedKVAndStoreMissingDistinctMessage(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	// 1. ErrUnsupportedKVVersion maps to ERROR_CODE_UNSUPPORTED on Connect stream.
+	st := openTestStore(t)
+	seedRepo(t, st)
+	vault := &fakeVaultService{
+		probeFn: func(context.Context, hubstore.Repo, hubvault.ProbeRequest) (hubvault.ProbeResult, error) {
+			return hubvault.ProbeResult{}, hubvault.ErrUnsupportedKVVersion
+		},
+	}
+	_, base := startServer(t, Options{
+		ServerVersion: "dev",
+		AuthToken:     testToken,
+		Store:         st,
+		Vault:         vault,
+		Now:           func() time.Time { return now },
+	})
+	hub := dial(t, base)
+	authCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+testToken))
+	reg, err := hub.Register(authCtx, registerRequest(actionRepo))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	streamCtx, cancel := context.WithCancel(authCtx)
+	defer cancel()
+	stream, err := hub.Connect(streamCtx)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if err := stream.Send(&hubpb.ConnectRequest{
+		Body: &hubpb.ConnectRequest_Hello{Hello: &hubpb.Hello{ClientId: reg.GetClientId(), SessionId: reg.GetSessionId()}},
+	}); err != nil {
+		t.Fatalf("Send Hello: %v", err)
+	}
+	lease, err := st.CreateLease(ctx, hubstore.NewLease{
+		LeaseID:         "lease-kv1",
+		HubRepoID:       actionRepo,
+		BeadID:          "bead-kv1",
+		WorkerClientID:  reg.GetClientId(),
+		WorkerSessionID: reg.GetSessionId(),
+		Now:             now,
+		ExpiresAt:       now.Add(5 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("CreateLease: %v", err)
+	}
+	if err := stream.Send(&hubpb.ConnectRequest{
+		Body: &hubpb.ConnectRequest_VaultProbe{VaultProbe: &hubpb.VaultProbeRequest{
+			RequestId: "req-kv1", LeaseId: lease.LeaseID, FencingToken: lease.FencingToken, Path: "app/sec",
+		}},
+	}); err != nil {
+		t.Fatalf("Send VaultProbe: %v", err)
+	}
+	var got *hubpb.VaultProbeResponse
+	for got == nil {
+		msg, err := stream.Recv()
+		if err != nil {
+			t.Fatalf("Recv: %v", err)
+		}
+		got = msg.GetVaultProbeResult()
+	}
+	if got.GetErrorCode() != hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED {
+		t.Fatalf("KV v1 worker probe = %+v, want ERROR_CODE_UNSUPPORTED", got)
+	}
+
+	// 2. Vault != nil && Store == nil emits a distinct message (NOT "vault is not configured on this hub").
+	_, noStoreBase := startServer(t, Options{
+		ServerVersion: "dev",
+		AuthToken:     testToken,
+		Vault:         vault,
+	})
+	noStoreHub := dial(t, noStoreBase)
+	reg2, err := noStoreHub.Register(authCtx, registerRequest(actionRepo))
+	if err != nil {
+		t.Fatalf("Register(nostore): %v", err)
+	}
+	sctx2, cancel2 := context.WithCancel(authCtx)
+	defer cancel2()
+	stream2, err := noStoreHub.Connect(sctx2)
+	if err != nil {
+		t.Fatalf("Connect(nostore): %v", err)
+	}
+	if err := stream2.Send(&hubpb.ConnectRequest{
+		Body: &hubpb.ConnectRequest_Hello{Hello: &hubpb.Hello{ClientId: reg2.GetClientId(), SessionId: reg2.GetSessionId()}},
+	}); err != nil {
+		t.Fatalf("Send Hello(nostore): %v", err)
+	}
+	if err := stream2.Send(&hubpb.ConnectRequest{
+		Body: &hubpb.ConnectRequest_VaultProbe{VaultProbe: &hubpb.VaultProbeRequest{
+			RequestId: "req-nostore", LeaseId: "l1", FencingToken: 1, Path: "app/sec",
+		}},
+	}); err != nil {
+		t.Fatalf("Send VaultProbe(nostore): %v", err)
+	}
+	var got2 *hubpb.VaultProbeResponse
+	for got2 == nil {
+		msg, err := stream2.Recv()
+		if err != nil {
+			t.Fatalf("Recv(nostore): %v", err)
+		}
+		got2 = msg.GetVaultProbeResult()
+	}
+	if got2.GetErrorCode() != hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE {
+		t.Fatalf("nostore worker probe = %+v, want ERROR_CODE_UNAVAILABLE", got2)
+	}
+	if strings.Contains(got2.GetErrorMessage(), "vault is not configured") {
+		t.Fatalf("nostore worker probe reused vault-not-configured message: %q", got2.GetErrorMessage())
 	}
 }
