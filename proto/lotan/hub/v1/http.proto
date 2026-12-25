@@ -147,6 +147,12 @@ message SupervisorInfo {
   // Escalations in the digest (open, not needs-you, not triaging, plus
   // recently closed). Never counts as waiting.
   int32 digest_escalations = 21;
+  // Supervisor wake attempts delivered.
+  int32 wakes_delivered = 22;
+  // Supervisor wake attempts skipped.
+  int32 wakes_skipped = 23;
+  // Supervisor wake attempts dropped.
+  int32 wakes_dropped = 24;
 }
 
 // SupervisorList is every registered supervisor.
@@ -225,6 +231,12 @@ message HubDrainEntry {
   // Live scope progress read from the tracker; unset when the tracker is
   // unreachable.
   DrainView progress = 12;
+  // Whether the epic's closeout is held and must not proceed.
+  bool hold_closeout = 13;
+  // Why the closeout is held; empty when not held.
+  string hold_reason = 14;
+  // Who set the closeout hold; empty when not held.
+  string held_by = 15;
 }
 
 // HubDrainList is a hub-managed repository's shared drains in drain order.
@@ -312,6 +324,19 @@ message HubDrainAddRequest {
   string note = 3;
   // When true, an already drained or covered bead is skipped, not refused.
   bool if_absent = 4;
+  // Whether to hold the epic's closeout when the drain is added.
+  bool hold_closeout = 5;
+  // Why the closeout is held, at most 256 bytes; empty when not held.
+  string hold_reason = 6;
+}
+
+// HubDrainHoldRequest is the body of
+// PUT /api/v1/repos/{repoId}/drains/{beadId}/hold.
+message HubDrainHoldRequest {
+  // Whether to hold the epic's closeout.
+  bool hold_closeout = 1;
+  // Why the closeout is held, at most 256 bytes.
+  string reason = 2;
 }
 
 // HubDrainAllowRequest is the body of
