@@ -2,8 +2,10 @@ package hubserver
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -103,7 +105,6 @@ func TestFleetTargetReachesItsGroupsHostsAndReportsTheLaggingOnes(t *testing.T) 
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers
 // A fleet target may carry a repo-less host-config tuning key; a secret key and a repo-less
 // per-repository lifecycle key are refused.
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Operational host tuning settings in fleet target allowlist
@@ -114,17 +115,23 @@ func TestFleetTargetValidatesHostConfigSettings(t *testing.T) {
 	if err := validateFleetTarget(target("disk.gocache_max_gib", "20", "")); err != nil {
 		t.Fatalf("repo-less disk.gocache_max_gib refused: %v", err)
 	}
-	for name, bad := range map[string]*hubpb.FleetTarget{
-		"secret key":          target("vault.token_file", "/tmp/x", ""),
-		"out of range":        target("disk.gocache_max_gib", "-5", ""),
-		"repo-less lifecycle": target("acceptance.mode", "off", ""),
+	for name, tc := range map[string]struct {
+		target *hubpb.FleetTarget
+		want   string
+	}{
+		"secret key":              {target("vault.token_file", "/tmp/x", ""), "may never set"},
+		"secret key with a repo":  {target("vault.token_file", "/tmp/x", "owner/repo"), "may never set"},
+		"out of range":            {target("disk.gocache_max_gib", "-5", ""), "outside the allowed range"},
+		"repo-less lifecycle key": {target("acceptance.mode", "off", ""), "needs a repo"},
 	} {
-		if err := validateFleetTarget(bad); err == nil {
-			t.Errorf("%s: accepted, want refused", name)
+		err := validateFleetTarget(tc.target)
+		if err == nil || !errors.Is(err, ErrFleetTarget) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want an ErrFleetTarget containing %q", name, err, tc.want)
 		}
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers
 func TestAssetPRMergeWaitsForEveryLiveWorkerOfItsRepository(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)

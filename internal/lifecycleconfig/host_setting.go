@@ -174,6 +174,9 @@ func WriteHostSetting(repoHomeDir, key, value string) error {
 // repoHomeDir, keeping every other key and dropping a table it leaves empty.
 // A missing file or key is not an error.
 func RemoveHostSetting(repoHomeDir, key string) error {
+	if _, never := neverHostSettingSection(key); never {
+		return checkLifecycleHostSetting(key, "")
+	}
 	if _, ok := hostSettings[key]; !ok {
 		return checkLifecycleHostSetting(key, "")
 	}

@@ -150,10 +150,10 @@ func validateFleetTarget(t *hubpb.FleetTarget) error {
 		switch {
 		case strings.TrimSpace(hs.GetKey()) == "":
 			return fmt.Errorf("%w: a host setting needs a key", ErrFleetTarget)
-		case !hostConfig && strings.TrimSpace(hs.GetRepo()) == "":
-			return fmt.Errorf("%w: host setting %s needs a repo", ErrFleetTarget, hs.GetKey())
 		case checkErr != nil:
 			return fmt.Errorf("%w: %w", ErrFleetTarget, checkErr)
+		case !hostConfig && strings.TrimSpace(hs.GetRepo()) == "":
+			return fmt.Errorf("%w: host setting %s needs a repo", ErrFleetTarget, hs.GetKey())
 		case hs.GetMinVersion() != "" && !validFleetVersion(hs.GetMinVersion()):
 			return fmt.Errorf("%w: host setting %s has an invalid min_version %q", ErrFleetTarget, hs.GetKey(), hs.GetMinVersion())
 		}
