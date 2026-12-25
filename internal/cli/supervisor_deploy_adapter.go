@@ -17,6 +17,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drains"
+	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/selection"
@@ -40,9 +41,6 @@ const (
 	// deployAskApproved is the option a person picks to approve a deploy in
 	// the lotan-deploy skill's single "Approve this deploy?" gate.
 	deployAskApproved = "yes"
-	// deployAskApproverRole is the hub role whose yes approves a deploy; an
-	// answer with no role counts as one.
-	deployAskApproverRole = "admin"
 )
 
 // prodDeploySource is the supervisorflows.DeploySource over the local
@@ -397,7 +395,7 @@ func askApproved(board model.Board, bead string) bool {
 			if q.Answer == nil || !strings.EqualFold(strings.TrimSpace(*q.Answer), deployAskApproved) {
 				continue
 			}
-			if role := strings.TrimSpace(q.AnsweredRole); role != "" && !strings.EqualFold(role, deployAskApproverRole) {
+			if !events.AdminAnswerRole(q.AnsweredRole) {
 				continue
 			}
 			if slices.ContainsFunc(q.Options, func(o string) bool { return strings.EqualFold(o, deployAskApproved) }) {
