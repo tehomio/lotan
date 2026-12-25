@@ -61,12 +61,22 @@ type LockOwner struct {
 
 func (o LockOwner) String() string { return o.Kind + ":" + o.ID }
 
+// LockRequest asks for one hub_locks row: Key held by Owner for TTL, scoped
+// to HubRepoID (the repo-scoped lock listing and repo deletion use it).
+type LockRequest struct {
+	Key       string
+	HubRepoID string
+	Owner     LockOwner
+	TTL       time.Duration
+}
+
 // LockManager is the narrow TTL-backed mutual-exclusion store a lock_key
 // adapter needs (hub_locks behind a thin adapter).
 type LockManager interface {
-	// AcquireLock takes key for owner until ttl elapses. When another live
-	// owner holds it, it returns that holder and acquired false (no error).
-	AcquireLock(ctx context.Context, key string, owner LockOwner, ttl time.Duration) (holder LockOwner, acquired bool, err error)
+	// AcquireLock takes req.Key for req.Owner until req.TTL elapses. When
+	// another live owner holds it, it returns that holder and acquired false
+	// (no error).
+	AcquireLock(ctx context.Context, req LockRequest) (holder LockOwner, acquired bool, err error)
 	// ReleaseLock drops key when owner holds it; releasing a lock owner no
 	// longer holds is not an error.
 	ReleaseLock(ctx context.Context, key string, owner LockOwner) error
@@ -163,21 +173,39 @@ func (c DeployAdapterConfig) validateWorkflow() error {
 		return errors.New("a github_workflow adapter must not set vault_policy; the workflow logs into Vault itself")
 	}
 	owner, name, ok := strings.Cut(c.WorkflowRepo, "/")
-	if !ok || !repoPartPattern.MatchString(owner) || !repoPartPattern.MatchString(name) ||
-		strings.HasPrefix(owner, ".") || strings.HasPrefix(name, ".") {
+	if !ok || !validRepoPart(owner) || !validRepoPart(name) {
 		return fmt.Errorf("workflow_repo %q must be owner/repo", c.WorkflowRepo)
 	}
 	if !workflowFilePattern.MatchString(c.WorkflowFile) || strings.HasPrefix(c.WorkflowFile, ".") {
 		return fmt.Errorf("workflow_file %q must be a .yml or .yaml file name", c.WorkflowFile)
 	}
-	if ref := c.WorkflowRef; ref != "" && (!workflowRefPattern.MatchString(ref) || strings.Contains(ref, "..") ||
-		strings.HasPrefix(ref, "/") || strings.HasPrefix(ref, "-") || strings.HasSuffix(ref, "/")) {
+	if ref := c.WorkflowRef; ref != "" && !validWorkflowRef(ref) {
 		return fmt.Errorf("workflow_ref %q is not a branch name", ref)
 	}
 	if !targetPattern.MatchString(c.WorkflowTarget) {
 		return fmt.Errorf("workflow_target %q must be 1-128 of [A-Za-z0-9._/:-]", c.WorkflowTarget)
 	}
 	return nil
+}
+
+// validRepoPart is one owner or repository name: no leading '.' or '-'.
+func validRepoPart(s string) bool {
+	return repoPartPattern.MatchString(s) && !strings.HasPrefix(s, ".") && !strings.HasPrefix(s, "-")
+}
+
+// validWorkflowRef is a short branch name (not a refs/ path) that cannot read
+// as an option and has no empty, "." or ".." segment.
+func validWorkflowRef(ref string) bool {
+	if !workflowRefPattern.MatchString(ref) || strings.Contains(ref, "..") ||
+		strings.HasPrefix(ref, "-") || strings.HasPrefix(ref, "refs/") {
+		return false
+	}
+	for seg := range strings.SplitSeq(ref, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func (c DeployAdapterConfig) validateLock() error {
@@ -228,7 +256,9 @@ func (e *Executor) acquireLock(ctx context.Context, req Request, cfg DeployAdapt
 	if e.Locks == nil {
 		return nil, fmt.Errorf("hubdeploy: adapter %s names lock_key %q but no lock manager is configured", req.Adapter, cfg.LockKey)
 	}
-	holder, ok, err := e.Locks.AcquireLock(ctx, cfg.LockKey, owner, cfg.lockTTL())
+	holder, ok, err := e.Locks.AcquireLock(ctx, LockRequest{
+		Key: cfg.LockKey, HubRepoID: req.HubRepoID, Owner: owner, TTL: cfg.lockTTL(),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("hubdeploy: acquire lock %q for %s: %w", cfg.LockKey, req.Adapter, err)
 	}
@@ -240,13 +270,21 @@ func (e *Executor) acquireLock(ctx context.Context, req Request, cfg DeployAdapt
 
 // dispatch starts a github_workflow job: it takes the lock for the new job,
 // records the job (nonce hash only), then dispatches the workflow with the
-// raw nonce. The lock stays held on success; any failure releases it.
+// raw nonce. The lock stays held on success and any failure before the job is
+// recorded releases it. A failed dispatch after that is ambiguous (GitHub may
+// have queued the run), so it fails closed: the job is voided (VoidJob) so its
+// nonce can no longer be claimed, and only a successful void releases the
+// lock. When voiding fails too, the lock stays held until the job's claim
+// deadline or LockTTL, and the Result carries the job.
 func (e *Executor) dispatch(ctx context.Context, req Request, cfg DeployAdapterConfig, blast supervisorflows.DeployBlastRadius) (Result, error) {
 	if e.Workflows == nil {
 		return Result{BlastRadius: blast}, fmt.Errorf("hubdeploy: adapter %s is a github_workflow but no workflow dispatcher is configured", req.Adapter)
 	}
 	if e.RecordJob == nil {
 		return Result{BlastRadius: blast}, fmt.Errorf("hubdeploy: adapter %s is a github_workflow but no job recorder is configured", req.Adapter)
+	}
+	if e.VoidJob == nil {
+		return Result{BlastRadius: blast}, fmt.Errorf("hubdeploy: adapter %s is a github_workflow but no job voider is configured", req.Adapter)
 	}
 	id, err := newID("dj-")
 	if err != nil {
@@ -280,7 +318,14 @@ func (e *Executor) dispatch(ctx context.Context, req Request, cfg DeployAdapterC
 	}
 	inputs := map[string]string{"job_id": id, "nonce": nonce, "target": cfg.WorkflowTarget, "deploy_sha": req.DeploySHA}
 	if err := e.Workflows.DispatchWorkflow(ctx, job.Repo, job.Workflow, job.Ref, inputs); err != nil {
-		return Result{BlastRadius: blast}, fmt.Errorf("hubdeploy: dispatch %s for %s: %w", job.Workflow, req.Adapter, scrub(err.Error(), nonce))
+		dispatchErr := fmt.Errorf("hubdeploy: dispatch %s for %s (job %s): %w", job.Workflow, req.Adapter, id, scrub(err.Error(), nonce))
+		if voidErr := e.VoidJob(context.WithoutCancel(ctx), id); voidErr != nil {
+			// The run may still claim the nonce: keep the lock for it.
+			ok = true
+			return Result{Adapter: req.Adapter, BlastRadius: blast, Job: &job},
+				fmt.Errorf("%w; void job %s: %w (its lock stays held until the claim deadline or lock TTL)", dispatchErr, id, voidErr)
+		}
+		return Result{BlastRadius: blast}, dispatchErr
 	}
 	ok = true
 	return Result{Adapter: req.Adapter, BlastRadius: blast, Job: &job}, nil

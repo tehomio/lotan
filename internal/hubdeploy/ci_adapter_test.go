@@ -41,6 +41,10 @@ func TestValidateGitHubWorkflowAdapter(t *testing.T) {
 		{"refuses non-yaml workflow file", with(func(c *DeployAdapterConfig) { c.WorkflowFile = "deploy.sh" }), "workflow_file"},
 		{"needs target", with(func(c *DeployAdapterConfig) { c.WorkflowTarget = "" }), "workflow_target"},
 		{"refuses bad ref", with(func(c *DeployAdapterConfig) { c.WorkflowRef = "main..x" }), "workflow_ref"},
+		{"refuses full ref", with(func(c *DeployAdapterConfig) { c.WorkflowRef = "refs/heads/main" }), "workflow_ref"},
+		{"refuses empty ref segment", with(func(c *DeployAdapterConfig) { c.WorkflowRef = "release//v1" }), "workflow_ref"},
+		{"refuses dot ref segment", with(func(c *DeployAdapterConfig) { c.WorkflowRef = "release/./v1" }), "workflow_ref"},
+		{"refuses option-like repo owner", with(func(c *DeployAdapterConfig) { c.WorkflowRepo = "-x/tevel" }), "workflow_repo"},
 		{"refuses invalid lock_key", with(func(c *DeployAdapterConfig) { c.LockKey = "TF Homelab" }), "lock_key"},
 		{"refuses unknown kind", with(func(c *DeployAdapterConfig) { c.Kind = "ssh" }), "kind"},
 		{"local adapter refuses workflow fields", DeployAdapterConfig{Command: []string{"/bin/true"}, WorkflowRepo: "tehomio/tevel"}, "workflow_repo"},
@@ -113,6 +117,7 @@ func TestExecuteRefusesWithErrLockHeldWhileAnotherOwnerHoldsTheLock(t *testing.T
 		},
 		Locks: locks, Workflows: dispatcher,
 		RecordJob: func(context.Context, DeployJob) error { return nil },
+		VoidJob:   func(context.Context, string) error { return nil },
 	}
 	for _, adapter := range []string{"local", "ci"} {
 		_, err := e.Execute(context.Background(), Request{Adapter: adapter, Approval: ApprovalApproved})
@@ -153,6 +158,7 @@ func TestExecuteDispatchesGitHubWorkflowAfterRecordingTheJobAndKeepsItsLock(t *t
 			recorded = append(recorded, job)
 			return nil
 		},
+		VoidJob: func(context.Context, string) error { t.Error("voided a dispatched job"); return nil },
 	}
 	res, err := e.Execute(context.Background(), Request{Adapter: "ci", HubRepoID: "org/repo", Bead: "lot-1", BlanketAuth: true, DeploySHA: "abc123"})
 	if err != nil {
@@ -175,7 +181,45 @@ func TestExecuteDispatchesGitHubWorkflowAfterRecordingTheJobAndKeepsItsLock(t *t
 	if !huboidc.VerifyNonce(call.Inputs["nonce"], job.NonceHash) || strings.Contains(job.NonceHash, call.Inputs["nonce"]) {
 		t.Errorf("recorded nonce hash %q does not verify the dispatched nonce, or holds it raw", job.NonceHash)
 	}
-	if h, ok := locks.Holder("tf-homelab"); !ok || h != (LockOwner{Kind: LockOwnerDeploy, ID: job.ID}) {
-		t.Errorf("lock holder = %v (%v), want the dispatched job until its result", h, ok)
+	if l, ok := locks.Lock("tf-homelab"); !ok || l.Owner != (LockOwner{Kind: LockOwnerDeploy, ID: job.ID}) || l.HubRepoID != "org/repo" {
+		t.Errorf("lock = %+v (%v), want the dispatched job, scoped to org/repo, until its result", l, ok)
+	}
+}
+
+func TestExecuteFailedDispatchVoidsTheJobBeforeReleasingItsLock(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		voidErr  error
+		wantHeld bool // the lock stays with the job, which the Result carries
+	}{
+		{"void succeeds: the lock is released", nil, false},
+		{"void fails: the job keeps its lock", errors.New("store down"), true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			locks := &FakeLocks{}
+			cfg := workflowAdapter()
+			cfg.LockKey = "tf-homelab"
+			var recorded, voided []string
+			e := &Executor{
+				Adapters: map[string]DeployAdapterConfig{"ci": cfg}, Locks: locks,
+				Workflows: &FakeDispatcher{Err: errors.New("github timeout")},
+				RecordJob: func(_ context.Context, job DeployJob) error { recorded = append(recorded, job.ID); return nil },
+				VoidJob:   func(_ context.Context, id string) error { voided = append(voided, id); return tt.voidErr },
+			}
+			res, err := e.Execute(context.Background(), Request{Adapter: "ci", Approval: ApprovalApproved})
+			if err == nil || len(recorded) != 1 || !strings.Contains(err.Error(), recorded[0]) {
+				t.Fatalf("Execute err = %v, want the dispatch failure naming job %v", err, recorded)
+			}
+			if len(voided) != 1 || voided[0] != recorded[0] {
+				t.Fatalf("voided %v, want the recorded job %v", voided, recorded)
+			}
+			h, held := locks.Holder("tf-homelab")
+			if held != tt.wantHeld || (res.Job != nil) != tt.wantHeld {
+				t.Fatalf("lock held = %v (%v), result job = %+v; want held and carried = %v", held, h, res.Job, tt.wantHeld)
+			}
+			if held && h != (LockOwner{Kind: LockOwnerDeploy, ID: recorded[0]}) {
+				t.Errorf("lock holder = %v, want job %s", h, recorded[0])
+			}
+		})
 	}
 }

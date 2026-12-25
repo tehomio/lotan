@@ -3,14 +3,13 @@ package hubdeploy
 import (
 	"context"
 	"sync"
-	"time"
 )
 
 // FakeLocks is an in-memory LockManager for tests (no expiry). For tests
 // only; no non-test file names it.
 type FakeLocks struct {
 	mu   sync.Mutex
-	held map[string]LockOwner
+	held map[string]LockRequest
 }
 
 var _ LockManager = (*FakeLocks)(nil)
@@ -20,38 +19,46 @@ func (f *FakeLocks) Hold(key string, owner LockOwner) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.held == nil {
-		f.held = map[string]LockOwner{}
+		f.held = map[string]LockRequest{}
 	}
-	f.held[key] = owner
+	f.held[key] = LockRequest{Key: key, Owner: owner}
 }
 
 // Holder returns key's holder, if any.
 func (f *FakeLocks) Holder(key string) (LockOwner, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	o, ok := f.held[key]
-	return o, ok
+	r, ok := f.held[key]
+	return r.Owner, ok
 }
 
-// AcquireLock takes key when it is free or already owner's.
-func (f *FakeLocks) AcquireLock(_ context.Context, key string, owner LockOwner, _ time.Duration) (LockOwner, bool, error) {
+// Lock returns the request key is held under, if any.
+func (f *FakeLocks) Lock(key string) (LockRequest, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if h, ok := f.held[key]; ok && h != owner {
-		return h, false, nil
+	r, ok := f.held[key]
+	return r, ok
+}
+
+// AcquireLock takes req.Key when it is free or already req.Owner's.
+func (f *FakeLocks) AcquireLock(_ context.Context, req LockRequest) (LockOwner, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if h, ok := f.held[req.Key]; ok && h.Owner != req.Owner {
+		return h.Owner, false, nil
 	}
 	if f.held == nil {
-		f.held = map[string]LockOwner{}
+		f.held = map[string]LockRequest{}
 	}
-	f.held[key] = owner
-	return owner, true, nil
+	f.held[req.Key] = req
+	return req.Owner, true, nil
 }
 
 // ReleaseLock drops key when owner holds it.
 func (f *FakeLocks) ReleaseLock(_ context.Context, key string, owner LockOwner) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.held[key] == owner {
+	if r, ok := f.held[key]; ok && r.Owner == owner {
 		delete(f.held, key)
 	}
 	return nil
@@ -66,18 +73,20 @@ type FakeDispatch struct {
 // FakeDispatcher is a recording WorkflowDispatcher for tests. For tests only;
 // no non-test file names it.
 type FakeDispatcher struct {
+	// Err, when set, is every call's error (the call is still recorded).
+	Err   error
 	mu    sync.Mutex
 	calls []FakeDispatch
 }
 
 var _ WorkflowDispatcher = (*FakeDispatcher)(nil)
 
-// DispatchWorkflow records the call.
+// DispatchWorkflow records the call and returns Err.
 func (f *FakeDispatcher) DispatchWorkflow(_ context.Context, repo, workflowFile, ref string, inputs map[string]string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, FakeDispatch{Repo: repo, Workflow: workflowFile, Ref: ref, Inputs: inputs})
-	return nil
+	return f.Err
 }
 
 // Calls is every dispatch, in order.

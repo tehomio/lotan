@@ -382,6 +382,10 @@ type Executor struct {
 	// dispatched, so the run's claim finds it; required only by those
 	// adapters.
 	RecordJob func(ctx context.Context, job DeployJob) error
+	// VoidJob makes a recorded job's nonce unclaimable after its dispatch
+	// failed; only a nil return lets the job's lock go. Required alongside
+	// RecordJob.
+	VoidJob func(ctx context.Context, jobID string) error
 }
 
 // Execute runs req's adapter. It checks, in order: the adapter, deploy_hold,
