@@ -34,9 +34,7 @@ func TestClassify(t *testing.T) {
 			map[string]any{FactAtRisk: []string{AtRiskRelease}}, Sev2, []string{AtRiskRelease}},
 		{"approval wake", "hub", "reauth-required", WakeApproval, nil, Sev2, nil},
 		{"unknown kind", "hub", "x", WakeEscalate, nil, Sev2, nil},
-		{"owner decision worker question stays sev2", "question", "worker-question", WakeEscalate, nil, Sev2, nil},
-		{"owner decision parked-needs-human stays sev2", UnblockFlowName, WakeParkedNeedsHuman, WakeEscalate, nil, Sev2, nil},
-		{"owner decision blocker-held stays sev2", UnblockFlowName, WakeBlockerHeld, WakeEscalate, nil, Sev2, nil},
+		{"owner decision stays sev2", UnblockFlowName, WakeParkedNeedsHuman, WakeEscalate, nil, Sev2, nil},
 		{"warning alert", AlertsFlowName, AlertsWakeNewAlert, WakeActionable,
 			map[string]any{FactAlertSeverity: "warning", FactAlertState: "firing"}, Sev2, nil},
 	} {

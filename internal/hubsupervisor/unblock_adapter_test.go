@@ -295,7 +295,7 @@ func TestServerUnblockSourceLiveParkedNoLongerParked(t *testing.T) {
 		beads.Record{ID: "tevel-open", Status: beads.StatusOpen, Dependencies: done},
 		beads.Record{ID: "tevel-upper", Status: "BLOCKED", Dependencies: done},
 	)
-	g.registerBlocked(t, "tevel-closed", "tevel-open", "tevel-upper")
+	g.registerBlocked(t, "tevel-closed", "tevel-open", "tevel-upper", "tevel-missing")
 
 	ws := g.wakes(t)
 	if len(ws) != 1 || ws[0].Kind != supervisorflows.WakeParkResolved || ws[0].Target != "tevel-upper" {

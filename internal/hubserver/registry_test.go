@@ -353,6 +353,12 @@ func TestRegistryNeedsYouIncludesOwnerDecisionsRegardlessOfSeverity(t *testing.T
 	}
 
 	push(q, parked, decision, held, routine, parkedDisp)
+	hooks := []string{<-hooked, <-hooked, <-hooked, <-hooked}
+	slices.Sort(hooks)
+	wantHooks := []string{"d-waiver", "h-blocker", "p-human", "q-cost"}
+	if !slices.Equal(hooks, wantHooks) {
+		t.Fatalf("hooked = %v, want %v", hooks, wantHooks)
+	}
 
 	// Before check/grace, nothing counts as needs-you yet.
 	if n, digest := counts(); n != 0 || digest != 6 {
@@ -393,9 +399,6 @@ func TestRegistryNeedsYouIncludesOwnerDecisionsRegardlessOfSeverity(t *testing.T
 	}
 
 	// Re-pushing the same state does not re-trigger the hook (shown once).
-	for len(hooked) > 0 {
-		<-hooked
-	}
 	push(q, parked, decision, held, routine, parkedDisp)
 	select {
 	case id := <-hooked:

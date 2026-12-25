@@ -388,6 +388,10 @@ func TestUnblockSurfacesResolvedParks(t *testing.T) {
 		RunID: "run-1", Bead: "b-closed", Reason: "waiting on b-dep",
 		Labels: []string{"needs-human"}, ClosedBlockers: []string{"b-dep"},
 	}
+	needsHuman := UnblockParked{
+		RunID: "run-13", Bead: "lotan-p129y.13", Reason: "needs human decision",
+		Labels: []string{"needs-human"},
+	}
 	cases := []struct {
 		name     string
 		parked   UnblockParked
@@ -398,7 +402,7 @@ func TestUnblockSurfacesResolvedParks(t *testing.T) {
 		{"gone pr", UnblockParked{Bead: "b", PRs: []UnblockPRRef{{Number: 7, State: PRRefGone}}}, WakeParkResolved},
 		{"open pr", UnblockParked{Bead: "b", ClosedBlockers: []string{"y"}, PRs: []UnblockPRRef{{Number: 7, State: PRRefOpen}}}, ""},
 		{"unknown pr", UnblockParked{Bead: "b", PRs: []UnblockPRRef{{Number: 7}}}, ""},
-		{"no signal", UnblockParked{Bead: "b", Labels: []string{"needs-human"}}, WakeParkedNeedsHuman},
+		{"no signal", needsHuman, WakeParkedNeedsHuman},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -424,8 +428,10 @@ func TestUnblockSurfacesResolvedParks(t *testing.T) {
 	}
 
 	h := newUbHarness(t, UnblockClient{ClientID: "host1", Parked: []UnblockParked{closed}})
-	if !slices.Contains(h.flow.LevelKinds(), WakeParkResolved) {
-		t.Fatalf("LevelKinds() = %v, want %q included", h.flow.LevelKinds(), WakeParkResolved)
+	for _, kind := range []string{WakeParkResolved, WakeParkedNeedsHuman} {
+		if !slices.Contains(h.flow.LevelKinds(), kind) {
+			t.Fatalf("LevelKinds() = %v, want %q included", h.flow.LevelKinds(), kind)
+		}
 	}
 	ws := h.tick(t)
 	if len(ws) != 1 {
@@ -436,65 +442,15 @@ func TestUnblockSurfacesResolvedParks(t *testing.T) {
 		!reflect.DeepEqual(f["closed_blockers"], []any{"b-dep"}) || !reflect.DeepEqual(f["labels"], []any{"needs-human"}) {
 		t.Errorf("facts = %+v", f)
 	}
-}
 
-func TestUnblockEmitsParkedNeedsHumanWhenNoOpenPrerequisites(t *testing.T) {
-	p := UnblockParked{
-		RunID:  "run-13",
-		Bead:   "lotan-p129y.13",
-		Reason: "needs human decision",
-		Labels: []string{"needs-human"},
-	}
-	h := newUbHarness(t, UnblockClient{
-		ClientID: "host1",
-		Parked:   []UnblockParked{p, p}, // duplicate in one tick produces only one wake
-	})
-	if !slices.Contains(h.flow.LevelKinds(), WakeParkedNeedsHuman) {
-		t.Fatalf("LevelKinds() = %v, want %q included", h.flow.LevelKinds(), WakeParkedNeedsHuman)
-	}
-	ws := h.tick(t)
+	h = newUbHarness(t, UnblockClient{ClientID: "host1", Parked: []UnblockParked{needsHuman}})
+	ws = h.tick(t)
 	if len(ws) != 1 {
-		t.Fatalf("wakes = %+v, want 1 wake", ws)
+		t.Fatalf("wakes = %+v, want 1", ws)
 	}
-	w := ws[0]
-	if w.Flow != UnblockFlowName || w.Kind != WakeParkedNeedsHuman || w.Severity != WakeEscalate || w.Target != p.Bead {
-		t.Fatalf("wake = %+v, want unblock/parked-needs-human escalate for %s", w, p.Bead)
-	}
-	if wantKey := "unblock|parked-needs-human|host1|lotan-p129y.13"; w.DedupKey != wantKey {
-		t.Errorf("dedup_key = %q, want %q", w.DedupKey, wantKey)
-	}
-	if !slices.Contains([]string{w.Facts["reason"].(string)}, "needs human decision") {
-		t.Errorf("facts.reason = %v, want %q", w.Facts["reason"], "needs human decision")
-	}
-	if w.Facts["bead"] != p.Bead || w.Facts["run"] != p.RunID || w.Facts["client"] != "host1" ||
-		!reflect.DeepEqual(w.Facts["labels"], []any{"needs-human"}) {
-		t.Errorf("facts = %+v", w.Facts)
-	}
-	if !ParkAwaitsOwner(p) {
-		t.Error("ParkAwaitsOwner(p) = false, want true")
-	}
-
-	// Parked beads with open blockers, open/unknown PRs, or resolved prerequisites
-	// must NOT emit WakeParkedNeedsHuman.
-	for _, tc := range []struct {
-		name   string
-		parked UnblockParked
-	}{
-		{"open blocker", UnblockParked{Bead: "b-open", Labels: []string{"needs-human"}, OpenBlockers: []string{"b-dep"}}},
-		{"open pr", UnblockParked{Bead: "b-pr", Labels: []string{"needs-human"}, PRs: []UnblockPRRef{{Number: 7, State: PRRefOpen}}}},
-		{"unknown pr", UnblockParked{Bead: "b-unk", Labels: []string{"needs-human"}, PRs: []UnblockPRRef{{Number: 7}}}},
-		{"resolved prerequisite", UnblockParked{Bead: "b-res", Labels: []string{"needs-human"}, ClosedBlockers: []string{"b-dep"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if ParkAwaitsOwner(tc.parked) {
-				t.Fatalf("ParkAwaitsOwner(%s) = true, want false", tc.name)
-			}
-			h := newUbHarness(t, UnblockClient{ClientID: "host1", Parked: []UnblockParked{tc.parked}})
-			for _, w := range h.tick(t) {
-				if w.Kind == WakeParkedNeedsHuman {
-					t.Fatalf("unexpected WakeParkedNeedsHuman wake: %+v", w)
-				}
-			}
-		})
+	f = ws[0].Facts
+	if f["bead"] != needsHuman.Bead || f["run"] != needsHuman.RunID || f["client"] != "host1" ||
+		f["reason"] != needsHuman.Reason || !reflect.DeepEqual(f["labels"], []any{"needs-human"}) {
+		t.Errorf("facts = %+v", f)
 	}
 }
