@@ -801,6 +801,9 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 // just decided instead. A pushed worker question runs the question triage at
 // once instead of waiting for the next reconcile tick.
 func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeException) {
+	if e.Flow == supervisorflows.ReleaseRunFlowName && e.Kind == wakeKindReleaseState {
+		return
+	}
 	if e.Flow == QuestionWakeFlow && e.Kind == QuestionWakeKind && r.cfg.Prompts.Questions != nil && r.promptsActive() {
 		r.reconcilePrompts(ctx)
 		return

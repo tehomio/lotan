@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.26.0](https://github.com/tehomio/lotan/compare/v0.25.0...v0.26.0) (2026-12-24)
+
+
+### Features
+
+* **releasesoak:** configured URL/workflow soak probes (lotan-8fzqm) ([#835](https://github.com/tehomio/lotan/issues/835)) ([dfb47f6](https://github.com/tehomio/lotan/commit/dfb47f665070739e5fed986a1db2af4c3a55801e))
+* **supervisor:** escalate hub loss during rollout with revert command ([#836](https://github.com/tehomio/lotan/issues/836)) ([4db5a3e](https://github.com/tehomio/lotan/commit/4db5a3e9e75a292d81b8216c2829f5518b3e5232))
+
+
+### Bug Fixes
+
+* **hubserver:** answer the supervisor's scoped token on skill reads ([#832](https://github.com/tehomio/lotan/issues/832)) ([f843a5a](https://github.com/tehomio/lotan/commit/f843a5aace7c378398cb296ac4998199ee01c10c))
+
+## [0.25.0](https://github.com/tehomio/lotan/compare/v0.24.0...v0.25.0) (2026-12-24)
+
+
+### Features
+
+* **cxpa7:** [epic] Supervisor release control (supervisor-release-control) ([#829](https://github.com/tehomio/lotan/issues/829)) ([dd1d1a2](https://github.com/tehomio/lotan/commit/dd1d1a211f9459340c1683461bac05ee72be0c9a))
+
+
+### Bug Fixes
+
+* **ci:** normalise Tier-1 itest gate by a parallel runner probe ([#825](https://github.com/tehomio/lotan/issues/825)) ([242201f](https://github.com/tehomio/lotan/commit/242201f5e009c8b6382cb1b217beacb5e402b922))
+* **hubserver:** close OIDC sign-in security review findings (lotan-dd55p) ([#819](https://github.com/tehomio/lotan/issues/819)) ([7bbfcfd](https://github.com/tehomio/lotan/commit/7bbfcfd69b6fe88d91c09be3a44bb67055e3ba96))
+* **supervisorflows:** never auto-drain a no-auto blocker ([#830](https://github.com/tehomio/lotan/issues/830)) ([25d0745](https://github.com/tehomio/lotan/commit/25d0745293c00812d13f2f64250ab9d8c2f85cae))
+
 ## [0.24.0](https://github.com/tehomio/lotan/compare/v0.23.1...v0.24.0) (2026-12-24)
 
 

@@ -213,8 +213,10 @@ max_lease_abort_per_24h = 1  # 0..20
 #                                   max_attempts (1..3, default 3), soak_minutes (15..1440, default 60),
 #                                   soak_minutes_high_risk (default 120, not below soak_minutes), gate_paths (globs),
 #                                   rollout_repo / rollout_file / rollout_marker (set together), rollout_branch,
-#                                   rollout_workflows, instance_pin_prefix, fleet (versioned-artifact only);
-#                                   [..release_control.operator_targets."<name>"] workflow, repo, ref
+#                                   rollout_workflows, instance_pin_prefix, fleet (versioned-artifact only),
+#                                   require_probes (default true for staged-monorepo/continuous-gitops);
+#                                   [..release_control.operator_targets."<name>"] workflow, repo, ref;
+#                                   [..release_control.probes."<name>"] url (http/https) | workflow, repo, ref
 # [repos."owner/repo".devops]       lifecycle [devops] SLO keys, layered over the repo's committed .agents/lifecycle.toml
 
 [release_train]
@@ -1593,13 +1595,23 @@ remediation verbs per target within a scope (the client's hub repository, or
 supervisor sending it gets `403`. Refusals are audited as `denied`, and every
 audit `reason` and `detail` is secret-scrubbed.
 
-A supervisor token scoped to named repositories gets `GET /api/v1/repos` and
-`GET /api/v1/clients` filtered to its repositories, and must pass
-`hub_repo_id` on the `leases`, `approvals` and `audit` collections. The
-bead, pane-tail and run-events reads follow the same scope: a repository or
-client outside it is `403`. The `lotan supervisor` read and governed verbs
-wrap these routes (see
+A supervisor token scoped to named repositories gets `GET /api/v1/repos`,
+`GET /api/v1/clients`, and the `leases`, `approvals` and `audit` collections
+filtered to its repositories: without `hub_repo_id` they answer for every
+repository it covers (audit rows without a repository stay all-repo only),
+and a `hub_repo_id` outside its scope is `403`. `GET /api/v1/supervisors`
+lists the supervisors whose credential scope it covers, so same-host
+discovery (`lotan supervisor status|start|stop`) works with the supervisor's
+own token. The bead, pane-tail and run-events reads follow the same scope: a
+repository or client outside it is `403`. The `lotan supervisor` read and
+governed verbs wrap these routes (see
 [`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md)).
+Inside the supervisor runtime, a read the hub refuses with `403` is recorded
+as one open escalation of kind `hub-read-denied` per route (the route as
+target, the repository it names), which a repeat merges into; the command
+names it on stderr (`finding: ... escalation <id>; do not retry it`).
+Discovery that is refused the supervisor list asks again only with a
+different token.
 
 #### Scoped admin tokens
 

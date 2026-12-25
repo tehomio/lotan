@@ -421,6 +421,20 @@ When forge access is active (unless `[release_train] sync_held_prs = false`), `l
 - **WHEN** an authorized supervisor calls `GET /api/v1/repos/{repoId}/beads/{beadId}` for a bead whose comments contain a secret-shaped token
 - **THEN** `lotan-server` returns the bead record, dependencies, metadata, and comments in `(created_at, id)` order with the secret-shaped value redacted
 
+### Requirement: The supervisor's own token answers every read its skills name
+
+Every hub read verb that the shipped `lotan-supervisor*` skills name SHALL work with the supervisor's own `RoleSupervisor` token, without the admin token. For a repo-scoped token, `lotan-server` SHALL answer `GET /api/v1/leases`, `GET /api/v1/approvals` and `GET /api/v1/audit` without `hub_repo_id` for every repository the token covers, filtering the rows on the server (audit rows without a repository stay visible to all-repo tokens only); a named `hub_repo_id` outside the scope SHALL still be refused with HTTP `403`. `GET /api/v1/supervisors` SHALL admit a supervisor token and list only the supervisors whose credential scope the token covers, so same-host supervisor discovery never asks a route its token cannot use; a discovery caller whose token the hub refuses the list (HTTP `403`) SHALL NOT ask again with that token in the same process. Inside the supervisor runtime, a read (`GET`) the hub refuses with HTTP `403` SHALL be recorded as one open escalation of kind `hub-read-denied` per route and repository (the route as target, with item ids collapsed and a named `hub_repo_id` kept, and the repository it names), which a repeat merges into, and the command SHALL name that escalation on stderr.
+
+#### Scenario: A repo-scoped supervisor token reads every covered repository and nothing else
+
+- **WHEN** a `RoleSupervisor` token scoped to `org/app` runs `lotan supervisor repos`, `fleet`, `drains`, `leases`, `audit`, `bead list`, `bead show`, `release-train status`, `run pane`, `run logs`, `status`, `lotan release owner`, `lotan devops status` and `lotan devops report` inside the supervisor runtime, with leases and audit rows in `org/app` and `org/other`
+- **THEN** no read is refused, `leases` and `audit` without `--hub-repo` list `org/app` rows only, and `org/other`'s lease and audit rows and the global audit rows stay invisible
+
+#### Scenario: A denied read is a finding, not a silent retry
+
+- **WHEN** that supervisor runs `lotan supervisor bead list --hub-repo org/other` twice inside the supervisor runtime
+- **THEN** both fail with HTTP `403`, the first records one `hub-read-denied` escalation for the route and the repository `org/other`, the second merges into it, and `lotan supervisor escalation list` shows exactly one such record
+
 ### Requirement: Bounded worker pane-tail and run-events telemetry relay
 
 `lotan-server` SHALL expose repo-scoped `GET /api/v1/clients/{clientId}/runs/{runId}/pane-tail` and `GET /api/v1/clients/{clientId}/runs/{runId}/events`, relayed over `HubService.Connect` (`PaneTail` / `RunEvents`) with size caps (`32 KiB` pane / `64 KiB` events) and terminal/secret scrubbing. Older workers returning `ERROR_CODE_UNSUPPORTED` SHALL map to HTTP `501`.

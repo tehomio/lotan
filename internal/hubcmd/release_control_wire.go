@@ -136,7 +136,7 @@ func (c SupervisorConfig) releaseController(d releaseControlDeps) (*hubsuperviso
 	case d.ClientVersions == nil:
 		return nil, errors.New("release control: needs the dispatcher to apply a plan's minimum client version")
 	}
-	soak := &soakReaders{process: d.Link.Process, logs: d.Link.Logs, registry: d.Registry, store: d.Store}
+	soak := &soakReaders{process: d.Link.Process, logs: d.Link.Logs, registry: d.Registry, store: d.Store, forge: d.Forge}
 	o := hubsupervisor.ReleaseControllerOptions{
 		Store:    d.Store,
 		Forge:    d.Forge,
@@ -144,7 +144,7 @@ func (c SupervisorConfig) releaseController(d releaseControlDeps) (*hubsuperviso
 		Policy: func(repo hubstore.Repo) hubsupervisor.ReleaseControlRepoPolicy {
 			p := c.ReleaseControlPolicy(repo)
 			if p.Enabled {
-				p.Soak = soak.sources(repo)
+				p.Soak = soak.sources(repo, p)
 			}
 			return p
 		},

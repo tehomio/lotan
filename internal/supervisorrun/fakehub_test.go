@@ -26,37 +26,75 @@ func (s *fakeSink) Send(_ context.Context, in Input) error {
 
 // fakeHub is a Hub stand-in serving only SupervisorConnect. With wantToken
 // set it refuses a stream whose bearer metadata differs; with unsupported set
-// it behaves like a Hub that predates the RPC.
+// it behaves like a Hub that predates the RPC; with down set it refuses new
+// streams with codes.Unavailable and drops any open stream.
 type fakeHub struct {
 	hubpb.UnimplementedHubServiceServer
 	wantToken   string
 	unsupported bool
 
-	addr string
+	addr     string
+	srv      *grpc.Server
+	ln       net.Listener
+	stopOnce sync.Once
 	// in receives every message the runtime sends; out sends commands to it.
 	in  chan *hubpb.SupervisorConnectRequest
 	out chan *hubpb.SupervisorConnectResponse
 
 	mu       sync.Mutex
 	attempts int
+	down     bool
+	drop     chan struct{}
 }
 
 func startFakeHub(t *testing.T, wantToken string, unsupported bool) *fakeHub {
 	t.Helper()
 	h := &fakeHub{
 		wantToken: wantToken, unsupported: unsupported,
-		in: make(chan *hubpb.SupervisorConnectRequest, 64), out: make(chan *hubpb.SupervisorConnectResponse, 16),
+		in:   make(chan *hubpb.SupervisorConnectRequest, 64),
+		out:  make(chan *hubpb.SupervisorConnectResponse, 16),
+		drop: make(chan struct{}),
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.addr = l.Addr().String()
+	h.ln = l
 	srv := grpc.NewServer()
+	h.srv = srv
 	hubpb.RegisterHubServiceServer(srv, h)
 	go func() { _ = srv.Serve(l) }()
-	t.Cleanup(srv.Stop)
+	t.Cleanup(h.Stop)
 	return h
+}
+
+func (h *fakeHub) Stop() {
+	h.stopOnce.Do(func() {
+		if h.srv != nil {
+			h.srv.Stop()
+		}
+		if h.ln != nil {
+			_ = h.ln.Close()
+		}
+	})
+}
+
+func (h *fakeHub) setDown(down bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.down == down {
+		return
+	}
+	h.down = down
+	if down {
+		if h.drop != nil {
+			close(h.drop)
+			h.drop = nil
+		}
+	} else {
+		h.drop = make(chan struct{})
+	}
 }
 
 func (h *fakeHub) attemptCount() int {
@@ -68,7 +106,12 @@ func (h *fakeHub) attemptCount() int {
 func (h *fakeHub) SupervisorConnect(stream grpc.BidiStreamingServer[hubpb.SupervisorConnectRequest, hubpb.SupervisorConnectResponse]) error {
 	h.mu.Lock()
 	h.attempts++
+	down := h.down
+	drop := h.drop
 	h.mu.Unlock()
+	if down {
+		return status.Error(codes.Unavailable, "hub down")
+	}
 	if h.unsupported {
 		return status.Error(codes.Unimplemented, "unknown method SupervisorConnect")
 	}
@@ -91,6 +134,8 @@ func (h *fakeHub) SupervisorConnect(stream grpc.BidiStreamingServer[hubpb.Superv
 			if err := stream.Send(m); err != nil {
 				return err
 			}
+		case <-drop:
+			return status.Error(codes.Unavailable, "hub down")
 		case <-stream.Context().Done():
 			return nil
 		}

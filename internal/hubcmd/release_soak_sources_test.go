@@ -2,21 +2,26 @@ package hubcmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/hubdispatch"
+	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releasesoak"
 )
 
@@ -206,7 +211,10 @@ func TestSoakReadersReportLiveClientsStuckWorkAlertsAndDrainProgress(t *testing.
 	}
 
 	r := &soakReaders{registry: f.reg, store: f.flaky, now: func() time.Time { return f.clock }}
-	src := r.sources(hubstore.Repo{HubRepoID: "org/app"})
+	src := r.sources(hubstore.Repo{HubRepoID: "org/app"}, hubsupervisor.ReleaseControlRepoPolicy{})
+	if src.Probes != nil {
+		t.Fatal("sources() wired Probes without configured or required probes")
+	}
 
 	clients, err := src.Clients.ReadClients(ctx)
 	if want := []string{"supervisor:s1", "worker:" + w1, "worker:" + clientIDOf(f, "nostate"), "worker:" + clientIDOf(f, "w2"), "worker:" + clientIDOf(f, "w3")}; err != nil || !sameStrings(clients.Live, want) {
@@ -298,5 +306,109 @@ func TestHubProcessProbesItsOwnListenerAddress(t *testing.T) {
 		if err != nil || p.healthURL() != tc.want {
 			t.Errorf("newHubProcess(%v) probes %q, %v, want %q", tc.addr, p.healthURL(), err, tc.want)
 		}
+	}
+}
+
+func TestSoakProbeReaderRunsConfiguredURLAndWorkflowProbes(t *testing.T) {
+	ctx := context.Background()
+	repo := hubstore.Repo{HubRepoID: "tehomio/zaphon", RepoName: "tehomio/zaphon", DefaultBranch: "main"}
+
+	urlStatus := http.StatusOK
+	urlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(urlStatus)
+	}))
+	t.Cleanup(urlSrv.Close)
+
+	wfStatus := http.StatusOK
+	wfRuns := []map[string]any{{"id": 42, "status": "completed", "conclusion": "success"}}
+	forgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/tehomio/tevel/actions/workflows/soak_probe.yml/runs" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("branch") != "main" {
+			http.Error(w, "wrong branch", http.StatusBadRequest)
+			return
+		}
+		if wfStatus != http.StatusOK {
+			http.Error(w, `{"message":"boom"}`, wfStatus)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": wfRuns})
+	}))
+	t.Cleanup(forgeSrv.Close)
+
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("ghs_"+strings.Repeat("a", 30)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	forge, err := hubforge.New(hubforge.Config{TokenFile: tokenFile, APIURL: forgeSrv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	readers := &soakReaders{forge: forge, httpClient: urlSrv.Client()}
+
+	// Required probes with none configured: reader is wired and returns an error (missing data, never a pass).
+	missingSrc := readers.sources(repo, hubsupervisor.ReleaseControlRepoPolicy{RequireProbes: new(true)})
+	if missingSrc.Probes == nil {
+		t.Fatal("sources() did not wire Probes when RequireProbes is true")
+	}
+	if _, err := missingSrc.Probes.RunProbes(ctx); err == nil {
+		t.Fatal("RunProbes succeeded when RequireProbes is true with no configured probes")
+	}
+
+	pol := hubsupervisor.ReleaseControlRepoPolicy{
+		RequireProbes: new(true),
+		Probes: map[string]hubsupervisor.ReleaseProbe{
+			"asherah": {URL: urlSrv.URL + "/healthz"},
+			"smoke":   {Workflow: "soak_probe.yml", Repo: "tehomio/tevel", Ref: "main"},
+		},
+	}
+	src := readers.sources(repo, pol)
+	if src.Probes == nil {
+		t.Fatal("sources() did not wire Probes for configured probes")
+	}
+
+	// Both URL and workflow probes pass.
+	got, err := src.Probes.RunProbes(ctx)
+	if err != nil {
+		t.Fatalf("RunProbes (both healthy) = %v", err)
+	}
+	if len(got) != 2 || got[0].Name != "asherah" || !got[0].OK || got[1].Name != "smoke" || !got[1].OK {
+		t.Fatalf("RunProbes = %+v, want both probes OK in sorted order", got)
+	}
+
+	// URL probe returning 503 reports OK=false (soak failure).
+	urlStatus = http.StatusServiceUnavailable
+	got, err = src.Probes.RunProbes(ctx)
+	if err != nil || len(got) != 2 || got[0].OK || !got[1].OK {
+		t.Fatalf("RunProbes (URL 503) = %+v, %v, want asherah failed and smoke OK", got, err)
+	}
+	urlStatus = http.StatusOK
+
+	// Workflow probe concluded failure reports OK=false (soak failure).
+	wfRuns = []map[string]any{{"id": 43, "status": "completed", "conclusion": "failure"}}
+	got, err = src.Probes.RunProbes(ctx)
+	if err != nil || len(got) != 2 || !got[0].OK || got[1].OK {
+		t.Fatalf("RunProbes (workflow failure) = %+v, %v, want asherah OK and smoke failed", got, err)
+	}
+
+	// Workflow probe still in progress returns an error (missing data, never a pass).
+	wfRuns = []map[string]any{{"id": 44, "status": "in_progress"}}
+	if _, err := src.Probes.RunProbes(ctx); err == nil {
+		t.Fatal("RunProbes succeeded while workflow probe was in_progress")
+	}
+
+	// Workflow probe with no runs returns an error (missing data, never a pass).
+	wfRuns = nil
+	if _, err := src.Probes.RunProbes(ctx); err == nil {
+		t.Fatal("RunProbes succeeded when workflow probe had no runs")
+	}
+
+	// Forge API error returns an error (missing data, never a pass).
+	wfStatus = http.StatusBadGateway
+	if _, err := src.Probes.RunProbes(ctx); err == nil {
+		t.Fatal("RunProbes succeeded on forge 502")
 	}
 }

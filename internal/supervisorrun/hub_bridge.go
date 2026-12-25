@@ -59,6 +59,12 @@ type HubBridgeConfig struct {
 	OnFleetTarget func(*hubpb.FleetTarget)
 
 	BackoffMin, BackoffMax time.Duration
+	// Clock supplies the current time and timers; default SystemClock.
+	Clock Clock
+	// HubLostRolloutDelay is how long the hub connection must stay lost while
+	// a known release run is rolling_out or soaking before raising a local
+	// escalation with the revert command; default DefaultHubLostRolloutDelay.
+	HubLostRolloutDelay time.Duration
 }
 
 // HubBridge is the runner's outbound SupervisorConnect client. It dials the
@@ -68,11 +74,17 @@ type HubBridgeConfig struct {
 // affects the runner: the bridge logs the reason once and keeps retrying with
 // backoff.
 type HubBridge struct {
-	cfg  HubBridgeConfig
-	logf func(string, ...any)
+	cfg              HubBridgeConfig
+	logf             func(string, ...any)
+	clock            Clock
+	lostRolloutDelay time.Duration
 
-	mu     sync.Mutex
-	stream *hubStream
+	mu                sync.Mutex
+	stream            *hubStream
+	releaseRuns       map[string]ReleaseRunSnapshot
+	disconnectedSince time.Time
+	escalatedOutage   bool
+	outageCount       int
 }
 
 // NewHubBridge returns an unstarted HubBridge.
@@ -93,7 +105,17 @@ func NewHubBridge(cfg HubBridgeConfig) (*HubBridge, error) {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	return &HubBridge{cfg: cfg, logf: logf}, nil
+	clk := cfg.Clock
+	if clk == nil {
+		clk = SystemClock{}
+	}
+	delay := cfg.HubLostRolloutDelay
+	if delay <= 0 {
+		delay = DefaultHubLostRolloutDelay
+	}
+	b := &HubBridge{cfg: cfg, logf: logf, clock: clk, lostRolloutDelay: delay}
+	b.loadCachedReleaseRuns()
+	return b, nil
 }
 
 // hubStream serializes sends: a gRPC stream allows one concurrent sender.
@@ -175,34 +197,50 @@ func (b *HubBridge) Run(ctx context.Context) error {
 	wait := b.cfg.BackoffMin
 	lastNote := ""
 	for ctx.Err() == nil {
-		started := time.Now()
+		started := b.clock.Now()
 		err := b.session(ctx, client)
 		if ctx.Err() != nil {
 			return nil
 		}
-		if time.Since(started) >= hubHealthyAfter {
+		if b.clock.Now().Sub(started) >= hubHealthyAfter {
 			wait, lastNote = b.cfg.BackoffMin, ""
+			b.onConnected()
 		}
 		note := b.describe(err)
 		if note != lastNote {
 			b.logf("%s", note)
 			lastNote = note
 		}
+		b.onDisconnected(ctx)
 		if errors.Is(err, ErrHubUnsupported) {
 			wait = b.cfg.BackoffMax // an upgraded Hub is picked up, without hammering an old one
 		}
-		sleepCtx(ctx, wait/2+rand.N(wait/2+1)) //nolint:gosec // backoff jitter, not security
+		b.sleepBackoff(ctx, wait/2+rand.N(wait/2+1)) //nolint:gosec // backoff jitter, not security
 		wait = min(2*wait, b.cfg.BackoffMax)
 	}
 	return nil
 }
 
-func sleepCtx(ctx context.Context, d time.Duration) {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-	case <-t.C:
+func (b *HubBridge) sleepBackoff(ctx context.Context, d time.Duration) {
+	backoffTimer := b.clock.NewTimer(d)
+	defer backoffTimer.Stop()
+	var outageTimer Timer
+	var outageC <-chan time.Time
+	if rem, ok := b.nextLostRolloutWait(); ok && rem < d {
+		outageTimer = b.clock.NewTimer(rem)
+		defer outageTimer.Stop()
+		outageC = outageTimer.C()
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-backoffTimer.C():
+			return
+		case <-outageC:
+			b.checkLostRollout(ctx)
+			outageC = nil
+		}
 	}
 }
 
@@ -258,6 +296,9 @@ func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) 
 		b.mu.Unlock()
 	}()
 
+	healthy := b.clock.NewTimer(hubHealthyAfter)
+	defer healthy.Stop()
+
 	recvErr := make(chan error, 1)
 	go func() {
 		for {
@@ -279,6 +320,8 @@ func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) 
 	}()
 	for {
 		select {
+		case <-healthy.C():
+			b.onConnected()
 		case ev, ok := <-sub.C:
 			if !ok {
 				return errFeedLagged
@@ -339,7 +382,12 @@ func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *h
 	case *hubpb.SupervisorCommand_EscalationUnpark:
 		err = d.UnparkEscalation(ctx, k.EscalationUnpark.GetEscalationId())
 	case *hubpb.SupervisorCommand_Wake:
-		err = d.Wake(ctx, wakeException(k.Wake, time.Now()))
+		we := wakeException(k.Wake, b.clock.Now())
+		b.observeReleaseWake(we)
+		if we.Flow == supervisorflows.ReleaseRunFlowName && we.Kind == wakeKindReleaseState {
+			break
+		}
+		err = d.Wake(ctx, we)
 	default:
 		err = fmt.Errorf("%w: unknown command", ErrInvalidCommand)
 	}

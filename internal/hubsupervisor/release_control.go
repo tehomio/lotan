@@ -54,6 +54,9 @@ const (
 	WakeReleaseSoakCheck    = releasesoak.WakeKindSoakCheck
 	WakeReleaseNeedsHuman   = "release-needs-human"
 	WakeReleaseResumed      = "release-resumed"
+	// WakeReleaseState syncs release-run rollout and terminal state transitions
+	// to connected supervisors without waking the LLM or opening an escalation.
+	WakeReleaseState = "release-run-state"
 
 	// ReleaseControlApproveKind is the approval card that binds a release
 	// run to the digest of its plan contents when the plan approval did not
@@ -123,6 +126,22 @@ type ReleaseOperatorTarget struct {
 	Ref string
 }
 
+// ReleaseProbe is one trusted soak and rollout probe
+// ([repos."<id>".release_control.probes."<name>"]). Exactly one of URL or
+// Workflow is set.
+type ReleaseProbe struct {
+	// URL is an http(s) endpoint probed with GET; a 2xx response passes.
+	URL string
+	// Workflow is a GitHub Actions workflow filename whose latest run on Ref
+	// in Repo must have completed with conclusion "success".
+	Workflow string
+	// Repo is the owner/name repository for Workflow; "" is the plan's
+	// repository.
+	Repo string
+	// Ref is the branch for Workflow; "" is "main".
+	Ref string
+}
+
 // ReleaseControlRepoPolicy is a repository's trusted release control policy
 // ([repos."<id>".release_control] in --supervisor-config). The zero value is
 // disabled. Enabled requires the repository's release pipeline.
@@ -156,9 +175,26 @@ type ReleaseControlRepoPolicy struct {
 	Fleet bool
 	// OperatorTargets are the configured operator targets by name.
 	OperatorTargets map[string]ReleaseOperatorTarget
-	// Soak are the repository's soak signal readers and Soak its thresholds.
+	// RequireProbes overrides whether probes are required for this repository:
+	// true requires probes for every archetype, false opts out, and nil
+	// follows the run's archetype (required for staged-monorepo and
+	// continuous-gitops). Missing or unreadable probes never pass rollout or soak.
+	RequireProbes *bool
+	// Probes are the configured URL or workflow probes by name.
+	Probes map[string]ReleaseProbe
+	// Soak are the repository's soak signal readers and SoakConfig its thresholds.
 	Soak       releasesoak.Sources
 	SoakConfig releasesoak.Config
+}
+
+// ProbesRequired reports whether probes are required for a run of archetype a.
+// An explicit RequireProbes value wins; otherwise staged-monorepo and
+// continuous-gitops require probes.
+func (p ReleaseControlRepoPolicy) ProbesRequired(a releasecontrol.Archetype) bool {
+	if p.RequireProbes != nil {
+		return *p.RequireProbes
+	}
+	return a == releasecontrol.ArchetypeStagedMonorepo || a == releasecontrol.ArchetypeContinuousGitOps
 }
 
 func (p ReleaseControlRepoPolicy) rolloutBranch() string { return cmp.Or(p.RolloutBranch, "main") }
@@ -429,6 +465,9 @@ type ReleaseController struct {
 	// minApplied is the minimum client version this controller applied to
 	// each repository's dispatcher, so one it stops controlling is cleared.
 	minApplied map[string]string
+	// pendingWakes holds state-sync wakes emitted by API actions (Cancel,
+	// Resume) outside TickReport, drained on the next TickReport.
+	pendingWakes []supervisorflows.WakeException
 }
 
 // NewReleaseController validates o and builds a controller.
@@ -522,6 +561,14 @@ func (c *ReleaseController) TickReport(ctx context.Context) (supervisorflows.Flo
 		return supervisorflows.FlowReport{}, nil
 	}
 	rep := supervisorflows.FlowReport{Emitted: map[string]bool{}}
+	c.mu.Lock()
+	pending := c.pendingWakes
+	c.pendingWakes = nil
+	c.mu.Unlock()
+	for _, w := range pending {
+		rep.Wakes = append(rep.Wakes, w)
+		rep.Emitted[w.DedupKey] = true
+	}
 	repos, err := c.o.Store.ListRepos(ctx)
 	if err != nil {
 		rep.Unobserved = map[string]bool{"": true}
@@ -975,9 +1022,10 @@ func (r *rcRun) saveRun(next hubstore.ReleaseRun, event releasecontrol.RunEvent,
 		}
 		return false
 	}
-	if next.State != r.run.State {
+	prev := r.run.State
+	if next.State != prev {
 		r.audit(AuditActionReleaseRunTransition, r.run.RunID, hubstore.AuditOK, why,
-			map[string]any{"from": r.run.State, "to": next.State, "attempt": next.Attempt, "plan_id": r.run.PlanID})
+			map[string]any{"from": prev, "to": next.State, "attempt": next.Attempt, "plan_id": r.run.PlanID})
 	}
 	stored, err := r.c.o.Store.GetReleaseRun(r.ctx, r.run.RunID)
 	if err != nil {
@@ -985,7 +1033,72 @@ func (r *rcRun) saveRun(next hubstore.ReleaseRun, event releasecontrol.RunEvent,
 	}
 	r.run = stored
 	r.changed = true
+	if next.State != prev && shouldEmitStateWake(prev, next.State) {
+		r.emitStateWake("", "", "", 0)
+	}
 	return true
+}
+
+func isRolloutWatchState(state string) bool {
+	return state == hubstore.ReleaseRunRollingOut || state == hubstore.ReleaseRunSoaking
+}
+
+func isTerminalRunState(state string) bool {
+	return state == hubstore.ReleaseRunReleased || state == hubstore.ReleaseRunCancelled
+}
+
+func shouldEmitStateWake(prev, next string) bool {
+	return next == hubstore.ReleaseRunRollingOut ||
+		isTerminalRunState(next) ||
+		(isRolloutWatchState(prev) && !isRolloutWatchState(next))
+}
+
+func releaseStateWake(hubRepoID string, run hubstore.ReleaseRun, rolloutRepo, mergeSHA, mergeMethod string, rolloutPR int) supervisorflows.WakeException {
+	if !hubcloseout.IsValidCommitSHA(mergeSHA) {
+		mergeSHA = ""
+	}
+	facts := map[string]any{
+		"run_id":  run.RunID,
+		"state":   run.State,
+		"attempt": run.Attempt,
+	}
+	if rolloutRepo != "" {
+		facts["rollout_repo"] = rolloutRepo
+	}
+	if mergeSHA != "" {
+		facts["rollout_merge_sha"] = mergeSHA
+	}
+	if mergeMethod != "" {
+		facts["rollout_merge_method"] = mergeMethod
+	}
+	if rolloutPR > 0 {
+		facts["rollout_pr"] = rolloutPR
+	}
+	dedupPart := fmt.Sprintf("%d:%s:%s", run.Attempt, run.State, mergeSHA)
+	return supervisorflows.WakeException{
+		Kind:     WakeReleaseState,
+		Severity: supervisorflows.WakeActionable,
+		Flow:     ReleaseRunFlowName,
+		Repo:     hubRepoID,
+		Target:   run.RunID,
+		Summary:  supervisorflows.Scrub(fmt.Sprintf("Release run %s state: %s", run.RunID, run.State), 400),
+		Facts:    facts,
+		DedupKey: supervisorflows.Scrub(strings.Join([]string{ReleaseRunFlowName, WakeReleaseState, hubRepoID, run.RunID, dedupPart}, "|"), supervisorflows.MaxWakeDedupKeyBytes),
+	}
+}
+
+func (r *rcRun) emitStateWake(rolloutRepo, mergeSHA, mergeMethod string, rolloutPR int) {
+	if rolloutRepo == "" && r.run.State == hubstore.ReleaseRunRollingOut {
+		rolloutRepo = cmp.Or(r.pol.RolloutRepo, r.repo.HubRepoID)
+	}
+	r.wakes = append(r.wakes, releaseStateWake(r.repo.HubRepoID, r.run, rolloutRepo, mergeSHA, mergeMethod, rolloutPR))
+}
+
+func (c *ReleaseController) enqueueStateWake(hubRepoID string, run hubstore.ReleaseRun, rolloutRepo string) {
+	w := releaseStateWake(hubRepoID, run, rolloutRepo, "", "", 0)
+	c.mu.Lock()
+	c.pendingWakes = append(c.pendingWakes, w)
+	c.mu.Unlock()
 }
 
 // rcStep is one stored step with its decoded detail. stored is the status
@@ -1124,16 +1237,17 @@ type rcDetail struct {
 	ReleasePR int    `json:"release_pr,omitempty"`
 
 	// rollout and rollback
-	RolloutRepo     string     `json:"rollout_repo,omitempty"`
-	RolloutPR       int        `json:"rollout_pr,omitempty"`
-	RolloutHead     string     `json:"rollout_head,omitempty"`
-	RolloutMergeSHA string     `json:"rollout_merge_sha,omitempty"`
-	MergedAt        *time.Time `json:"merged_at,omitempty"`
-	PreviousVersion string     `json:"previous_version,omitempty"`
-	FluxClosed      []int      `json:"flux_closed,omitempty"`
-	VerifiedBoot    string     `json:"verified_boot,omitempty"`
-	VerifiedStart   *time.Time `json:"verified_started_at,omitempty"`
-	RevertBranch    string     `json:"revert_branch,omitempty"`
+	RolloutRepo        string     `json:"rollout_repo,omitempty"`
+	RolloutPR          int        `json:"rollout_pr,omitempty"`
+	RolloutHead        string     `json:"rollout_head,omitempty"`
+	RolloutMergeSHA    string     `json:"rollout_merge_sha,omitempty"`
+	RolloutMergeMethod string     `json:"rollout_merge_method,omitempty"`
+	MergedAt           *time.Time `json:"merged_at,omitempty"`
+	PreviousVersion    string     `json:"previous_version,omitempty"`
+	FluxClosed         []int      `json:"flux_closed,omitempty"`
+	VerifiedBoot       string     `json:"verified_boot,omitempty"`
+	VerifiedStart      *time.Time `json:"verified_started_at,omitempty"`
+	RevertBranch       string     `json:"revert_branch,omitempty"`
 
 	// operator
 	Target       string     `json:"target,omitempty"`
