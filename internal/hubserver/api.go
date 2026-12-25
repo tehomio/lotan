@@ -650,6 +650,16 @@ func (s *Server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.Text = redact.Secrets(body.GetText())
+	// Who answered is the authenticated caller, never the body: the client
+	// refuses a non-admin answer on a deploy run and never counts it as a
+	// deploy approval. An admin's answer can approve a deploy, so from an
+	// OIDC session it needs a recent sign-in (the admin token is never asked).
+	p, _ := PrincipalFrom(r.Context())
+	if p.Role == RoleAdmin && !s.recentSignIn(p) {
+		s.refuseStepUp(w, r)
+		return
+	}
+	body.Actor, body.Role = p.Name, p.Role
 	s.relayAck(w, r, &hubpb.Request{Kind: &hubpb.Request_AnswerQuestion{AnswerQuestion: &body}},
 		func(rp *hubpb.Reply) bool { return rp.GetAnswerQuestion() != nil })
 }

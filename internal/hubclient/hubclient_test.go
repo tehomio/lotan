@@ -35,6 +35,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/prompts"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/webview"
@@ -1141,4 +1142,88 @@ func TestSessionTelemetryWithoutActionsIsUnavailable(t *testing.T) {
 	f.record("run-2", events.RunSpawned, map[string]any{"pane_id": "t3", "spawn": "s-2"}, events.ActorScheduler)
 	s = &session{c: &client{o: Options{Actions: &Actions{Store: f.st, Config: f.cfg}}}}
 	wantReplyError(t, s.handle(context.Background(), paneTail("run-2", 0)), hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE)
+}
+
+// showCounter is a tracker that counts its Show calls.
+type showCounter struct {
+	*beads.Fake
+	shows int
+}
+
+func (c *showCounter) Show(id string) (beads.Record, error) {
+	c.shows++
+	return c.Fake.Show(id)
+}
+
+// answerAs is a relayed AnswerQuestion from actor with role.
+func answerAs(run, question, text, actor, role string) *hubpb.Request {
+	return &hubpb.Request{Kind: &hubpb.Request_AnswerQuestion{AnswerQuestion: &hubpb.AnswerQuestion{
+		Run: run, QuestionId: question, Text: text, Actor: actor, Role: role,
+	}}}
+}
+
+// TestSessionAnswerNamesTheAnswererAndKeepsDeployRunsForAdmins pins that a
+// relayed answer journals who answered, which the board folds onto the
+// question, and that a non-admin cannot answer a question from a run working
+// a deploy bead: it is refused (UNAVAILABLE when the tracker cannot say),
+// writes nothing and leaves the question pending for an admin, whose answer,
+// like one with no role, needs no tracker read.
+func TestSessionAnswerNamesTheAnswererAndKeepsDeployRunsForAdmins(t *testing.T) {
+	f := newFixture(t)
+	f.record("run-d", events.RunClaimed, map[string]any{"bead": "t-d", "title": "ship it", "domain": "alpha"}, events.ActorScheduler)
+	for _, q := range []string{"q-d", "q-e"} {
+		f.record("run-d", events.InputRequested, map[string]any{"question_id": q, "question": "Approve this deploy?", "options": []any{"yes", "no"}}, events.ActorWorker)
+	}
+	f.beads.Records["t-d"] = beads.Bead("t-d", "ship it", beads.WithLabels([]string{"deploy"}))
+	tracker := &showCounter{Fake: f.beads}
+	a := &Actions{Store: f.st, Beads: tracker, Config: f.cfg, Clock: func() time.Time { return fixedNow }}
+	s := &session{c: &client{o: Options{Actions: a}}}
+	handle := func(req *hubpb.Request) *hubpb.Reply { return s.handle(context.Background(), req) }
+	question := func(run, id string) model.Question {
+		t.Helper()
+		board, err := f.st.LoadBoard()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range board.Runs[run].Questions {
+			if q.ID == id {
+				return q
+			}
+		}
+		t.Fatalf("%s has no question %s", run, id)
+		return model.Question{}
+	}
+
+	if r := handle(answerAs("run-1", "q-1", "left", "oidc:ada", "operator")); r.GetError() != nil {
+		t.Fatalf("operator answer on a non-deploy run = %v, want it journaled", r)
+	}
+	if q := question("run-1", "q-1"); q.Pending() || *q.Answer != "left" || q.AnsweredBy != "oidc:ada" || q.AnsweredRole != "operator" {
+		t.Fatalf("answered question = %+v, want answer left by oidc:ada as operator", q)
+	}
+
+	journal := func() string { b, _ := os.ReadFile(f.st.JournalPath("run-d")); return string(b) }
+	before := journal()
+	wantReplyError(t, handle(answerAs("run-d", "q-d", "yes", "oidc:ada", "operator")), hubpb.ErrorCode_ERROR_CODE_REFUSED)
+	f.beads.ShowErrors = map[string]error{"t-d": errors.New("bd is down")}
+	wantReplyError(t, handle(answerAs("run-d", "q-d", "yes", "oidc:ada", "operator")), hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE)
+	a.Beads = nil
+	wantReplyError(t, handle(answerAs("run-d", "q-d", "yes", "oidc:ada", "operator")), hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE)
+	if journal() != before || !question("run-d", "q-d").Pending() {
+		t.Fatal("a refused operator answer on a deploy run wrote the journal")
+	}
+
+	a.Beads = tracker
+	shows := tracker.shows
+	if r := handle(answerAs("run-d", "q-d", "yes", "oidc:boss", " Admin ")); r.GetError() != nil {
+		t.Fatalf("admin answer on a deploy run = %v, want it journaled", r)
+	}
+	if r := handle(answerAs("run-d", "q-e", "yes", "", "")); r.GetError() != nil {
+		t.Fatalf("answer with no role on a deploy run = %v, want it journaled", r)
+	}
+	if q := question("run-d", "q-d"); q.Pending() || q.AnsweredBy != "oidc:boss" {
+		t.Fatalf("admin-answered question = %+v, want answered by oidc:boss", q)
+	}
+	if tracker.shows != shows {
+		t.Fatalf("admin and role-less answers read the tracker %d times, want none", tracker.shows-shows)
+	}
 }

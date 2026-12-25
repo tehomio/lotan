@@ -40,6 +40,9 @@ const (
 	// deployAskApproved is the option a person picks to approve a deploy in
 	// the lotan-deploy skill's single "Approve this deploy?" gate.
 	deployAskApproved = "yes"
+	// deployAskApproverRole is the hub role whose yes approves a deploy; an
+	// answer with no role counts as one.
+	deployAskApproverRole = "admin"
 )
 
 // prodDeploySource is the supervisorflows.DeploySource over the local
@@ -381,7 +384,10 @@ func blockingIDs(rec beads.Record) []string {
 }
 
 // askApproved reports whether a person approved the deploy bead through lotan
-// ask: a run working the bead asked a yes/no question and was answered yes.
+// ask: a run working the bead asked a yes/no question and an admin answered
+// yes. An answer with no role (a local answer or an older line) counts as an
+// admin's; the hub client already refuses a non-admin answer on a deploy run,
+// and this check keeps an out-of-band one from approving.
 func askApproved(board model.Board, bead string) bool {
 	for _, run := range board.AllRuns() {
 		if run.BeadID != bead {
@@ -389,6 +395,9 @@ func askApproved(board model.Board, bead string) bool {
 		}
 		for _, q := range run.Questions {
 			if q.Answer == nil || !strings.EqualFold(strings.TrimSpace(*q.Answer), deployAskApproved) {
+				continue
+			}
+			if role := strings.TrimSpace(q.AnsweredRole); role != "" && !strings.EqualFold(role, deployAskApproverRole) {
 				continue
 			}
 			if slices.ContainsFunc(q.Options, func(o string) bool { return strings.EqualFold(o, deployAskApproved) }) {

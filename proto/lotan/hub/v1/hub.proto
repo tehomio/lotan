@@ -482,6 +482,15 @@ message AnswerQuestion {
   string question_id = 2;
   // Answer text.
   string text = 3;
+  // Actor name of who answered, for example "oidc:ada". Set by the hub from
+  // the authenticated caller; a client-sent value is overwritten.
+  string actor = 4;
+  // Role of who answered: admin, operator or viewer. Set by the hub from the
+  // authenticated caller; a client-sent value is overwritten. Empty from an
+  // older hub, which the client treats as admin. An answer from a role other
+  // than admin never approves a deploy, and the client refuses it on a run
+  // that works a deploy bead.
+  string role = 5;
 }
 
 // RequestResearch requests research for one bead.
