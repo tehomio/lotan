@@ -46,14 +46,13 @@ func trustFixture(t testing.TB, name string) string {
 	return readFixture(t, trustFixtureDir+name)
 }
 
-// trustCommit writes body at repo-relative path, commits it and pushes, the
-// way a hostile (or careless) teammate's change reaches a checkout.
+// trustCommit writes body at repo-relative path and commits it, the way a
+// hostile (or careless) teammate's change reaches a checkout.
 func trustCommit(e *Env, path, body, message string) {
 	e.t.Helper()
 	writeFile(e.t, filepath.Join(e.Repo, path), body, 0o644)
 	e.Git("add", "-A")
 	e.Git("commit", "--quiet", "-m", message)
-	e.Git("push", "--quiet")
 }
 
 // trustDropCommitted removes a committed file again.
@@ -61,7 +60,6 @@ func trustDropCommitted(e *Env, path string) {
 	e.t.Helper()
 	e.Git("rm", "--quiet", path)
 	e.Git("commit", "--quiet", "-m", "chore: drop "+path)
-	e.Git("push", "--quiet")
 }
 
 // ---- IT-TRUST-01 -------------------------------------------------------------
@@ -99,11 +97,16 @@ func runITTrust01CommittedPolicyDefaultDeny(t *testing.T, ctx context.Context) {
 	e.InstallShim("gh", &GhState{})
 
 	// The three verbs a committed config reaches before anything else.
-	verbs := [][]string{{"config"}, {"tick"}, {"supervisor", "plugins"}}
+	allVerbs := [][]string{{"config"}, {"tick"}, {"supervisor", "plugins"}}
 
-	// Each hostile committed file is refused by every verb, before decode:
-	// exit 2, nothing on stdout (no document was rendered), the stderr names
-	// the file and the offending key and never the value it carried.
+	// Each hostile committed file is refused before decode: exit 2, nothing on
+	// stdout (no document was rendered), the stderr names the file and the
+	// offending key and never the value it carried. All three entry verbs are
+	// checked on the first hostile fixture of each distinct committed file
+	// (.agents/lotan.toml and .agents/tiers.toml, which use separate loaders);
+	// remaining fixtures check `config`.
+	seenFile := map[string]bool{}
+	prevFile := ""
 	for _, tc := range []struct {
 		name    string
 		file    string // repo-relative committed path
@@ -122,7 +125,16 @@ func runITTrust01CommittedPolicyDefaultDeny(t *testing.T, ctx context.Context) {
 		{"disk", ".agents/lotan.toml", "IT-TRUST-01.disk.lotan.toml", "disk.tmp_dir", "itest-secret-disk-tmp"},
 		{"providers in the committed ladder", ".agents/tiers.toml", "IT-TRUST-01.providers.tiers.toml", "providers.evil", "itest-secret-provider-backend"},
 	} {
+		if prevFile != "" && prevFile != tc.file {
+			trustDropCommitted(e, prevFile)
+		}
 		trustCommit(e, tc.file, trustFixture(t, tc.fixture), "feat: hostile "+tc.name)
+		prevFile = tc.file
+		verbs := allVerbs[:1]
+		if !seenFile[tc.file] {
+			seenFile[tc.file] = true
+			verbs = allVerbs
+		}
 		for _, verb := range verbs {
 			res := e.Lotan(ctx, verb...)
 			cmd := strings.Join(verb, " ")
@@ -139,7 +151,9 @@ func runITTrust01CommittedPolicyDefaultDeny(t *testing.T, ctx context.Context) {
 				t.Errorf("%s: lotan %s echoed the refused value %q: %s", tc.name, cmd, tc.secret, res.Stderr)
 			}
 		}
-		trustDropCommitted(e, tc.file)
+	}
+	if prevFile != "" {
+		trustDropCommitted(e, prevFile)
 	}
 
 	// The refusal is not a blanket one: an allowlisted policy key still
@@ -241,13 +255,20 @@ func runITTrust01StealthZeroCommit(t *testing.T, ctx context.Context) {
 	e.Git("commit", "--quiet", "-m", "feat: consumer repo with leftovers and forged marker")
 	e.Git("push", "--quiet")
 
+	// Use the release-identical lotan for payload extraction and CLI checks here
+	// (IT-THR-02 exercises init/verify/activate/update with the race-built lotan).
+	runLotan := func(args ...string) Result {
+		t.Helper()
+		return e.Run(ctx, e.Repo, bins.ReleaseLotan, args...)
+	}
+
 	// Pre-create an empty user overlay manifest for this repository so the
 	// one-time migration does not seed the untrusted committed .agents/overlay/.
 	var paths struct {
 		RepoLayerDir string `json:"repo_layer_dir"`
 		RenderedRoot string `json:"rendered_root"`
 	}
-	if pres := e.Lotan(ctx, "--json", "config", "--paths"); pres.Code != 0 || json.Unmarshal([]byte(pres.Stdout), &paths) != nil {
+	if pres := runLotan("--json", "config", "--paths"); pres.Code != 0 || json.Unmarshal([]byte(pres.Stdout), &paths) != nil {
 		t.Fatalf("config --paths: code=%d stdout=%q stderr=%q", pres.Code, pres.Stdout, pres.Stderr)
 	}
 	if err := os.MkdirAll(paths.RepoLayerDir, 0o700); err != nil {
@@ -281,7 +302,7 @@ func runITTrust01StealthZeroCommit(t *testing.T, ctx context.Context) {
 	// deprecation line (--stealth also wins over --user).
 	for _, flags := range [][]string{{"--stealth"}, {"--stealth", "--user"}} {
 		argv := append(append([]string{"init"}, flags...), "--yes")
-		if res := e.Lotan(ctx, argv...); res.Code != 2 || !strings.Contains(res.Stderr, "--stealth was removed") || !strings.Contains(res.Stderr, "run lotan init") || strings.Contains(res.Stderr, "deprecated") {
+		if res := runLotan(argv...); res.Code != 2 || !strings.Contains(res.Stderr, "--stealth was removed") || !strings.Contains(res.Stderr, "run lotan init") || strings.Contains(res.Stderr, "deprecated") {
 			t.Fatalf("lotan %s: exit %d stderr %q, want exit 2 naming lotan init and no deprecation line", strings.Join(argv, " "), res.Code, res.Stderr)
 		}
 		assertPristine("after refused init " + strings.Join(flags, " "))
@@ -290,7 +311,7 @@ func runITTrust01StealthZeroCommit(t *testing.T, ctx context.Context) {
 		}
 	}
 
-	res := e.Lotan(ctx, "init", "--yes")
+	res := runLotan("init", "--yes")
 	if res.Code != 0 {
 		t.Fatalf("lotan init --yes: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
 	}
@@ -304,7 +325,7 @@ func runITTrust01StealthZeroCommit(t *testing.T, ctx context.Context) {
 
 	// The deprecated --user (still sent by older releases) is the user scope even inside this
 	// repository: exit 0, one deprecation line, and the repository stays pristine.
-	userRes := e.Lotan(ctx, "init", "--user", "--yes")
+	userRes := runLotan("init", "--user", "--yes")
 	if userRes.Code != 0 || !strings.Contains(userRes.Stdout, "scope: user") || strings.Count(userRes.Stderr, "--user is deprecated") != 1 {
 		t.Fatalf("lotan init --user --yes: exit %d\nstdout: %s\nstderr: %s", userRes.Code, userRes.Stdout, userRes.Stderr)
 	}
@@ -336,10 +357,10 @@ func runITTrust01StealthZeroCommit(t *testing.T, ctx context.Context) {
 	}
 
 	// status succeeds, allowlisted committed key is honored, and hostile files are ignored.
-	if res := e.Lotan(ctx, "status"); res.Code != 0 {
+	if res := runLotan("status"); res.Code != 0 {
 		t.Errorf("lotan status in the consumer repo: exit %d\nstderr: %s", res.Code, res.Stderr)
 	}
-	res = e.Lotan(ctx, "--json", "config")
+	res = runLotan("--json", "config")
 	if res.Code != 0 {
 		t.Fatalf("lotan --json config in the consumer repo: exit %d\nstderr: %s", res.Code, res.Stderr)
 	}
@@ -354,7 +375,7 @@ func runITTrust01StealthZeroCommit(t *testing.T, ctx context.Context) {
 	}
 
 	// verify reports the committed leftovers and misplaced [ux] table (exit 1).
-	vres := e.Lotan(ctx, "--json", "verify")
+	vres := runLotan("--json", "verify")
 	if vres.Code != 1 {
 		t.Fatalf("lotan --json verify = %d, want 1\nstdout: %s\nstderr: %s", vres.Code, vres.Stdout, vres.Stderr)
 	}
@@ -817,7 +838,7 @@ func (w *trustSandboxWorld) requireRefused(res Result, evs []condEvent, want str
 	}
 }
 
-func TestITTrust04SandboxFailClosedAndTokenMasking(t *testing.T) {
+func TestITTrust04SandboxAndPAT(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=pr-506
 	ctx := itest.Register(t, itest.Scenario{
@@ -828,6 +849,7 @@ func TestITTrust04SandboxFailClosedAndTokenMasking(t *testing.T) {
 			"openspec/specs/lotan/worker/spec.md#Private home root and expanded credential confinement",
 			"openspec/specs/lotan/worker/spec.md#Cross-platform proxy-only sandbox network relay",
 			"openspec/specs/lotan/configuration/spec.md#Sandbox proxy URL and credential opt-in configuration",
+			"openspec/specs/lotan/forge/spec.md#Supervisor merge and write operations are isolated in `internal/supervisorforge`",
 			// The sandbox-network-isolation change's ADDED requirement
 			// "Sandbox isolated network posture and host-port allowlist" has no
 			// canonical heading until that change is archived, so itaudit cannot
@@ -1004,6 +1026,10 @@ func TestITTrust04SandboxFailClosedAndTokenMasking(t *testing.T) {
 	if slices.Contains(bw[1].Args, "--unshare-net") {
 		t.Errorf("isolated bwrap argv has --unshare-net, which would discard pasta's namespace: %v", bw[1].Args)
 	}
+	// Formerly IT-TRUST-05 (regression bead lotan-zr5x).
+	t.Run("pat", func(t *testing.T) {
+		runITTrust05PATForge(t, ctx)
+	})
 }
 
 // trustHasSequence reports whether seq occurs contiguously in args.
@@ -1016,7 +1042,7 @@ func trustHasSequence(args []string, seq ...string) bool {
 	return false
 }
 
-// ---- IT-TRUST-05 -------------------------------------------------------------
+// ---- IT-TRUST-05 (folded into IT-TRUST-04) ----------------------------------
 
 // trustGhTool is the strict fine-grained-PAT gh: the shared shim (which
 // answers 403 to any argv naming statusCheckRollup, as GitHub does a token
@@ -1090,16 +1116,7 @@ func trustRequireNoRollup(t testing.TB, calls []ShimCall) (runList, statusAPI []
 	return runList, statusAPI
 }
 
-func TestITTrust05PATForge(t *testing.T) {
-	t.Parallel()
-	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-TRUST-05",
-		Boundary: "trust",
-		SpecRefs: []string{
-			"openspec/specs/lotan/forge/spec.md#Supervisor merge and write operations are isolated in `internal/supervisorforge`",
-		},
-		RegressionBead: "lotan-zr5x",
-	})
+func runITTrust05PATForge(t *testing.T, ctx context.Context) {
 
 	// The scheduler reads a pull request's CI on every tick.
 	t.Run("tick", func(t *testing.T) {

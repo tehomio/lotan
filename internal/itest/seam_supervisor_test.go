@@ -563,6 +563,7 @@ interval_seconds = 3600
 func TestITSup04HubBridgeAttachAndShutdown(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=pr-506
+	// itaudit:drift-reviewed=user-scope-default-install
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-SUP-04",
 		Boundary: "supervisor",
@@ -570,6 +571,10 @@ func TestITSup04HubBridgeAttachAndShutdown(t *testing.T) {
 			"openspec/specs/lotan/web/spec.md#Hub gRPC `SupervisorConnect` relay and per-supervisor HTTP+SSE API",
 			"openspec/specs/lotan/cli/spec.md#`lotan supervisor run` runs the managed supervisor runtime",
 			"openspec/specs/lotan/cli/spec.md#`lotan supervisor attach` attaches a local TUI to a running supervisor",
+			"openspec/specs/lotan/cli/spec.md#`lotan supervisor unblock` read-only inspection and `lotan supervisor self-release run` explicit trigger",
+			"openspec/specs/lotan/cli/spec.md#Durable approval decisions across `supervisor run`, `attach`, and `self-release run`",
+			"openspec/specs/lotan/forge/spec.md#Supervisor merge and write operations are isolated in `internal/supervisorforge`",
+			"openspec/specs/lotan/cli/spec.md#Complete production backings in `lotan supervisor run`",
 		},
 		RegressionBead: "lotan-sf8w",
 	})
@@ -644,9 +649,14 @@ admin_token_file = "` + hub.TokenFile + `"
 	if out := p.Output(); strings.Contains(out, "403") || strings.Contains(out, "PermissionDenied") || strings.Contains(out, "Unauthenticated") {
 		t.Errorf("the supervisor's hub bridge was refused:\n%s", out)
 	}
+	// Formerly IT-SUP-06 (regression bead lotan-jyi3).
+	t.Run("release", func(t *testing.T) {
+		runITSup06SelfRelease(t, ctx)
+	})
+	t.Run("flows", func(t *testing.T) {
+		runITSup06RenovateAndCloseout(t, ctx)
+	})
 }
-
-// ---- IT-SUP-06 --------------------------------------------------------------
 
 // selfReleaseDoc is the `supervisor self-release run --json` document.
 type selfReleaseDoc struct {
@@ -654,28 +664,6 @@ type selfReleaseDoc struct {
 	Tag     string   `json:"tag"`
 	SHA     string   `json:"sha"`
 	Wakes   []string `json:"wakes"`
-}
-
-func TestITSup06ReleaseRenovateCloseout(t *testing.T) {
-	t.Parallel()
-	// itaudit:drift-reviewed=user-scope-default-install
-	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-SUP-06",
-		Boundary: "supervisor",
-		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#`lotan supervisor unblock` read-only inspection and `lotan supervisor self-release run` explicit trigger",
-			"openspec/specs/lotan/cli/spec.md#Durable approval decisions across `supervisor run`, `attach`, and `self-release run`",
-			"openspec/specs/lotan/forge/spec.md#Supervisor merge and write operations are isolated in `internal/supervisorforge`",
-			"openspec/specs/lotan/cli/spec.md#Complete production backings in `lotan supervisor run`",
-		},
-		RegressionBead: "lotan-jyi3",
-	})
-	t.Run("release", func(t *testing.T) {
-		runITSup06SelfRelease(t, ctx)
-	})
-	t.Run("flows", func(t *testing.T) {
-		runITSup06RenovateAndCloseout(t, ctx)
-	})
 }
 
 func runITSup06SelfRelease(t *testing.T, ctx context.Context) {
@@ -772,11 +760,13 @@ func runITSup06SelfRelease(t *testing.T, ctx context.Context) {
 
 func TestITSup02DeployScopeAndApproval(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=lotan-r8fj3
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-SUP-02",
 		Boundary: "supervisor",
 		SpecRefs: []string{
 			"openspec/specs/lotan/cli/spec.md#Durable approval decisions across `supervisor run`, `attach`, and `self-release run`",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence",
 		},
 		Invariant:      "isolation:deploy-active-drain-scope",
 		RegressionBead: "lotan-bne0",
@@ -786,6 +776,10 @@ func TestITSup02DeployScopeAndApproval(t *testing.T) {
 	})
 	t.Run("scope", func(t *testing.T) {
 		runITSup02DeployScopeAndStaleCardPruning(t, ctx)
+	})
+	// Formerly IT-SUP-12.
+	t.Run("blanket_deploy_auth", func(t *testing.T) {
+		runITSup12BlanketDeployAuthSupervisorDeploys(t)
 	})
 }
 
@@ -1031,6 +1025,7 @@ func TestITSup05VaultRenewerAndOIDCAlertsRedaction(t *testing.T) {
 			"openspec/specs/lotan/cli/spec.md#Non-secret OIDC projections in `lotan supervisor alerts --json` and `lotan config --json`",
 			"openspec/specs/lotan/configuration/spec.md#OIDC token discovery, caching, proactive refresh, and HTTP 401 retry",
 		},
+		Invariant:      "resilience:alert-source-unavailable-escalation-and-recovery",
 		RegressionBead: "lotan-q1ss",
 	})
 	w := newSupWorld(t, ctx, nil, nil)
@@ -1116,6 +1111,11 @@ client_secret_env = "ITEST_OIDC_SECRET"
 		t.Fatal(err)
 	}
 	leaks("runtime-state.json", string(raw))
+	// Formerly IT-SUP-15 (invariant resilience:alert-source-unavailable-escalation-and-recovery,
+	// regression bead lotan-nkxcs).
+	t.Run("alert_source_unavailable", func(t *testing.T) {
+		runITSup15AlertSourceUnavailableEscalationAndRecovery(t, ctx)
+	})
 }
 
 // ---- IT-SUP-09 --------------------------------------------------------------
@@ -1611,7 +1611,7 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 	p.terminate()
 }
 
-// ---- IT-SUP-12 --------------------------------------------------------------
+// ---- IT-SUP-12 (folded into IT-SUP-02) --------------------------------------
 
 // TestITSup12BlanketDeployAuthSupervisorDeploys: a lotan-server hosting a
 // trusted deploy adapter that requires approval, over the Dolt double. A
@@ -1625,16 +1625,7 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 // deploy bead's card pending while the hold stands and, once it clears, settles
 // the card under the grant, runs the adapter and closes the bead with no
 // operator decision.
-func TestITSup12BlanketDeployAuthSupervisorDeploys(t *testing.T) {
-	t.Parallel()
-	// itaudit:drift-reviewed=lotan-r8fj3
-	itest.Register(t, itest.Scenario{
-		ID:       "IT-SUP-12",
-		Boundary: "supervisor",
-		SpecRefs: []string{
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence",
-		},
-	})
+func runITSup12BlanketDeployAuthSupervisorDeploys(t *testing.T) {
 	e := NewEnv(t)
 	const routeBead, flowBead = "app-route", "app-flow"
 	dolt := StartDolt(t,
@@ -1849,14 +1840,7 @@ func TestITSup12BlanketDeployAuthSupervisorDeploys(t *testing.T) {
 	}
 }
 
-func TestITSup15AlertSourceUnavailableEscalationAndRecovery(t *testing.T) {
-	t.Parallel()
-	ctx := itest.Register(t, itest.Scenario{
-		ID:             "IT-SUP-15",
-		Boundary:       "supervisor",
-		Invariant:      "resilience:alert-source-unavailable-escalation-and-recovery",
-		RegressionBead: "lotan-nkxcs",
-	})
+func runITSup15AlertSourceUnavailableEscalationAndRecovery(t *testing.T, ctx context.Context) {
 	w := newSupWorld(t, ctx, nil, nil)
 	outsideDir := t.TempDir()
 	const supID = "sup-alerts-unavail"
@@ -1994,7 +1978,7 @@ target_repo = %q
 	p.terminate()
 }
 
-// ---- IT-SUP-11 --------------------------------------------------------------
+// ---- IT-SUP-11 (folded into IT-SUP-08) --------------------------------------
 
 // TestITSup11ReleasePipelineCLIGoldenSuiteAndConfig exercises the release
 // pipeline CLI, two-tier Golden Bug-Bead Regression Suite, and configuration
@@ -2012,18 +1996,7 @@ target_repo = %q
 //     (passing and failing closed), graduates a task (and `lotan bench
 //     validate` rejects graduated tasks missing `graduated_test`), and
 //     refuses `--tier agentic` with exit 2 without `--approve-model-run`.
-func TestITSup11ReleasePipelineCLIGoldenSuiteAndConfig(t *testing.T) {
-	t.Parallel()
-	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-SUP-11",
-		Boundary: "supervisor",
-		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#Release pipeline CLI subcommands preserving legacy run teardown",
-			"openspec/specs/lotan/cli/spec.md#Two-tier Golden Bug-Bead Regression CLI execution and cost gating",
-			"openspec/specs/lotan/configuration/spec.md#Committable data-only `[release.pipeline]` lifecycle table",
-			"openspec/specs/lotan/bench/spec.md#Golden Bug-Bead Regression metadata, auto-scaffolding, and graduation atop `internal/bench`",
-		},
-	})
+func runITSup11ReleasePipelineCLIGoldenSuiteAndConfig(t *testing.T, ctx context.Context) {
 	p := 1
 	w := newSupWorld(t, ctx, &BdState{
 		Actor: "itest",
@@ -2308,6 +2281,10 @@ func TestITSup08DevOpsRecordCheckAndStandaloneFlow(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/cli/spec.md#DevOps velocity record, check, status, and report subcommands",
 			"openspec/specs/lotan/configuration/spec.md#Committable numeric-only lifecycle devops SLOs and local-only supervisor devops policy",
+			"openspec/specs/lotan/cli/spec.md#Release pipeline CLI subcommands preserving legacy run teardown",
+			"openspec/specs/lotan/cli/spec.md#Two-tier Golden Bug-Bead Regression CLI execution and cost gating",
+			"openspec/specs/lotan/configuration/spec.md#Committable data-only `[release.pipeline]` lifecycle table",
+			"openspec/specs/lotan/bench/spec.md#Golden Bug-Bead Regression metadata, auto-scaffolding, and graduation atop `internal/bench`",
 		},
 	})
 	now := time.Now().UTC().Truncate(time.Second)
@@ -2563,6 +2540,10 @@ max_test_seconds = 30
 	if res := w.lotan(w.Repo, "devops", "check", "--local", "--json"); res.Code != 0 {
 		t.Errorf("devops check --local without --fail-on-regression: exit %d\n%s%s, want 0 (no SLO breached)", res.Code, res.Stdout, res.Stderr)
 	}
+	// Formerly IT-SUP-11.
+	t.Run("release_pipeline_cli", func(t *testing.T) {
+		runITSup11ReleasePipelineCLIGoldenSuiteAndConfig(t, ctx)
+	})
 }
 
 // ---- IT-SUP-10 --------------------------------------------------------------
