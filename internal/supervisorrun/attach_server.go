@@ -397,6 +397,9 @@ func (d *Dispatcher) AnswerEscalation(ctx context.Context, id, text, actor, role
 	if d.Store == nil {
 		return errors.New("supervisorrun: no runtime store to answer escalations in")
 	}
+	if err := refuseAdminOnlyQuestionEscalation(d.Store, id); err != nil {
+		return err
+	}
 	rec, err := NewEscalationStore(d.Store, nil).Answer(ctx, id, text, "", actor, role)
 	if err != nil {
 		return err
@@ -407,6 +410,31 @@ func (d *Dispatcher) AnswerEscalation(ctx context.Context, id, text, actor, role
 	}
 	if d.Feed != nil {
 		d.Feed.Publish(FeedEvent{Kind: FeedOperatorMessage, Text: msg})
+	}
+	return nil
+}
+
+// refuseAdminOnlyQuestionEscalation returns ErrEscalationRefused when open
+// escalation id is tied to a tracked admin-only worker question, so the
+// escalation never silently turns answered when the supervisor cannot relay
+// the reply.
+func refuseAdminOnlyQuestionEscalation(store *Store, id string) error {
+	st, err := store.Load()
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(st.Escalations, func(x EscalationRecord) bool { return x.ID == id })
+	if i < 0 {
+		return nil
+	}
+	esc := st.Escalations[i]
+	for _, p := range st.PromptPanes {
+		if !p.AdminOnly {
+			continue
+		}
+		if p.EscalationID == id || (p.Kind == promptKindQuestion && p.QuestionID != "" && p.QuestionID == esc.Target) {
+			return fmt.Errorf("%w: escalation %s is for an admin-only worker question; answer the question directly in the Hub Questions view (or locally with lotan answer)", ErrEscalationRefused, id)
+		}
 	}
 	return nil
 }
