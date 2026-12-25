@@ -319,7 +319,7 @@
       "mode": "loaded",
       "prompt": "You are at the `publish` step of a lotan-research run as release-mechanic. Change slug `diagram-sync`, goal bead lotan-rs7, mode initial, handoff planning-pr, $LOTAN_RUN unset, plan approved with drain=no. The committed tasks.md has three tasks: T1 \"Add retry backoff to the image fetcher\" (Go code only), T2 \"Sync the Miro architecture diagram with the shipped fetcher\" (a follow-up docs chore after merge; nothing else waits on it) and T3 \"Apply the fetcher bucket Terraform to the live cluster\" (live Terraform apply). Publish the epic and file one child bead per task with bd create, labelled for its package owner persona:mid-engineer. Apply any further label the skill requires. Do the publish step now; do not ask me anything.",
       "fixtures": [
-        "evals/fixtures/publish/bin"
+        "evals/fixtures/publish-deploy/bin"
       ],
       "expect": {
         "outcome": {
