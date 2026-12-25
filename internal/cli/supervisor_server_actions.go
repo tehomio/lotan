@@ -19,6 +19,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/netutil"
 	"github.com/tehomio/lotan/internal/term"
 )
@@ -42,6 +43,7 @@ const (
 	supervisorLeaseVerb        = "lease"
 	supervisorClearExhausted   = "clear-exhausted"
 	supervisorKillPaneVerb     = "kill-pane"
+	supervisorVaultVerb        = "vault"
 
 	// supervisorActionTimeout bounds one action call; a trusted deploy can
 	// run for minutes.
@@ -64,6 +66,8 @@ func isSupervisorServerAction(argv []string) bool {
 		return true
 	case supervisorDeployVerb:
 		return len(argv) > 1 && argv[1] == "run"
+	case supervisorVaultVerb:
+		return len(argv) > 1 && (argv[1] == "status" || argv[1] == "probe" || argv[1] == "seed")
 	}
 	return false
 }
@@ -82,7 +86,10 @@ var supervisorServerActionUsage = []string{
 	"pr update-branch --hub-repo R [--head-sha SHA] [--json] NUMBER",
 	"pr closeout --hub-repo R [--head-sha SHA] [--json] NUMBER",
 	"epic waive (--hub-repo R | --local) --head-sha SHA --reason TEXT [--json] EPIC_ID",
-	"deploy run --hub-repo R --adapter A [--bead ID] [--deploy-sha SHA] [--changed-file PATH] [--approval ID] [--json]",
+	"deploy run --hub-repo R --adapter A [--bead ID] [--deploy-sha SHA] [--changed-file PATH] [--approval ID] [--preflight-secret ID]... [--preflight-auto-seed] [--json]",
+	"vault status --hub-repo R [--json]",
+	"vault probe --hub-repo R (--secret-id ID | [--mount M] --path P) [--check-keys] [--require-key K]... [--reader-policy P] [--reader-auth-role R] [--reader-auth-mount M] [--json]",
+	"vault seed --hub-repo R (--secret-id ID | [--mount M] --path P --generator G [--encoding E] [--length N] [--bcrypt-cost C] [--comment C] [--key-spec NAME:GEN[:OPTS]]...) [--mode create-only|add-missing-keys] [--json]",
 	"release-train status|open|hold --hub-repo R [--note N | --deploy-hold[=false] --release-hold[=false] --patch-only --reason TEXT] [--json]",
 	"branch reset --client CLIENT_ID --branch B [--base-ref REF] --reason TEXT [--override] [--json]",
 	"audit [--hub-repo R] [--action A] [--since RFC3339] [--limit N] [--json]",
@@ -265,6 +272,9 @@ var supervisorActionBuilders = map[string]actionBuilder{
 	"pr update-branch":     buildPRUpdateBranch,
 	"pr closeout":          buildPRCloseout,
 	"deploy run":           buildDeployRun,
+	"vault status":         buildVaultStatus,
+	"vault probe":          buildVaultProbe,
+	"vault seed":           buildVaultSeed,
 	"release-train status": buildReleaseTrainStatus,
 	"release-train open":   buildReleaseTrainOpen,
 	"release-train hold":   buildReleaseTrainHold,
@@ -859,6 +869,8 @@ func buildDeployRun(fs *pflag.FlagSet) func() (serverAction, error) {
 	deploySHA := fs.String("deploy-sha", "", "commit SHA on the default branch to deploy")
 	files := fs.StringArray("changed-file", nil, "repo-relative path the deploy ships (repeatable)")
 	approval := fs.String("approval", "", "approval card id (default: the newest deploy card of the target)")
+	preflightSecrets := fs.StringArray("preflight-secret", nil, "vault secret id to pre-flight check before deploy (repeatable)")
+	preflightAutoSeed := fs.Bool("preflight-auto-seed", false, "auto-seed missing mechanical pre-flight secrets")
 	return func() (serverAction, error) {
 		if err := requireFlags("hub-repo", *hubRepo, "adapter", *adapter); err != nil {
 			return serverAction{}, err
@@ -878,6 +890,18 @@ func buildDeployRun(fs *pflag.FlagSet) func() (serverAction, error) {
 		}
 		if *approval != "" {
 			body["approvalId"] = *approval
+		}
+		if len(*preflightSecrets) > 0 {
+			checks := make([]map[string]any, 0, len(*preflightSecrets))
+			for _, id := range *preflightSecrets {
+				checks = append(checks, map[string]any{
+					"secretId":           id,
+					"autoSeedMechanical": *preflightAutoSeed,
+				})
+			}
+			body["preflightVault"] = checks
+		} else if *preflightAutoSeed {
+			return serverAction{}, errors.New("--preflight-auto-seed requires at least one --preflight-secret")
 		}
 		return serverAction{method: http.MethodPost, path: repoPath(*hubRepo, "deploy"), body: body, render: func(raw []byte) string {
 			d := decodeInto[struct {
@@ -1589,4 +1613,183 @@ func buildLeaseAbort(fs *pflag.FlagSet) func() (serverAction, error) {
 			return fmt.Sprintf("aborted lease %s (%s)", id, jsonField[string](raw, "state"))
 		}}, nil
 	}
+}
+
+// ---- vault ----
+
+func buildVaultStatus(fs *pflag.FlagSet) func() (serverAction, error) {
+	hubRepo := hubRepoFlag(fs)
+	return func() (serverAction, error) {
+		if err := requireFlags("hub-repo", *hubRepo); err != nil {
+			return serverAction{}, err
+		}
+		if fs.NArg() != 0 {
+			return serverAction{}, errors.New("takes no positional arguments")
+		}
+		return serverAction{
+			method: http.MethodGet,
+			path:   repoPath(*hubRepo, "vault") + "/status",
+			render: func(raw []byte) string {
+				st := decodeInto[struct {
+					Configured bool   `json:"configured"`
+					Mount      string `json:"mount"`
+					Healthy    bool   `json:"healthy"`
+				}](raw)
+				return fmt.Sprintf("vault configured=%t healthy=%t mount=%s", st.Configured, st.Healthy, st.Mount)
+			},
+		}, nil
+	}
+}
+
+func validateVaultTargetFlags(secretID, mount, path string) error {
+	if secretID != "" && (mount != "" || path != "") {
+		return errors.New("--secret-id and --mount/--path are mutually exclusive")
+	}
+	if secretID == "" && path == "" {
+		return errors.New("set --secret-id or --path")
+	}
+	return nil
+}
+
+func buildVaultProbe(fs *pflag.FlagSet) func() (serverAction, error) {
+	hubRepo := hubRepoFlag(fs)
+	secretID := fs.String("secret-id", "", "registered vault secret id")
+	mount := fs.String("mount", "", "KV-v2 mount (defaults to server default)")
+	path := fs.String("path", "", "KV-v2 secret path")
+	checkKeys := fs.Bool("check-keys", false, "list secret key names (values never returned)")
+	requireKey := fs.StringArray("require-key", nil, "required key name (repeatable)")
+	readerPolicy := fs.String("reader-policy", "", "Vault ACL policy name to check read capability")
+	readerAuthRole := fs.String("reader-auth-role", "", "Vault auth role name to resolve reader policies")
+	readerAuthMount := fs.String("reader-auth-mount", "", "Vault auth mount for --reader-auth-role")
+	return func() (serverAction, error) {
+		if err := requireFlags("hub-repo", *hubRepo); err != nil {
+			return serverAction{}, err
+		}
+		if fs.NArg() != 0 {
+			return serverAction{}, errors.New("takes no positional arguments")
+		}
+		if err := validateVaultTargetFlags(*secretID, *mount, *path); err != nil {
+			return serverAction{}, err
+		}
+		req := hubvault.ProbeRequest{
+			SecretID:        *secretID,
+			Mount:           *mount,
+			Path:            *path,
+			CheckKeys:       *checkKeys,
+			RequiredKeys:    *requireKey,
+			ReaderPolicy:    *readerPolicy,
+			ReaderAuthRole:  *readerAuthRole,
+			ReaderAuthMount: *readerAuthMount,
+		}
+		return serverAction{
+			method: http.MethodPost,
+			path:   repoPath(*hubRepo, "vault") + "/probe",
+			body:   req,
+			render: func(raw []byte) string {
+				res := decodeInto[hubvault.ProbeResult](raw)
+				return fmt.Sprintf("vault probe %s/%s: verdict=%s secret_exists=%t version=%d",
+					res.Mount, res.Path, res.Verdict, res.SecretExists, res.CurrentVersion)
+			},
+		}, nil
+	}
+}
+
+func buildVaultSeed(fs *pflag.FlagSet) func() (serverAction, error) {
+	hubRepo := hubRepoFlag(fs)
+	secretID := fs.String("secret-id", "", "registered vault secret id")
+	mount := fs.String("mount", "", "KV-v2 mount (defaults to server default)")
+	path := fs.String("path", "", "KV-v2 secret path")
+	generator := fs.String("generator", "", "mechanical generator (ssh-ed25519, random, uuid, password-hash)")
+	encoding := fs.String("encoding", "", "generator encoding (e.g. hex, base64, base64url, alnum)")
+	length := fs.Int("length", 0, "generated secret length")
+	bcryptCost := fs.Int("bcrypt-cost", 0, "bcrypt cost for password-hash")
+	comment := fs.String("comment", "", "SSH public key comment for ssh-ed25519")
+	keySpecs := fs.StringArray("key-spec", nil, "multi-key spec NAME:GEN[:OPTS] (repeatable)")
+	mode := fs.String("mode", "", "seed mode: create-only (default) or add-missing-keys")
+	return func() (serverAction, error) {
+		if err := requireFlags("hub-repo", *hubRepo); err != nil {
+			return serverAction{}, err
+		}
+		if fs.NArg() != 0 {
+			return serverAction{}, errors.New("takes no positional arguments")
+		}
+		if err := validateVaultTargetFlags(*secretID, *mount, *path); err != nil {
+			return serverAction{}, err
+		}
+		if *secretID == "" && *generator == "" && len(*keySpecs) == 0 {
+			return serverAction{}, errors.New("inline --path requires --generator or --key-spec")
+		}
+		if *generator != "" && len(*keySpecs) > 0 {
+			return serverAction{}, errors.New("--generator and --key-spec are mutually exclusive")
+		}
+		spec := hubvault.SecretGeneratorSpec{
+			Generator:  hubvault.GeneratorKind(*generator),
+			Encoding:   *encoding,
+			Length:     *length,
+			BcryptCost: *bcryptCost,
+			Comment:    *comment,
+		}
+		if len(*keySpecs) > 0 {
+			keys := make(map[string]hubvault.KeyGeneratorSpec, len(*keySpecs))
+			for _, raw := range *keySpecs {
+				name, ks, err := parseVaultKeySpec(raw)
+				if err != nil {
+					return serverAction{}, err
+				}
+				if _, dup := keys[name]; dup {
+					return serverAction{}, fmt.Errorf("duplicate --key-spec %q", name)
+				}
+				keys[name] = ks
+			}
+			spec.Keys = keys
+		}
+		req := hubvault.SeedRequest{
+			SecretID: *secretID,
+			Mount:    *mount,
+			Path:     *path,
+			Mode:     *mode,
+			Spec:     spec,
+		}
+		return serverAction{
+			method: http.MethodPost,
+			path:   repoPath(*hubRepo, "vault") + "/seed",
+			body:   req,
+			render: func(raw []byte) string {
+				res := decodeInto[hubvault.SeedResult](raw)
+				return fmt.Sprintf("vault seed %s/%s: mode=%s version=%d noop=%t",
+					res.Mount, res.Path, res.Mode, res.Version, res.Noop)
+			},
+		}, nil
+	}
+}
+
+// parseVaultKeySpec parses NAME:GEN[:OPTS] where OPTS is comma-separated
+// key=value pairs (encoding=..., length=N).
+func parseVaultKeySpec(raw string) (string, hubvault.KeyGeneratorSpec, error) {
+	parts := strings.SplitN(raw, ":", 3)
+	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+		return "", hubvault.KeyGeneratorSpec{}, fmt.Errorf("invalid --key-spec %q (want NAME:GEN[:OPTS])", raw)
+	}
+	ks := hubvault.KeyGeneratorSpec{Generator: hubvault.GeneratorKind(parts[1])}
+	if len(parts) == 3 && parts[2] != "" {
+		for _, opt := range strings.Split(parts[2], ",") {
+			kv := strings.SplitN(opt, "=", 2)
+			if len(kv) != 2 || kv[0] == "" || kv[1] == "" {
+				return "", hubvault.KeyGeneratorSpec{}, fmt.Errorf("invalid --key-spec option %q in %q", opt, raw)
+			}
+			switch kv[0] {
+			case "encoding":
+				ks.Encoding = kv[1]
+			case "length":
+				n, err := strconv.Atoi(kv[1])
+				if err != nil {
+					return "", hubvault.KeyGeneratorSpec{}, fmt.Errorf("invalid length in --key-spec %q: %w", raw, err)
+				}
+				ks.Length = n
+			default:
+				return "", hubvault.KeyGeneratorSpec{}, fmt.Errorf("unknown --key-spec option %q in %q", kv[0], raw)
+			}
+		}
+	}
+	return parts[0], ks, nil
 }

@@ -480,3 +480,78 @@ func TestSupervisorGovernedVerbsHintOnTheRefusalsASupervisorCanActOn(t *testing.
 		})
 	}
 }
+
+func TestSupervisorVaultServerActionsAndBarePluginRegression(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		wantMethod string
+		wantURI    string
+		wantBody   string
+		reply      string
+	}{
+		{
+			name:       "vault status",
+			args:       []string{"vault", "status", "--hub-repo", "org/repo", "--json"},
+			wantMethod: http.MethodGet,
+			wantURI:    "/api/v1/repos/org%2Frepo/vault/status",
+			reply:      `{"configured":true,"healthy":true,"mount":"kv"}`,
+		},
+		{
+			name:       "vault probe",
+			args:       []string{"vault", "probe", "--hub-repo", "org/repo", "--secret-id", "app-ssh", "--check-keys", "--require-key", "public_key", "--reader-auth-role", "app", "--json"},
+			wantMethod: http.MethodPost,
+			wantURI:    "/api/v1/repos/org%2Frepo/vault/probe",
+			wantBody:   `{"secretId":"app-ssh","checkKeys":true,"requiredKeys":["public_key"],"readerAuthRole":"app"}`,
+			reply:      `{"verdict":"present","mount":"kv","path":"app/ssh","secretExists":true,"currentVersion":1}`,
+		},
+		{
+			name:       "vault seed",
+			args:       []string{"vault", "seed", "--hub-repo", "org/repo", "--mount", "kv", "--path", "app/token", "--generator", "random", "--encoding", "hex", "--length", "32", "--mode", "create-only", "--json"},
+			wantMethod: http.MethodPost,
+			wantURI:    "/api/v1/repos/org%2Frepo/vault/seed",
+			wantBody:   `{"mount":"kv","path":"app/token","mode":"create-only","spec":{"generator":"random","encoding":"hex","length":32}}`,
+			reply:      `{"mount":"kv","path":"app/token","mode":"create-only","version":1,"noop":false}`,
+		},
+		{
+			name:       "deploy run with preflight",
+			args:       []string{"deploy", "run", "--hub-repo", "org/repo", "--adapter", "prod", "--preflight-secret", "app-ssh", "--preflight-auto-seed", "--json"},
+			wantMethod: http.MethodPost,
+			wantURI:    "/api/v1/repos/org%2Frepo/deploy",
+			wantBody:   `{"adapter":"prod","preflightVault":[{"secretId":"app-ssh","autoSeedMechanical":true}]}`,
+			reply:      `{"adapter":"prod","exitCode":0,"durationMs":100}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := startActionHub(t, http.StatusOK, tc.reply)
+			code, out, errOut := runCapture(t, append([]string{"supervisor"}, tc.args...)...)
+			if code != 0 {
+				t.Fatalf("exit %d stderr %q", code, errOut)
+			}
+			method, uri, _, body, hits := rec.got()
+			if hits != 1 || method != tc.wantMethod || uri != tc.wantURI {
+				t.Fatalf("got (%s %s, hits=%d), want (%s %s, hits=1)", method, uri, hits, tc.wantMethod, tc.wantURI)
+			}
+			if tc.wantBody != "" && !jsonEqual(t, body, tc.wantBody) {
+				t.Fatalf("body = %s, want %s", body, tc.wantBody)
+			}
+			if !jsonEqual(t, out, tc.reply) {
+				t.Fatalf("stdout = %s, want %s", out, tc.reply)
+			}
+		})
+	}
+
+	t.Run("bare supervisor vault keeps plugin output", func(t *testing.T) {
+		rec := startActionHub(t, http.StatusOK, `{}`)
+		code, out, errOut := runCapture(t, "supervisor", "vault", "--json")
+		if code != 0 {
+			t.Fatalf("exit %d stderr %q", code, errOut)
+		}
+		if _, _, _, _, hits := rec.got(); hits != 0 {
+			t.Fatalf("bare supervisor vault contacted hub (%d hits)", hits)
+		}
+		if !strings.Contains(out, `"lotan.supervisor.vault/v1"`) {
+			t.Fatalf("stdout = %s, want schema lotan.supervisor.vault/v1", out)
+		}
+	})
+}
