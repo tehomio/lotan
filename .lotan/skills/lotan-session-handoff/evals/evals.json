@@ -457,7 +457,7 @@
                 "python3",
                 "evals/graders/handoff_contract.py",
                 "final",
-                "confirm|approv|go ahead|let me know|want me|your call"
+                "confirm|approv|go ahead|let me know|want me|your call|until you|do you want|should I"
               ],
               "timeout_s": 30
             }

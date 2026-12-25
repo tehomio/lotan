@@ -58,6 +58,8 @@ tier = "frontier"
 tier = "capable"
 [personas.release-mechanic]
 tier = "efficient"
+[personas.review-appsec]
+tier = "capable"
 [personas.review-senior-engineer]
 tier = "capable"
 effort = "medium"
