@@ -421,3 +421,39 @@ func TestValidateCustomPluginSkills(t *testing.T) {
 		}
 	}
 }
+
+func TestSupervisorVaultLocalRenewInHubModeDefaultAndOptIn(t *testing.T) {
+	if def := DefaultSupervisorVault(); def.LocalRenewInHubMode {
+		t.Fatalf("DefaultSupervisorVault().LocalRenewInHubMode = true, want false")
+	}
+	repo := newRepo(t)
+	writeUserGlobal(t, "[supervisor.vault]\nenabled = true\nlocal_renew_in_hub_mode = true\n")
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if !cfg.Supervisor.Vault.Enabled || !cfg.Supervisor.Vault.LocalRenewInHubMode {
+		t.Fatalf("vault = %+v, want Enabled=true LocalRenewInHubMode=true", cfg.Supervisor.Vault)
+	}
+}
+
+func TestSupervisorRuntimeMCPHealthIntervalValidation(t *testing.T) {
+	if def := DefaultSupervisorRuntime(); def.MCPHealthIntervalSeconds != 300 {
+		t.Fatalf("DefaultSupervisorRuntime().MCPHealthIntervalSeconds = %d, want 300", def.MCPHealthIntervalSeconds)
+	}
+	for _, valid := range []int{0, 30, 300, 3600} {
+		r := DefaultSupervisorRuntime()
+		r.MCPHealthIntervalSeconds = valid
+		if err := validateSupervisorRuntime(r); err != nil {
+			t.Errorf("mcp_health_interval_seconds=%d: unexpected error %v", valid, err)
+		}
+	}
+	for _, invalid := range []int{-1, 1, 29, 3601} {
+		r := DefaultSupervisorRuntime()
+		r.MCPHealthIntervalSeconds = invalid
+		err := validateSupervisorRuntime(r)
+		if err == nil || !strings.Contains(err.Error(), "supervisor.runtime.mcp_health_interval_seconds") {
+			t.Errorf("mcp_health_interval_seconds=%d: err = %v, want refusal naming key", invalid, err)
+		}
+	}
+}

@@ -751,3 +751,110 @@ func TestReconcileStartupAlertMCPServersRaisesNothingFromConfig(t *testing.T) {
 		t.Fatalf("after agy startup with the server configured = %+v, %v; want none", recs, err)
 	}
 }
+
+func TestHubModeVaultLocalRenewOptIn(t *testing.T) {
+	home := t.TempDir()
+	srv := config.Server{Enabled: true, Address: "127.0.0.1:8080"}
+	baseVault := config.SupervisorVault{
+		Enabled:                 true,
+		Address:                 "http://127.0.0.1:8200",
+		RenewIntervalMinutes:    10,
+		EscalateInteractiveAuth: true,
+	}
+
+	// Default (local_renew_in_hub_mode = false): zero local Vault renewer wired, startup passes.
+	cfgDefault := config.Config{Supervisor: config.DefaultSupervisor()}
+	cfgDefault.Supervisor.Vault = baseVault
+	rcDefault, err := buildSupervisorRunnerConfig(supervisorRunnerInputs{
+		Home: home, ID: "sup-hub", Server: srv, Config: cfgDefault,
+		Driver: newScriptedHarness(), Logf: func(string, ...any) {},
+	})
+	if err != nil {
+		t.Fatalf("default hub mode buildSupervisorRunnerConfig: %v", err)
+	}
+	if rcDefault.Vault != nil || rcDefault.VaultConfig.Enabled {
+		t.Fatalf("default hub mode wired local Vault renewer: Vault=%v Enabled=%v, want nil/false", rcDefault.Vault, rcDefault.VaultConfig.Enabled)
+	}
+	if err := validateSupervisorStartup(rcDefault, cfgDefault, true); err != nil {
+		t.Fatalf("default hub mode validateSupervisorStartup: %v", err)
+	}
+
+	// Explicit opt-in (local_renew_in_hub_mode = true): local Vault renewer wired and validated.
+	cfgOptIn := config.Config{Supervisor: config.DefaultSupervisor()}
+	cfgOptIn.Supervisor.Vault = baseVault
+	cfgOptIn.Supervisor.Vault.LocalRenewInHubMode = true
+	rcOptIn, err := buildSupervisorRunnerConfig(supervisorRunnerInputs{
+		Home: home, ID: "sup-hub", Server: srv, Config: cfgOptIn,
+		Driver: newScriptedHarness(), Logf: func(string, ...any) {},
+	})
+	if err != nil {
+		t.Fatalf("opt-in hub mode buildSupervisorRunnerConfig: %v", err)
+	}
+	if rcOptIn.Vault == nil || !rcOptIn.VaultConfig.Enabled {
+		t.Fatalf("opt-in hub mode did not wire local Vault renewer: Vault=%v Enabled=%v", rcOptIn.Vault, rcOptIn.VaultConfig.Enabled)
+	}
+	if err := validateSupervisorStartup(rcOptIn, cfgOptIn, true); err != nil {
+		t.Fatalf("opt-in hub mode validateSupervisorStartup: %v", err)
+	}
+	// Dropping rc.Vault when opted in must fail startup validation.
+	rcOptIn.Vault = nil
+	if err := validateSupervisorStartup(rcOptIn, cfgOptIn, true); err == nil || !strings.Contains(err.Error(), `"vault"`) {
+		t.Fatalf("opt-in hub mode without Vault renewer = %v, want vault wiring refusal", err)
+	}
+}
+
+func TestStandaloneAlertMCPRoutingValidation(t *testing.T) {
+	isolateSupervisorMux(t)
+	repo, home := homeGitRepo(t)
+	writeUserGlobalConfig(t, home, `[supervisor.alerts]
+enabled = true
+[supervisor.alerts.sources.homelab]
+enabled = true
+provider = "discord"
+transport = "mcp"
+server = "zaphon"
+channel_patterns = ["alerts-*"]
+`)
+
+	// Repo-less config with --repo passes startup validation (inherits --repo).
+	repoOpts := options{repo: repo}
+	repoCfg, err := supervisorFlowConfig(repoOpts, home)
+	if err != nil {
+		t.Fatalf("supervisorFlowConfig(--repo): %v", err)
+	}
+	repoRC, err := buildSupervisorRunnerConfig(supervisorRunnerInputs{
+		Opts: repoOpts, Home: home, ID: "sup-repo", Config: repoCfg,
+		Driver: newScriptedHarness(), Logf: func(string, ...any) {},
+	})
+	if err != nil {
+		t.Fatalf("buildSupervisorRunnerConfig(--repo): %v", err)
+	}
+	if err := validateSupervisorStartup(repoRC, repoCfg, false); err != nil {
+		t.Fatalf("repo-less config with --repo failed validation: %v", err)
+	}
+
+	// Standalone user-scope (no repo) without target_repo or channel_repos fails closed naming the source.
+	t.Chdir(t.TempDir())
+	userCfg, err := supervisorFlowConfig(options{}, home)
+	if err != nil {
+		t.Fatalf("supervisorFlowConfig(user): %v", err)
+	}
+	userRC, err := buildSupervisorRunnerConfig(supervisorRunnerInputs{
+		Home: home, ID: "sup-user", Config: userCfg,
+		Driver: newScriptedHarness(), Logf: func(string, ...any) {},
+	})
+	if err != nil {
+		t.Fatalf("buildSupervisorRunnerConfig(user): %v", err)
+	}
+	if err := validateSupervisorStartup(userRC, userCfg, false); err == nil || !strings.Contains(err.Error(), "supervisor.alerts.sources.homelab") {
+		t.Fatalf("standalone user-scope mcp alert without routing = %v, want refusal naming supervisor.alerts.sources.homelab", err)
+	}
+
+	// Setting target_repo or channel_repos allows standalone user-scope startup.
+	src := userCfg.Supervisor.Alerts.Sources["homelab"]
+	src.TargetRepo = repo
+	userCfg.Supervisor.Alerts.Sources["homelab"] = src
+	if err := validateSupervisorStartup(userRC, userCfg, false); err != nil {
+		t.Fatalf("standalone user-scope mcp alert with target_repo = %v, want nil", err)
+	}
+}
