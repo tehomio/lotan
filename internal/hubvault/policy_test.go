@@ -219,4 +219,28 @@ func TestPolicyResolverAuthorizeProbeAndSeed(t *testing.T) {
 	}); !errors.Is(err, ErrPathNotAllowed) {
 		t.Fatalf("seed under probe-only prefix = %v, want ErrPathNotAllowed", err)
 	}
+
+	// 8. P2-2: add-missing-keys is refused for unregistered seed_prefixes paths,
+	// while allowed for registered source="mechanical" secrets (by id or by path).
+	if _, err := r.AuthorizeSeed("tehomio/tevel", "tevel", SeedRequest{
+		Mount: "kv",
+		Path:  "app/unregistered-human",
+		Mode:  SeedModeAddMissingKeys,
+		Spec:  SecretGeneratorSpec{Generator: GeneratorRandom, Length: 32},
+	}); !errors.Is(err, ErrAddMissingKeysUnregistered) {
+		t.Fatalf("add-missing-keys under seed_prefixes = %v, want ErrAddMissingKeysUnregistered", err)
+	}
+	if rsByID, err := r.AuthorizeSeed("tehomio/tevel", "tevel", SeedRequest{
+		SecretID: "rffmpeg",
+		Mode:     SeedModeAddMissingKeys,
+	}); err != nil || rsByID.Request.Mode != SeedModeAddMissingKeys {
+		t.Fatalf("add-missing-keys on registered mechanical by id = (%+v, %v), want allowed", rsByID, err)
+	}
+	if rsByPath, err := r.AuthorizeSeed("tehomio/tevel", "tevel", SeedRequest{
+		Mount: "kv",
+		Path:  "jellyfin/rffmpeg-ssh",
+		Mode:  SeedModeAddMissingKeys,
+	}); err != nil || rsByPath.Request.Mode != SeedModeAddMissingKeys {
+		t.Fatalf("add-missing-keys on registered mechanical by path = (%+v, %v), want allowed", rsByPath, err)
+	}
 }

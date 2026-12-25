@@ -223,7 +223,7 @@ func TestClientProbeVerdictPrecedenceAndEdgeCases(t *testing.T) {
 	t.Run("missing required key and destroyed metadata report missing", func(t *testing.T) {
 		v := newFakeVault(t)
 		v.kv["kv/app/partial"] = &fakeKVv2Entry{version: 1, data: map[string]any{"a": "ok", "b": ""}}
-		v.kv["kv/app/deleted"] = &fakeKVv2Entry{version: 1, deletionTime: "2026-12-20T00:00:00Z"}
+		v.kv["kv/app/deleted"] = &fakeKVv2Entry{version: 1, deletionTime: "2020-01-01T00:00:00Z"}
 		c := newClient(t, v)
 
 		res1, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: "app/partial", RequiredKeys: []string{"a", "b", "c"}})
@@ -254,4 +254,101 @@ func TestClientProbeVerdictPrecedenceAndEdgeCases(t *testing.T) {
 			t.Fatalf("oversized policy err = %v, want ErrResponseTooLarge", err)
 		}
 	})
+}
+
+func TestClientProbeDeletionTimeAndDestroyed(t *testing.T) {
+	ctx := context.Background()
+	fixedNow := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	v := newFakeVault(t)
+	v.now = func() time.Time { return fixedNow }
+	v.kv["kv/app/future"] = &fakeKVv2Entry{
+		version:      1,
+		data:         map[string]any{"api_token": "live-token"},
+		deletionTime: fixedNow.Add(24 * time.Hour).Format(time.RFC3339Nano),
+	}
+	v.kv["kv/app/past"] = &fakeKVv2Entry{
+		version:      1,
+		data:         map[string]any{"api_token": "old-token"},
+		deletionTime: fixedNow.Add(-time.Second).Format(time.RFC3339Nano),
+	}
+	v.kv["kv/app/exact"] = &fakeKVv2Entry{
+		version:      1,
+		data:         map[string]any{"api_token": "exact-token"},
+		deletionTime: fixedNow.Format(time.RFC3339Nano),
+	}
+	v.kv["kv/app/destroyed"] = &fakeKVv2Entry{
+		version:   2,
+		destroyed: true,
+	}
+	const canary = "CANARY-UNPARSABLE-DELETION-TIME-SECRET"
+	v.kv["kv/app/unparsable"] = &fakeKVv2Entry{
+		version:      1,
+		data:         map[string]any{"api_token": "tok"},
+		deletionTime: canary,
+	}
+	c := newClient(t, v, func(cfg *Config) { cfg.Now = func() time.Time { return fixedNow } })
+
+	// Future deletion_time is live.
+	resFuture, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: "app/future", RequiredKeys: []string{"api_token"}})
+	if err != nil {
+		t.Fatalf("Probe(future): %v", err)
+	}
+	if resFuture.Verdict != VerdictPresent || !resFuture.SecretExists || !resFuture.KeysOK {
+		t.Fatalf("Probe(future) = %+v, want present + SecretExists + KeysOK", resFuture)
+	}
+
+	// Past or exact-now deletion_time is deleted -> missing.
+	for _, p := range []string{"app/past", "app/exact", "app/destroyed"} {
+		res, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: p})
+		if err != nil {
+			t.Fatalf("Probe(%s): %v", p, err)
+		}
+		if res.Verdict != VerdictMissing || res.SecretExists {
+			t.Fatalf("Probe(%s) = %+v, want missing + SecretExists=false", p, res)
+		}
+	}
+
+	// Unparsable deletion_time fails closed with zero-echo error.
+	if _, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: "app/unparsable"}); err == nil {
+		t.Fatal("Probe(unparsable) succeeded, want error")
+	} else if strings.Contains(err.Error(), canary) {
+		t.Fatalf("Probe(unparsable) leaked raw deletion_time: %v", err)
+	}
+}
+
+func TestClientProbeKVv1MountRefusedAndNon200StatusError(t *testing.T) {
+	ctx := context.Background()
+	v := newFakeVault(t)
+	v.mountInfo["kv1"] = map[string]any{"path": "kv1/", "type": "kv", "options": nil}
+	v.mountInfo["kv1opt"] = map[string]any{"path": "kv1opt/", "type": "kv", "options": map[string]string{"version": "1"}}
+	v.mountInfo["pki"] = map[string]any{"path": "pki/", "type": "pki", "options": nil}
+	v.mountsStatus["forbidden"] = http.StatusForbidden
+	v.mountsStatus["boom"] = http.StatusInternalServerError
+	c := newClient(t, v)
+
+	for _, mount := range []string{"kv1", "kv1opt", "pki"} {
+		if _, err := c.Probe(ctx, ProbeRequest{Mount: mount, Path: "app/sec"}); !errors.Is(err, ErrUnsupportedKVVersion) {
+			t.Fatalf("Probe(mount=%s) err = %v, want ErrUnsupportedKVVersion", mount, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		mount      string
+		wantSubstr string
+	}{
+		{"forbidden", "HTTP 403"},
+		{"boom", "HTTP 500"},
+	} {
+		_, err := c.Probe(ctx, ProbeRequest{Mount: tc.mount, Path: "app/sec"})
+		if err == nil {
+			t.Fatalf("Probe(mount=%s) succeeded, want status error", tc.mount)
+		}
+		if errors.Is(err, ErrUnsupportedKVVersion) {
+			t.Fatalf("Probe(mount=%s) returned ErrUnsupportedKVVersion, want status error: %v", tc.mount, err)
+		}
+		if !strings.Contains(err.Error(), tc.wantSubstr) {
+			t.Fatalf("Probe(mount=%s) err = %v, want %q", tc.mount, err, tc.wantSubstr)
+		}
+	}
 }

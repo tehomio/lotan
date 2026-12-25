@@ -7581,6 +7581,25 @@ func (v *fakeVaultIT) serve(w http.ResponseWriter, r *http.Request) {
 
 	v.opTokensUsed = append(v.opTokensUsed, tok)
 
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/sys/internal/ui/mounts/"); ok && r.Method == http.MethodGet {
+		mount := rest
+		if m, _, cut := strings.Cut(rest, "/metadata/"); cut {
+			mount = m
+		} else if m, _, cut := strings.Cut(rest, "/data/"); cut {
+			mount = m
+		} else if m, _, cut := strings.Cut(rest, "/"); cut {
+			mount = m
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"path":    mount + "/",
+				"type":    "kv",
+				"options": map[string]string{"version": "2"},
+			},
+		})
+		return
+	}
+
 	if polName, ok := strings.CutPrefix(r.URL.Path, "/v1/sys/policies/acl/"); ok && r.Method == http.MethodGet {
 		raw, exists := v.aclPolicies[polName]
 		if !exists {

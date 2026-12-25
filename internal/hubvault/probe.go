@@ -36,6 +36,10 @@ const (
 	maxVaultKeyNameBytes  = 128
 )
 
+// ErrUnsupportedKVVersion is returned when a Vault probe or seed targets a
+// mount that is not a KV v2 secrets engine (for example KV v1).
+var ErrUnsupportedKVVersion = errors.New("hubvault: vault mount is not a KV v2 secrets engine")
+
 // ValidateVaultMount checks that mount is a valid Vault secrets or auth engine
 // mount path: non-empty, <= 128 bytes, no leading/trailing '/', no '..' or
 // empty segments, with each segment matching ^[A-Za-z0-9][A-Za-z0-9._-]*$.
@@ -310,6 +314,9 @@ func (c *Client) Probe(ctx context.Context, req ProbeRequest) (ProbeResult, erro
 	}
 
 	revokeWarn, err := c.withOpToken(ctx, req.OpPolicy, "probe", req.OpTTL, func(token string) error {
+		if err := c.requireKVv2Mount(ctx, mount, "metadata/"+req.Path, token); err != nil {
+			return err
+		}
 		probeTokenDenied := false
 
 		// 1. KV-v2 metadata (always).
@@ -335,7 +342,11 @@ func (c *Client) Probe(ctx context.Context, req ProbeRequest) (ProbeResult, erro
 			res.CurrentVersion = meta.Data.CurrentVersion
 			if meta.Data.CurrentVersion > 0 {
 				v := meta.Data.Versions[strconv.Itoa(meta.Data.CurrentVersion)]
-				res.SecretExists = !v.Destroyed && v.DeletionTime == ""
+				deleted, err := isVersionDeleted(v.Destroyed, v.DeletionTime, c.now())
+				if err != nil {
+					return err
+				}
+				res.SecretExists = !deleted
 			}
 		case http.StatusNotFound:
 			res.SecretExists = false
@@ -572,4 +583,54 @@ func isNonEmptySecretValue(v any) bool {
 		return s != ""
 	}
 	return true
+}
+
+// isVersionDeleted reports whether a KV-v2 version is destroyed or past its
+// deletion_time relative to now. A future deletion_time is live; an unparsable
+// deletion_time fails closed with a zero-echo error.
+func isVersionDeleted(destroyed bool, deletionTime string, now time.Time) (bool, error) {
+	if destroyed {
+		return true, nil
+	}
+	dt := strings.TrimSpace(deletionTime)
+	if dt == "" {
+		return false, nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, dt)
+	if err != nil {
+		return false, errors.New("hubvault: vault kv metadata: invalid deletion_time")
+	}
+	return !t.After(now), nil
+}
+
+// requireKVv2Mount verifies via Vault's /v1/sys/internal/ui/mounts/<mount>/<subpath>
+// endpoint that mount is a KV v2 secrets engine. Any non-200 status fails closed
+// with statusError; a 200 whose type != "kv", options["version"] != "2", or
+// mismatched data.path returns ErrUnsupportedKVVersion.
+func (c *Client) requireKVv2Mount(ctx context.Context, mount, subpath, token string) error {
+	mountURL := "/v1/sys/internal/ui/mounts/" + escapeVaultPath(mount) + "/" + escapeVaultPath(subpath)
+	status, body, err := c.do(ctx, http.MethodGet, mountURL, nil, token)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return statusError("sys/internal/ui/mounts", status)
+	}
+	var resp struct {
+		Data *struct {
+			Path    string            `json:"path"`
+			Type    string            `json:"type"`
+			Options map[string]string `json:"options"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &resp) != nil || resp.Data == nil {
+		return errors.New("hubvault: vault sys/internal/ui/mounts: malformed response")
+	}
+	if resp.Data.Path != "" && resp.Data.Path != mount+"/" {
+		return ErrUnsupportedKVVersion
+	}
+	if resp.Data.Type != "kv" || resp.Data.Options["version"] != "2" {
+		return ErrUnsupportedKVVersion
+	}
+	return nil
 }

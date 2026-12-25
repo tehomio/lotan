@@ -28,6 +28,9 @@ var (
 	// ErrPathNotAllowed is returned when a probe or seed request targets a
 	// secret or path not authorized for the repository.
 	ErrPathNotAllowed = errors.New("hubvault: vault path is not allowed for repository")
+	// ErrAddMissingKeysUnregistered is returned when add-missing-keys seeding
+	// targets an unregistered path matched only via seed_prefixes.
+	ErrAddMissingKeysUnregistered = errors.New("hubvault: add-missing-keys is allowed only for registered mechanical secrets")
 )
 
 // SecretSpec is one trusted `[vault.secrets."<id>"]` registry entry.
@@ -506,6 +509,9 @@ func (r *PolicyResolver) AuthorizeSeed(hubRepoID, repoName string, req SeedReque
 			full := mount + "/" + vaultPath
 			if !hasPrefixMatch(full, repoPol.SeedPrefixes) {
 				return ResolvedSeed{}, ErrPathNotAllowed
+			}
+			if mode == SeedModeAddMissingKeys {
+				return ResolvedSeed{}, ErrAddMissingKeysUnregistered
 			}
 			if err := req.Spec.Validate(); err != nil {
 				return ResolvedSeed{}, err

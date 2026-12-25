@@ -57,6 +57,25 @@ func newFakeVault(t *testing.T) *fakeVault {
 	mux.HandleFunc("POST /v1/auth/token/revoke-accessor", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("GET /v1/sys/internal/ui/mounts/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		rest := strings.TrimPrefix(r.URL.Path, "/v1/sys/internal/ui/mounts/")
+		mount := rest
+		if m, _, ok := strings.Cut(rest, "/metadata/"); ok {
+			mount = m
+		} else if m, _, ok := strings.Cut(rest, "/data/"); ok {
+			mount = m
+		} else if m, _, ok := strings.Cut(rest, "/"); ok {
+			mount = m
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"path":    mount + "/",
+				"type":    "kv",
+				"options": map[string]string{"version": "2"},
+			},
+		})
+	})
 	mux.HandleFunc("GET /v1/kv/metadata/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		key := strings.TrimPrefix(r.URL.Path, "/v1/kv/metadata/")
