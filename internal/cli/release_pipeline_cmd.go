@@ -262,26 +262,25 @@ func buildLocalReleasePlan(repoRoot, base, component, title string, pipeline lif
 		ProtoFiles:     pipeline.RiskPaths.ProtoFiles.Value,
 	}
 
-	migFile := "internal/hubstore/migrations.go"
 	var mainVersions []int
 	var mergeBaseVersions []int
-	var headMigrations []byte
+	var headMigrationFiles map[string][]byte
 	var collisions []releaseplan.MigrationCollision
-	if baseMig, ok := runGit("-C", repoRoot, "show", base+":"+migFile); ok && strings.TrimSpace(baseMig) != "" {
-		if mv, err := releaseplan.DetectMigrationVersions([]byte(baseMig)); err == nil {
+	if baseFiles := gitMigrationFiles(repoRoot, base); len(baseFiles) > 0 {
+		if mv, err := releaseplan.DetectMigrationVersionsFromFiles(baseFiles); err == nil {
 			mainVersions = mv
 		}
 	}
 	if mb, ok := runGit("-C", repoRoot, "merge-base", base, "HEAD"); ok && strings.TrimSpace(mb) != "" {
-		if mbMig, ok := runGit("-C", repoRoot, "show", strings.TrimSpace(mb)+":"+migFile); ok && strings.TrimSpace(mbMig) != "" {
-			if mbv, err := releaseplan.DetectMigrationVersions([]byte(mbMig)); err == nil {
+		if mbFiles := gitMigrationFiles(repoRoot, strings.TrimSpace(mb)); len(mbFiles) > 0 {
+			if mbv, err := releaseplan.DetectMigrationVersionsFromFiles(mbFiles); err == nil {
 				mergeBaseVersions = mbv
 			}
 		}
 	}
-	if raw, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(migFile))); err == nil {
-		headMigrations = raw
-		if hv, err := releaseplan.DetectMigrationVersions(raw); err == nil {
+	if headFiles := worktreeMigrationFiles(repoRoot); len(headFiles) > 0 {
+		headMigrationFiles = headFiles
+		if hv, err := releaseplan.DetectMigrationVersionsFromFiles(headFiles); err == nil {
 			collisions = releaseplan.CheckMigrationCollisions(mainVersions, []releaseplan.MigrationCandidate{
 				{Ref: "HEAD", Versions: hv, BaseVersions: mergeBaseVersions},
 			})
@@ -301,7 +300,7 @@ func buildLocalReleasePlan(repoRoot, base, component, title string, pipeline lif
 		Title:                 title,
 		ChangedFiles:          changedFiles,
 		DiffLines:             diffLines,
-		MigrationsContent:     headMigrations,
+		MigrationFiles:        headMigrationFiles,
 		MainMigrationVersions: mainVersions,
 		RiskPaths:             riskPaths,
 	})
@@ -320,6 +319,46 @@ func buildLocalReleasePlan(repoRoot, base, component, title string, pipeline lif
 		Risk:         &profile,
 		Collisions:   collisions,
 	}, nil
+}
+
+func gitMigrationFiles(repoRoot, ref string) map[string][]byte {
+	out, ok := runGit("-C", repoRoot, "ls-tree", "--name-only", ref, "internal/hubstore/")
+	if !ok {
+		return nil
+	}
+	files := map[string][]byte{}
+	for _, line := range strings.Split(out, "\n") {
+		p := strings.TrimSpace(line)
+		if !releaseplan.IsMigrationFile(p) {
+			continue
+		}
+		if content, ok := runGit("-C", repoRoot, "show", ref+":"+p); ok && strings.TrimSpace(content) != "" {
+			files[p] = []byte(content)
+		}
+	}
+	return files
+}
+
+func worktreeMigrationFiles(repoRoot string) map[string][]byte {
+	dir := filepath.Join(repoRoot, "internal", "hubstore")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	files := map[string][]byte{}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		p := "internal/hubstore/" + entry.Name()
+		if !releaseplan.IsMigrationFile(p) {
+			continue
+		}
+		if raw, err := os.ReadFile(filepath.Join(dir, entry.Name())); err == nil {
+			files[p] = raw
+		}
+	}
+	return files
 }
 
 func gitDiffStats(repoRoot, base string) ([]string, int, error) {

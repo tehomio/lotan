@@ -1954,9 +1954,10 @@ unavailable instead of running the agent unsandboxed.
   forward-only, with shared DDL plus per-dialect statements in one transaction.
   Legacy sequential migrations stay in `internal/hubstore/migrations.go`. New
   migrations use one `internal/hubstore/migration_<YYYYMMDDNN>_<slug>.go` file
-  each and register in `init()` via `registerMigration`. Both
-  `registerMigration` and `allMigrations` fail fast with a panic on
-  non-positive, out-of-int32-range, or duplicate versions. The runner sorts
+  each and register in `init()` via `registerMigration`. `registerMigration`
+  fails fast with a panic on non-positive, out-of-int32-range, or duplicate
+  versions, and `allMigrations` panics on any duplicate version across legacy
+  and registered migrations. The runner sorts
   migrations ascending and applies every version absent from
   `schema_migrations`, without requiring contiguous timestamps. On Postgres, a
   session-level advisory lock serializes migrations across hub replicas that

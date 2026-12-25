@@ -84,10 +84,25 @@ func riskForgeFixture(t *testing.T, headVersions []int, baseStatus int, baseVers
 	}))
 	mux.HandleFunc("GET /repos/org/app/actions/runs", reply(map[string]any{"workflow_runs": []any{}}))
 	mux.HandleFunc("GET /repos/org/app/commits/"+headSHA+"/status", reply(map[string]any{"state": "pending", "statuses": []any{}}))
+	const migrationsFile = "internal/hubstore/migrations.go"
 	mux.HandleFunc("GET /repos/org/app/pulls/7/files", reply([]any{map[string]any{"filename": migrationsFile}}))
 	file := func(content []byte) map[string]any {
 		return map[string]any{"type": "file", "encoding": "base64", "sha": headSHA, "content": base64.StdEncoding.EncodeToString(content)}
 	}
+	mux.HandleFunc("GET /repos/org/app/contents/"+migrationsDir, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("ref") {
+		case headSHA:
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"type": "file", "path": migrationsFile}})
+		case baseSHA:
+			if baseStatus != http.StatusOK {
+				http.Error(w, `{"message":"nope"}`, baseStatus)
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"type": "file", "path": migrationsFile}})
+		default:
+			http.NotFound(w, r)
+		}
+	})
 	mux.HandleFunc("GET /repos/org/app/contents/"+migrationsFile, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("ref") {
 		case headSHA:

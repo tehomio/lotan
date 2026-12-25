@@ -8,11 +8,11 @@ Every repository opts into one of three archetypes via data-only `[release.pipel
 
 | Archetype | Reference Repo | Pre-Merge Planning Gate | Ring 0 Qualification | Stable Cut | Ring 1 Soak & Ring 2 Rollout |
 |---|---|---|---|---|---|
-| `versioned-artifact` | `tehomio/lotan` | Risk scorer + AST `migrations.go` collision gate + solo-vs-batch train | `v<next>-rc.<N>.<sha7>` via `rc_qualify.yml` -> `release.yml` (`workflow_call`) -> Ephemeral RC Sandbox (`<=20m`) + Layer 2 QA/Golden Tier B (`<=15m`) + optional Ring 0b `staging_adapter` | `ReleasePRManager` gated on exact `head_sha` `ReleaseReadiness` attestation (+ `release-promote` for `solo`/major) | Ring 1 prod soak -> opens Ring 2 fleet rollout; soak failure rolls back, engages `release_hold` + `patch-only`, freezes queued plans, and drains a `caused-by` fix bead |
+| `versioned-artifact` | `tehomio/lotan` | Risk scorer + AST `migration*.go` collision gate + solo-vs-batch train | `v<next>-rc.<N>.<sha7>` via `rc_qualify.yml` -> `release.yml` (`workflow_call`) -> Ephemeral RC Sandbox (`<=20m`) + Layer 2 QA/Golden Tier B (`<=15m`) + optional Ring 0b `staging_adapter` | `ReleasePRManager` gated on exact `head_sha` `ReleaseReadiness` attestation (+ `release-promote` for `solo`/major) | Ring 1 prod soak -> opens Ring 2 fleet rollout; soak failure rolls back, engages `release_hold` + `patch-only`, freezes queued plans, and drains a `caused-by` fix bead |
 | `staged-monorepo` | `tehomio/zaphon` | Per-component risk scoring + cross-repo `solo` coupling | Component `dev` deployment + deterministic Tier A + read-only `qa-breaker` diff probe | Per-component `ReleasePRManager` serialized 1-at-a-time after `head_sha` attestation | Prod bump PR -> Ring 1 prod soak -> auto-freeze + rollback on failure |
 | `continuous-gitops` | `tehomio/tevel` | Layer-risk solo-vs-batch PR trains | Read-only pre-merge plan/template/check + diff blast-radius `qa-breaker` attestation on PR `head_sha` | Direct merge to `main` gated by `ReleasePlan` + attestation | Post-apply Ring 1 soak -> auto-freeze + `deploy_hold` + forward-fix bead on failure |
 
-## 2. Deterministic Risk Scoring & `migrations.go` Collision Gate
+## 2. Deterministic Risk Scoring & Migration Collision Gate
 
 `internal/releaseplan` scores every candidate PR or epic deterministically (stdlib only) into one of three train kinds persisted in `hub_release_plans`:
 

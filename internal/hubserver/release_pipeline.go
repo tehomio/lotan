@@ -483,6 +483,7 @@ type releasePlanCandidateRequest struct {
 	CompanionRepo         string                      `json:"companionRepo"`
 	CompanionEpic         string                      `json:"companionEpic"`
 	MigrationsContent     string                      `json:"migrationsContent"`
+	MigrationFiles        map[string]string           `json:"migrationFiles"`
 	MainMigrationVersions []int                       `json:"mainMigrationVersions"`
 	BaseMigrationVersions []int                       `json:"baseMigrationVersions"`
 	RiskPaths             releasePlanRiskPathsRequest `json:"riskPaths"`
@@ -510,8 +511,32 @@ type releasePlanCreateRequest struct {
 	CompanionRepo         string                      `json:"companionRepo"`
 	CompanionEpic         string                      `json:"companionEpic"`
 	MigrationsContent     string                      `json:"migrationsContent"`
+	MigrationFiles        map[string]string           `json:"migrationFiles"`
 	MainMigrationVersions []int                       `json:"mainMigrationVersions"`
 	RiskPaths             releasePlanRiskPathsRequest `json:"riskPaths"`
+}
+
+func toMigrationFiles(in map[string]string) map[string][]byte {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string][]byte, len(in))
+	for k, v := range in {
+		out[k] = []byte(v)
+	}
+	return out
+}
+
+func detectCandidateMigrationVersions(c releaseplan.Candidate) ([]int, bool, error) {
+	if len(c.MigrationFiles) > 0 {
+		v, err := releaseplan.DetectMigrationVersionsFromFiles(c.MigrationFiles)
+		return v, true, err
+	}
+	if len(c.MigrationsContent) > 0 {
+		v, err := releaseplan.DetectMigrationVersions(c.MigrationsContent)
+		return v, true, err
+	}
+	return nil, false, nil
 }
 
 func (c releasePlanCandidateRequest) toCandidate(fallbackMain []int, fallbackPaths releaseplan.RiskPaths) releaseplan.Candidate {
@@ -538,6 +563,7 @@ func (c releasePlanCandidateRequest) toCandidate(fallbackMain []int, fallbackPat
 		CompanionRepo:         c.CompanionRepo,
 		CompanionEpic:         c.CompanionEpic,
 		MigrationsContent:     []byte(c.MigrationsContent),
+		MigrationFiles:        toMigrationFiles(c.MigrationFiles),
 		MainMigrationVersions: mainVers,
 		RiskPaths:             rp,
 	}
@@ -564,19 +590,18 @@ func scorePlanRequest(body releasePlanCreateRequest) (releaseplan.RiskProfile, [
 			CompanionRepo:         body.CompanionRepo,
 			CompanionEpic:         body.CompanionEpic,
 			MigrationsContent:     []byte(body.MigrationsContent),
+			MigrationFiles:        toMigrationFiles(body.MigrationFiles),
 			MainMigrationVersions: body.MainMigrationVersions,
 			RiskPaths:             topPaths,
 		}
 		profile := releaseplan.ScoreCandidate(c)
 		var collisions []releaseplan.MigrationCollision
 		var rebase []releaseplan.MigrationAssignment
-		if len(c.MigrationsContent) > 0 {
-			if vers, err := releaseplan.DetectMigrationVersions(c.MigrationsContent); err == nil {
-				mc := []releaseplan.MigrationCandidate{{Ref: cmp.Or(body.HeadRef, "candidate"), Versions: vers}}
-				collisions = releaseplan.CheckMigrationCollisions(body.MainMigrationVersions, mc)
-				if len(collisions) > 0 {
-					rebase = releaseplan.MigrationRebaseOrder(body.MainMigrationVersions, mc)
-				}
+		if vers, ok, err := detectCandidateMigrationVersions(c); ok && err == nil {
+			mc := []releaseplan.MigrationCandidate{{Ref: cmp.Or(body.HeadRef, "candidate"), Versions: vers}}
+			collisions = releaseplan.CheckMigrationCollisions(body.MainMigrationVersions, mc)
+			if len(collisions) > 0 {
+				rebase = releaseplan.MigrationRebaseOrder(body.MainMigrationVersions, mc)
 			}
 		}
 		return profile, collisions, rebase
@@ -607,15 +632,13 @@ func scorePlanRequest(body releasePlanCreateRequest) (releaseplan.RiskProfile, [
 				agg.MigrationVersions = append(agg.MigrationVersions, v)
 			}
 		}
-		if len(c.MigrationsContent) > 0 {
-			if vers, err := releaseplan.DetectMigrationVersions(c.MigrationsContent); err == nil {
-				ref := cmp.Or(strings.TrimSpace(candReq.Ref), strings.TrimSpace(candReq.HeadRef), fmt.Sprintf("candidate-%d", i+1))
-				migCandidates = append(migCandidates, releaseplan.MigrationCandidate{
-					Ref:          ref,
-					Versions:     vers,
-					BaseVersions: candReq.BaseMigrationVersions,
-				})
-			}
+		if vers, ok, err := detectCandidateMigrationVersions(c); ok && err == nil {
+			ref := cmp.Or(strings.TrimSpace(candReq.Ref), strings.TrimSpace(candReq.HeadRef), fmt.Sprintf("candidate-%d", i+1))
+			migCandidates = append(migCandidates, releaseplan.MigrationCandidate{
+				Ref:          ref,
+				Versions:     vers,
+				BaseVersions: candReq.BaseMigrationVersions,
+			})
 		}
 	}
 	slices.Sort(agg.MigrationVersions)

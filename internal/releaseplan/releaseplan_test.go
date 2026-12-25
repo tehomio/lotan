@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/releasetrain"
 )
 
@@ -48,6 +49,14 @@ func TestScoreCandidateTrainKinds(t *testing.T) {
 		{
 			name:         "migration forces solo and staging",
 			in:           Candidate{Title: "feat(hubstore): v7", ChangedFiles: []string{"internal/hubstore/migrations.go"}},
+			wantKind:     TrainSolo,
+			wantScore:    50,
+			wantTriggers: []string{TriggerMigration},
+			wantPlan:     true, wantPromote: true, wantStaging: true,
+		},
+		{
+			name:         "standalone YYYYMMDDNN migration forces solo and staging",
+			in:           Candidate{Title: "feat(hubstore): ops table", ChangedFiles: []string{"internal/hubstore/migration_2026122401_ops.go"}},
 			wantKind:     TrainSolo,
 			wantScore:    50,
 			wantTriggers: []string{TriggerMigration},
@@ -157,8 +166,8 @@ func TestDetectMigrationVersionsOnRealHubstore(t *testing.T) {
 		t.Fatalf("DetectMigrationVersions(hubstore) = %v, %v", versions, err)
 	}
 	fsVersions, err := DetectMigrationVersionsFromFS(os.DirFS("../hubstore"), ".")
-	if err != nil || !reflect.DeepEqual(fsVersions, versions) {
-		t.Fatalf("DetectMigrationVersionsFromFS(hubstore) = %v, %v; want %v", fsVersions, err, versions)
+	if err != nil || !reflect.DeepEqual(fsVersions, hubstore.SchemaVersions()) {
+		t.Fatalf("DetectMigrationVersionsFromFS(hubstore) = %v, %v; want %v", fsVersions, err, hubstore.SchemaVersions())
 	}
 }
 
@@ -198,7 +207,7 @@ func TestDetectMigrationVersionsMultiFileAndRanges(t *testing.T) {
 		}
 	}
 	// Out-of-range versions must be rejected.
-	for _, invalid := range []string{"0", "100000000", "1999999999", "2147483648"} {
+	for _, invalid := range []string{"0", "100000000", "2000010099", "2147483648"} {
 		if _, err := DetectMigrationVersions(standalone(invalid)); err == nil {
 			t.Errorf("invalid version %s accepted, want error", invalid)
 		}
