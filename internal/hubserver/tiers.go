@@ -264,10 +264,14 @@ func (s *Server) auditHumanChange(next http.Handler, w http.ResponseWriter, r *h
 	if len(seg) >= 4 && seg[2] == "repos" {
 		repo = seg[3]
 	}
-	s.auditBestEffort(r, AuditEvent{
+	actx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), signInAuditTimeout)
+	defer cancel()
+	if err := s.audit(actx, AuditEvent{
 		Repo: s.auditRequestRepo(r, repo), Action: "api.request", Target: s.auditRequestTarget(r), Outcome: outcome,
 		Reason: http.StatusText(status), Detail: map[string]any{"status": status},
-	})
+	}); err != nil {
+		s.log.Warn("action audit failed", "action", "api.request", "outcome", outcome, "err", err)
+	}
 }
 
 // statusWriter remembers the status a handler wrote.

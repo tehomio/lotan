@@ -76,6 +76,7 @@ const (
 	actionClearExhausted   = "run.clear_exhausted"
 	actionKillPane         = "pane.kill"
 	actionLeaseAbort       = "lease.abort"
+	actionQuestionAnswer   = "question.answer"
 )
 
 // Approval kinds the action routes create or act on.

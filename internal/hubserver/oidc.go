@@ -83,8 +83,14 @@ func (a *authenticator) oidcPrincipal(r *http.Request) (Principal, error) {
 	if a.oidc == nil || a.store == nil {
 		return Principal{}, ErrUnauthenticated
 	}
-	for _, value := range sessionCookieValues(r) {
-		sess, err := a.store.LookupSessionByHash(r.Context(), hubstore.HashToken(value), a.now())
+	values := sessionCookieValues(r)
+	if len(values) == 0 {
+		return Principal{}, ErrUnauthenticated
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), signInStoreTimeout)
+	defer cancel()
+	for _, value := range values {
+		sess, err := a.store.LookupSessionByHash(ctx, hubstore.HashToken(value), a.now())
 		switch {
 		case errors.Is(err, hubstore.ErrSessionNotFound):
 			continue
@@ -128,14 +134,20 @@ func (s *Server) revokeCookieSessions(r *http.Request) (subject string) {
 	if s.opts.OIDC == nil || s.opts.Store == nil {
 		return ""
 	}
-	for _, value := range sessionCookieValues(r) {
+	values := sessionCookieValues(r)
+	if len(values) == 0 {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), signInStoreTimeout)
+	defer cancel()
+	for _, value := range values {
 		hash := hubstore.HashToken(value)
 		if subject == "" {
-			if sess, err := s.opts.Store.LookupSessionByHash(r.Context(), hash, s.auth.now()); err == nil {
+			if sess, err := s.opts.Store.LookupSessionByHash(ctx, hash, s.auth.now()); err == nil {
 				subject = sess.Subject
 			}
 		}
-		err := s.opts.Store.RevokeSessionByHash(r.Context(), hash, s.auth.now())
+		err := s.opts.Store.RevokeSessionByHash(ctx, hash, s.auth.now())
 		if err != nil && !errors.Is(err, hubstore.ErrSessionNotFound) {
 			s.log.Warn("revoking a signed-out session failed", "err", err)
 		}
@@ -284,10 +296,12 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prior := s.revokeCookieSessions(r)
-	sess, err := s.opts.Store.CreateSession(r.Context(), hubstore.NewSession{
+	cctx, ccancel := context.WithTimeout(r.Context(), signInStoreTimeout)
+	sess, err := s.opts.Store.CreateSession(cctx, hubstore.NewSession{
 		IDHash: hash, Subject: id.Subject, Username: id.Username, Role: string(id.Role), Host: pub.Host,
 		AuthTime: authTime, IdleTimeout: cfg.IdleTimeout, AbsoluteExpiresAt: now.Add(cfg.AbsoluteTimeout), Now: now,
 	})
+	ccancel()
 	if err != nil {
 		s.log.Error("OIDC session could not be stored", "err", err)
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "the session could not be stored; try again")
@@ -350,10 +364,14 @@ func (s *Server) refuseIdentity(w http.ResponseWriter, r *http.Request, id *oidc
 			name = ActorOIDCPrefix + id.Subject
 		}
 		p := Principal{Name: name, Subject: id.Subject, viaOIDC: true}
-		s.auditBestEffort(withRequestActor(r, p), AuditEvent{
+		actx, cancel := context.WithTimeout(context.WithoutCancel(withRequestActor(r, p).Context()), signInAuditTimeout)
+		if err := s.audit(actx, AuditEvent{
 			Action: actionSignIn, Target: id.Subject, Outcome: AuditDenied, Reason: msg,
 			Detail: map[string]any{"method": "oidc", "groups": id.Groups},
-		})
+		}); err != nil {
+			s.log.Warn("action audit failed", "action", actionSignIn, "outcome", AuditDenied, "err", err)
+		}
+		cancel()
 	}
 	writeError(w, http.StatusForbidden, code, msg)
 }
