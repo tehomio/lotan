@@ -133,12 +133,12 @@
   `[release_pipeline]` enabled (`--supervisor-config`, plus a server forge);
   without it `POST .../release-plans` answers 409 `release-pipeline-disabled`.
 - The `go-integration` Tier-1 wall-clock gate's runner-speed probe must load
-  every vCPU (`nproc` parallel copies), not one thread: some Azure-hosted
-  runners time a single-threaded loop faster than AWS-hosted runners yet run
-  the multi-process suite about 1.4x slower, so a single-threaded probe left
-  them un-normalised and over the 75s ceiling (lotan-drz2g). `ref_ms` must be
-  the parallel time on a fast runner (2900ms, AWS 4 vCPU), not the one-copy
-  time: four copies take about 2x one copy even on AWS, so a one-copy
-  reference (the first 1500ms) scaled fast runners to x1.95 and let a 25%
-  slowdown pass. The `Cloud:` line of the job's "Set up job" log names the
-  runner's host.
+  every vCPU (`nproc` parallel workers) with suite-like work (short process
+  spawns, small file writes, and SQLite WAL writes), not a pure-CPU loop or a
+  single thread: some Azure-hosted runners match AWS on ALU speed yet run the
+  multi-process suite ~1.45x slower on process spawns and filesystem/SQLite
+  I/O, and retrying on the same slow runner repeats the same slowness
+  (lotan-drz2g, lotan-7ns3e, lotan-lnyvm). `ref_ms` must stay calibrated to the
+  parallel probe time on a fast AWS 4-vCPU runner (so fast runners scale
+  x1.00). The `Cloud:` line of the job's "Set up job" log and the gate step's
+  `Tier-1 runner identity:` line name the runner's host.
