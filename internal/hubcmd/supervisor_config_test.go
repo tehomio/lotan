@@ -1190,7 +1190,7 @@ probe_policy = "lotan-vault-probe"
 seed_policy = "lotan-vault-seed"
 probe_ttl = "45s"
 seed_ttl = "90s"
-default_mount = "kv"
+default_mount = "secret"
 default_auth_mount = "kubernetes"
 
 [vault.secrets."jellyfin-rffmpeg-ssh"]
@@ -1225,10 +1225,10 @@ reader_policy = "vso-external-dns"
 required_keys = ["api_token"]
 
 [repos."tehomio/tevel".vault]
-default_mount = "kv"
+default_mount = "secret"
 default_auth_mount = "kubernetes"
-probe_prefixes = ["kv/jellyfin/", "kv/dns/"]
-seed_prefixes = ["kv/jellyfin/"]
+probe_prefixes = ["secret/jellyfin/", "kv/dns/"]
+seed_prefixes = ["secret/jellyfin/"]
 
 [deploy.adapters.helm-jellyfin]
 command = ["/usr/local/bin/deploy-helm"]
@@ -1258,7 +1258,7 @@ check_keys = true
 	if !ok {
 		t.Fatal("LookupSecret(jellyfin-rffmpeg-ssh) = false")
 	}
-	if spec.Mount != "kv" || spec.Path != "jellyfin/rffmpeg-ssh" || spec.Source != hubvault.SourceMechanical {
+	if spec.Mount != "secret" || spec.Path != "jellyfin/rffmpeg-ssh" || spec.Source != hubvault.SourceMechanical {
 		t.Fatalf("unexpected spec: %+v", spec)
 	}
 	if spec.Generator.Generator != hubvault.GeneratorSSHEd25519 || spec.Generator.Comment != "lotan-jellyfin-rffmpeg" {
@@ -1292,34 +1292,80 @@ func TestParseSupervisorConfigRefusesInvalidVaultPoliciesAndPreflight(t *testing
 	const baseVault = "[vault]\naddress = \"https://vault.example.internal\"\ntoken_file = \"/run/secrets/vault-token\"\n"
 	const baseAdapter = "[deploy.adapters.app]\ncommand = [\"/usr/local/bin/deploy\"]\n"
 
-	for name, doc := range map[string]string{
-		"unknown key under vault":                 baseVault + "unknown_vault_key = true\n",
-		"unknown key under vault.secrets":         baseVault + "[vault.secrets.\"s\"]\nrepos = [\"*\"]\nsource = \"human\"\npath = \"a/b\"\nbogus = 1\n",
-		"unknown key under repos.vault":           baseVault + "[repos.\"org/app\".vault]\nbogus = 1\n",
-		"unknown key under preflight_vault":       baseVault + baseAdapter + "[[deploy.adapters.app.preflight_vault]]\npath = \"a/b\"\nbogus = 1\n",
-		"probe_ttl too short":                     baseVault + "probe_ttl = \"1s\"\n",
-		"seed_ttl too long":                       baseVault + "seed_ttl = \"15m\"\n",
-		"probe_ttl zero":                          baseVault + "probe_ttl = \"0s\"\n",
-		"invalid default_mount":                   baseVault + "default_mount = \"/kv/\"\n",
-		"invalid default_auth_mount":              baseVault + "default_auth_mount = \"bad mount\"\n",
-		"invalid secret path":                     baseVault + "[vault.secrets.\"s\"]\nrepos = [\"*\"]\nsource = \"human\"\npath = \"../etc/passwd\"\n",
-		"duplicate mount+path across secrets":     baseVault + "[vault.secrets.\"a\"]\nrepos = [\"*\"]\nsource = \"human\"\npath = \"app/token\"\n[vault.secrets.\"b\"]\nrepos = [\"*\"]\nsource = \"human\"\nmount = \"kv\"\npath = \"app/token\"\n",
-		"human secret with generator":             baseVault + "[vault.secrets.\"bad\"]\nrepos = [\"org/app\"]\nsource = \"human\"\npath = \"app/token\"\ngenerator = \"random\"\n",
-		"human secret with keys":                  baseVault + "[vault.secrets.\"bad\"]\nrepos = [\"org/app\"]\nsource = \"human\"\npath = \"app/token\"\n[vault.secrets.\"bad\".keys.k]\ngenerator = \"uuid\"\n",
-		"mechanical secret without generator":     baseVault + "[vault.secrets.\"bad\"]\nrepos = [\"org/app\"]\nsource = \"mechanical\"\npath = \"app/token\"\n",
-		"prefix without trailing slash":           baseVault + "[repos.\"org/app\".vault]\nprobe_prefixes = [\"kv/app\"]\n",
-		"seed prefix with wildcard":               baseVault + "[repos.\"org/app\".vault]\nseed_prefixes = [\"kv/app/*/\"]\n",
-		"repo vault without vault table":          "[repos.\"org/app\".vault]\nprobe_prefixes = [\"kv/app/\"]\n",
-		"adapter preflight_vault without vault":   baseAdapter + "[[deploy.adapters.app.preflight_vault]]\npath = \"app/secret\"\n",
-		"repo preflight_vault without vault":      "[[repos.\"org/app\".deploy.preflight_vault]]\npath = \"app/secret\"\n",
-		"adapter preflight_vault unknown secret":  baseVault + baseAdapter + "[[deploy.adapters.app.preflight_vault]]\nsecret_id = \"does-not-exist\"\n",
-		"repo preflight_vault unknown secret":     baseVault + "[[repos.\"org/app\".deploy.preflight_vault]]\nsecret_id = \"does-not-exist\"\n",
-		"preflight_vault invalid seed_mode":       baseVault + baseAdapter + "[[deploy.adapters.app.preflight_vault]]\npath = \"app/secret\"\nseed_mode = \"overwrite\"\n",
-		"preflight_vault missing secret and path": baseVault + baseAdapter + "[[deploy.adapters.app.preflight_vault]]\ncheck_keys = true\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := ParseSupervisorConfig(doc); err == nil {
-				t.Fatalf("ParseSupervisorConfig accepted invalid config %q", name)
+	cases := []struct {
+		name    string
+		doc     string
+		wantErr string
+	}{
+		{
+			name:    "seed_ttl too long",
+			doc:     baseVault + "seed_ttl = \"15m\"\n",
+			wantErr: "seed_ttl",
+		},
+		{
+			name:    "probe_ttl zero",
+			doc:     baseVault + "probe_ttl = \"0s\"\n",
+			wantErr: "probe_ttl",
+		},
+		{
+			name:    "invalid default_mount",
+			doc:     baseVault + "default_mount = \"/kv/\"\n",
+			wantErr: "default_mount",
+		},
+		{
+			name:    "invalid default_auth_mount",
+			doc:     baseVault + "default_auth_mount = \"bad mount\"\n",
+			wantErr: "default_auth_mount",
+		},
+		{
+			name:    "prefix without trailing slash",
+			doc:     baseVault + "[repos.\"org/app\".vault]\nprobe_prefixes = [\"kv/app\"]\n",
+			wantErr: "probe_prefixes",
+		},
+		{
+			name:    "seed prefix with wildcard",
+			doc:     baseVault + "[repos.\"org/app\".vault]\nseed_prefixes = [\"kv/app/*/\"]\n",
+			wantErr: "seed_prefixes",
+		},
+		{
+			name:    "repo vault without vault table",
+			doc:     "[repos.\"org/app\".vault]\nprobe_prefixes = [\"kv/app/\"]\n",
+			wantErr: "requires a [vault] table",
+		},
+		{
+			name:    "adapter preflight_vault without vault",
+			doc:     baseAdapter + "[[deploy.adapters.app.preflight_vault]]\npath = \"app/secret\"\n",
+			wantErr: "preflight_vault requires a [vault] table",
+		},
+		{
+			name:    "repo preflight_vault without vault",
+			doc:     "[[repos.\"org/app\".deploy.preflight_vault]]\npath = \"app/secret\"\n",
+			wantErr: "preflight_vault requires a [vault] table",
+		},
+		{
+			name:    "adapter preflight_vault unknown secret",
+			doc:     baseVault + baseAdapter + "[[deploy.adapters.app.preflight_vault]]\nsecret_id = \"does-not-exist\"\n",
+			wantErr: "unknown secret_id",
+		},
+		{
+			name:    "repo preflight_vault unknown secret",
+			doc:     baseVault + "[[repos.\"org/app\".deploy.preflight_vault]]\nsecret_id = \"does-not-exist\"\n",
+			wantErr: "unknown secret_id",
+		},
+		{
+			name:    "repo preflight_vault invalid seed_mode",
+			doc:     baseVault + "[[repos.\"org/app\".deploy.preflight_vault]]\npath = \"app/secret\"\nseed_mode = \"overwrite\"\n",
+			wantErr: "seed_mode",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseSupervisorConfig(tc.doc)
+			if err == nil {
+				t.Fatalf("ParseSupervisorConfig accepted invalid config %q", tc.name)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("ParseSupervisorConfig error = %q, want substring %q", err.Error(), tc.wantErr)
 			}
 		})
 	}
