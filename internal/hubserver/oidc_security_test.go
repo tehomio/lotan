@@ -144,6 +144,7 @@ func TestOIDCSecurityReadsAreViewerTheAuditIsOperatorAndRotateIsAdmin(t *testing
 	}
 }
 
+// @spec-drift-reviewed: supervisor-release-control
 // @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
 func TestOIDCStaleAdminMustReauthenticateToRotateACredential(t *testing.T) {
 	h, rot, _, _ := securityOIDCHub(t)
