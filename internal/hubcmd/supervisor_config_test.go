@@ -1288,6 +1288,7 @@ check_keys = true
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Trusted server-side Vault policy, registry, allowlist, and pre-flight configuration
 func TestParseSupervisorConfigRefusesInvalidVaultPoliciesAndPreflight(t *testing.T) {
 	const baseVault = "[vault]\naddress = \"https://vault.example.internal\"\ntoken_file = \"/run/secrets/vault-token\"\n"
 	const baseAdapter = "[deploy.adapters.app]\ncommand = [\"/usr/local/bin/deploy\"]\n"

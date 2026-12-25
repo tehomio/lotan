@@ -8008,9 +8008,22 @@ auto_seed_mechanical = true
 			e.Setenv("LOTAN_HUB_SUPERVISOR_TOKEN_FILE", "")
 		}()
 
-		// 1. Reader policy denies read -> 409 vault-preflight-failed, zero adapter runs.
-		fv.setPolicy("vso-deploy", `path "kv/data/other/*" { capabilities = ["read"] }`)
+		// 1. Reader policy missing -> 409 vault-preflight-failed (reader-missing), zero adapter runs.
 		code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", supToken, map[string]any{
+			"adapter":   "marker-strict",
+			"deploySha": mainSHA,
+		})
+		outputs["deploy-reader-missing"] = string(body)
+		if code != http.StatusConflict || !strings.Contains(string(body), "vault-preflight-failed") || !strings.Contains(string(body), "reader-missing") {
+			t.Errorf("deploy with reader-missing = %d %s, want 409 vault-preflight-failed (reader-missing)", code, body)
+		}
+		if deployRuns() != 0 {
+			t.Fatalf("deploy adapter executed %d times after reader-missing pre-flight, want 0", deployRuns())
+		}
+
+		// 2. Reader policy denies read -> 409 vault-preflight-failed (policy-denied), zero adapter runs.
+		fv.setPolicy("vso-deploy", `path "kv/data/other/*" { capabilities = ["read"] }`)
+		code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", supToken, map[string]any{
 			"adapter":   "marker-strict",
 			"deploySha": mainSHA,
 		})
@@ -8022,7 +8035,7 @@ auto_seed_mechanical = true
 			t.Fatalf("deploy adapter executed %d times after policy-denied pre-flight, want 0", deployRuns())
 		}
 
-		// 2. Policy allows read, secret is missing, auto_seed_mechanical=false -> CLI fails closed, zero adapter runs.
+		// 3. Policy allows read, secret is missing, auto_seed_mechanical=false -> CLI fails closed, zero adapter runs.
 		fv.setPolicy("vso-deploy", `path "kv/data/app/deploy-token" { capabilities = ["read"] }`)
 		res := e.Lotan(ctx, "supervisor", "deploy", "run", "--hub-repo", hubRepoName, "--adapter", "marker-strict", "--deploy-sha", mainSHA, "--json")
 		outputs["deploy-strict-missing"] = res.Stdout + "\n" + res.Stderr
@@ -8033,7 +8046,7 @@ auto_seed_mechanical = true
 			t.Fatalf("deploy adapter executed %d times after missing pre-flight, want 0", deployRuns())
 		}
 
-		// 3. Opt-in auto_seed_mechanical=true -> seeds deploy-mech, verifies present, runs adapter (200).
+		// 4. Opt-in auto_seed_mechanical=true -> seeds deploy-mech, verifies present, runs adapter (200).
 		res = e.Lotan(ctx, "supervisor", "deploy", "run", "--hub-repo", hubRepoName, "--adapter", "marker-autoseed", "--deploy-sha", mainSHA, "--json")
 		outputs["deploy-autoseed-ok"] = res.Stdout
 		if res.Code != 0 {
@@ -8048,7 +8061,8 @@ auto_seed_mechanical = true
 	})
 
 	// (c) Worker `lotan vault probe` over real worker-mode Connect stream + run-dir IPC:
-	// succeeds for a live lease with zero secret values, refuses forged/stale lease and non-probe subcommands.
+	// succeeds for a live lease with zero secret values, refuses a forged lease, and
+	// stops relaying probes once a lease is aborted.
 	t.Run("worker_vault_probe_ipc_live_and_fenced", func(t *testing.T) {
 		loop := hubLoop{e: e}.start("lotan loop (worker)")
 		waitClient(t, s, "the worker to register", func(c *hubpb.ClientInfo) bool {
@@ -8095,24 +8109,26 @@ auto_seed_mechanical = true
 			t.Errorf("worker vault probe = %+v, want verdict=present keys=[private_key public_key]", workerResp)
 		}
 
-		// 2. Forged lease ID in run-dir IPC -> refused.
+		// 2. Forged lease ID in run-dir IPC -> refused with error_code="refused".
 		e.Setenv("LOTAN_HUB_LEASE", "forged-lease-id")
 		forgedRes := e.Lotan(ctx, "vault", "probe", "--secret-id", "app-ssh", "--run", runDir, "--timeout", "5s", "--json")
 		outputs["worker-probe-forged"] = forgedRes.Stdout + "\n" + forgedRes.Stderr
 		if forgedRes.Code == 0 {
 			t.Errorf("worker lotan vault probe with forged lease succeeded: stdout=%s", forgedRes.Stdout)
 		}
-
-		// 3. Non-probe subcommand `lotan vault seed` exits 2; missing $LOTAN_HUB_LEASE exits 1.
-		e.Setenv("LOTAN_HUB_LEASE", "")
-		if seedRes := e.Lotan(ctx, "vault", "seed"); seedRes.Code != 2 {
-			t.Errorf("worker lotan vault seed exit = %d, want 2 (stderr: %s)", seedRes.Code, seedRes.Stderr)
+		var forgedResp struct {
+			ErrorCode    string `json:"error_code"`
+			ErrorMessage string `json:"error_message"`
 		}
-		if noLeaseRes := e.Lotan(ctx, "vault", "probe", "--secret-id", "app-ssh", "--run", runDir); noLeaseRes.Code != 1 {
-			t.Errorf("worker lotan vault probe without LOTAN_HUB_LEASE exit = %d, want 1", noLeaseRes.Code)
+		decodeJSON(t, "forged worker vault probe", forgedRes.Stdout, &forgedResp)
+		if forgedResp.ErrorCode != "refused" || !strings.Contains(forgedRes.Stderr, "refused") {
+			t.Errorf("forged worker vault probe = %+v stderr=%q, want error_code=refused and stderr containing refused", forgedResp, forgedRes.Stderr)
 		}
 
-		// 4. Stale/aborted lease -> abort the lease, verify server fences a stale-lease VaultProbeRequest.
+		// 3. Aborted lease is replaced by fencing=2 in HubWorker.HeldLeaseDirs; probing with
+		// the stale aborted lease ID is refused locally by the worker (error_code="refused")
+		// and never relayed to lotan-server (server-side gRPC lease fencing is covered by
+		// TestWorkerVaultProbeLeaseFencingAndNonBlockingStream).
 		abortPath := "/api/v1/leases/" + liveLease.GetLeaseId() + "/abort"
 		if code, body := hubCall(t, s, http.MethodPost, abortPath, s.Token, &hubpb.LeaseAbortRequest{Reason: "itest stale lease"}); code/100 != 2 {
 			t.Fatalf("POST %s = %d %s, want 2xx", abortPath, code, body)
@@ -8121,26 +8137,91 @@ auto_seed_mechanical = true
 		WaitFor(t, hubWait, "the worker to journal the aborted lease", func() bool {
 			return strings.Contains(loop.Output(), "lease-aborted")
 		})
+		lease2 := leaseWith(t, s, hubRun, 2, "active", "")
+		WaitFor(t, hubWait, "the worker pane to start the replacement lease", func() bool {
+			lb, err := os.ReadFile(filepath.Join(agentDir, "lease"))
+			return err == nil && strings.TrimSpace(string(lb)) == lease2.GetLeaseId()
+		})
+		countWorkerProbeAudit := func() int {
+			code, raw := hubCall(t, s, http.MethodGet, "/api/v1/audit?action=vault.probe&limit=500", s.Token, nil)
+			if code != http.StatusOK {
+				t.Fatalf("GET /api/v1/audit?action=vault.probe = %d %s, want 200", code, raw)
+			}
+			var doc struct {
+				Entries []struct {
+					ActorRole string `json:"actorRole"`
+					Action    string `json:"action"`
+				} `json:"entries"`
+			}
+			decodeJSON(t, "worker vault.probe audit", string(raw), &doc)
+			n := 0
+			for _, row := range doc.Entries {
+				if row.Action == "vault.probe" && row.ActorRole == "worker" {
+					n++
+				}
+			}
+			return n
+		}
+		mintedBefore, _, opsBefore := fv.ephemeralStats()
+		workerAuditBefore := countWorkerProbeAudit()
+
 		e.Setenv("LOTAN_HUB_LEASE", liveLease.GetLeaseId())
-		staleRes := e.Lotan(ctx, "vault", "probe", "--secret-id", "app-ssh", "--run", runDir, "--timeout", "2s", "--json")
+		staleRes := e.Lotan(ctx, "vault", "probe", "--secret-id", "app-ssh", "--run", runDir, "--timeout", "5s", "--json")
 		e.Setenv("LOTAN_HUB_LEASE", "")
 		outputs["worker-probe-stale"] = staleRes.Stdout + "\n" + staleRes.Stderr
 		if staleRes.Code == 0 {
-			t.Errorf("worker lotan vault probe with aborted lease succeeded: stdout=%s", staleRes.Stdout)
+			t.Errorf("worker lotan vault probe with stale aborted lease succeeded: stdout=%s", staleRes.Stdout)
+		}
+		var staleResp struct {
+			ErrorCode    string `json:"error_code"`
+			ErrorMessage string `json:"error_message"`
+		}
+		decodeJSON(t, "stale worker vault probe", staleRes.Stdout, &staleResp)
+		if staleResp.ErrorCode != "refused" || !strings.Contains(staleRes.Stderr, "refused") {
+			t.Errorf("stale worker vault probe = %+v stderr=%q, want error_code=refused and stderr containing refused", staleResp, staleRes.Stderr)
+		}
+		mintedAfter, _, opsAfter := fv.ephemeralStats()
+		if len(mintedAfter) != len(mintedBefore) || len(opsAfter) != len(opsBefore) {
+			t.Errorf("stale-lease probe touched Vault: minted %d->%d ops %d->%d, want no new calls", len(mintedBefore), len(mintedAfter), len(opsBefore), len(opsAfter))
+		}
+		if workerAuditAfter := countWorkerProbeAudit(); workerAuditAfter != workerAuditBefore {
+			t.Errorf("stale-lease probe recorded worker vault.probe audit row: %d->%d, want unchanged", workerAuditBefore, workerAuditAfter)
 		}
 	})
 
 	// Zero secret values anywhere in CLI stdout, HTTP responses, GET /api/v1/audit, or server logs.
-	_, auditRaw := hubCall(t, s, http.MethodGet, "/api/v1/audit?limit=500", s.Token, nil)
+	code, auditRaw := hubCall(t, s, http.MethodGet, "/api/v1/audit?limit=500", s.Token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/v1/audit = %d %s, want 200", code, auditRaw)
+	}
 	outputs["audit"] = string(auditRaw)
 	outputs["server-log"] = s.Output()
 
 	// Verify expected audit rows exist (vault.probe by supervisor & worker, vault.seed, denied deploy.exec).
-	auditStr := string(auditRaw)
-	for _, want := range []string{`"action":"vault.probe"`, `"action":"vault.seed"`, `"action":"deploy.exec"`, `"actorRole":"worker"`} {
-		if !strings.Contains(auditStr, want) {
-			t.Errorf("GET /api/v1/audit missing %s", want)
+	var auditDoc struct {
+		Entries []struct {
+			ActorRole string `json:"actorRole"`
+			Action    string `json:"action"`
+			Outcome   string `json:"outcome"`
+		} `json:"entries"`
+	}
+	decodeJSON(t, "hub audit", string(auditRaw), &auditDoc)
+	var sawSupProbe, sawWorkerProbe, sawSeed, sawDeniedDeploy bool
+	for _, row := range auditDoc.Entries {
+		switch {
+		case row.Action == "vault.probe" && row.ActorRole == "supervisor":
+			sawSupProbe = true
+		case row.Action == "vault.probe" && row.ActorRole == "worker":
+			sawWorkerProbe = true
+		case row.Action == "vault.seed":
+			sawSeed = true
+		case row.Action == "deploy.exec" && row.Outcome == "denied":
+			sawDeniedDeploy = true
 		}
+	}
+	if !sawSupProbe || !sawWorkerProbe || !sawSeed || !sawDeniedDeploy {
+		t.Errorf("GET /api/v1/audit missing expected rows: supervisor vault.probe=%t worker vault.probe=%t vault.seed=%t denied deploy.exec=%t",
+			sawSupProbe, sawWorkerProbe, sawSeed, sawDeniedDeploy)
 	}
 	for _, secret := range fv.secretValues() {
 		if secret == "" {

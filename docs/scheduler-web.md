@@ -120,8 +120,8 @@ worker_policy = "lotan-worker"           # per-lease worker token policy (defaul
 lease_token_ttl = "7m"       # default: --lease-ttl + 2m
 probe_policy = "lotan-vault-probe"       # optional ephemeral child token policy for probes (fail-closed)
 seed_policy = "lotan-vault-seed"         # optional ephemeral child token policy for seeding (fail-closed)
-probe_ttl = "30s"            # ephemeral probe token TTL (default 30s, max 5m)
-seed_ttl = "30s"             # ephemeral seed token TTL (default 30s, max 5m)
+probe_ttl = "60s"            # optional; 5s..10m, default 60s
+seed_ttl = "60s"             # optional; 5s..10m, default 60s
 default_mount = "kv"         # default KV-v2 mount
 default_auth_mount = "kubernetes"        # default auth mount for reader_auth_role
 [vault.worker_policies]      # optional overrides: "<hub_repo_id>" or "<hub_repo_id>/<workflow>"
