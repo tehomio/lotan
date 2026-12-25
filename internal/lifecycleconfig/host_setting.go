@@ -64,6 +64,9 @@ func floatInRange(lo, hi float64) func(string) (float64, error) {
 // IsHostConfigSetting reports whether key is one of the host-config keys of
 // the compiled allowlist (it says nothing about a value).
 func IsHostConfigSetting(key string) bool {
+	if _, never := neverHostSettingSection(key); never {
+		return false
+	}
 	_, ok := hostConfigSettings[key]
 	return ok
 }
@@ -124,6 +127,9 @@ func hostConfigSettingKeys() []string {
 // checkLifecycleHostSetting is CheckHostSetting for the per-repository
 // lifecycle keys alone.
 func checkLifecycleHostSetting(key, value string) error {
+	if section, never := neverHostSettingSection(key); never {
+		return fmt.Errorf("host setting %q is under [%s], which a hub may never set", key, section)
+	}
 	check, ok := hostSettings[key]
 	if !ok {
 		return refuseHostSetting(key, "the list a hub may set in lifecycle.toml (per-repository lifecycle keys only; host-config keys go to config.toml)", lifecycleHostSettingKeys())

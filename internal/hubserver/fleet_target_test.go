@@ -104,6 +104,27 @@ func TestFleetTargetReachesItsGroupsHostsAndReportsTheLaggingOnes(t *testing.T) 
 }
 
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers
+// A fleet target may carry a repo-less host-config tuning key; a secret key and a repo-less
+// per-repository lifecycle key are refused.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Operational host tuning settings in fleet target allowlist
+func TestFleetTargetValidatesHostConfigSettings(t *testing.T) {
+	target := func(key, value, repo string) *hubpb.FleetTarget {
+		return &hubpb.FleetTarget{Version: "0.21.0", Generation: 1, Settings: []*hubpb.FleetHostSetting{{Key: key, Value: value, Repo: repo}}}
+	}
+	if err := validateFleetTarget(target("disk.gocache_max_gib", "20", "")); err != nil {
+		t.Fatalf("repo-less disk.gocache_max_gib refused: %v", err)
+	}
+	for name, bad := range map[string]*hubpb.FleetTarget{
+		"secret key":          target("vault.token_file", "/tmp/x", ""),
+		"out of range":        target("disk.gocache_max_gib", "-5", ""),
+		"repo-less lifecycle": target("acceptance.mode", "off", ""),
+	} {
+		if err := validateFleetTarget(bad); err == nil {
+			t.Errorf("%s: accepted, want refused", name)
+		}
+	}
+}
+
 func TestAssetPRMergeWaitsForEveryLiveWorkerOfItsRepository(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)

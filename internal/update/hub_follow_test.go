@@ -363,6 +363,7 @@ func hostConfig(t *testing.T, h *fakeHost) string {
 // A hub host-config tuning setting (disk.gocache_max_gib) is written to the host's
 // ~/.lotan/config.toml with mode 0600 once the host settles, keeping the file's other tables, and
 // is removed again by a rollback that the setting's minimum version does not cover.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Host fleet targets apply allowlisted operational `config.toml` tuning keys
 func TestFollowAppliesHostConfigTuning(t *testing.T) {
 	h := newFakeHost(t)
 	home := h.repoHome("k1")
@@ -430,6 +431,7 @@ func TestFollowSupervisorOnlyHostAppliesHostConfig(t *testing.T) {
 
 // A host-config setting that is out of range, unknown or secret refuses the whole target and
 // leaves ~/.lotan/config.toml exactly as it was.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Host fleet targets apply allowlisted operational `config.toml` tuning keys
 func TestFollowRefusesBadHostConfigSettings(t *testing.T) {
 	for _, tc := range []struct {
 		name, key, value, want string

@@ -82,6 +82,7 @@ func (v *fakeHostConfigValidator) validate(path string) error {
 
 // A host-config tuning key lands in ~/.lotan/config.toml with mode 0600, keeps the file's other
 // tables and comments, is validated before it replaces the file, and is removed again cleanly.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Operational host tuning settings in fleet target allowlist
 func TestHostConfigSettingWritesAtomicallyKeepingTheRest(t *testing.T) {
 	root, _ := privateHome(t)
 	file := filepath.Join(root, "config.toml")
@@ -159,6 +160,7 @@ func TestHostConfigSettingLeavesFileUntouchedWhenValidationFails(t *testing.T) {
 
 // Out-of-range values, unknown keys and keys under credential, command, environment or sandbox
 // tables are refused, and nothing is written.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Operational host tuning settings in fleet target allowlist
 func TestHostConfigSettingRefusesBadValueUnknownAndSecretKeys(t *testing.T) {
 	root, _ := privateHome(t)
 	v := &fakeHostConfigValidator{}

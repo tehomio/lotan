@@ -411,15 +411,6 @@ func (f *Follower) stepSupervisor(st FollowState) bool {
 	switch {
 	case gen == 0 || st.Refused == gen:
 		return false
-	case f.onTarget(st.Target):
-		// A host with no loop has nobody else to apply the fleet's host
-		// settings, so the supervisor settles the generation itself.
-		if st.Settled != gen {
-			if loops, err := f.liveLoops(); err == nil && len(loops) == 0 {
-				f.settle(st)
-			}
-		}
-		return false
 	case st.Failed == gen && st.Escalate:
 		f.say(fmt.Sprintf("hub follow: ESCALATE: the host rollback to lotan %s (generation %d) failed, so this host stops: %s",
 			st.Target.Version, gen, st.Failure))
@@ -427,6 +418,19 @@ func (f *Follower) stepSupervisor(st FollowState) bool {
 	case st.Failed == gen:
 		f.say(fmt.Sprintf("hub follow: staying on lotan %s: the update to %s (generation %d) failed: %s",
 			f.o.Request.Current, st.Target.Version, gen, st.Failure))
+		return false
+	case f.onTarget(st.Target):
+		// A host with no loop has nobody else to apply the fleet's host
+		// settings, so the supervisor settles the generation itself.
+		if st.Settled != gen {
+			loops, err := f.liveLoops()
+			switch {
+			case err != nil:
+				f.say(fmt.Sprintf("hub follow: not settling generation %d: %v", gen, err))
+			case len(loops) == 0:
+				f.settle(st)
+			}
+		}
 		return false
 	}
 	loops, err := f.liveLoops()
