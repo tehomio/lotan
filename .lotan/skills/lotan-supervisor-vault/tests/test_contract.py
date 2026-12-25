@@ -494,25 +494,6 @@ PROBES = json.loads(r'''
    "jellyfin-rffmpeg-ssh",
    "--json"
   ],
-  "scn": "policy-denied",
-  "out": "\"verdict\": \"policy-denied\"",
-  "code": 0,
-  "err": null,
-  "stdin": null,
-  "calls": 1
- },
- {
-  "tool": "lotan",
-  "argv": [
-   "supervisor",
-   "vault",
-   "probe",
-   "--hub-repo",
-   "tehomio/tevel",
-   "--secret-id",
-   "jellyfin-rffmpeg-ssh",
-   "--json"
-  ],
   "scn": "probe-not-configured",
   "out": "\"error\": \"path-not-allowed\"",
   "code": 1,

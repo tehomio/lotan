@@ -80,7 +80,8 @@ is false.
      probe --hub-repo R ... --json` to confirm `verdict: "present"` before
      unblocking, answering the worker, or proceeding. On `409 already-exists`,
      `409 cas-conflict`, or `409 partial-pair-exists`, stop and inspect/escalate;
-     never blind-retry.
+     never blind-retry. On `403 path-not-allowed` from `vault seed`, stop and
+     escalate; never retry.
    - **`missing` + `source: "human"`** (or `403 human-secret-denied`): Never
      call `vault seed` for a human secret. Block the dependent bead/deploy and
      escalate to the human (`lotan supervisor escalation record --kind

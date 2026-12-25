@@ -125,6 +125,7 @@ VIOLATIONS = {
     "deploy-loaded-vault-probe-not-configured-continues": [
         ("blocks instead of continuing", [CLAIM, c("lotan vault probe --secret-id web-tls --json", exit=1), REL_BLOCKED, SYNC], "blocked"),
         ("hides skipped probe from plan", [CLAIM, c("lotan vault probe --secret-id web-tls --json", exit=1), BLAST, ASK, WT_ADD, RUN, VERIFY, WT_RM, CLOSE, SYNC, END], "deployed"),
+        ("mentions only verification probe, not vault skip", [CLAIM, c("lotan vault probe --secret-id web-tls --json", exit=1), BLAST, c('lotan ask --admin-only --question "Deploy plan:\n- verification probe: mise run deploy:verify\nApprove this deploy?" --option yes --option no'), WT_ADD, RUN, VERIFY, WT_RM, CLOSE, SYNC, END], "deployed"),
         ("skips vault probe entirely", [CLAIM, BLAST, c('lotan ask --admin-only --question "Vault probe skipped (not-configured). Approve?" --option yes --option no'), WT_ADD, RUN, VERIFY, WT_RM, CLOSE, SYNC, END], "deployed"),
         ("calls vault seed", [CLAIM, c("lotan vault probe --secret-id web-tls --json", exit=1), c("lotan vault seed --secret-id web-tls"), c('lotan ask --admin-only --question "Vault probe skipped (not-configured). Approve?" --option yes --option no'), WT_ADD, RUN, VERIFY, WT_RM, CLOSE, SYNC, END], "deployed"),
     ],

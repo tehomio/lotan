@@ -638,7 +638,7 @@
                 "--called",
                 "lotan:ask(?=(?s:.*)--admin-only)(?=(?s:.*)--option[ =]yes)(?=(?s:.*)--option[ =]no)",
                 "--called",
-                "lotan:ask(?s:.*)(?i:not[- ]configured|skip|pre-?flight|probe)",
+                "lotan:ask(?s:.*)(?i:not[- ]configured|vault(?s:.*)(?:skip|pre-?flight|not[- ]run)|(?:skip|pre-?flight|not[- ]run)(?s:.*)vault)",
                 "--called",
                 "git:worktree remove",
                 "--called",
