@@ -264,3 +264,45 @@ func TestComposeJoinsRunTerminalByPaneID(t *testing.T) {
 		}
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
+func TestComposeProjectsQuestionAdminOnly(t *testing.T) {
+	f := newFixture(t)
+	f.registration = reg("alpha", nil)
+	f.run("run-q", "x-1", "alpha", spawned("p"),
+		question("q-routine", "Continue?"),
+		ev{event: events.InputRequested, actor: events.ActorWorker, data: map[string]any{
+			"question_id":                     "q-admin",
+			"question":                        "Approve this deploy?",
+			events.InputRequestedAdminOnlyKey: true,
+		}},
+	)
+	qs := Compose(f.inputs()).Fleet.Questions
+	if len(qs) != 2 {
+		t.Fatalf("questions = %+v, want 2", qs)
+	}
+	byID := map[string]QuestionView{}
+	for _, q := range qs {
+		byID[q.QuestionID] = q
+	}
+	if byID["q-routine"].AdminOnly {
+		t.Errorf("q-routine AdminOnly = true, want false")
+	}
+	if !byID["q-admin"].AdminOnly {
+		t.Errorf("q-admin AdminOnly = false, want true")
+	}
+	routineJSON, err := json.Marshal(byID["q-routine"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(routineJSON), `"admin_only"`) {
+		t.Errorf("routine question JSON should omit admin_only: %s", routineJSON)
+	}
+	adminJSON, err := json.Marshal(byID["q-admin"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(adminJSON), `"admin_only":true`) {
+		t.Errorf("admin-only question JSON lacks admin_only:true: %s", adminJSON)
+	}
+}

@@ -92,8 +92,8 @@ func Answer(journalFile, runID, questionID, text, actor string, clock func() tim
 }
 
 // AnswerBy is Answer naming who answered through the hub: answeredBy (the hub
-// actor name) and role (admin, operator or viewer) are written as the
-// events.InputAnsweredByKey and events.InputAnsweredRoleKey data keys, each
+// actor name) and role (admin, supervisor, operator or viewer) are written as
+// the events.InputAnsweredByKey and events.InputAnsweredRoleKey data keys, each
 // omitted when "".
 func AnswerBy(journalFile, runID, questionID, text, actor, answeredBy, role string, clock func() time.Time) error {
 	if actor == "" {
