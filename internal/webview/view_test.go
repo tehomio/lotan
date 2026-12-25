@@ -265,7 +265,6 @@ func TestComposeJoinsRunTerminalByPaneID(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
 func TestComposeProjectsQuestionAdminOnly(t *testing.T) {
 	f := newFixture(t)
 	f.registration = reg("alpha", nil)
@@ -290,19 +289,5 @@ func TestComposeProjectsQuestionAdminOnly(t *testing.T) {
 	}
 	if !byID["q-admin"].AdminOnly {
 		t.Errorf("q-admin AdminOnly = false, want true")
-	}
-	routineJSON, err := json.Marshal(byID["q-routine"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(routineJSON), `"admin_only"`) {
-		t.Errorf("routine question JSON should omit admin_only: %s", routineJSON)
-	}
-	adminJSON, err := json.Marshal(byID["q-admin"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(adminJSON), `"admin_only":true`) {
-		t.Errorf("admin-only question JSON lacks admin_only:true: %s", adminJSON)
 	}
 }

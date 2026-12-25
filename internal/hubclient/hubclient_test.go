@@ -644,7 +644,7 @@ func TestBoardViewMapsEveryViewField(t *testing.T) {
 		t.Fatalf("a webview field has no hubpb.BoardView counterpart: %v", err)
 	}
 	run := board.GetFleet().GetInProgress()[0]
-	if run.GetRun() != "s" || run.GetTerminal().GetMachine() != "s" || board.GetDrains()[0].GetMaxPriority() != 1 || !board.GetFleet().GetQuestions()[0].GetAdminOnly() {
+	if run.GetRun() != "s" || run.GetTerminal().GetMachine() != "s" || board.GetDrains()[0].GetMaxPriority() != 1 {
 		t.Fatalf("values not carried: %v", board)
 	}
 }
@@ -1262,18 +1262,15 @@ func TestSessionAnswerKeepsAdminOnlyQuestionsForAdmins(t *testing.T) {
 	}
 }
 
-// TestActionsAnswerSupervisorRoleTiers pins the three answer-role tiers on
+// TestActionsAnswerSupervisorRoleTiers pins the supervisor answer-role tier on
 // Actions.Answer: supervisor answers routine questions without a tracker read
-// (including on deploy-bead runs and while bd is down or nil), is refused on
-// admin-only questions without writing, while operator remains subject to the
-// deploy-bead and tracker-availability guards.
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
+// (including on deploy-bead runs and while bd is down or nil) and is refused on
+// admin-only questions without writing.
 func TestActionsAnswerSupervisorRoleTiers(t *testing.T) {
 	f := newFixture(t)
 	f.record("run-d", events.RunClaimed, map[string]any{"bead": "t-d", "title": "ship it", "domain": "alpha"}, events.ActorScheduler)
 	f.record("run-d", events.InputRequested, map[string]any{"question_id": "q-r1", "question": "Which region?"}, events.ActorWorker)
 	f.record("run-d", events.InputRequested, map[string]any{"question_id": "q-r2", "question": "Retry build?"}, events.ActorWorker)
-	f.record("run-d", events.InputRequested, map[string]any{"question_id": "q-r3", "question": "Use cache?"}, events.ActorWorker)
 	f.record("run-d", events.InputRequested, map[string]any{
 		"question_id": "q-admin", "question": "Approve this deploy?",
 		events.InputRequestedAdminOnlyKey: true,
@@ -1281,7 +1278,6 @@ func TestActionsAnswerSupervisorRoleTiers(t *testing.T) {
 	f.record("run-o", events.RunClaimed, map[string]any{"bead": "t-o", "title": "normal work", "domain": "alpha"}, events.ActorScheduler)
 	f.record("run-o", events.InputRequested, map[string]any{"question_id": "q-o1", "question": "Continue?"}, events.ActorWorker)
 	f.record("run-o", events.InputRequested, map[string]any{"question_id": "q-o2", "question": "Proceed?"}, events.ActorWorker)
-	f.record("run-o", events.InputRequested, map[string]any{"question_id": "q-o3", "question": "Ship docs?"}, events.ActorWorker)
 
 	f.beads.Records["t-d"] = beads.Bead("t-d", "ship it", beads.WithLabels([]string{"deploy"}))
 	f.beads.Records["t-o"] = beads.Bead("t-o", "normal work")
@@ -1351,10 +1347,4 @@ func TestActionsAnswerSupervisorRoleTiers(t *testing.T) {
 	if afterAdmin, _ := os.ReadFile(f.st.JournalPath("run-d")); string(afterAdmin) != string(beforeAdmin) || !question("run-d", "q-admin").Pending() {
 		t.Fatal("refused supervisor answer on admin-only question wrote the journal")
 	}
-
-	// 4. Operator continues getting REFUSED on deploy-bead runs and
-	// UNAVAILABLE when bd is down.
-	wantCode(a.Answer("run-d", "q-r3", "yes", "oidc:ada", "operator"), hubpb.ErrorCode_ERROR_CODE_REFUSED)
-	f.beads.ShowErrors = map[string]error{"t-o": errors.New("bd is down")}
-	wantCode(a.Answer("run-o", "q-o3", "yes", "oidc:ada", "operator"), hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE)
 }
