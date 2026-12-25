@@ -700,6 +700,18 @@ allow_credential_paths = []                # masked credentials to re-expose rea
 - `lotan loop`, `serve` and `attach` print one stderr warning when a consumer
   repository runs with no sandbox (`backend` unset or `none`). The source
   repository and sandboxed repositories stay silent.
+- **Worker run-directory Vault probe IPC.** In hub-worker mode (`$LOTAN_HUB_LEASE`),
+  sandboxed worker panes never gain network access to `lotan-server` and never
+  see hub or Vault tokens. Instead, `lotan vault probe` writes an atomic `0600`
+  request file (`vault-probe-req-<id>.json`, max 16 KiB) inside its own
+  `StateRunDir`; the host `lotan loop` verifies `lease_id` matches the run
+  directory's held lease (refusing mismatches locally without contacting the
+  hub), stamps `fencing_token`, relays `VaultProbeRequest` over
+  `HubService.Connect`, and writes `vault-probe-resp-<id>.json` atomically.
+  Leftover files are removed after delivery and cleaned up on archival via
+  `RemoveRunVaultFiles`. `lotan vault probe` requires `$LOTAN_HUB_LEASE` (exit
+  `1` outside a hub-leased run), emits zero secret values, and refuses
+  non-probe subcommands such as `lotan vault seed` with exit `2`.
 
 ## Notifications
 
@@ -831,6 +843,14 @@ ranges above; a `[supervisor.vault]` `address` that is not an `https://` (or loo
 carries control characters or uses `~user`; a `tmp_dir` that is neither absolute nor `~/...`; a `source_repo` or
 skill path with `~user` or control characters; a `tag_prefix` that is not a valid git
 ref prefix; and any unknown key under `[supervisor.<name>]`.
+
+In hub mode, `lotan supervisor vault status|probe|seed` (`--hub-repo`, `--json`)
+and `lotan supervisor deploy run --preflight-secret ... [--preflight-auto-seed]`
+call `lotan-server`'s `/api/v1/repos/{repoId}/vault/*` and `/deploy` endpoints
+without touching local `vault` binaries or token files and with zero secret
+echo, while bare `lotan supervisor vault [--json]` keeps its local
+`lotan.supervisor.vault/v1` plugin output. See
+[Hub-mediated Vault pre-flight, mechanical seeding, and worker probes](./scheduler-web.md#hub-mediated-vault-pre-flight-mechanical-seeding-and-worker-probes).
 
 **Deterministic flows.** `lotan supervisor run` also runs eight Go flows (`closeout`,
 `renovate`, `unblock`, `self_release`, `alerts`, `deploy`, `defects`, `security`) for the plugins that are

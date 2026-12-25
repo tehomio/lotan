@@ -200,6 +200,10 @@ reason = "skill-eval: a review rule for the sdet, test-verifier and qa-breaker a
 spec_ref = "openspec/specs/lotan/payload/spec.md#Epic acceptance runs required path-triggered `lotan-qa-verify` step"
 reason = "skill-eval: lotan-epic-acceptance workflow and formula prose; verifier: lotan skill eval (.lotan/workflows/lotan-epic-acceptance/evals) and mise run go:skills:lint"
 
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Server-mediated Vault triage and deploy pre-flight skill guidance"
+reason = "skill-eval: bundled supervisor and deploy skill prose; verifier: mise run go:skills:lint, mise run go:adapters:check, and lotan skill eval (.lotan/skills/lotan-supervisor-vault/evals, .lotan/skills/lotan-supervisor-deploy/evals)"
+
 # ---- meta-or-one-time-migration -------------------------------------------
 
 [[waiver]]
