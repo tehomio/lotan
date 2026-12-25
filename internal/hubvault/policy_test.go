@@ -3,6 +3,7 @@ package hubvault
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -242,5 +243,55 @@ func TestPolicyResolverAuthorizeProbeAndSeed(t *testing.T) {
 		Mode:  SeedModeAddMissingKeys,
 	}); err != nil || rsByPath.Request.Mode != SeedModeAddMissingKeys {
 		t.Fatalf("add-missing-keys on registered mechanical by path = (%+v, %v), want allowed", rsByPath, err)
+	}
+}
+
+func TestPolicyResolverMalformedRequestsWrapErrInvalidRequest(t *testing.T) {
+	r, err := NewPolicyResolver(VaultPolicyConfig{
+		ProbePolicy:      "lotan-probe",
+		SeedPolicy:       "lotan-seed",
+		DefaultMount:     "kv",
+		DefaultAuthMount: "kubernetes",
+		Repos:            map[string]RepoVaultPolicy{"o/r": {SeedPrefixes: []string{"kv/app/"}}},
+	})
+	if err != nil {
+		t.Fatalf("NewPolicyResolver: %v", err)
+	}
+	gen := func(s SecretGeneratorSpec) SeedRequest { return SeedRequest{Path: "app/x", Spec: s} }
+	for _, tc := range []struct {
+		name        string
+		authorize   func() error
+		wantInvalid bool
+	}{
+		{"probe-reader-policy", func() error {
+			_, err := r.AuthorizeProbe("o/r", "r", ProbeRequest{Path: "app/x", ReaderPolicy: "../escape"})
+			return err
+		}, true},
+		{"probe-reader-role", func() error {
+			_, err := r.AuthorizeProbe("o/r", "r", ProbeRequest{Path: "app/x", ReaderAuthRole: "../escape"})
+			return err
+		}, true},
+		{"probe-overlong-path", func() error {
+			_, err := r.AuthorizeProbe("o/r", "r", ProbeRequest{Path: strings.Repeat("a", 513)})
+			return err
+		}, true},
+		{"seed-length", func() error {
+			_, err := r.AuthorizeSeed("o/r", "r", gen(SecretGeneratorSpec{Generator: GeneratorRandom, Length: 4}))
+			return err
+		}, true},
+		{"policy-denial-is-not-invalid", func() error {
+			_, err := r.AuthorizeProbe("o/r", "r", ProbeRequest{Path: "other/x"})
+			return err
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.authorize()
+			if err == nil {
+				t.Fatal("authorize succeeded, want error")
+			}
+			if got := errors.Is(err, ErrInvalidRequest); got != tc.wantInvalid {
+				t.Fatalf("errors.Is(%v, ErrInvalidRequest) = %v, want %v", err, got, tc.wantInvalid)
+			}
+		})
 	}
 }

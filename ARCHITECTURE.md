@@ -953,7 +953,11 @@ which journals the agent's lifetime and forwards signals.
   repository. `hubvault.PolicyResolver` enforces repository scope, prefix
   allowlists, and secret source. It refuses `source = "human"`
   (`ErrHumanSecretDenied`) and unregistered `add-missing-keys` targets
-  (`ErrAddMissingKeysUnregistered`). `hubvault.Client.Probe` and `Seed` verify
+  (`ErrAddMissingKeysUnregistered`). It wraps every request-validation failure
+  (mount, path, key names, reader policy, role, and auth mount, seed mode,
+  generator spec) so that it matches `hubvault.ErrInvalidRequest`, which keeps
+  malformed input apart from policy denials and Vault failures.
+  `hubvault.Client.Probe` and `Seed` verify
   that the mount is a KV v2 engine (`ErrUnsupportedKVVersion`), treat a future
   `deletion_time` as live, and fail closed on an unparsable timestamp. Both run
   under short-lived, non-renewable ephemeral tokens when `probe_policy` or
@@ -1927,11 +1931,15 @@ unavailable instead of running the agent unsandboxed.
   `Options.Vault`, reject unknown JSON fields on `vault/seed` (`400`) so no
   literal secret value enters the hub, and answer `503 unavailable` when
   `Options.Vault` is nil or Vault requires re-authentication
-  (`hubvault.ErrReauth`). Policy denials map to `403` (`human-secret-denied`,
+  (`hubvault.ErrReauth`). Resolver validation failures
+  (`hubvault.ErrInvalidRequest`) map to `400` (`bad-request`). Policy denials
+  map to `403` (`human-secret-denied`,
   `path-not-allowed`, `seed-mode-not-allowed`), seed conflicts to `409`
   (`already-exists`, `cas-conflict`, `partial-pair-exists`, `secret-deleted`),
   non-KV-v2 mounts to `422` (`unsupported-kv-version`), and other Vault errors
-  to `502` (`vault-error`). Probe and seed audit rows scrub and bound targets
+  to `502` (`vault-error`). Errors from `Options.Vault` that map to `400`,
+  `403`, `409`, or `422` are audited as `denied`; the rest as `failed`. Probe
+  and seed audit rows scrub and bound targets
   (`safeAuditIdentifier`, 128 bytes) and record only non-secret metadata, with
   zero secret echo.
 - The hub worker `VaultProbe` handler (`internal/hubserver/service.go`,
@@ -1939,7 +1947,8 @@ unavailable instead of running the agent unsandboxed.
   (`maxWorkerVaultProbes`) so slow Vault I/O never stalls worker streams. It
   fails closed with `ERROR_CODE_REFUSED` on a missing, foreign, stale-fenced,
   non-live, or expired lease or a policy denial, `ERROR_CODE_INVALID` on bad
-  inputs, `ERROR_CODE_UNSUPPORTED` on a non-KV-v2 mount, and
+  inputs, including resolver validation failures (`hubvault.ErrInvalidRequest`),
+  `ERROR_CODE_UNSUPPORTED` on a non-KV-v2 mount, and
   `ERROR_CODE_UNAVAILABLE` when `Options.Vault` is nil, all 32 slots are busy,
   or the store or Vault fails. Every worker probe writes a
   `RoleWorker` `vault.probe` audit row with scrubbed targets and zero secret

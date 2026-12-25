@@ -367,6 +367,17 @@ func (s *Server) handleWorkerVaultProbe(ctx context.Context, c *conn, req *hubpb
 			refuse(err.Error())
 			return
 		}
+		if errors.Is(err, hubvault.ErrInvalidRequest) {
+			audit(AuditEvent{
+				Repo: repo.HubRepoID, Action: actionVaultProbe, Target: target,
+				Outcome: AuditDenied, Reason: err.Error(), Detail: leaseDetail,
+			})
+			send(&hubpb.VaultProbeResponse{
+				ErrorCode:    hubpb.ErrorCode_ERROR_CODE_INVALID,
+				ErrorMessage: err.Error(),
+			})
+			return
+		}
 		if errors.Is(err, hubvault.ErrUnsupportedKVVersion) {
 			audit(AuditEvent{
 				Repo: repo.HubRepoID, Action: actionVaultProbe, Target: target,
@@ -511,6 +522,8 @@ func safeAuditIdentifier(s string) string {
 
 func vaultErrorStatus(err error) (status int, code string) {
 	switch {
+	case errors.Is(err, hubvault.ErrInvalidRequest):
+		return http.StatusBadRequest, "bad-request"
 	case errors.Is(err, hubvault.ErrHumanSecretDenied):
 		return http.StatusForbidden, "human-secret-denied"
 	case errors.Is(err, hubvault.ErrPathNotAllowed):
@@ -536,7 +549,7 @@ func vaultErrorStatus(err error) (status int, code string) {
 
 func (s *Server) writeVaultError(w http.ResponseWriter, r *http.Request, ev AuditEvent, err error) {
 	status, code := vaultErrorStatus(err)
-	if status == http.StatusForbidden || status == http.StatusConflict || status == http.StatusUnprocessableEntity {
+	if status == http.StatusBadRequest || status == http.StatusForbidden || status == http.StatusConflict || status == http.StatusUnprocessableEntity {
 		s.deny(w, r, ev, status, code, err.Error())
 		return
 	}
