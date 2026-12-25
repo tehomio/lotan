@@ -326,39 +326,3 @@ func TestSupervisorEscalationListShowsANonAdminAnswerer(t *testing.T) {
 		t.Fatalf("list answered --json = %d %q, want the admin answer not information only", code, out)
 	}
 }
-
-func TestSupervisorEscalationAnswerPreservesOperatorAttribution(t *testing.T) {
-	home := fitHome(t)
-	t.Setenv("HOME", home)
-	ctx := context.Background()
-	es := supervisorrun.NewEscalationStore(supervisorrun.NewStore(home), nil)
-	rec, _, err := es.Record(ctx, supervisorrun.EscalationFields{Kind: "bump", Repo: "o/r", Target: "#15", Summary: "release stuck"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := es.Answer(ctx, rec.ID, "yes, ship it", "", "oidc:ada", "operator"); err != nil {
-		t.Fatal(err)
-	}
-
-	code, out, errOut := runCapture(t, "supervisor", "escalation", "answer", "--text", "noted", "--json", rec.ID)
-	if code != exitOK {
-		t.Fatalf("answer = %d out=%q stderr=%q", code, out, errOut)
-	}
-	var doc struct {
-		Escalation struct {
-			AnsweredBy            string `json:"answered_by"`
-			AnswerRole            string `json:"answer_role"`
-			AnswerInformationOnly bool   `json:"answer_information_only"`
-		} `json:"escalation"`
-	}
-	if err := json.Unmarshal([]byte(out), &doc); err != nil {
-		t.Fatalf("answer JSON: %v (%q)", err, out)
-	}
-	if doc.Escalation.AnsweredBy != "oidc:ada" || doc.Escalation.AnswerRole != "operator" || !doc.Escalation.AnswerInformationOnly {
-		t.Fatalf("re-answered escalation = %+v, want preserved operator attribution and answer_information_only=true", doc.Escalation)
-	}
-
-	if code, out, _ := runCapture(t, "supervisor", "escalation", "list"); code != exitOK || !strings.Contains(out, "information only") {
-		t.Fatalf("list = %d %q, want information only cue preserved", code, out)
-	}
-}

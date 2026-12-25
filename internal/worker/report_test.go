@@ -504,8 +504,11 @@ func TestWaitForAnswer_AdminOnlySkipsNonAdminAnswers(t *testing.T) {
 	if err := AnswerBy(path, "tevel-a1", questionID, "yes", "", "oidc:ada", "operator", frozen); err != nil {
 		t.Fatalf("AnswerBy: %v", err)
 	}
+	if err := AnswerBy(path, "tevel-a1", questionID, "yes", "", "supervisor/s1", events.RoleSupervisor, frozen); err != nil {
+		t.Fatalf("AnswerBy: %v", err)
+	}
 	if _, found, err := FindAnswer(path, questionID); err != nil || found {
-		t.Fatalf("FindAnswer = found %v, err %v; want the operator answer skipped", found, err)
+		t.Fatalf("FindAnswer = found %v, err %v; want non-admin answers skipped", found, err)
 	}
 	sleep := func(time.Duration) {
 		if err := AnswerBy(path, "tevel-a1", questionID, "no", "", "oidc:boss", "Admin", frozen); err != nil {

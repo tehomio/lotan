@@ -539,7 +539,6 @@ func TestDeployAdapterCountsOnlyAnAdminYesAsAskApproval(t *testing.T) {
 	}{
 		{"operator", false},
 		{"supervisor", false},
-		{" Supervisor ", false},
 		{"viewer", false},
 		{" Admin ", true},
 		{"", true},

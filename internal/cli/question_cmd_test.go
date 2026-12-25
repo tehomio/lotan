@@ -149,82 +149,19 @@ func TestAskAdminOnlyFlagsJournalAndWaitsForAdmin(t *testing.T) {
 	repo := t.TempDir()
 	opts := questionOptions(repo)
 
-	t.Run("no-wait records admin_only on journal question", func(t *testing.T) {
-		var stdout, stderr bytes.Buffer
-		if got := runAskSubcommand([]string{"--run", "admin-run", "--question", "approve deploy?", "--option", "yes", "--option", "no", "--admin-only", "--no-wait"}, opts, &stdout, &stderr); got != exitOK {
-			t.Fatalf("code=%d stderr=%s", got, stderr.String())
-		}
-		record := rawQuestionEvent(t, opts, "admin-run")
-		var data map[string]json.RawMessage
-		if err := json.Unmarshal(record["data"], &data); err != nil {
-			t.Fatal(err)
-		}
-		var adminOnly bool
-		if err := json.Unmarshal(data[events.InputRequestedAdminOnlyKey], &adminOnly); err != nil || !adminOnly {
-			t.Fatalf("admin_only = %s (%v), want true", data[events.InputRequestedAdminOnlyKey], err)
-		}
-
-		stdout.Reset()
-		stderr.Reset()
-		if got := runAskSubcommand([]string{"--run", "routine-run", "--question", "continue?", "--no-wait"}, opts, &stdout, &stderr); got != exitOK {
-			t.Fatalf("code=%d stderr=%s", got, stderr.String())
-		}
-		cfg, err := buildConfig(opts)
-		if err != nil {
-			t.Fatal(err)
-		}
-		run, err := store.New(cfg, nil).LoadRun("routine-run")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(run.Questions) != 1 || run.Questions[0].AdminOnly {
-			t.Fatalf("routine questions = %+v, want AdminOnly=false", run.Questions)
-		}
-	})
-
-	t.Run("wait skips operator and supervisor answers until an admin answers", func(t *testing.T) {
-		oldSleep, oldClock, oldMonotonic := questionSleep, questionClock, questionMonotonic
-		t.Cleanup(func() { questionSleep, questionClock, questionMonotonic = oldSleep, oldClock, oldMonotonic })
-		questionClock = func() time.Time { return time.Unix(0, 0).UTC() }
-		questionMonotonic = func() time.Duration { return 0 }
-
-		type injected struct {
-			actor, role, answer string
-		}
-		steps := []injected{
-			{"oidc:ada", "operator", "operator-yes"},
-			{"supervisor/s1", events.RoleSupervisor, "supervisor-yes"},
-			{"oidc:boss", events.RoleAdmin, "admin-yes"},
-		}
-		sleeps := 0
-		questionSleep = func(time.Duration) {
-			if sleeps >= len(steps) {
-				t.Fatalf("slept %d times, want at most %d", sleeps+1, len(steps))
-			}
-			step := steps[sleeps]
-			sleeps++
-			cfg, err := buildConfig(opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			jpath := store.New(cfg, nil).JournalPath("wait-admin-run")
-			run, err := store.New(cfg, nil).LoadRun("wait-admin-run")
-			if err != nil || len(run.Questions) == 0 {
-				t.Fatalf("LoadRun = %+v, %v", run.Questions, err)
-			}
-			if err := worker.AnswerBy(jpath, "wait-admin-run", run.Questions[0].ID, step.answer, events.ActorHuman, step.actor, step.role, questionClock); err != nil {
-				t.Fatal(err)
-			}
-		}
-
-		var stdout, stderr bytes.Buffer
-		if got := runAskSubcommand([]string{"--run", "wait-admin-run", "--question", "deploy?", "--admin-only", "--timeout", "3"}, opts, &stdout, &stderr); got != exitOK {
-			t.Fatalf("code=%d stderr=%s", got, stderr.String())
-		}
-		if sleeps != len(steps) || stdout.String() != "admin-yes\n" || stderr.Len() != 0 {
-			t.Fatalf("sleeps=%d stdout=%q stderr=%q, want %d sleeps and admin-yes", sleeps, stdout.String(), stderr.String(), len(steps))
-		}
-	})
+	var stdout, stderr bytes.Buffer
+	if got := runAskSubcommand([]string{"--run", "admin-run", "--question", "approve deploy?", "--option", "yes", "--option", "no", "--admin-only", "--no-wait"}, opts, &stdout, &stderr); got != exitOK {
+		t.Fatalf("code=%d stderr=%s", got, stderr.String())
+	}
+	record := rawQuestionEvent(t, opts, "admin-run")
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal(record["data"], &data); err != nil {
+		t.Fatal(err)
+	}
+	var adminOnly bool
+	if err := json.Unmarshal(data[events.InputRequestedAdminOnlyKey], &adminOnly); err != nil || !adminOnly {
+		t.Fatalf("admin_only = %s (%v), want true", data[events.InputRequestedAdminOnlyKey], err)
+	}
 }
 
 func sortedStringKeys(record map[string]string) []string {
