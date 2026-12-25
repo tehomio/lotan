@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -377,5 +378,106 @@ func TestHubActionRelayAppendsAutoAdmittedBlockerAfterExistingDrains(t *testing.
 	}
 	if !reflect.DeepEqual(gotOrder, wantOrder) {
 		t.Fatalf("drain order = %+v, want %+v", gotOrder, wantOrder)
+	}
+}
+
+func TestHubActionRelayRefusesSuppressedAndHeldDrainsAndPrunesClosed(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/tevel", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+
+	// Record operator-removal suppression for an open epic and an already-closed epic.
+	if err := hubsupervisor.RecordUnblockSuppression(ctx, st, repoID, "tevel-suppressed", "alice", now); err != nil {
+		t.Fatalf("RecordUnblockSuppression suppressed: %v", err)
+	}
+	if err := hubsupervisor.RecordUnblockSuppression(ctx, st, repoID, "tevel-closed", "alice", now); err != nil {
+		t.Fatalf("RecordUnblockSuppression closed: %v", err)
+	}
+	// Seed a held drain.
+	if err := st.PutDrain(ctx, hubstore.Drain{
+		HubRepoID:    repoID,
+		BeadID:       "tevel-held",
+		Kind:         string(drains.KindEpic),
+		Rank:         0,
+		SetBy:        "alice",
+		SetAt:        now,
+		HoldCloseout: true,
+		HoldReason:   "waiting for hardware",
+		HeldBy:       "alice",
+	}); err != nil {
+		t.Fatalf("PutDrain held: %v", err)
+	}
+
+	tracker := newFakeDoltTracker("tevel",
+		beads.Record{ID: "tevel-suppressed", IssueType: "epic", Status: beads.StatusOpen},
+		beads.Record{ID: "tevel-closed", IssueType: "epic", Status: beads.StatusClosed},
+		beads.Record{ID: "tevel-held", IssueType: "epic", Status: beads.StatusOpen},
+		beads.Record{ID: "tevel-ok", IssueType: "task", Status: beads.StatusOpen},
+	)
+	relay := &hubsupervisor.HubActionRelay{
+		Store:    st,
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+		Now:      func() time.Time { return now },
+	}
+
+	// 1. Operator-suppressed epic is refused and audited as denied; closed entry is pruned.
+	err := relay.DrainAdd(ctx, "hub:"+repoID, "tevel-suppressed", "auto-admit")
+	if !errors.Is(err, supervisorflows.ErrRelayRefused) || !strings.Contains(err.Error(), "operator-suppressed") {
+		t.Fatalf("DrainAdd suppressed err = %v, want ErrRelayRefused operator-suppressed", err)
+	}
+	supMap, err := hubsupervisor.LoadUnblockSuppressions(ctx, st, repoID)
+	if err != nil {
+		t.Fatalf("LoadUnblockSuppressions: %v", err)
+	}
+	if _, ok := supMap["tevel-closed"]; ok {
+		t.Fatalf("expected closed bead tevel-closed to be pruned from unblock-suppress, got %+v", supMap)
+	}
+	if _, ok := supMap["tevel-suppressed"]; !ok {
+		t.Fatalf("expected open bead tevel-suppressed to remain in unblock-suppress, got %+v", supMap)
+	}
+
+	// 2. Currently held drain is refused and its hold metadata remains intact.
+	err = relay.DrainAdd(ctx, "hub:"+repoID, "tevel-held", "auto-admit")
+	if !errors.Is(err, supervisorflows.ErrRelayRefused) || !strings.Contains(err.Error(), "operator-suppressed") {
+		t.Fatalf("DrainAdd held err = %v, want ErrRelayRefused operator-suppressed", err)
+	}
+	gotDrains, err := st.ListDrains(ctx, repoID)
+	if err != nil {
+		t.Fatalf("ListDrains: %v", err)
+	}
+	if len(gotDrains) != 1 || gotDrains[0].BeadID != "tevel-held" || !gotDrains[0].HoldCloseout || gotDrains[0].HeldBy != "alice" {
+		t.Fatalf("drains after refusals = %+v, want intact held drain only", gotDrains)
+	}
+
+	// 3. Clearing suppression allows admission, appended at NextDrainRank (> 0).
+	if err := hubsupervisor.ClearUnblockSuppression(ctx, st, repoID, "tevel-suppressed", now); err != nil {
+		t.Fatalf("ClearUnblockSuppression: %v", err)
+	}
+	if err := relay.DrainAdd(ctx, "hub:"+repoID, "tevel-suppressed", "re-admit"); err != nil {
+		t.Fatalf("DrainAdd after ClearUnblockSuppression: %v", err)
+	}
+	gotDrains, err = st.ListDrains(ctx, repoID)
+	if err != nil {
+		t.Fatalf("ListDrains after clear: %v", err)
+	}
+	if len(gotDrains) != 2 || gotDrains[1].BeadID != "tevel-suppressed" || gotDrains[1].Rank != 1 {
+		t.Fatalf("drains after clear = %+v, want tevel-suppressed at rank 1", gotDrains)
+	}
+
+	audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "drain.add"})
+	if err != nil {
+		t.Fatalf("ListAudit: %v", err)
+	}
+	denied := 0
+	for _, a := range audits {
+		if a.Outcome == hubstore.AuditDenied {
+			denied++
+		}
+	}
+	if denied != 2 {
+		t.Fatalf("denied drain.add audit count = %d, want 2", denied)
 	}
 }

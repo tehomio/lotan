@@ -158,9 +158,14 @@ type Options struct {
 	// reports Host.IngestDevOpsReport receives; after every DevOps run it
 	// tells OnChange which repositories the run evaluated.
 	DevOps *ServerDevOpsTargets
-	Tick   time.Duration
-	Now    func() time.Time
-	Log    *slog.Logger
+	// WakeHealth, when set, tracks consecutive wake skips via
+	// Host.RecordWakeOutcome and checks alert-source watermark staleness every
+	// WakeHealthInterval.
+	WakeHealth         *WakeHealthTracker
+	WakeHealthInterval time.Duration
+	Tick               time.Duration
+	Now                func() time.Time
+	Log                *slog.Logger
 }
 
 // Host runs the flows and routes their wakes.
@@ -190,6 +195,7 @@ type Host struct {
 	pipelineAt        time.Time
 	controlAt         time.Time
 	ownerCheckedAt    time.Time
+	wakeHealthAt      time.Time
 	ownerIdleNotified map[string]string
 }
 
@@ -244,6 +250,9 @@ func New(o Options) (*Host, error) {
 	if o.ReleaseOwnerIdleAfter <= 0 {
 		o.ReleaseOwnerIdleAfter = DefaultReleaseOwnerIdleAfter
 	}
+	if o.WakeHealthInterval <= 0 {
+		o.WakeHealthInterval = DefaultWakeHealthInterval
+	}
 	if o.Tick <= 0 {
 		// A short configured interval must fire promptly, not a Tick late.
 		o.Tick = DefaultTick
@@ -268,12 +277,15 @@ func New(o Options) (*Host, error) {
 		if o.ReleaseOwners != nil {
 			o.Tick = min(o.Tick, o.ReleaseOwnerInterval)
 		}
+		if o.WakeHealth != nil {
+			o.Tick = min(o.Tick, o.WakeHealthInterval)
+		}
 		o.Tick = max(o.Tick, minTick)
 	}
 	sems := map[string]chan struct{}{
 		ReleaseTrainFlowName: make(chan struct{}, 1), BranchSyncFlowName: make(chan struct{}, 1), StaleReconcileName: make(chan struct{}, 1),
 		ReleasePRsFlowName: make(chan struct{}, 1), ReleasePipelineFlowName: make(chan struct{}, 1), ReleaseOwnerFlowName: make(chan struct{}, 1),
-		ReleaseRunFlowName: make(chan struct{}, 1),
+		ReleaseRunFlowName: make(chan struct{}, 1), WakeHealthFlowName: make(chan struct{}, 1),
 	}
 	for _, name := range reg.Names() {
 		sems[name] = make(chan struct{}, 1)
@@ -413,6 +425,10 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 	if ownerDue {
 		h.ownerCheckedAt = now
 	}
+	wakeHealthDue := h.o.WakeHealth != nil && now.Sub(h.wakeHealthAt) >= h.o.WakeHealthInterval && h.tryAcquire(WakeHealthFlowName)
+	if wakeHealthDue {
+		h.wakeHealthAt = now
+	}
 	h.mu.Unlock()
 	for _, name := range due {
 		wg.Go(func() {
@@ -466,6 +482,12 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 		wg.Go(func() {
 			defer h.release(ReleaseOwnerFlowName)
 			h.logRun(ReleaseOwnerFlowName, h.checkReleaseOwners(ctx))
+		})
+	}
+	if wakeHealthDue {
+		wg.Go(func() {
+			defer h.release(WakeHealthFlowName)
+			h.logRun(WakeHealthFlowName, h.checkWakeHealth(ctx))
 		})
 	}
 }
@@ -971,6 +993,47 @@ func (h *Host) markOwnerIdle(hubRepoID, idleKey string) bool {
 	}
 	h.ownerIdleNotified[hubRepoID] = idleKey
 	return true
+}
+
+// CheckWakeHealth checks every enabled alert source's watermark staleness once,
+// closes any cleared escalations via StaleReconciler.PruneCleared, and routes
+// any newly stale alert-watermark-stale escalations.
+func (h *Host) CheckWakeHealth(ctx context.Context) error {
+	if h.o.WakeHealth == nil {
+		return nil
+	}
+	if err := h.acquire(ctx, WakeHealthFlowName); err != nil {
+		return err
+	}
+	defer h.release(WakeHealthFlowName)
+	return h.checkWakeHealth(ctx)
+}
+
+func (h *Host) checkWakeHealth(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, DefaultRunTimeout)
+	defer cancel()
+	pollInterval := time.Duration(h.o.Config.Alerts.PollIntervalSeconds) * time.Second
+	wakes, cleared, err := h.o.WakeHealth.CheckAlertWatermarks(ctx, h.o.Config.Alerts.Sources, pollInterval)
+	h.o.Stale.PruneCleared(ctx, cleared)
+	h.routeNormalized(ctx, WakeHealthFlowName, wakes)
+	return err
+}
+
+// RecordWakeOutcome records a supervisor wake outcome in WakeHealthTracker,
+// closing any cleared supervisor-wake-skipped escalation via PruneCleared and
+// routing any newly triggered escalation wake.
+func (h *Host) RecordWakeOutcome(ctx context.Context, ev WakeOutcomeEvent) error {
+	if h.o.WakeHealth == nil {
+		return nil
+	}
+	w, cleared, err := h.o.WakeHealth.RecordWakeOutcome(ctx, ev)
+	if cleared != "" {
+		h.o.Stale.PruneCleared(ctx, []string{cleared})
+	}
+	if w != nil {
+		h.routeNormalized(ctx, WakeHealthFlowName, []supervisorflows.WakeException{*w})
+	}
+	return err
 }
 
 // route delivers normalized wakes, handing approved deploys to the deploy
