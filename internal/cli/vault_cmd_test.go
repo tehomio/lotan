@@ -91,6 +91,9 @@ func TestVaultProbeIPC(t *testing.T) {
 		if got.Result.Verdict != "present" || got.Result.CurrentVersion != 2 {
 			t.Fatalf("unexpected result: %+v", got.Result)
 		}
+		if strings.Contains(out, `"reason"`) {
+			t.Fatalf("present JSON must omit reason: %s", out)
+		}
 	})
 
 	t.Run("require-present fails on missing", func(t *testing.T) {
@@ -124,6 +127,94 @@ func TestVaultProbeIPC(t *testing.T) {
 		}
 		if !strings.Contains(errOut, "refused") {
 			t.Fatalf("stderr %q, want refused", errOut)
+		}
+	})
+
+	t.Run("json refusal reasons", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			reply      worker.VaultProbeIPCResponse
+			wantReason string
+		}{
+			{
+				name: "not-configured",
+				reply: worker.VaultProbeIPCResponse{
+					ErrorCode:    "unavailable",
+					ErrorMessage: "vault is not configured on this hub",
+				},
+				wantReason: worker.VaultProbeReasonNotConfigured,
+			},
+			{
+				name: "path-not-allowed",
+				reply: worker.VaultProbeIPCResponse{
+					ErrorCode:    "refused",
+					ErrorMessage: "hubvault: vault path is not allowed for repository",
+				},
+				wantReason: worker.VaultProbeReasonPathNotAllowed,
+			},
+			{
+				name: "hub-timeout",
+				reply: worker.VaultProbeIPCResponse{
+					ErrorCode:    "unavailable",
+					ErrorMessage: "vault probe timed out waiting for hub",
+				},
+				wantReason: worker.VaultProbeReasonUnavailable,
+			},
+			{
+				name: "stale-fencing",
+				reply: worker.VaultProbeIPCResponse{
+					ErrorCode:    "refused",
+					ErrorMessage: "stale fencing token",
+				},
+				wantReason: worker.VaultProbeReasonRefused,
+			},
+			{
+				name: "unsupported-kv1",
+				reply: worker.VaultProbeIPCResponse{
+					ErrorCode:    "unsupported",
+					ErrorMessage: "hubvault: vault mount is not a KV v2 secrets engine",
+				},
+				wantReason: worker.VaultProbeReasonUnsupported,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				runDir := t.TempDir()
+				t.Setenv("LOTAN_HUB_LEASE", "lease-1")
+				t.Setenv("LOTAN_JOURNAL", filepath.Join(runDir, "journal.jsonl"))
+				startHostResponder(t, runDir, tc.reply)
+				code, out, errOut := runCapture(t, "vault", "probe", "--secret-id", "app-ssh", "--json")
+				if code != 1 {
+					t.Fatalf("exit %d, want 1 (stdout=%q stderr=%q)", code, out, errOut)
+				}
+				var got worker.VaultProbeIPCResponse
+				if err := json.Unmarshal([]byte(out), &got); err != nil {
+					t.Fatalf("unmarshal stdout %q: %v", out, err)
+				}
+				if got.Reason != tc.wantReason {
+					t.Fatalf("Reason = %q, want %q (got=%+v)", got.Reason, tc.wantReason, got)
+				}
+				if !strings.Contains(errOut, "("+tc.wantReason+")") {
+					t.Fatalf("stderr %q does not contain reason (%s)", errOut, tc.wantReason)
+				}
+			})
+		}
+	})
+
+	t.Run("local timeout emits unavailable json", func(t *testing.T) {
+		runDir := t.TempDir()
+		t.Setenv("LOTAN_HUB_LEASE", "lease-1")
+		t.Setenv("LOTAN_JOURNAL", filepath.Join(runDir, "journal.jsonl"))
+		code, out, errOut := runCapture(t, "vault", "probe", "--secret-id", "app-ssh", "--timeout", "30ms", "--json")
+		if code != 1 {
+			t.Fatalf("exit %d, want 1 (stdout=%q stderr=%q)", code, out, errOut)
+		}
+		var got worker.VaultProbeIPCResponse
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("unmarshal stdout %q: %v", out, err)
+		}
+		if got.ErrorCode != "unavailable" || got.Reason != worker.VaultProbeReasonUnavailable {
+			t.Fatalf("got = %+v, want error_code=unavailable reason=unavailable", got)
 		}
 	})
 }

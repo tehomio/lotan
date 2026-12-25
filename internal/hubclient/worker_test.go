@@ -211,8 +211,8 @@ func TestWorkerVaultProbeRefusesMismatchedLeaseIDWithoutContactingHub(t *testing
 	if err != nil {
 		t.Fatalf("RequestVaultProbe: %v", err)
 	}
-	if resp.ErrorCode != "refused" {
-		t.Fatalf("ErrorCode = %q, want refused (resp=%+v)", resp.ErrorCode, resp)
+	if resp.ErrorCode != "refused" || resp.Reason != worker.VaultProbeReasonRefused {
+		t.Fatalf("ErrorCode=%q Reason=%q, want refused/refused (resp=%+v)", resp.ErrorCode, resp.Reason, resp)
 	}
 	if slices.Contains(kinds(hub.messages()), "vault_probe") {
 		t.Fatalf("mismatched lease_id reached the hub: %v", kinds(hub.messages()))
@@ -250,8 +250,8 @@ func TestWorkerVaultProbeWritesErrorOnHubDisconnect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RequestVaultProbe: %v", err)
 	}
-	if resp.ErrorCode != "unavailable" {
-		t.Fatalf("ErrorCode = %q, want unavailable on disconnect (resp=%+v)", resp.ErrorCode, resp)
+	if resp.ErrorCode != "unavailable" || resp.Reason != worker.VaultProbeReasonUnavailable {
+		t.Fatalf("ErrorCode=%q Reason=%q, want unavailable/unavailable on disconnect (resp=%+v)", resp.ErrorCode, resp.Reason, resp)
 	}
 }
 
@@ -280,7 +280,58 @@ func TestWorkerVaultProbeWritesErrorOnHubTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RequestVaultProbe: %v", err)
 	}
-	if resp.ErrorCode != "unavailable" || !strings.Contains(resp.ErrorMessage, "timed out") {
-		t.Fatalf("resp = %+v, want unavailable timeout error", resp)
+	if resp.ErrorCode != "unavailable" || resp.Reason != worker.VaultProbeReasonUnavailable || !strings.Contains(resp.ErrorMessage, "timed out") {
+		t.Fatalf("resp = %+v, want unavailable/unavailable timeout error", resp)
+	}
+}
+
+func TestWorkerVaultProbeRelayPopulatesStableReasons(t *testing.T) {
+	cases := []struct {
+		name       string
+		code       hubpb.ErrorCode
+		msg        string
+		wantReason string
+	}{
+		{"not-configured", hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "vault is not configured on this hub", worker.VaultProbeReasonNotConfigured},
+		{"path-not-allowed", hubpb.ErrorCode_ERROR_CODE_REFUSED, "hubvault: vault path is not allowed for repository", worker.VaultProbeReasonPathNotAllowed},
+		{"stale-fencing", hubpb.ErrorCode_ERROR_CODE_REFUSED, "stale fencing token", worker.VaultProbeReasonRefused},
+		{"unsupported-kv1", hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED, "hubvault: vault mount is not a KV v2 secrets engine", worker.VaultProbeReasonUnsupported},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := newFakeDispatchHub(hubDispatchResponse())
+			hub.onVaultProbe = func(req *hubpb.VaultProbeRequest) *hubpb.VaultProbeResponse {
+				return &hubpb.VaultProbeResponse{
+					RequestId:    req.GetRequestId(),
+					ErrorCode:    tc.code,
+					ErrorMessage: tc.msg,
+				}
+			}
+			addr := serveFakeHub(t, hub, "")
+			runDir := t.TempDir()
+			w := newFakeWorker()
+			w.heldDirs = []worker.HeldLeaseDir{{
+				LeaseID:      "lease-1",
+				FencingToken: 3,
+				RunID:        "run-1",
+				RunDir:       runDir,
+			}}
+			runWorkerClient(t, addr, w, t.TempDir(), &lines{}, func(o *Options) {
+				o.vaultProbeScanInterval = 2 * time.Millisecond
+			})
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			resp, err := worker.RequestVaultProbe(ctx, runDir, worker.VaultProbeIPCRequest{
+				LeaseID: "lease-1",
+				Path:    "jellyfin/rffmpeg-ssh",
+			}, 2*time.Millisecond)
+			if err != nil {
+				t.Fatalf("RequestVaultProbe: %v", err)
+			}
+			if resp.Reason != tc.wantReason {
+				t.Fatalf("Reason = %q, want %q (resp=%+v)", resp.Reason, tc.wantReason, resp)
+			}
+		})
 	}
 }

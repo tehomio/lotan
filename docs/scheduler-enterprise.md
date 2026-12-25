@@ -849,8 +849,13 @@ and `lotan supervisor deploy run --preflight-secret ... [--preflight-auto-seed]`
 call `lotan-server`'s `/api/v1/repos/{repoId}/vault/*` and `/deploy` endpoints
 without touching local `vault` binaries or token files and with zero secret
 echo, while bare `lotan supervisor vault [--json]` keeps its local
-`lotan.supervisor.vault/v1` plugin output. See
-[Hub-mediated Vault pre-flight, mechanical seeding, and worker probes](./scheduler-web.md#hub-mediated-vault-pre-flight-mechanical-seeding-and-worker-probes).
+`lotan.supervisor.vault/v1` plugin output. Hub-leased worker panes use
+`lotan vault probe --json`, which reports a stable `reason` field on refusals
+(`not-configured`, `path-not-allowed`, `unavailable`, `refused`, `invalid`,
+`unsupported`). See
+[Hub-mediated Vault pre-flight, mechanical seeding, and worker probes](./scheduler-web.md#hub-mediated-vault-pre-flight-mechanical-seeding-and-worker-probes)
+for KV-v2/expiry/seeding semantics, emergency pre-flight bypass during a Vault
+outage, and `0.27.2` rollback config compatibility.
 
 **Deterministic flows.** `lotan supervisor run` also runs eight Go flows (`closeout`,
 `renovate`, `unblock`, `self_release`, `alerts`, `deploy`, `defects`, `security`) for the plugins that are
