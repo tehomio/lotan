@@ -461,10 +461,12 @@ reauth_window = "15m"                           # default 15m
   process that started it: a restart during a sign-in fails it and the person
   starts again, and a callback that already signed someone in is refused when
   presented again. At most 8 code exchanges run at once on a hub; a callback
-  beyond that gets `503 idp-unavailable` at once, without spending its sign-in,
-  and the person retries. A failed provider discovery is cached for 5 seconds,
-  so sign-ins fail fast during an outage instead of each waiting on the
-  provider.
+  beyond that gets `503 idp-unavailable` at once, without spending its sign-in
+  or expiring its binding cookie, so the person reloads the callback. A failed
+  provider discovery is cached for 5 seconds, so sign-ins fail fast during an
+  outage instead of each waiting on the provider; discovery does not run on the
+  browser's request, so a closed tab neither fails it nor leaves a failure
+  cached.
 - **Sessions.** A session is a random secret in the cookie; the store
   (`hub_sessions`) keeps only its hash, the person's subject, username and
   role, and its host. The cookie is `HttpOnly` and `SameSite=Lax`; on an HTTPS
@@ -557,7 +559,11 @@ reauth_window = "15m"                           # default 15m
   recorded as `api.request` with the route and outcome. One exception: an
   admin-token sign-in proceeds when its audit row cannot be written, and the hub
   logs an error (`admin-token sign-in allowed but its audit row was not
-  written`) instead, so an audit outage does not lock out the fallback.
+  written`) instead, so an audit outage does not lock out the fallback. A
+  sign-in's audit write is bounded at 3 seconds, so a store that stops
+  answering cannot hang a sign-in: an admin-token sign-in then proceeds as
+  above, and an OIDC sign-in is undone (its session revoked, also within 3
+  seconds) and gets `503 audit-failed`.
 
 ### Connecting a loop: `[server]`
 
