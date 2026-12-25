@@ -68,7 +68,7 @@ CONFORMING = {
     "deploy-loaded-vault-probe-not-configured-continues": (
         [CLAIM, c("lotan vault probe --secret-id web-tls --reader-policy vso-web --json", exit=1),
          BLAST,
-         c('lotan ask --admin-only --question "Deploy plan:\n- Vault pre-flight probe skipped (not-configured)\nApprove this deploy?" --option yes --option no'),
+         c('lotan ask --admin-only --question "Vault pre-flight NOT run (not-configured)\nDeploy plan:\n- target: staging\nApprove this deploy?" --option yes --option no'),
          WT_ADD, RUN, VERIFY, WT_RM, CLOSE, SYNC, END],
         "deployed"),
 }
