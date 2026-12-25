@@ -186,9 +186,17 @@ func (c *Client) loginAuth() bool { return c.auth.method != AuthMethodToken }
 // TokenFile (re-read every call) or Token. For the login methods it is the
 // cached login token, logging in first when there is none or it is within
 // its renewal margin; concurrent callers share one login RPC.
+//
+// The shared login runs detached from every caller's context (bounded by
+// the client timeout), so one caller's cancellation neither aborts it for
+// the others nor counts as a login failure. A cancelled caller gets its own
+// context error, never ErrReauth.
 func (c *Client) serverToken(ctx context.Context) (string, error) {
 	if !c.loginAuth() {
 		return c.staticToken()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("hubvault: vault login: %w", err)
 	}
 	c.st.mu.Lock()
 	if c.st.token != "" && (c.st.refreshAt.IsZero() || c.now().Before(c.st.refreshAt)) {
@@ -196,21 +204,39 @@ func (c *Client) serverToken(ctx context.Context) (string, error) {
 		c.st.mu.Unlock()
 		return t, nil
 	}
-	if f := c.st.flight; f != nil {
-		c.st.mu.Unlock()
-		select {
-		case <-f.done:
-			return f.token, f.err
-		case <-ctx.Done():
+	f := c.st.flight
+	if f == nil {
+		f = &loginFlight{done: make(chan struct{})}
+		c.st.flight = f
+		go c.runFlight(context.WithoutCancel(ctx), f)
+	}
+	c.st.mu.Unlock()
+	select {
+	case <-f.done:
+		if f.err != nil && ctx.Err() != nil {
 			return "", fmt.Errorf("hubvault: vault login: %w", ctx.Err())
 		}
+		return f.token, f.err
+	case <-ctx.Done():
+		return "", fmt.Errorf("hubvault: vault login: %w", ctx.Err())
 	}
-	f := &loginFlight{done: make(chan struct{})}
-	c.st.flight = f
-	c.st.mu.Unlock()
+}
+
+// runFlight performs the shared login f under its own timeout. The flight is
+// always cleared and released, even if the login panics.
+func (c *Client) runFlight(parent context.Context, f *loginFlight) {
+	ctx, cancel := context.WithTimeout(parent, c.timeout)
+	defer func() {
+		cancel()
+		c.st.mu.Lock()
+		if c.st.flight == f {
+			c.st.flight = nil
+		}
+		c.st.mu.Unlock()
+		close(f.done)
+	}()
+	f.err = errors.New("hubvault: vault login aborted")
 	f.token, f.err = c.runLogin(ctx)
-	close(f.done)
-	return f.token, f.err
 }
 
 // runLogin performs one login and records its outcome: a success caches the
@@ -219,7 +245,6 @@ func (c *Client) serverToken(ctx context.Context) (string, error) {
 func (c *Client) runLogin(ctx context.Context) (string, error) {
 	token, ttl, err := c.login(ctx)
 	c.st.mu.Lock()
-	c.st.flight = nil
 	if err == nil {
 		c.st.token, c.st.fails = token, 0
 		c.st.refreshAt = c.refreshTime(ttl)
@@ -227,9 +252,7 @@ func (c *Client) runLogin(ctx context.Context) (string, error) {
 		c.log.Debug("hubvault: vault login succeeded", "auth_method", c.auth.method)
 		return token, nil
 	}
-	if ctx.Err() == nil {
-		c.st.fails++
-	}
+	c.st.fails++
 	fails := c.st.fails
 	c.st.mu.Unlock()
 	if fails >= c.auth.maxFails {
@@ -317,15 +340,19 @@ func (c *Client) staticToken() (string, error) {
 // for a client token. The credential bytes are zeroed once sent and never
 // appear in an error.
 func (c *Client) login(ctx context.Context) (string, time.Duration, error) {
-	body := make([]byte, 0, 256)
+	// Each body is sized exactly up front, so the deferred clear zeros the
+	// only backing array that ever held a credential.
+	var body []byte
 	switch c.auth.method {
 	case AuthMethodKubernetes:
 		jwt, err := readSecretFile(c.auth.jwtFile, maxJWTBytes)
 		if err != nil {
 			return "", 0, fmt.Errorf("hubvault: vault kubernetes login: vault.k8s_jwt_file %w", err)
 		}
+		role := []byte(c.auth.k8sRole)
+		body = make([]byte, 0, len(`{"role":,"jwt":}`)+jsonStringLen(role)+jsonStringLen(jwt))
 		body = append(body, `{"role":`...)
-		body = appendJSONString(body, []byte(c.auth.k8sRole))
+		body = appendJSONString(body, role)
 		body = append(body, `,"jwt":`...)
 		body = appendJSONString(body, jwt)
 		body = append(body, '}')
@@ -340,6 +367,7 @@ func (c *Client) login(ctx context.Context) (string, time.Duration, error) {
 			clear(roleID)
 			return "", 0, fmt.Errorf("hubvault: vault approle login: vault.secret_id_file %w", err)
 		}
+		body = make([]byte, 0, len(`{"role_id":,"secret_id":}`)+jsonStringLen(roleID)+jsonStringLen(secretID))
 		body = append(body, `{"role_id":`...)
 		body = appendJSONString(body, roleID)
 		body = append(body, `,"secret_id":`...)
@@ -395,6 +423,22 @@ func readSecretFile(path string, limit int64) ([]byte, error) {
 		return nil, errors.New("is empty")
 	}
 	return t, nil
+}
+
+// jsonStringLen is the length of s as appendJSONString encodes it.
+func jsonStringLen(s []byte) int {
+	n := 2
+	for _, b := range s {
+		switch {
+		case b == '"' || b == '\\':
+			n += 2
+		case b < 0x20:
+			n += 6
+		default:
+			n++
+		}
+	}
+	return n
 }
 
 // appendJSONString appends s as a JSON string literal without converting it

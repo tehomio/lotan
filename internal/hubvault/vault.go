@@ -106,6 +106,7 @@ type Client struct {
 	token     string
 	tokenFile string
 	client    *http.Client
+	timeout   time.Duration // bounds one detached login RPC
 	now       func() time.Time
 	log       *slog.Logger
 	auth      authSettings
@@ -125,6 +126,10 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
 	client := cfg.HTTP
 	if client == nil {
 		var extra []string
@@ -141,10 +146,6 @@ func New(cfg Config) (*Client, error) {
 		if _, err := netutil.RootCAs(extra...); err != nil {
 			return nil, fmt.Errorf("hubvault: vault CA: %w", err)
 		}
-		timeout := cfg.Timeout
-		if timeout <= 0 {
-			timeout = DefaultTimeout
-		}
 		client = netutil.NewHTTPClient(timeout, true, extra...)
 	}
 	now := cfg.Now
@@ -153,7 +154,7 @@ func New(cfg Config) (*Client, error) {
 	}
 	return &Client{
 		base: strings.TrimRight(addr, "/"), namespace: strings.TrimSpace(cfg.Namespace),
-		token: strings.TrimSpace(cfg.Token), tokenFile: cfg.TokenFile, client: client, now: now,
+		token: strings.TrimSpace(cfg.Token), tokenFile: cfg.TokenFile, client: client, timeout: timeout, now: now,
 		log: defaultLogger(cfg.Logger), auth: auth,
 	}, nil
 }

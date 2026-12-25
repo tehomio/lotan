@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -28,13 +29,17 @@ type fakeVault struct {
 	roleID, secretID string
 	loginDown        bool
 	loginTTL         int
-	logins           []string // credential presented on each login (JWT or secret_id)
-	issued           []string // tokens issued by login
-	creators         []string // server token behind each create
-	minted           []mintedToken
-	revoked          map[string]bool
-	namespaces       []string
-	createBody       map[string]any
+	// loginGate, when set, holds each login request (outside the lock)
+	// until it is closed; loginEntered then receives one value per login.
+	loginGate    chan struct{}
+	loginEntered chan struct{}
+	logins       []string // credential presented on each login (JWT or secret_id)
+	issued       []string // tokens issued by login
+	creators     []string // server token behind each create
+	minted       []mintedToken
+	revoked      map[string]bool
+	namespaces   []string
+	createBody   map[string]any
 }
 
 type mintedToken struct{ token, accessor string }
@@ -51,6 +56,15 @@ func newFakeVault(t *testing.T) *fakeVault {
 }
 
 func (v *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/login") {
+		v.mu.Lock()
+		gate, entered := v.loginGate, v.loginEntered
+		v.mu.Unlock()
+		if gate != nil {
+			entered <- struct{}{}
+			<-gate
+		}
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.namespaces = append(v.namespaces, r.Header.Get("X-Vault-Namespace"))

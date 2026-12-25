@@ -189,6 +189,56 @@ func TestConcurrentCallersShareOneLogin(t *testing.T) {
 	}
 }
 
+func TestCancelledLeaderDoesNotAbortSharedLoginForLiveCaller(t *testing.T) {
+	v := newFakeVault(t)
+	c, _, _ := k8sClient(t, v)
+	gate, entered := make(chan struct{}), make(chan struct{}, 1)
+	release := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release) // runs before the fake's Close, even on failure
+	v.set(func(v *fakeVault) { v.loginGate, v.loginEntered = gate, entered })
+
+	leaderCtx, cancel := context.WithCancel(context.Background())
+	leaderErr := make(chan error, 1)
+	go func() {
+		_, err := c.MintLeaseToken(leaderCtx, MintRequest{Policy: "worker"})
+		leaderErr <- err
+	}()
+	<-entered // the shared login RPC is in flight
+	cancel()
+	if err := <-leaderErr; !errors.Is(err, context.Canceled) || errors.Is(err, ErrReauth) {
+		t.Fatalf("cancelled leader = %v, want its own context.Canceled", err)
+	}
+
+	waiterErr := make(chan error, 1)
+	go func() {
+		_, err := c.MintLeaseToken(context.Background(), MintRequest{Policy: "worker"})
+		waiterErr <- err
+	}()
+	release()
+	if err := <-waiterErr; err != nil {
+		t.Fatalf("live caller after leader cancellation = %v, want a token", err)
+	}
+	v.set(func(v *fakeVault) {
+		if len(v.logins) != 1 || len(v.creators) != 1 || v.creators[0] != v.issued[0] {
+			t.Fatalf("logins %d, creators %v: want the one shared login's token used", len(v.logins), v.creators)
+		}
+	})
+}
+
+func TestCancelledCallerNeverGetsErrReauth(t *testing.T) {
+	v := newFakeVault(t)
+	c, _, _ := k8sClient(t, v, func(cfg *Config) { cfg.MaxReauthFailures = 1 })
+	v.set(func(v *fakeVault) { v.loginDown = true })
+	if err := c.Renew(context.Background()); !errors.Is(err, ErrReauth) {
+		t.Fatalf("login failure at the threshold = %v, want ErrReauth", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := c.Renew(ctx); !errors.Is(err, context.Canceled) || errors.Is(err, ErrReauth) {
+		t.Fatalf("cancelled Renew past the threshold = %v, want context.Canceled, not ErrReauth", err)
+	}
+}
+
 func TestLoginCredentialsAndTokensNeverEchoInErrorsOrLogs(t *testing.T) {
 	v := newFakeVault(t)
 	var logs bytes.Buffer
