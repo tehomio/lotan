@@ -597,7 +597,8 @@ which journals the agent's lifetime and forwards signals.
   route is deliberately unlisted: it is a machine route for scanner
   webhooks, never a person's. `stepUpRoutes`
   (token administration, terminal start and attach, deploy and deploy
-  grant, rollback, manual security rotation, merge, promotion,
+  grant, rollback, manual security rotation, Vault mechanical seeding, merge,
+  promotion,
   release-train open, waivers,
   supervisor-held approvals, supervisor messages and control, release-owner
   take and return, bead create, update and close, release-run resume,
@@ -946,14 +947,18 @@ which journals the agent's lifetime and forwards signals.
   `[repos."<id>".vault]` (`probe_prefixes`, `seed_prefixes`), and
   `preflight_vault` entries come only from `--supervisor-config`, never from a
   repository. `hubvault.PolicyResolver` enforces repository scope, prefix
-  allowlists, and secret source, refusing `source = "human"` on every seed
-  request (`ErrHumanSecretDenied`). `hubvault.Client.Probe` and `Seed` run under
-  short-lived, non-renewable ephemeral tokens when `probe_policy` or
+  allowlists, and secret source. It refuses `source = "human"`
+  (`ErrHumanSecretDenied`) and unregistered `add-missing-keys` targets
+  (`ErrAddMissingKeysUnregistered`). `hubvault.Client.Probe` and `Seed` verify
+  that the mount is a KV v2 engine (`ErrUnsupportedKVVersion`), treat a future
+  `deletion_time` as live, and fail closed on an unparsable timestamp. Both run
+  under short-lived, non-renewable ephemeral tokens when `probe_policy` or
   `seed_policy` is configured (`withOpToken`) and revoke each token on
   completion. `Client.Seed` generates mechanical secrets server-side
   (`ssh-ed25519`, `random`, `uuid`, `password-hash`) and writes KV v2 with
   check-and-set (`create-only` uses `cas=0`; `add-missing-keys` preserves
-  existing keys and refuses partial pairs with `ErrPartialPairExists`). Neither
+  existing keys and refuses partial pairs with `ErrPartialPairExists` or
+  deleted versions with `ErrSecretDeleted`). Neither
   HTTP routes nor CLI verbs accept literal secret values. Probe, seed, and
   pre-flight responses and audit rows are zero-echo: they carry only verdicts,
   key names, versions, lengths, public keys, and fingerprints.
@@ -961,7 +966,10 @@ which journals the agent's lifetime and forwards signals.
   an adapter token or running the deploy command, combining adapter, repository,
   and request specs additively (`MergePreflightSpecs`) so requests cannot weaken
   declarative checks. Opt-in `auto_seed_mechanical` seeds only missing mechanical
-  secrets and re-probes them; human secrets are never seeded.
+  secrets and re-probes them; human secrets are never seeded. After pre-flight
+  passes, `hubdeploy.Request.RecheckAuth` re-reads live `deploy_hold`,
+  `release_hold`, blanket-grant, and release-owner state before token minting or
+  command execution, and may only narrow authority.
 - **Credential rotation.** `internal/hubcmd` builds one `hubrotate.Executor`
   when `[security.rotation.rules.*]` declares a rule. The hub calls it for the
   admin rotate route and an approved `security-rotate` card, and the hosted
@@ -1616,7 +1624,8 @@ unavailable instead of running the agent unsandboxed.
   adapter is undeclared, whose Vault backend or adapter `vault_policy` has no
   `[vault]` table, or whose `vault_approle` adapter lacks `verify_command`.
   `validatePreflightVault` also refuses any `preflight_vault` entry without
-  `[vault]`, with an unknown `secret_id`, or with a mount or path that
+  `[vault]`, with an unknown `secret_id`, with `auto_seed_mechanical` and
+  `add-missing-keys` on an unregistered path, or with a mount or path that
   contradicts `[vault.secrets.*]`.
 - `lotan-server serve` refuses to start when both a `[forge]` table and
   `--forge-*` settings configure the server forge, or when `hubforge.New`
@@ -1904,6 +1913,10 @@ unavailable instead of running the agent unsandboxed.
   (`VaultProbeMaxClaimsPerScan`, 16), per lease (4), and globally (16). It
   answers `refused` on a `lease_id` mismatch and `unavailable` on a 15-second
   timeout or `Connect` disconnect, and deletes every `.inflight` file when done.
+  Each error response and `lotan vault probe --json` carry a stable `reason`
+  from `VaultProbeErrorReason` (`not-configured`, `path-not-allowed`,
+  `unavailable`, `refused`, `invalid`, or `unsupported`), including
+  `unavailable` on a host-wait timeout.
 - Hub Vault HTTP routes (`internal/hubserver/vault_api.go`) admit `admin` and
   repository-scoped `supervisor` tokens and refuse workers (`403`). They
   validate mounts, paths, key names, and seed modes before calling
@@ -1911,9 +1924,10 @@ unavailable instead of running the agent unsandboxed.
   literal secret value enters the hub, and answer `503 unavailable` when
   `Options.Vault` is nil or Vault requires re-authentication
   (`hubvault.ErrReauth`). Policy denials map to `403` (`human-secret-denied`,
-  `path-not-allowed`), seed conflicts to `409` (`already-exists`,
-  `cas-conflict`, `partial-pair-exists`), and other Vault errors to `502`
-  (`vault-error`). Probe and seed audit rows scrub and bound targets
+  `path-not-allowed`, `seed-mode-not-allowed`), seed conflicts to `409`
+  (`already-exists`, `cas-conflict`, `partial-pair-exists`, `secret-deleted`),
+  non-KV-v2 mounts to `422` (`unsupported-kv-version`), and other Vault errors
+  to `502` (`vault-error`). Probe and seed audit rows scrub and bound targets
   (`safeAuditIdentifier`, 128 bytes) and record only non-secret metadata, with
   zero secret echo.
 - The hub worker `VaultProbe` handler (`internal/hubserver/service.go`,
@@ -1921,8 +1935,9 @@ unavailable instead of running the agent unsandboxed.
   (`maxWorkerVaultProbes`) so slow Vault I/O never stalls worker streams. It
   fails closed with `ERROR_CODE_REFUSED` on a missing, foreign, stale-fenced,
   non-live, or expired lease or a policy denial, `ERROR_CODE_INVALID` on bad
-  inputs, and `ERROR_CODE_UNAVAILABLE` when `Options.Vault` is nil, all 32
-  slots are busy, or the store or Vault fails. Every worker probe writes a
+  inputs, `ERROR_CODE_UNSUPPORTED` on a non-KV-v2 mount, and
+  `ERROR_CODE_UNAVAILABLE` when `Options.Vault` is nil, all 32 slots are busy,
+  or the store or Vault fails. Every worker probe writes a
   `RoleWorker` `vault.probe` audit row with scrubbed targets and zero secret
   echo.
 - `POST /api/v1/repos/{repoId}/deploy` validates each request `preflightVault`
@@ -1934,7 +1949,12 @@ unavailable instead of running the agent unsandboxed.
   minting an adapter token or running the deploy command. When
   `auto_seed_mechanical` is set on a missing mechanical secret, `hubVaultService`
   seeds and re-probes it, auditing each step with zero secret echo; human
-  secrets and any seed or re-probe failure still fail closed.
+  secrets and any seed or re-probe failure still fail closed. Both
+  `handleDeploy` and `hubsupervisor.DeployRunner` wire
+  `hubdeploy.Request.RecheckAuth` to re-read live `deploy_hold`, `release_hold`,
+  blanket grants, and release ownership after pre-flight passes; any hold,
+  revocation, ownership conflict, or store error fails closed before token
+  minting or command execution.
 - `internal/hubclient` rewrites `<StateDir>/hub-state/deploy-auth.json` with
   `connected=false` and `effective=false` on startup, failed `Register`, and
   `Connect` stream disconnect, so sandboxed workers fail closed when offline.
