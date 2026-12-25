@@ -50,6 +50,13 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 	t.Setenv(config.StateDirEnv, t.TempDir())
 
 	mutating := [][]string{
+		{"security", "audit"},
+		{"security", "audit", "--list=false"},
+		{"security", "rotate", "--rule", "r"},
+		{"security", "rotate", "--rule", "--list"},
+		{"security", "rotate", "--rule", "r", "--", "--list"},
+		{"security", "rotate", "--list=bogus"},
+		{"security", "bogus"},
 		{"release"},
 		{"blocked", "--reason", "probe"},
 		{"ask", "--no-wait", "--question", "probe?"},
@@ -98,6 +105,17 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 			{"devops", "report", "--local", "--refresh=false"},
 			{"supervisor", "devops", "--json"},
 			{"supervisor", "plugins", "--json"},
+			{"security"},
+			{"security", "--help"},
+			{"security", "status"},
+			{"security", "list", "--json"},
+			{"security", "show", "id"},
+			{"security", "audit", "--list"},
+			{"security", "audit", "--list=1"},
+			{"security", "audit", "--help"},
+			{"security", "rotate", "--list"},
+			{"security", "rotate", "--list=t", "--rotation-status", "failed"},
+			{"security", "rotate", "--rule", "r", "--list"},
 		} {
 			if probeGuardRefuses(argv[0], argv[1:]) {
 				t.Errorf("probeGuardRefuses(%v) = true, want false", argv)
@@ -110,6 +128,11 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 		if strings.Contains(errb.String(), envQAProbe) {
 			t.Fatalf("stderr = %q, must not mention %s", errb.String(), envQAProbe)
 		}
+		out.Reset()
+		errb.Reset()
+		if got := run([]string{"supervisor", "security", "--json"}, &out, &errb); got != exitOK {
+			t.Fatalf("run(supervisor security --json) = %d, want %d; stdout=%q stderr=%q", got, exitOK, out.String(), errb.String())
+		}
 	})
 
 	t.Run("read-only status is allowed under probe marker", func(t *testing.T) {
@@ -121,6 +144,29 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 			t.Fatalf("stderr = %q, must not mention %s", errb.String(), envQAProbe)
 		}
 	})
+}
+
+// TestProbeGuardRefusedSecurityRecordWritesNothing proves a refused
+// `security record` never opens the standalone security store: unguarded, the
+// same invocation creates $HOME/.lotan/repos/<key>/security.sqlite.
+func TestProbeGuardRefusedSecurityRecordWritesNothing(t *testing.T) {
+	home := daemonHome(t)
+	repo := gitRepoAt(t, t.TempDir(), "app", "https://github.com/Acme/App.git")
+	t.Setenv(config.StateDirEnv, t.TempDir())
+	t.Setenv(envQAProbe, "1")
+	report := writeSecurityReport(t, securityGenericReport)
+
+	var out, errb bytes.Buffer
+	argv := []string{"--repo", repo, "security", "record", "--source", "ci", "--format", "generic", report}
+	if got := run(argv, &out, &errb); got != exitError {
+		t.Fatalf("run(%v) = %d, want %d; stdout=%q stderr=%q", argv, got, exitError, out.String(), errb.String())
+	}
+	if !strings.Contains(errb.String(), envQAProbe) {
+		t.Fatalf("stderr = %q, want mention of %s", errb.String(), envQAProbe)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".lotan")); !os.IsNotExist(err) {
+		t.Fatalf("stat $HOME/.lotan err = %v, want not-exist", err)
+	}
 }
 
 func TestReleaseWithoutRunFlagRefusesLiveAgentUnlessTerminalStep(t *testing.T) {

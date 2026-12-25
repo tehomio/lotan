@@ -25,6 +25,7 @@ import { Defects } from "./Defects";
 import { Dependencies, Pill, PRRow, safePRUrl, type Tone } from "./Dependencies";
 import { Questions } from "./Questions";
 import { Releases } from "./Releases";
+import { Security } from "./Security";
 import { Velocity } from "./Velocity";
 import type {
   ClientInfo,
@@ -47,6 +48,7 @@ export const REPO_TABS = [
   ["defects", "Defects"],
   ["releases", "Releases"],
   ["velocity", "Velocity"],
+  ["security", "Security"],
 ] as const;
 
 export type RepoTab = (typeof REPO_TABS)[number][0];
@@ -1018,6 +1020,7 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
       {tab === "defects" && <Defects hubRepoId={hubRepoId} />}
       {tab === "releases" && <Releases key={hubRepoId} hubRepoId={hubRepoId} train={rt.train} />}
       {tab === "velocity" && <Velocity hubRepoId={hubRepoId} />}
+      {tab === "security" && <Security hubRepoId={hubRepoId} />}
     </>
   );
 }

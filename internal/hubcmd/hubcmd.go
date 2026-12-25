@@ -414,10 +414,11 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		log.Info("OIDC sign-in enabled", "issuer", cfg.OIDC.Issuer, "public_urls", len(cfg.OIDC.PublicURLs))
 	}
 	var (
-		prCloseout     *hubcloseout.PRCloseoutWorker
-		webhooks       *hubsupervisor.WebhookRegistry
-		defectWebhooks *hubsupervisor.DefectWebhookRegistry
-		devopsTargets  *hubsupervisor.ServerDevOpsTargets
+		prCloseout       *hubcloseout.PRCloseoutWorker
+		webhooks         *hubsupervisor.WebhookRegistry
+		defectWebhooks   *hubsupervisor.DefectWebhookRegistry
+		devopsTargets    *hubsupervisor.ServerDevOpsTargets
+		securityWebhooks *hubsupervisor.SecurityWebhookRegistry
 	)
 	if supCfg != nil {
 		devopsTargets = supCfg.devopsTargets(store, mirrors, func(hubRepoID string) {
@@ -469,6 +470,26 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 				host: func() *hubsupervisor.Host { return host },
 			}
 		}
+		if rotExec := supCfg.rotateExecutor(); rotExec != nil {
+			srvOpts.SecurityRotator = rotExec
+		}
+		if securityWebhooks = supCfg.securityWebhookRegistry(store); securityWebhooks != nil {
+			srvOpts.SecurityWebhooks = &securityWebhookHandler{
+				reg:  securityWebhooks,
+				host: func() *hubsupervisor.Host { return host },
+			}
+		}
+	}
+	srvOpts.SecurityAuditor = &hubsupervisor.HubSecurityAdapter{
+		Store:    store,
+		Trackers: fixBeadTrackerOpener(trackers),
+		Mirrors:  mirrors,
+		OnSecurityChange: func(hubRepoID string) {
+			if srv != nil {
+				srv.Registry().PublishHubChange(hubserver.ChangeSecurity, hubRepoID)
+			}
+		},
+		Log: log,
 	}
 	if forgeClient != nil {
 		// Explicit opt-in: the PR routes exist only with a server forge.
@@ -487,20 +508,21 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	closer = closeoutRunner(store, srv, trackers, mirrors, forgeClient, effectiveSup, cfg.CloseoutInterval, log)
 	if supCfg != nil || forgeClient != nil {
 		if host, err = supervisorHost(effectiveSup, supervisorHostDeps{
-			Forge:          forgeClient,
-			Store:          store,
-			Mirrors:        mirrors,
-			Trackers:       trackers,
-			Dispatcher:     dispatcher,
-			ClientVersions: dispatcher,
-			Server:         srv,
-			Changes:        srv.Registry(),
-			Webhooks:       webhooks,
-			DefectWebhooks: defectWebhooks,
-			Host:           func() *hubsupervisor.Host { return host },
-			Fleet:          srv,
-			ReleaseControl: releaseLink,
-			DevOps:         devopsTargets,
+			Forge:            forgeClient,
+			Store:            store,
+			Mirrors:          mirrors,
+			Trackers:         trackers,
+			Dispatcher:       dispatcher,
+			ClientVersions:   dispatcher,
+			Server:           srv,
+			Changes:          srv.Registry(),
+			Webhooks:         webhooks,
+			DefectWebhooks:   defectWebhooks,
+			SecurityWebhooks: securityWebhooks,
+			Host:             func() *hubsupervisor.Host { return host },
+			Fleet:            srv,
+			ReleaseControl:   releaseLink,
+			DevOps:           devopsTargets,
 			DevOpsMetrics: &hubsupervisor.MeterDevOpsMetrics{
 				Meter: tel.Meter(), Limiter: telemetry.NewDevOpsLabelLimiter(),
 			},

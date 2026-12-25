@@ -21,12 +21,17 @@ package itestlive_test
 // time-series tables (hub_devops_runs, hub_devops_jobs, hub_devops_tests,
 // hub_devops_regressions) upserting idempotently, listing across the
 // connections, honouring the regression fingerprint's uniqueness, pruned by
-// the retention TTL and cleaned by DeleteRepo, and the hub_deploy_auth table
-// (the blanket deploy authorization migration, v12) holding one grant row per
-// repository that one replica grants over HTTP and the other reads, replaces
-// and revokes, that a store connection upserts and revokes idempotently, and
-// that goes with its repository (ON DELETE CASCADE). Everything lives in a
-// scratch schema dropped at the end, so the DSN may name a shared database.
+// the retention TTL and cleaned by DeleteRepo, the migration v11 security
+// tables (hub_security_findings, hub_security_rotations, hub_security_audits)
+// deduplicating findings by fingerprint across the connections, refusing a raw
+// credential with nothing written, reconciling vanished findings, keeping
+// rotation and audit history, pruned by retention and cleaned by DeleteRepo,
+// and the hub_deploy_auth table (the blanket deploy authorization migration,
+// v12) holding one grant row per repository that one replica grants over HTTP
+// and the other reads, replaces and revokes, that a store connection upserts
+// and revokes idempotently, and that goes with its repository (ON DELETE
+// CASCADE). Everything lives in a scratch schema dropped at the end, so the
+// DSN may name a shared database.
 
 import (
 	"crypto/rand"
@@ -107,6 +112,8 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	// itaudit:drift-reviewed=pr-697
 	// itaudit:drift-reviewed=lotan-xc5p6.20
 	// itaudit:drift-reviewed=lotan-6yid.12
+	// itaudit:drift-reviewed=lotan-rmmq.10
+	// itaudit:drift-reviewed=lotan-rmmq
 	// Release control's cxpa7.20 changes (a person's no re-read before each
 	// action, failed soak results refused) touch no store schema.
 	// itaudit:drift-reviewed=lotan-cxpa7.20
@@ -123,6 +130,9 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Pre-release RC qualification gate before stable Release Please merge",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted deterministic DevOps flow and migration v10 time-series store",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Periodic opt-in AppSec audits and read-only security HTTP/SSE routes",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Zero-echo secret-leak containment",
+			"openspec/specs/lotan/testing/spec.md#Security integration journeys and sealed manifests",
 			"openspec/specs/lotan/testing/spec.md#Closed-loop QA, defect ingest, and rollback integration journeys",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts",
 			// The drain-deploy-authorization change's hub_deploy_auth
@@ -815,5 +825,107 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	}
 	if kept, err := stores[0].ListDevOpsRuns(ctx, hubstore.DevOpsRunFilter{HubRepoID: doOther}); err != nil || len(kept) != 1 {
 		t.Fatalf("other repo DevOps runs after DeleteRepo = %+v, %v; want 1 kept", kept, err)
+	}
+
+	// Security tables (migration v11: hub_security_findings,
+	// hub_security_rotations, hub_security_audits): the finding fingerprint's
+	// uniqueness across both connections, the fail-closed zero-echo write,
+	// source reconciliation, rotation and audit history, pruning and
+	// DeleteRepo cleanup.
+	var migrated int
+	if err := raw.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE version = 11").Scan(&migrated); err != nil || migrated != 1 {
+		t.Fatalf("schema_migrations rows for version 11 = %d (%v), want 1", migrated, err)
+	}
+	const secRepo, secOther = "org/live-sec", "org/live-sec-other"
+	for _, id := range []string{secRepo, secOther} {
+		if err := stores[0].UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: id, DoltHost: "127.0.0.1", DoltPort: 1, DoltDatabase: "app"}); err != nil {
+			t.Fatalf("UpsertRepo %s: %v", id, err)
+		}
+	}
+	cve := func(repo, fp string, at time.Time) hubstore.SecurityFinding {
+		return hubstore.SecurityFinding{
+			HubRepoID: repo, Fingerprint: fp, Kind: "cve", Source: "dependabot", ExternalID: "dependabot:" + fp,
+			Severity: "high", Status: "open", Title: "left-pad is vulnerable", AdvisoryID: "CVE-2026-1001",
+			PackageName: "left-pad", FixedVersion: "1.3.1", FirstSeenAt: at, LastSeenAt: at, DetailJSON: "{}",
+		}
+	}
+	sec1, err := stores[0].UpsertSecurityFinding(ctx, cve(secRepo, "fp-sec-1", fresh))
+	if err != nil {
+		t.Fatalf("UpsertSecurityFinding: %v", err)
+	}
+	sec1Again, err := stores[1].UpsertSecurityFinding(ctx, cve(secRepo, "fp-sec-1", now))
+	if err != nil || sec1Again.FindingID != sec1.FindingID || sec1Again.OccurrenceCount != 2 {
+		t.Fatalf("the same finding upserted on the other connection = %+v, %v; want one row (%s) seen twice", sec1Again, err, sec1.FindingID)
+	}
+	if _, err := stores[0].UpsertSecurityFinding(ctx, cve(secRepo, "fp-sec-2", old)); err != nil {
+		t.Fatalf("UpsertSecurityFinding fp-sec-2: %v", err)
+	}
+	if _, err := stores[0].UpsertSecurityFinding(ctx, cve(secOther, "fp-sec-1", fresh)); err != nil {
+		t.Fatalf("UpsertSecurityFinding in the other repo: %v", err)
+	}
+	leakSecret := "ghp_" + "0123456789abcdefghijABCDEFGHIJ012345" // assembled: a GitHub token shape
+	leak := hubstore.SecurityFinding{
+		HubRepoID: secRepo, Fingerprint: "fp-sec-leak", Kind: "secret_leak", Source: "gitleaks", Severity: "critical",
+		Status: "open", Title: "token " + leakSecret, FilePath: "deploy/app.env", LineNumber: 3, SecretType: "github-pat",
+		FirstSeenAt: now, LastSeenAt: now, DetailJSON: "{}",
+	}
+	if _, err := stores[1].UpsertSecurityFinding(ctx, leak); !errors.Is(err, hubstore.ErrSecretEchoBlocked) {
+		t.Fatalf("UpsertSecurityFinding with a raw credential: %v, want ErrSecretEchoBlocked", err)
+	}
+	if _, err := stores[0].GetSecurityFindingByFingerprint(ctx, secRepo, "fp-sec-leak"); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Fatalf("the blocked leak finding: %v, want ErrNotFound (nothing written)", err)
+	}
+	if n, err := stores[1].MarkMissingSourceFindingsFixed(ctx, secRepo, "cve", "dependabot", []string{"fp-sec-1"}, now); err != nil || n != 1 {
+		t.Fatalf("MarkMissingSourceFindingsFixed = %d, %v; want fp-sec-2 fixed", n, err)
+	}
+	if fixed, err := stores[0].GetSecurityFindingByFingerprint(ctx, secRepo, "fp-sec-2"); err != nil || fixed.Status != "fixed" || fixed.ResolvedAt == nil {
+		t.Fatalf("fp-sec-2 after reconciliation = %+v, %v; want fixed with resolved_at", fixed, err)
+	}
+	verified := true
+	done := fresh.Add(time.Minute)
+	for _, rot := range []hubstore.SecurityRotation{
+		{RotationID: "rot-live-old", HubRepoID: secRepo, RuleName: "kv-app", TriggerKind: "scheduled", Backend: "vault_kv_v2",
+			Status: "succeeded", VerifyPassed: &verified, StartedAt: old, CompletedAt: &old, DetailJSON: "{}"},
+		{RotationID: "rot-live-new", HubRepoID: secRepo, RuleName: "kv-app", TriggerKind: "secret_leak", FindingID: sec1.FindingID,
+			ApprovalID: "appr-live", Backend: "adapter", Status: "pending_approval", StartedAt: fresh, DetailJSON: "{}"},
+	} {
+		if _, err := stores[0].UpsertSecurityRotation(ctx, rot); err != nil {
+			t.Fatalf("UpsertSecurityRotation %s: %v", rot.RotationID, err)
+		}
+	}
+	approved := hubstore.SecurityRotation{RotationID: "rot-live-new", HubRepoID: secRepo, RuleName: "kv-app", TriggerKind: "secret_leak",
+		FindingID: sec1.FindingID, ApprovalID: "appr-live", Backend: "adapter", Status: "succeeded", VerifyPassed: &verified,
+		Actor: "admin", StartedAt: fresh, CompletedAt: &done, DetailJSON: "{}"}
+	if _, err := stores[1].UpsertSecurityRotation(ctx, approved); err != nil {
+		t.Fatalf("UpsertSecurityRotation on the other connection: %v", err)
+	}
+	if last, err := stores[0].LastSecurityRotationForRule(ctx, secRepo, "kv-app"); err != nil || last.RotationID != "rot-live-new" || last.Status != "succeeded" || last.VerifyPassed == nil || !*last.VerifyPassed {
+		t.Fatalf("LastSecurityRotationForRule = %+v, %v; want rot-live-new succeeded and verified", last, err)
+	}
+	for _, a := range []hubstore.SecurityAudit{
+		{AuditID: "audit-live-old", HubRepoID: secRepo, HeadSHA: shaA, TriggerKind: "scheduled", Status: "completed", MatchedPathsCount: 3, StartedAt: old, CompletedAt: &old},
+		{AuditID: "audit-live-new", HubRepoID: secRepo, HeadSHA: shaB, TriggerKind: "manual", Status: "skipped", StartedAt: fresh, CompletedAt: &done, Summary: "empty [security_trigger]"},
+	} {
+		if _, err := stores[1].UpsertSecurityAudit(ctx, a); err != nil {
+			t.Fatalf("UpsertSecurityAudit %s: %v", a.AuditID, err)
+		}
+	}
+	if last, err := stores[0].LastSecurityAudit(ctx, secRepo); err != nil || last.AuditID != "audit-live-new" || last.Status != "skipped" {
+		t.Fatalf("LastSecurityAudit = %+v, %v; want audit-live-new skipped", last, err)
+	}
+	if n, err := stores[0].PruneSecurityRecords(ctx, now.Add(-90*24*time.Hour)); err != nil || n != 3 {
+		t.Fatalf("PruneSecurityRecords = %d, %v; want the 100-day-old fixed finding, rotation and audit deleted", n, err)
+	}
+	if err := stores[1].DeleteRepo(ctx, secRepo); err != nil {
+		t.Fatalf("DeleteRepo %s: %v", secRepo, err)
+	}
+	findings, ferr := stores[0].ListSecurityFindings(ctx, hubstore.SecurityFindingFilter{HubRepoID: secRepo})
+	rotations, rerr := stores[0].ListSecurityRotations(ctx, hubstore.SecurityRotationFilter{HubRepoID: secRepo})
+	audits, aerr := stores[0].ListSecurityAudits(ctx, secRepo)
+	if err := errors.Join(ferr, rerr, aerr); err != nil || len(findings)+len(rotations)+len(audits) != 0 {
+		t.Fatalf("after DeleteRepo(%s): %d findings, %d rotations, %d audits (%v); want 0", secRepo, len(findings), len(rotations), len(audits), err)
+	}
+	if kept, err := stores[0].ListSecurityFindings(ctx, hubstore.SecurityFindingFilter{HubRepoID: secOther}); err != nil || len(kept) != 1 {
+		t.Fatalf("other repo security findings after DeleteRepo = %+v, %v; want 1 kept", kept, err)
 	}
 }

@@ -42,6 +42,8 @@ address = "http://127.0.0.1:1"
 enabled = true
 [supervisor.defects]
 enabled = true
+[supervisor.security]
+enabled = true
 [supervisor.plugins.mine]
 enabled = true
 skill = "` + skill + `"

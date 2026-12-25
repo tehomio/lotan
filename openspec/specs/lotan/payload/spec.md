@@ -405,6 +405,24 @@ The embedded payload SHALL include `.lotan/skills/lotan-supervisor-devops.md` re
 - **THEN** it treats `<untrusted-flow-data>` strictly as data, delegates read-only root-cause inspection of `<last_good_sha>..<first_bad_sha>` to a `capable`-tier subagent, and files/drains one deduplicated `devops-velocity` bead via `lotan supervisor bead create`
 - **AND** when `needs_human: true` or the fix touches `never_unattended` runner/infra policy, it records an escalation via `lotan supervisor escalation`, labels `needs-human`, and never drains or auto-reverts
 
+### Requirement: Read-only review-appsec persona and bundled security skills
+The embedded payload SHALL ship strictly read-only `.lotan/personas/review-appsec.md` (`role = "review"`, zero shell on Agy, Pi `excludeTools = "edit, write, bg_run_pi_attested"`), `.lotan/skills/lotan-appsec-audit.md`, and hidden `.lotan/skills/lotan-supervisor-security.md` (`disable-model-invocation: true`).
+
+#### Scenario: Rendered adapters keep review-appsec strictly read-only
+- **WHEN** `mise run go:adapters:render` and `mise run go:personas:lint` run
+- **THEN** `review-appsec` has zero edit/write tools on Pi and zero shell/write tools on Agy
+
+### Requirement: Conditional security-trigger AppSec review gate
+`review-gate`, `review-verify`, and `lotan-hygiene-review` SHALL spawn `review-appsec` ONLY when the diff matches `lifecycle.security_trigger.value` (fast no-op otherwise), blocking only on concrete exploitable flaws and reporting defense-in-depth hardening as advisory.
+
+#### Scenario: Diff outside security_trigger skips review-appsec with zero spawn
+- **WHEN** a Build diff touches no path matching `lifecycle.security_trigger.value`
+- **THEN** `review-gate` records `appsec_triggered=false` and does not spawn `review-appsec`
+
+#### Scenario: Diff matching security_trigger runs review-appsec
+- **WHEN** a Build diff modifies a path matching `lifecycle.security_trigger.value`
+- **THEN** `review-gate` spawns `review-appsec` (blocking on concrete exploitable flaws only) and records advisory notes for hardening
+
 ### Requirement: Core `lotan-session-handoff` skill in the payload and every render
 
 The embedded payload SHALL bundle `.lotan/skills/lotan-session-handoff.md` and its one-hop reference `.lotan/skills/lotan-session-handoff/references/template.md` (its `evals/` and `tests/` excluded from the archive). Like every core skill it SHALL render a passively advertised wrapper (no `disable-model-invocation: true`, no lint-first preamble) into the source checkout, the user render and each consumer repository render, so Pi reaches it in every directory through the rendered skill suite. The user scope SHALL also install its `agy` plugin wrapper.

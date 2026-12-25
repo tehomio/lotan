@@ -496,17 +496,25 @@ reauth_window = "15m"                           # default 15m
   shows it as `1970-01-01T00:00:00Z` and every action under Re-authentication
   needs a fresh sign-in.
 - **Roles.** `viewer` reads hub state and streams (every listed read except
-  token and session administration and terminal attach); `operator` adds the
-  routine actions: answering questions, approval cards and escalations
-  (resolve, park, unpark), adding and removing drains, `unblock`, lease
-  `abort` and `clear-exhausted`; `admin` (the existing admin role) may do
+  token and session administration and terminal attach), including a
+  repository's security summary, findings, single finding and rotations
+  (`GET .../security/summary`, `.../security/findings`,
+  `.../security/findings/{findingId}`, `.../security/rotations`); `operator`
+  adds the routine actions: answering questions, approval cards and
+  escalations (resolve, park, unpark), adding and removing drains, `unblock`,
+  lease `abort`, `clear-exhausted` and triggering an on-demand security audit
+  (`POST .../security/audit`); `admin` (the existing admin role) may do
   everything the admin token can in the browser. The table is checked before
   any handler and is **default deny: a route not classified for viewer or
-  operator is admin-only**, answered `403 forbidden-role` and audited. An
+  operator is admin-only**, answered `403 forbidden-role` and audited.
+  Rotating a credential (`POST .../security/rotate`) is admin-only, and the
+  security ingest route (`POST /api/v1/security/ingest/{source}`) is an
+  admin-only machine route for CI and scanners, not a person's. An
   operator may reject any card but approves only cards of allowlisted kinds,
   and none is allowlisted today: approving any card (`deploy`, `release-train`,
   `renovate-merge`, `release-pr-merge`, `release-plan-approve`,
-  `release-promote`, `self_release` or an unknown kind) is admin-only. An
+  `release-promote`, `security-cve-merge`, `security-rotate`, `self_release`
+  or an unknown kind) is admin-only. An
   operator's answer to a supervisor escalation reaches the supervisor marked as
   information only: it names the answering person and role, which the hub sets
   (values sent by the client are ignored), quotes the answer text (so a line in
@@ -517,10 +525,11 @@ reauth_window = "15m"                           # default 15m
   steers on an operator's answer as before.
 - **Re-authentication.** For an OIDC session, minting or revoking tokens,
   starting or attaching a terminal, deploying (and granting the blanket deploy
-  authorization), rollback, merging a pull request, promoting a release plan, opening the
+  authorization), rollback, rotating a credential
+  (`POST .../security/rotate`), merging a pull request, promoting a release plan, opening the
   release train's capability window (`POST .../release-train/open`),
   acceptance and qualification waivers, supervisor-held approvals, approving
-  any card, supervisor messages, supervisor control (including `self_release`),
+  any card (including `security-cve-merge` and `security-rotate`), supervisor messages, supervisor control (including `self_release`),
   an admin's answer to a supervisor escalation (it steers like a message; an
   operator's non-authorizing answer needs none), setting or clearing the
   release owner, and creating, editing or closing beads need a sign-in within
@@ -1087,15 +1096,16 @@ is audited as `denied`.
   "removeLabels"?,"note"?,"block"?,"release"?,"deps"?:[{"dependsOn","type"}]}`)
   and `POST .../beads/{beadId}/close` (`{"reason"}`). A non-admin caller's
   `removeLabels` naming a guardrail label (`needs-human`, `needs-spec` or a
-  `never_unattended` token, prefixed forms included) or the `deploy` label (any
-  case, `deploy:<x>`, `<dimension>:deploy`) is refused `409 guardrail-label`
+  `never_unattended` token, prefixed forms included), the `deploy` label (any
+  case, `deploy:<x>`, `<dimension>:deploy`) or `security-secret-leak` is refused `409 guardrail-label`
   and audited `denied`; unpark through `unblock` below.
 - `POST .../beads/{beadId}/unblock` (`{"reason","approvalId"?}`, audit action
   `bead.unblock`): the governed unpark of a bead that is `blocked` or carries
   `needs-human` / `claim-replication-halted`. It is refused `409` with
   `bead-closed`, `not-parked`, `open-blockers` (a `blocks` dependency is still
-  open; the message lists them) or, for a gated bead (a `deploy` label or a
-  label carrying one of the repository's `never_unattended` tokens),
+  open; the message lists them) or, for a gated bead (a `deploy` label, a
+  label carrying one of the repository's `never_unattended` tokens or, for a
+  non-admin caller, `security-secret-leak`),
   `approval-required` / `approval-mismatch` unless an approved approval of the
   same repository targets the bead (`approvalId`, when given, must be that
   card). A card the deploy flow settled under a blanket deploy grant never
@@ -2009,7 +2019,7 @@ action disabled.
   **Return to supervisor** (both behind a confirmation dialog) updated live on
   `release-train` SSE events, and held PRs with `Update branch` and admin `Merge` override), a **Release
   PRs** panel below it for tracked Release Please PRs (`GET /api/v1/release-prs`
-  + `release-prs` SSE, hidden when none are tracked), and nine tabs:
+  + `release-prs` SSE, hidden when none are tracked), and ten tabs:
   - *Active work*: runs needing attention first, each with a severity pill and,
     on a live standalone client, Clear exhausted; a run with a worker pane can
     be attached or killed (after a confirmation). Then the runs in progress,
@@ -2117,6 +2127,13 @@ action disabled.
     (`501 unsupported`) shows an informational state, an empty window explains
     itself, and a failed load offers Retry; a standalone client has no hub
     repository and so no velocity.
+  - *Security*: strictly read-only security view for hub-managed repositories
+    (`GET /api/v1/repos/{hubRepoId}/security/{summary,findings,findings/{id},rotations}`,
+    re-fetched on `security` SSE events and reconnects), displaying KPI counts,
+    an urgent P0 secret-leak containment banner (zero raw secret bytes),
+    filterable redacted findings with an inspectable detail drawer, credential
+    rotations & rule schedule status, and periodic AppSec audits. Zero mutation
+    controls live here.
 
 ### Building and developing the dashboard
 

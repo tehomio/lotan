@@ -3,6 +3,7 @@ package hubserver
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"maps"
@@ -20,6 +21,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/security"
 )
 
 // ownRepo is the repository the scoped tokens of these tests cover;
@@ -171,6 +173,12 @@ func TestScopedAdminIsRefusedOnForeignRoutes(t *testing.T) {
 	victimID := toks[slices.IndexFunc(toks, func(tk hubstore.Token) bool { return tk.Name == "victim" })].TokenID
 
 	c := "/api/v1/clients/" + h.foreign.id()
+	ingestBody, err := json.Marshal(security.Batch{Schema: security.SchemaFinding, Repo: actionRepo, Findings: []security.Finding{{
+		Kind: security.KindCVE, Severity: security.SeverityHigh, Title: "foreign CVE", AdvisoryID: "GHSA-aaaa-bbbb-cccc", PackageName: "example/pkg",
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	routes := []struct{ method, path, body string }{
 		{http.MethodGet, c + "/state", ""},
 		{http.MethodDelete, c, ""},
@@ -194,6 +202,15 @@ func TestScopedAdminIsRefusedOnForeignRoutes(t *testing.T) {
 		{http.MethodPost, actionRepoURL + "/drains/rp-d/allow", ""},
 		{http.MethodGet, actionRepoURL + "/prs", ""},
 		{http.MethodGet, actionRepoURL + "/release-train", ""},
+		{http.MethodGet, actionRepoURL + "/security/summary", ""},
+		{http.MethodGet, actionRepoURL + "/security/findings", ""},
+		{http.MethodGet, actionRepoURL + "/security/findings/f-1", ""},
+		{http.MethodGet, actionRepoURL + "/security/rotations", ""},
+		{http.MethodPost, actionRepoURL + "/security/rotate", `{"rule":"api-key"}`},
+		{http.MethodPost, actionRepoURL + "/security/audit", ""},
+		// The ingest route authenticates before the gate; its handler holds a
+		// scoped admin token to its repositories.
+		{http.MethodPost, "/api/v1/security/ingest/generic?hub_repo_id=" + url.QueryEscape(actionRepo), string(ingestBody)},
 		{http.MethodGet, "/api/v1/tokens", ""},
 		{http.MethodPost, "/api/v1/tokens", `{"name":"wild","role":"admin","repos":[]}`},
 		{http.MethodDelete, "/api/v1/tokens/" + victimID, ""},
@@ -215,6 +232,9 @@ func TestScopedAdminIsRefusedOnForeignRoutes(t *testing.T) {
 	if drains, _ := h.st.ListDrains(ctx, actionRepo); len(drains) != 1 || drains[0].BeadID != "rp-d" || len(drains[0].Allowed) != 0 {
 		t.Fatalf("foreign drains after refusals = %+v, want rp-d unchanged", drains)
 	}
+	if found, _ := h.st.ListSecurityFindings(ctx, hubstore.SecurityFindingFilter{HubRepoID: actionRepo}); len(found) != 0 {
+		t.Fatalf("foreign security findings after refusals = %+v, want none", found)
+	}
 	after, _ := h.st.ListTokens(ctx)
 	if len(after) != len(toks) || slices.ContainsFunc(after, func(tk hubstore.Token) bool { return tk.RevokedAt != nil }) {
 		t.Fatalf("tokens after refusals = %+v, want %d unrevoked", after, len(toks))
@@ -223,7 +243,7 @@ func TestScopedAdminIsRefusedOnForeignRoutes(t *testing.T) {
 		t.Fatalf("foreign client after refusals: live=%v err=%v", live, err)
 	}
 	rows := auditRows(t, h.base, h.all, "action=api.request")
-	for _, target := range []string{"GET " + actionRepoURL + "/drains", "GET " + c + "/state", "GET /api/v1/tokens", "GET /api/v1/unclassified"} {
+	for _, target := range []string{"GET " + actionRepoURL + "/drains", "GET " + c + "/state", "GET /api/v1/tokens", "GET /api/v1/[REDACTED]"} {
 		if !hasAudit(rows, "api.request", AuditDenied, RoleAdmin, target) {
 			t.Fatalf("no denied api.request audit row for %s: %v", target, rows)
 		}
@@ -503,6 +523,44 @@ func TestWebhooksFollowAdminTokenScope(t *testing.T) {
 	}
 	if code, body, _ := postWebhookRaw(t, h.base+"/api/v1/alerts/webhook/unknown-src", h.all, sampleGrafanaFiring); code == http.StatusUnauthorized || code == http.StatusForbidden {
 		t.Fatalf("all-repo admin on an unknown alert source = %d %v, want it past authentication", code, body)
+	}
+}
+
+// TestSecurityIngestWebhooksFollowAdminTokenScope: with security webhooks
+// configured, a scoped admin's ingest is refused on a foreign repository and
+// on an unknown one alike (no existence oracle), audited as denied, and
+// accepted on its own repository.
+func TestSecurityIngestWebhooksFollowAdminTokenScope(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	if err := st.UpsertRepo(context.Background(), hubstore.Repo{HubRepoID: ownRepo, RepoName: ownRepo}); err != nil {
+		t.Fatal(err)
+	}
+	wh := &fakeSecurityWebhook{tokens: map[string]string{"ci-sec": "whsec-ci-sec-0123456789abcdef"}, store: st}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, SecurityWebhooks: wh})
+	scoped := mint(t, st, "scoped-admin", RoleAdmin, ownRepo)
+	ingest := func(repo string) (int, map[string]any) {
+		body, err := json.Marshal(security.Batch{Schema: security.SchemaFinding, Repo: repo, Findings: []security.Finding{{
+			Kind: security.KindCVE, Severity: security.SeverityHigh, Title: "CVE", AdvisoryID: "GHSA-aaaa-bbbb-cccc", PackageName: "example/pkg",
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return apiJSON(t, http.MethodPost, base+"/api/v1/security/ingest/ci-sec?hub_repo_id="+url.QueryEscape(repo), scoped, string(body))
+	}
+	foreignCode, foreign := ingest(actionRepo)
+	unknownCode, unknown := ingest("org/nope")
+	if foreignCode != http.StatusForbidden || unknownCode != http.StatusForbidden || foreign["error"] != unknown["error"] {
+		t.Fatalf("scoped admin on foreign = %d %v, on unknown = %d %v, want the same 403", foreignCode, foreign, unknownCode, unknown)
+	}
+	if rows := auditRows(t, base, testToken, "action="+actionSecurityIngest); !hasAudit(rows, actionSecurityIngest, AuditDenied, RoleAdmin, "ci-sec") {
+		t.Fatalf("no denied security ingest audit row: %v", rows)
+	}
+	if n := wh.ingestedCount(); n != 0 {
+		t.Fatalf("security webhook ingested %d findings after refusals, want 0", n)
+	}
+	if code, body := ingest(ownRepo); code != http.StatusOK || wh.ingestedCount() != 1 {
+		t.Fatalf("scoped admin on its own repository = %d %v, want 200 and one finding ingested", code, body)
 	}
 }
 

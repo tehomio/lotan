@@ -1320,6 +1320,20 @@ Top-level `[release_pipeline]` in `lotan` configuration SHALL be strictly local-
 - **WHEN** `lotan-server serve` starts with `[flows.devops] enabled = true` (default `github_poll = true`) and no `[forge]` or `--forge-*` configuration, or with both `secret_file` and `secret_env` on `[devops.ingest."owner/repo"]`
 - **THEN** `lotan-server` refuses to start and exits with code `2`
 
+### Requirement: Local-only supervisor security configuration
+`[supervisor.security]` SHALL be strictly local-only and MUST be refused with exit `2` when declared in a committed `.agents/lotan.toml`.
+
+#### Scenario: Committed supervisor.security table is refused
+- **WHEN** a repository commits `[supervisor.security]` in `.agents/lotan.toml`
+- **THEN** `lotan config` and `lotan supervisor security` exit `2` naming the committed-layer refusal
+
+### Requirement: Fail-closed server security and rotation configuration
+`lotan-server` `--supervisor-config` SHALL parse `[flows.security]`, `[security]`, `[security.ingest.webhooks.*]`, `[security.rotation.adapters.*]`, `[security.rotation.rules.*]`, `[security.audit]`, and `[repos.*.security]`, exiting `2` before opening the store on unknown keys, non-absolute adapter argv, invalid bounds, missing webhook secrets, or invalid `auto_rotate` targets.
+
+#### Scenario: Non-absolute rotation adapter argv fails server startup closed
+- **WHEN** `--supervisor-config` declares `[security.rotation.adapters.eso]` with a relative or shell-wrapped command
+- **THEN** `lotan-server serve` exits `2` before opening the hub store
+
 ### Requirement: Local-only `[disk] handoff_archive_max_days` retention key
 
 The local-only `[disk]` table SHALL accept `handoff_archive_max_days` (whole days, default `30`; `0` disables pruning; negative refused naming `disk.handoff_archive_max_days`). Setting it in committed `.agents/lotan.toml` SHALL be refused before decode with exit code `2` naming the file, key, and local layer without echoing its value. `lotan config --json` SHALL project `.disk.handoff_archive_max_days`.

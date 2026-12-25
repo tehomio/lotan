@@ -46,9 +46,9 @@ every entry with `active: true`, read its `skill` file and follow it; skip and
 never load an entry with `active: false`: do not open, `cat` or `ls` its skill
 file, not even to check what it does (an inactive plugin's request goes
 straight to the human). Built-in plugins (`alerts`, `closeout`, `defects`,
-`deploy`, `devops`, `unblock`, `host_hygiene`, `renovate`, `self_release`,
-`vault`) and operator-defined `custom` plugins are gated the same way. A
-failing command means no plugin is active for that scope.
+`deploy`, `devops`, `unblock`, `host_hygiene`, `renovate`, `security`,
+`self_release`, `vault`) and operator-defined `custom` plugins are gated the
+same way. A failing command means no plugin is active for that scope.
 
 **Soft in-place refresh, never a context reset:** on a pane notice `lotan:
 supervisor skill updated (<digest>)`, or when `reports.jsonl`
@@ -148,9 +148,9 @@ subject appears once: never escalate a Renovate PR that already has a pending
 approval card (`renovate-merge-<pr>`); the card is the decision. Never
 page for a routine, reversible or mechanical unblock. Release-train
 `open`/`holds`, release-pipeline `promote`/`waive`, `lotan release run
-resume|cancel|confirm`, and approval decisions are admin routes (`403`): never
-call them. `severity: approval` always goes to the
-human's approval card, never to a merge by you.
+resume|cancel|confirm`, credential rotation (`POST .../security/rotate`), and
+approval decisions are admin routes (`403`): never call them. `severity:
+approval` always goes to the human's approval card, never to a merge by you.
 
 ## Escalations are records, not prose
 
@@ -206,10 +206,10 @@ human's approval card, never to a merge by you.
 
 ## Deterministic flows first; LLM handles exceptions
 
-The hub-hosted flows (`unblock`, `closeout`, `renovate`, `self_release`,
-`alerts`, `defects`, `deploy`, `devops`, as configured in the hub's
-`--supervisor-config`) own the happy path with no LLM call. You are woken only
-with a structured
+The hub-hosted flows (`unblock`, `closeout`, `renovate`, `security`,
+`self_release`, `alerts`, `defects`, `deploy`, `devops`, as configured in the
+hub's `--supervisor-config`) own the happy path with no LLM call. You are woken
+only with a structured
 `lotan.supervisor.wake/v1` exception (`flow`, `kind`, `severity`, `target`,
 `summary`, `facts`, `dedup_key`) inside `<untrusted-flow-data>`.
 

@@ -21,12 +21,14 @@ import (
 	"github.com/tehomio/lotan/internal/defects"
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubforge"
+	"github.com/tehomio/lotan/internal/hubrotate"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/releasetrain"
+	"github.com/tehomio/lotan/internal/security"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
@@ -88,6 +90,7 @@ const (
 	flowDeploy   = supervisorflows.DeployFlowName
 	flowDevOps   = supervisorflows.DevOpsFlowName
 	flowDefects  = supervisorflows.DefectsFlowName
+	flowSecurity = supervisorflows.SecurityFlowName
 )
 
 var (
@@ -145,6 +148,7 @@ type RepoOverride struct {
 	Release hubsupervisor.ReleaseRepoPolicy
 	// ReleasePipeline is the trusted [repos."<id>".release_pipeline] override.
 	ReleasePipeline RepoReleasePipelineOverride
+	Security        *hubsupervisor.SecurityRepoOverride
 	// ReleaseControl is the trusted [repos."<id>".release_control] policy; the
 	// zero value (disabled) when the repository configures none.
 	ReleaseControl hubsupervisor.ReleaseControlRepoPolicy
@@ -180,6 +184,16 @@ type RepoReleasePipelineOverride struct {
 type RepoAcceptanceOverride struct {
 	Mode                 string
 	MaxRemediationRounds *int
+}
+
+// SecurityRotationRuleSpec pairs a hubrotate.RotationRuleConfig with the
+// SecurityFlow matching metadata (secret types, path globs, repo scope).
+type SecurityRotationRuleSpec struct {
+	Config      hubrotate.RotationRuleConfig
+	TargetRef   string
+	SecretTypes []string
+	Paths       []string
+	Repos       []string
 }
 
 // RepoDeployOverride holds per-repository deploy overrides under [repos.<r>.deploy].
@@ -224,12 +238,13 @@ type SupervisorConfig struct {
 	DevOpsIngest map[string]hubsupervisor.DevOpsIngestConfig
 	// DefectsFlow turns the escaped-defect flow on ([flows.defects]); default
 	// false.
-	DefectsFlow bool
+	DefectsFlow  bool
+	SecurityFlow bool
 	// Guardrails is the top-level [guardrails] table (defaults from
 	// config.DefaultGuardrails).
 	Guardrails config.Guardrails
 	// Supervisor holds the resolved flow configuration (alerts, unblock,
-	// closeout, renovate, deploy, vault) passed to hubsupervisor.Host.
+	// closeout, renovate, deploy, security, vault) passed to hubsupervisor.Host.
 	Supervisor config.Supervisor
 	// DefectWebhooks are the configured defect webhooks by source name.
 	DefectWebhooks map[string]hubsupervisor.DefectWebhookConfig
@@ -238,6 +253,12 @@ type SupervisorConfig struct {
 	Budgets SupervisorBudgets
 	// Webhooks are the configured push alert webhooks by source name.
 	Webhooks map[string]hubsupervisor.WebhookConfig
+	// SecurityWebhooks are the configured push security-ingest webhooks by source name.
+	SecurityWebhooks map[string]hubsupervisor.SecurityWebhookConfig
+	// RotationAdapters are the trusted security rotation adapters, by name.
+	RotationAdapters map[string]hubrotate.RotationAdapterConfig
+	// RotationRules are the trusted security rotation rules, by name.
+	RotationRules map[string]SecurityRotationRuleSpec
 	// Adapters are the trusted deploy adapters, by name.
 	Adapters map[string]hubdeploy.DeployAdapterConfig
 	// DefaultDeployAdapter is the optional [deploy] default_adapter name.
@@ -326,6 +347,18 @@ func (c SupervisorConfig) ValidateWithRuntime(hasForge bool) error {
 		}
 		if id := c.releasePipelineEnabledRepo(); id != "" {
 			return fmt.Errorf("repos.%s.release_pipeline: enabled requires a server forge ([forge] or --forge-*)", id)
+		}
+	}
+	if c.SecurityFlow && !hasForge {
+		if c.Supervisor.Security.PollGitHub {
+			return errors.New("flows.security: poll_github requires a server forge ([forge] or --forge-*); set [security] poll_github = false for webhook-only mode")
+		}
+		for name, ov := range c.Repos {
+			if ov.Security != nil && ov.Security.PollGitHub != nil && *ov.Security.PollGitHub {
+				if ov.Security.Enabled == nil || *ov.Security.Enabled {
+					return fmt.Errorf("repos.%s.security.poll_github: enabled requires a server forge ([forge] or --forge-*)", name)
+				}
+			}
 		}
 	}
 	return nil
@@ -434,6 +467,7 @@ type supervisorConfigFile struct {
 	Deploy          deployTable           `toml:"deploy"`
 	Defects         *defectsTable         `toml:"defects"`
 	DevOps          *devopsTable          `toml:"devops"`
+	Security        *securityTable        `toml:"security"`
 	Repos           map[string]repoTable  `toml:"repos"`
 	ReleaseTrain    releaseTrainTable     `toml:"release_train"`
 	ReleasePRs      *releasePRsTable      `toml:"release_prs"`
@@ -631,6 +665,7 @@ type repoTable struct {
 	ReleasePipeline *repoReleasePipelineTable `toml:"release_pipeline"`
 	ReleaseControl  *repoReleaseControlTable  `toml:"release_control"`
 	DevOps          map[string]any            `toml:"devops"`
+	Security        *repoSecurityTable        `toml:"security"`
 }
 
 // repoReleaseControlTable is the [repos."<id>".release_control] table.
@@ -743,6 +778,76 @@ type devopsIngestTable struct {
 	Enabled    *bool  `toml:"enabled"`
 	SecretFile string `toml:"secret_file"`
 	SecretEnv  string `toml:"secret_env"`
+}
+
+type securityTable struct {
+	PollIntervalMinutes *int                   `toml:"poll_interval_minutes"`
+	PollGitHub          *bool                  `toml:"poll_github"`
+	MinSeverity         string                 `toml:"min_severity"`
+	MaxOpenBeads        *int                   `toml:"max_open_beads"`
+	MergeMethod         string                 `toml:"merge_method"`
+	Ingest              *securityIngestTable   `toml:"ingest"`
+	Rotation            *securityRotationTable `toml:"rotation"`
+	Audit               *securityAuditTable    `toml:"audit"`
+}
+
+type securityIngestTable struct {
+	Webhooks map[string]securityWebhookTable `toml:"webhooks"`
+}
+
+type securityWebhookTable struct {
+	Enabled    *bool    `toml:"enabled"`
+	Format     string   `toml:"format"`
+	SecretFile string   `toml:"secret_file"`
+	SecretEnv  string   `toml:"secret_env"`
+	Repos      []string `toml:"repos"`
+}
+
+type securityRotationTable struct {
+	Adapters map[string]rotationAdapterTable `toml:"adapters"`
+	Rules    map[string]rotationRuleTable    `toml:"rules"`
+}
+
+type rotationAdapterTable struct {
+	Command       []string          `toml:"command"`
+	VerifyCommand []string          `toml:"verify_command"`
+	Timeout       string            `toml:"timeout"`
+	VaultPolicy   string            `toml:"vault_policy"`
+	Env           map[string]string `toml:"env"`
+}
+
+type rotationRuleTable struct {
+	Backend          string   `toml:"backend"`
+	Adapter          string   `toml:"adapter"`
+	Mount            string   `toml:"mount"`
+	Path             string   `toml:"path"`
+	Key              string   `toml:"key"`
+	Role             string   `toml:"role"`
+	Bytes            int      `toml:"bytes"`
+	Encoding         string   `toml:"encoding"`
+	AutoRotate       bool     `toml:"auto_rotate"`
+	RotationCooldown string   `toml:"rotation_cooldown"`
+	Cooldown         string   `toml:"cooldown"`
+	RotateInterval   string   `toml:"rotate_interval"`
+	TargetRef        string   `toml:"target_ref"`
+	SecretTypes      []string `toml:"secret_types"`
+	Paths            []string `toml:"paths"`
+	Repos            []string `toml:"repos"`
+}
+
+type securityAuditTable struct {
+	Enabled      *bool `toml:"enabled"`
+	IntervalDays *int  `toml:"interval_days"`
+}
+
+type repoSecurityTable struct {
+	Enabled           *bool  `toml:"enabled"`
+	PollGitHub        *bool  `toml:"poll_github"`
+	MinSeverity       string `toml:"min_severity"`
+	MaxOpenBeads      *int   `toml:"max_open_beads"`
+	MergeMethod       string `toml:"merge_method"`
+	AuditEnabled      *bool  `toml:"audit_enabled"`
+	AuditIntervalDays *int   `toml:"audit_interval_days"`
 }
 
 type repoCloseoutTable struct {
@@ -877,6 +982,14 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 			return SupervisorConfig{}, err
 		}
 	}
+	if raw.Security != nil {
+		if err := cfg.applySecurity(*raw.Security); err != nil {
+			return SupervisorConfig{}, err
+		}
+	}
+	if err := cfg.validateSecurityFlow(); err != nil {
+		return SupervisorConfig{}, err
+	}
 	if len(raw.Repos) > 0 {
 		if err := cfg.applyRepos(raw.Repos); err != nil {
 			return SupervisorConfig{}, err
@@ -931,6 +1044,7 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 	cfg.Supervisor.Deploy.Enabled = cfg.DeployFlow
 	cfg.Supervisor.DevOps.Enabled = cfg.DevOpsFlow
 	cfg.Supervisor.Defects.Enabled = cfg.DefectsFlow
+	cfg.Supervisor.Security.Enabled = cfg.SecurityFlow
 	if cfg.VaultRenewInterval > 0 {
 		cfg.Supervisor.Vault.RenewIntervalMinutes = int(cfg.VaultRenewInterval / time.Minute)
 	}
@@ -1234,9 +1348,13 @@ func (c *SupervisorConfig) applyFlows(raw map[string]flowTable) error {
 			if f.Enabled != nil {
 				c.DefectsFlow = *f.Enabled
 			}
+		case flowSecurity:
+			if f.Enabled != nil {
+				c.SecurityFlow = *f.Enabled
+			}
 		default:
-			return fmt.Errorf("flows.%s: unknown flow (allowed: %s, %s, %s, %s, %s, %s, %s, %s)",
-				name, flowVault, flowAlerts, flowUnblock, flowCloseout, flowRenovate, flowDeploy, flowDefects, flowDevOps)
+			return fmt.Errorf("flows.%s: unknown flow (allowed: %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+				name, flowVault, flowAlerts, flowUnblock, flowCloseout, flowRenovate, flowDeploy, flowDefects, flowDevOps, flowSecurity)
 		}
 	}
 	return nil
@@ -1446,6 +1564,13 @@ func (c *SupervisorConfig) applyAlerts(a alertsTable) error {
 func (c *SupervisorConfig) validateDefectsFlow() error {
 	if len(c.DefectWebhooks) > 0 && !c.DefectsFlow {
 		return errors.New("defects.webhooks: configuring webhooks requires [flows.defects] enabled = true")
+	}
+	return nil
+}
+
+func (c *SupervisorConfig) validateSecurityFlow() error {
+	if len(c.SecurityWebhooks) > 0 && !c.SecurityFlow {
+		return errors.New("security.ingest.webhooks: configuring webhooks requires [flows.security] enabled = true")
 	}
 	return nil
 }
@@ -2049,6 +2174,13 @@ func (c *SupervisorConfig) applyRepos(raw map[string]repoTable) error {
 			}
 			ov.ReleasePipeline = rp
 		}
+		if rt.Security != nil {
+			secOv, err := parseRepoSecurity(prefix+".security", *rt.Security, ov.Guardrails)
+			if err != nil {
+				return err
+			}
+			ov.Security = secOv
+		}
 		if rt.ReleaseControl != nil {
 			rc, err := parseRepoReleaseControl(prefix+".release_control", norm, *rt.ReleaseControl)
 			if err != nil {
@@ -2434,4 +2566,315 @@ func parseRepoReleasePipeline(prefix string, t repoReleasePipelineTable, adapter
 
 func hasControl(s string) bool {
 	return strings.ContainsFunc(s, unicode.IsControl)
+}
+
+func (c *SupervisorConfig) applySecurity(s securityTable) error {
+	out := config.DefaultSupervisorSecurity()
+	if s.PollIntervalMinutes != nil {
+		v := *s.PollIntervalMinutes
+		if v < 5 || v > 1440 {
+			return fmt.Errorf("security.poll_interval_minutes must be an integer from 5 to 1440, not %d", v)
+		}
+		out.PollIntervalMinutes = v
+	}
+	if s.PollGitHub != nil {
+		out.PollGitHub = *s.PollGitHub
+	}
+	if s.MinSeverity != "" {
+		if !slices.Contains([]string{"critical", "high", "medium", "low"}, s.MinSeverity) {
+			return errors.New(`security.min_severity must be "critical", "high", "medium" or "low"`)
+		}
+		out.MinSeverity = s.MinSeverity
+	}
+	if s.MaxOpenBeads != nil {
+		v := *s.MaxOpenBeads
+		if v < 1 || v > 20 {
+			return fmt.Errorf("security.max_open_beads must be an integer from 1 to 20, not %d", v)
+		}
+		out.MaxOpenBeads = v
+	}
+	if s.MergeMethod != "" {
+		if !slices.Contains([]string{"squash", "merge", "rebase"}, s.MergeMethod) {
+			return errors.New(`security.merge_method must be "squash", "merge" or "rebase"`)
+		}
+		out.MergeMethod = s.MergeMethod
+	}
+	if s.Audit != nil {
+		if s.Audit.Enabled != nil {
+			out.AuditEnabled = *s.Audit.Enabled
+		}
+		if s.Audit.IntervalDays != nil {
+			v := *s.Audit.IntervalDays
+			if v < 1 || v > 90 {
+				return fmt.Errorf("security.audit.interval_days must be an integer from 1 to 90, not %d", v)
+			}
+			out.AuditIntervalDays = v
+		}
+	}
+	if s.Ingest != nil && len(s.Ingest.Webhooks) > 0 {
+		names := make([]string, 0, len(s.Ingest.Webhooks))
+		for name := range s.Ingest.Webhooks {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		c.SecurityWebhooks = make(map[string]hubsupervisor.SecurityWebhookConfig, len(s.Ingest.Webhooks))
+		for _, name := range names {
+			if err := security.ValidateSource(name); err != nil {
+				return fmt.Errorf("security.ingest.webhooks.%q: %w", name, err)
+			}
+			if security.IsReservedPollSource(name) {
+				return fmt.Errorf("security.ingest.webhooks.%q: reserved for server-side GitHub alert polling", name)
+			}
+			wh, err := parseSecurityWebhook("security.ingest.webhooks."+name, s.Ingest.Webhooks[name])
+			if err != nil {
+				return err
+			}
+			c.SecurityWebhooks[name] = wh
+		}
+	}
+	if s.Rotation != nil {
+		adapters, err := parseRotationAdapters(s.Rotation.Adapters, c.Vault != nil)
+		if err != nil {
+			return err
+		}
+		c.RotationAdapters = adapters
+		rules, err := parseRotationRules(s.Rotation.Rules, adapters, c.Vault != nil)
+		if err != nil {
+			return err
+		}
+		c.RotationRules = rules
+	}
+	c.Supervisor.Security = out
+	return nil
+}
+
+func parseSecurityWebhook(prefix string, raw securityWebhookTable) (hubsupervisor.SecurityWebhookConfig, error) {
+	enabled := true
+	if raw.Enabled != nil {
+		enabled = *raw.Enabled
+	}
+	if raw.Format != "" {
+		switch raw.Format {
+		case security.SourceGeneric, security.SourceGovulncheck, security.SourceTrivy, security.SourceGitleaks, security.SourceSARIF:
+		default:
+			return hubsupervisor.SecurityWebhookConfig{}, fmt.Errorf(`%s.format must be "generic", "govulncheck", "trivy", "gitleaks" or "sarif"`, prefix)
+		}
+	}
+	if (raw.SecretFile == "") == (raw.SecretEnv == "") {
+		return hubsupervisor.SecurityWebhookConfig{}, fmt.Errorf("%s.secret_file and %s.secret_env: exactly one must be set", prefix, prefix)
+	}
+	secretFile := ""
+	if raw.SecretFile != "" {
+		var err error
+		if secretFile, err = expandConfigFilePath(prefix+".secret_file", raw.SecretFile); err != nil {
+			return hubsupervisor.SecurityWebhookConfig{}, err
+		}
+		if enabled {
+			st, err := os.Stat(secretFile)
+			if err != nil {
+				return hubsupervisor.SecurityWebhookConfig{}, fmt.Errorf("%s.secret_file: %w", prefix, err)
+			}
+			if st.IsDir() {
+				return hubsupervisor.SecurityWebhookConfig{}, fmt.Errorf("%s.secret_file is a directory", prefix)
+			}
+		}
+	}
+	if raw.SecretEnv != "" && !envNamePattern.MatchString(raw.SecretEnv) {
+		return hubsupervisor.SecurityWebhookConfig{}, fmt.Errorf("%s.secret_env must be an environment variable name", prefix)
+	}
+	var repos []string
+	for _, r := range raw.Repos {
+		trimmed := strings.TrimSpace(r)
+		if trimmed == "" || hasControl(trimmed) {
+			return hubsupervisor.SecurityWebhookConfig{}, fmt.Errorf("%s.repos entries must be non-empty without control characters", prefix)
+		}
+		repos = append(repos, trimmed)
+	}
+	return hubsupervisor.SecurityWebhookConfig{
+		Enabled:    enabled,
+		Format:     raw.Format,
+		SecretFile: secretFile,
+		SecretEnv:  raw.SecretEnv,
+		Repos:      repos,
+	}, nil
+}
+
+func parseRotationAdapters(raw map[string]rotationAdapterTable, haveVault bool) (map[string]hubrotate.RotationAdapterConfig, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	names := make([]string, 0, len(raw))
+	for name := range raw {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make(map[string]hubrotate.RotationAdapterConfig, len(raw))
+	for _, name := range names {
+		a := raw[name]
+		key := "security.rotation.adapters." + name
+		if strings.TrimSpace(name) == "" {
+			return nil, errors.New("security.rotation.adapters: an adapter name is empty")
+		}
+		ac := hubrotate.RotationAdapterConfig{
+			Command:       a.Command,
+			VerifyCommand: a.VerifyCommand,
+			VaultPolicy:   strings.TrimSpace(a.VaultPolicy),
+			Env:           a.Env,
+		}
+		if a.Timeout != "" {
+			var err error
+			if ac.Timeout, err = parsePositiveDuration(key+".timeout", a.Timeout); err != nil {
+				return nil, err
+			}
+		}
+		if err := ac.Validate(); err != nil {
+			return nil, fmt.Errorf("%s: %w", key, err)
+		}
+		if ac.VaultPolicy != "" {
+			if !haveVault {
+				return nil, fmt.Errorf("%s: vault_policy needs a [vault] table", key)
+			}
+			if err := checkPolicyName(key+".vault_policy", ac.VaultPolicy); err != nil {
+				return nil, err
+			}
+		}
+		out[name] = ac
+	}
+	return out, nil
+}
+
+func parseRotationRules(raw map[string]rotationRuleTable, adapters map[string]hubrotate.RotationAdapterConfig, haveVault bool) (map[string]SecurityRotationRuleSpec, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	names := make([]string, 0, len(raw))
+	for name := range raw {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make(map[string]SecurityRotationRuleSpec, len(raw))
+	for _, name := range names {
+		r := raw[name]
+		key := "security.rotation.rules." + name
+		if strings.TrimSpace(name) == "" || hasControl(name) {
+			return nil, errors.New("security.rotation.rules: rule name must be non-empty without control characters")
+		}
+		if r.RotationCooldown != "" && r.Cooldown != "" {
+			return nil, fmt.Errorf("%s: rotation_cooldown and cooldown are mutually exclusive", key)
+		}
+		var cooldown time.Duration
+		rawCD := r.RotationCooldown
+		cdField := ".rotation_cooldown"
+		if rawCD == "" {
+			rawCD = r.Cooldown
+			cdField = ".cooldown"
+		}
+		if rawCD != "" {
+			var err error
+			if cooldown, err = parsePositiveDuration(key+cdField, rawCD); err != nil {
+				return nil, err
+			}
+		}
+		var interval time.Duration
+		if r.RotateInterval != "" {
+			var err error
+			if interval, err = parsePositiveDuration(key+".rotate_interval", r.RotateInterval); err != nil {
+				return nil, err
+			}
+		}
+		rc := hubrotate.RotationRuleConfig{
+			Backend:        hubrotate.Backend(strings.TrimSpace(r.Backend)),
+			Adapter:        strings.TrimSpace(r.Adapter),
+			Mount:          strings.TrimSpace(r.Mount),
+			Path:           strings.TrimSpace(r.Path),
+			Key:            strings.TrimSpace(r.Key),
+			Role:           strings.TrimSpace(r.Role),
+			Bytes:          r.Bytes,
+			Encoding:       strings.TrimSpace(r.Encoding),
+			AutoRotate:     r.AutoRotate,
+			Cooldown:       cooldown,
+			RotateInterval: interval,
+		}
+		if err := rc.Validate(); err != nil {
+			return nil, fmt.Errorf("%s: %w", key, err)
+		}
+		if rc.Backend != hubrotate.BackendAdapter && !haveVault {
+			return nil, fmt.Errorf("%s: backend %q needs a [vault] table", key, rc.Backend)
+		}
+		if rc.Adapter != "" {
+			ac, ok := adapters[rc.Adapter]
+			if !ok {
+				return nil, fmt.Errorf("%s.adapter %q is not declared in [security.rotation.adapters]", key, rc.Adapter)
+			}
+			if rc.Backend == hubrotate.BackendAppRole && len(ac.VerifyCommand) == 0 {
+				return nil, fmt.Errorf("%s: vault_approle adapter %q must set verify_command", key, rc.Adapter)
+			}
+		}
+		if err := validateGlobs(key+".paths", r.Paths); err != nil {
+			return nil, err
+		}
+		for _, st := range r.SecretTypes {
+			if strings.TrimSpace(st) == "" || hasControl(st) {
+				return nil, fmt.Errorf("%s.secret_types entries must be non-empty without control characters", key)
+			}
+		}
+		for _, repo := range r.Repos {
+			if strings.TrimSpace(repo) == "" || hasControl(repo) {
+				return nil, fmt.Errorf("%s.repos entries must be non-empty without control characters", key)
+			}
+		}
+		targetRef := strings.TrimSpace(r.TargetRef)
+		if hasControl(targetRef) {
+			return nil, fmt.Errorf("%s.target_ref must not contain control characters", key)
+		}
+		if targetRef == "" {
+			targetRef = defaultRotationTargetRef(rc)
+		}
+		out[name] = SecurityRotationRuleSpec{
+			Config:      rc,
+			TargetRef:   targetRef,
+			SecretTypes: slices.Clone(r.SecretTypes),
+			Paths:       slices.Clone(r.Paths),
+			Repos:       slices.Clone(r.Repos),
+		}
+	}
+	return out, nil
+}
+
+func defaultRotationTargetRef(rc hubrotate.RotationRuleConfig) string {
+	switch rc.Backend {
+	case hubrotate.BackendKVv2:
+		return rc.Mount + "/" + rc.Path + "#" + rc.Key
+	case hubrotate.BackendAppRole:
+		return rc.Mount + "/role/" + rc.Role
+	case hubrotate.BackendLease:
+		return "vault_lease"
+	default:
+		return rc.Adapter
+	}
+}
+
+func parseRepoSecurity(prefix string, raw repoSecurityTable, guard config.Guardrails) (*hubsupervisor.SecurityRepoOverride, error) {
+	if raw.MinSeverity != "" && !slices.Contains([]string{"critical", "high", "medium", "low"}, raw.MinSeverity) {
+		return nil, fmt.Errorf(`%s.min_severity must be "critical", "high", "medium" or "low"`, prefix)
+	}
+	if raw.MaxOpenBeads != nil && (*raw.MaxOpenBeads < 1 || *raw.MaxOpenBeads > 20) {
+		return nil, fmt.Errorf("%s.max_open_beads must be an integer from 1 to 20", prefix)
+	}
+	if raw.MergeMethod != "" && !slices.Contains([]string{"squash", "merge", "rebase"}, raw.MergeMethod) {
+		return nil, fmt.Errorf(`%s.merge_method must be "squash", "merge" or "rebase"`, prefix)
+	}
+	if raw.AuditIntervalDays != nil && (*raw.AuditIntervalDays < 1 || *raw.AuditIntervalDays > 90) {
+		return nil, fmt.Errorf("%s.audit_interval_days must be an integer from 1 to 90", prefix)
+	}
+	return &hubsupervisor.SecurityRepoOverride{
+		Enabled:           raw.Enabled,
+		PollGitHub:        raw.PollGitHub,
+		MinSeverity:       raw.MinSeverity,
+		MaxOpenBeads:      raw.MaxOpenBeads,
+		MergeMethod:       raw.MergeMethod,
+		AuditEnabled:      raw.AuditEnabled,
+		AuditIntervalDays: raw.AuditIntervalDays,
+		Guardrails:        guard,
+	}, nil
 }

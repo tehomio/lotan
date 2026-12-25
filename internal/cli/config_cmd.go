@@ -308,6 +308,7 @@ type configSupervisorDocument struct {
 	HostHygiene configSupervisorHostHygieneDocument       `json:"host_hygiene"`
 	DevOps      configSupervisorDevOpsDocument            `json:"devops"`
 	Defects     configSupervisorDefectsDocument           `json:"defects"`
+	Security    configSupervisorSecurityDocument          `json:"security"`
 	Plugins     map[string]configSupervisorPluginDocument `json:"plugins"`
 }
 
@@ -403,6 +404,18 @@ type configSupervisorDevOpsDocument struct {
 	IngestURL           string  `json:"ingest_url"`
 	IngestTokenFile     string  `json:"ingest_token_file"`
 	IngestTokenEnv      string  `json:"ingest_token_env"`
+}
+
+// configSupervisorSecurityDocument is [supervisor.security].
+type configSupervisorSecurityDocument struct {
+	Enabled             bool   `json:"enabled"`
+	PollIntervalMinutes int    `json:"poll_interval_minutes"`
+	PollGitHub          bool   `json:"poll_github"`
+	MinSeverity         string `json:"min_severity"`
+	MaxOpenBeads        int    `json:"max_open_beads"`
+	MergeMethod         string `json:"merge_method"`
+	AuditEnabled        bool   `json:"audit_enabled"`
+	AuditIntervalDays   int    `json:"audit_interval_days"`
 }
 
 // configSupervisorPluginDocument is [supervisor.plugins.<name>] as configured
@@ -532,6 +545,7 @@ func newConfigSupervisorDocument(s config.Supervisor) configSupervisorDocument {
 		HostHygiene: configSupervisorHostHygieneDocument(s.HostHygiene),
 		DevOps:      configSupervisorDevOpsDocument(s.DevOps),
 		Defects:     configSupervisorDefectsDocument(s.Defects),
+		Security:    configSupervisorSecurityDocument(s.Security),
 		Plugins:     plugins,
 	}
 }
