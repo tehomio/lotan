@@ -2505,6 +2505,35 @@ func TestDeployRunnerPostPreflightRecheck(t *testing.T) {
 		}
 	}
 
+	t.Run("unchanged live blanket grant during preflight executes once and audits blanket provenance", func(t *testing.T) {
+		st, vault, execRunner, sink := runCase(t, true, func(context.Context, hubstore.Store) {})
+		if got, rev := len(vault.Minted()), len(vault.Revoked()); got != 1 || rev != 1 {
+			t.Fatalf("vault minted=%d revoked=%d, want 1/1", got, rev)
+		}
+		if got := execRunner.count(); got != 1 {
+			t.Fatalf("adapter executed %d time(s), want 1", got)
+		}
+		audits, err := st.ListAudit(context.Background(), hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+		if err != nil || len(audits) != 1 {
+			t.Fatalf("deploy.exec audits = %+v, %v; want 1", audits, err)
+		}
+		if audits[0].Outcome != hubstore.AuditOK {
+			t.Fatalf("audit outcome = %q (reason=%q), want ok", audits[0].Outcome, audits[0].Reason)
+		}
+		var detail map[string]any
+		if err := json.Unmarshal([]byte(audits[0].DetailJSON), &detail); err != nil {
+			t.Fatalf("unmarshal audit detail %q: %v", audits[0].DetailJSON, err)
+		}
+		if detail["decidedBy"] != supervisorflows.DeployDecidedByBlanket || detail["grantId"] != "grant-1" {
+			t.Fatalf("audit detail = %v, want decidedBy=%s grantId=grant-1", detail, supervisorflows.DeployDecidedByBlanket)
+		}
+		for _, w := range sink.got() {
+			if w.GetKind() == hubsupervisor.WakeDeployFailed {
+				t.Fatalf("unexpected deploy-failed wake: %+v", w)
+			}
+		}
+	})
+
 	t.Run("deploy_hold set during preflight aborts before mint and exec", func(t *testing.T) {
 		st, vault, execRunner, sink := runCase(t, true, func(pctx context.Context, st hubstore.Store) {
 			if err := st.UpsertReleaseTrain(pctx, hubstore.ReleaseTrain{

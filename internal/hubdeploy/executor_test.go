@@ -720,4 +720,85 @@ func TestExecutePostPreflightRecheckAuth(t *testing.T) {
 			t.Fatal("adapter ran despite recheck error")
 		}
 	})
+
+	t.Run("unchanged live blanket grant during preflight mints and runs once", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "ran")
+		prog := script(t, "echo ran >> "+marker)
+		vault := &FakeVault{Token: "s.minted-once"}
+		pf := &FakeVaultPreflighter{
+			Results: []VaultPreflightResult{{SecretID: "s1", Verdict: PreflightVerdictPresent}},
+		}
+		ex := &Executor{
+			Adapters: map[string]DeployAdapterConfig{
+				"k8s": {
+					Command:         []string{prog},
+					RequireApproval: true,
+					VaultPolicy:     "lotan-deploy",
+					PreflightVault:  []VaultPreflightSpec{{SecretID: "s1"}},
+				},
+			},
+			Vault:          vault,
+			VaultPreflight: pf,
+		}
+		rechecks := 0
+		res, err := ex.Execute(context.Background(), Request{
+			Adapter: "k8s", HubRepoID: "org/repo", Bead: "b-1",
+			BlanketAuth: true, BlanketGrantID: "g-1",
+			RecheckAuth: func(context.Context) (bool, bool, error) {
+				rechecks++
+				return false, true, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("Execute err = %v, want nil", err)
+		}
+		if rechecks != 1 {
+			t.Fatalf("RecheckAuth called %d time(s), want 1", rechecks)
+		}
+		if len(res.Preflight) != 1 {
+			t.Fatalf("res.Preflight = %+v, want 1", res.Preflight)
+		}
+		if got, rev := len(vault.Minted()), len(vault.Revoked()); got != 1 || rev != 1 {
+			t.Fatalf("vault minted=%d revoked=%d, want 1/1", got, rev)
+		}
+		out, readErr := os.ReadFile(marker)
+		if readErr != nil || strings.Count(string(out), "ran") != 1 {
+			t.Fatalf("adapter run count = %d (err=%v), want 1", strings.Count(string(out), "ran"), readErr)
+		}
+	})
+
+	t.Run("recheck cannot grant blanket authority when BlanketAuth is false", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "ran")
+		prog := script(t, "touch "+marker)
+		vault := &FakeVault{Token: "s.never-minted"}
+		pf := &FakeVaultPreflighter{
+			Results: []VaultPreflightResult{{SecretID: "s1", Verdict: PreflightVerdictPresent}},
+		}
+		ex := &Executor{
+			Adapters: map[string]DeployAdapterConfig{
+				"k8s": {
+					Command:         []string{prog},
+					RequireApproval: true,
+					VaultPolicy:     "lotan-deploy",
+					PreflightVault:  []VaultPreflightSpec{{SecretID: "s1"}},
+				},
+			},
+			Vault:          vault,
+			VaultPreflight: pf,
+		}
+		_, err := ex.Execute(context.Background(), Request{
+			Adapter: "k8s", HubRepoID: "org/repo", Bead: "b-1",
+			Approval: ApprovalNone, BlanketAuth: false,
+			RecheckAuth: func(context.Context) (bool, bool, error) { return false, true, nil },
+		})
+		if !errors.Is(err, ErrApprovalRequired) {
+			t.Fatalf("Execute err = %v, want ErrApprovalRequired", err)
+		}
+		if got := len(vault.Minted()); got != 0 {
+			t.Fatalf("vault minted %d token(s), want 0", got)
+		}
+		if _, statErr := os.Stat(marker); statErr == nil {
+			t.Fatal("adapter ran despite BlanketAuth=false and Approval=none")
+		}
+	})
 }
