@@ -18,7 +18,9 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/itest"
+	"github.com/tehomio/lotan/internal/releaseplan"
 )
 
 // ---- IT-HUB-21 --------------------------------------------------------------
@@ -366,6 +368,30 @@ func (w *rcWorld) readRun(p rcPlan) releaseRunFull {
 	return d
 }
 
+// releaseQualItem is one row returned by GET /api/v1/repos/{repoId}/release-qualifications.
+type releaseQualItem struct {
+	QualID      string          `json:"qualId"`
+	PlanID      string          `json:"planId"`
+	HeadSHA     string          `json:"headSha"`
+	RCTag       string          `json:"rcTag"`
+	Status      string          `json:"status"`
+	Attestation json.RawMessage `json:"attestation"`
+}
+
+// qualifications lists recorded qualifications for org/app, optionally filtered by headSHA.
+func (w *rcWorld) qualifications(headSHA string) []releaseQualItem {
+	w.t.Helper()
+	var out struct {
+		Qualifications []releaseQualItem `json:"qualifications"`
+	}
+	path := hubRepoPath + "/release-qualifications"
+	if headSHA != "" {
+		path += "?head_sha=" + url.QueryEscape(headSHA)
+	}
+	hubGetJSON(w.t, w.s, path, &out)
+	return out.Qualifications
+}
+
 // qualify passes the RC qualification of head and lets p's plan promote;
 // extra adds fields to the qualification (such as its staging status).
 func (w *rcWorld) qualify(p rcPlan, head, rcTag string, extra ...map[string]any) {
@@ -543,6 +569,7 @@ func TestITHubReleaseControlRun(t *testing.T) {
 	// The planned pull request is a real branch of the upstream, so the hub's
 	// mirror can compare both sides of it; main has not moved since. The
 	// GitOps repository's main carries the rollout of the new version.
+	main1SHA := e.Git("rev-parse", "main")
 	featSHA := w.featureBranch("feat/widget", "docs/widget.md")
 	rolloutMerge := w.commitRollout("v0.21.0")
 
@@ -551,8 +578,13 @@ func TestITHubReleaseControlRun(t *testing.T) {
 	flux1SHA, flux2SHA := fmt.Sprintf("%040x", 0x21000005), fmt.Sprintf("%040x", 0x21000006)
 	gh.add(forgePR{Number: 21, Title: "feat: ship the widget", Ref: "feat/widget", SHA: featSHA, Files: []string{"docs/widget.md"}})
 	gh.add(forgePR{Number: 22, Title: "feat: an unplanned capability", Ref: "feat/other", SHA: otherSHA})
-	gh.add(releasePR(30, "0.21.0", rel1SHA))
-	forge.gitops.add(fluxPR(5, "v0.21.0", flux1SHA, rolloutMerge))
+	pr30 := releasePR(30, "0.21.0", rel1SHA)
+	pr30.BaseSHA = main1SHA
+	pr30.Files = []string{".release-please-manifest.json", "CHANGELOG.md"}
+	gh.add(pr30)
+	pr5 := fluxPR(5, "v0.21.0", flux1SHA, rolloutMerge)
+	pr5.CI = "unknown"
+	forge.gitops.add(pr5)
 	forge.setFile(flux1SHA, rolloutFile("v0.21.0"))
 
 	userCfg := filepath.Join(e.Home, ".lotan", "config.toml")
@@ -716,10 +748,93 @@ func TestITHubReleaseControlRun(t *testing.T) {
 		t.Fatalf("release_step.claim audit rows = %+v; want 3 denied", denied)
 	}
 
-	// 4. Qualification, release and the rollout of 0.21.0.
-	w.qualify(run, rel1SHA, "v0.21.0-rc.1")
+	// 4. Qualification (ingested from rc_qualify.yml at main1SHA), base-commit
+	// release PR merge, and Flux rollout with one-time empty commit trigger.
+	// First, a success rc_qualify.yml run whose rc_tag skipped must never qualify.
+	forge.addQualifyRun(t, qualifyRun{
+		ID:         9101,
+		HeadSHA:    main1SHA,
+		HeadBranch: "main",
+		Event:      "push",
+		RunAttempt: 1,
+		Status:     "completed",
+		Conclusion: "success",
+		Jobs: []qualifyJob{
+			{Name: "rc_tag", Status: "completed", Conclusion: "skipped"},
+			{Name: "rc_sandbox_layer1", Status: "completed", Conclusion: "skipped"},
+			{Name: "rc_attest", Status: "completed", Conclusion: "skipped"},
+		},
+	})
+	WaitFor(t, hubWait, "the hub to inspect the skipped rc_qualify.yml run", func() bool {
+		return gh.count("GET /repos/org/app/actions/runs/9101/attempts/1/jobs") >= 2
+	})
+	doc = w.readRun(run)
+	if doc.State != hubstore.ReleaseRunQualifying || doc.step("qualification").Status == hubstore.ReleaseStepSucceeded {
+		t.Fatalf("skipped rc_qualify.yml run qualified attempt 1: state=%s qual=%+v", doc.State, doc.step("qualification"))
+	}
+	for _, q := range w.qualifications(main1SHA) {
+		if q.Status == hubstore.ReleaseQualPassed {
+			t.Fatalf("skipped rc_qualify.yml run recorded passed qualification: %+v", q)
+		}
+	}
+
+	// Now serve a real passing rc_qualify.yml run at main1SHA with its sandbox report.
+	forge.addQualifyRun(t, qualifyRun{
+		ID:         9102,
+		HeadSHA:    main1SHA,
+		HeadBranch: "main",
+		Event:      "push",
+		RunAttempt: 1,
+		Status:     "completed",
+		Conclusion: "success",
+		Jobs: []qualifyJob{
+			{Name: "rc_tag", Status: "completed", Conclusion: "success"},
+			{Name: "rc_sandbox_layer1", Status: "completed", Conclusion: "success"},
+			{Name: "rc_attest", Status: "completed", Conclusion: "success"},
+		},
+		Report: map[string]any{
+			"schema":            releaseplan.SandboxReportSchemaV1,
+			"rc_version":        "0.21.0-rc.1",
+			"head_sha":          main1SHA,
+			"verdict":           "passed",
+			"database_rollback": "proven",
+			"elapsed_s":         12,
+			"stages": []map[string]any{
+				{"name": "golden_tier_a", "status": "passed", "duration_ms": 1200},
+			},
+		},
+	})
 	w.release(30, "0.21.0")
+	var q1 *releaseQualItem
+	for _, q := range w.qualifications(main1SHA) {
+		if q.PlanID == plan.PlanID && strings.EqualFold(q.HeadSHA, main1SHA) && q.Status == hubstore.ReleaseQualPassed {
+			cp := q
+			q1 = &cp
+			break
+		}
+	}
+	if q1 == nil {
+		t.Fatalf("attempt 1 qualifications for %s = %+v; want passed qualification with planId=%s headSha=%s", main1SHA, w.qualifications(main1SHA), plan.PlanID, main1SHA)
+	}
+	rd1, err := releaseplan.ParseReadiness(q1.Attestation)
+	if err != nil || rd1.DatabaseRollback != "proven" || !strings.EqualFold(rd1.HeadSHA, main1SHA) || rd1.PlanID != plan.PlanID {
+		t.Fatalf("attempt 1 readiness = %+v (err=%v); want valid readiness with database_rollback=proven headSha=%s planId=%s", rd1, err, main1SHA, plan.PlanID)
+	}
+	// Flux PR #5 started with no checks: after ReleaseFluxChecksGrace, the hub
+	// pushes exactly one empty commit to trigger checks and then merges PR #5.
+	WaitFor(t, hubWait, "the rollout to wait for Flux PR #5 checks before grace elapses", func() bool {
+		doc = w.readRun(run)
+		ro := doc.step("rollout")
+		return doc.State == hubstore.ReleaseRunRollingOut && strings.Contains(ro.Detail.Waiting, "waits for green checks")
+	})
+	if commits := forge.gitopsEmptyCommits(); len(commits) != 0 {
+		t.Fatalf("empty commits on org/gitops before grace = %+v; want 0", commits)
+	}
+	w.step(hubsupervisor.ReleaseFluxChecksGrace + 5*time.Second)
 	w.waitRollout(run, "0.21.0")
+	if commits := forge.gitopsEmptyCommits(); len(commits) != 1 {
+		t.Fatalf("empty commits on org/gitops after grace = %+v; want exactly 1", commits)
+	}
 	if merges := mergedPRs(forge.gitops); !slices.Equal(merges, []string{"5"}) {
 		t.Fatalf("org/gitops merges = %v; want Flux's #5", merges)
 	}
@@ -732,6 +847,9 @@ func TestITHubReleaseControlRun(t *testing.T) {
 		doc = w.readRun(run)
 		return doc.soaking()
 	})
+	if commits := forge.gitopsEmptyCommits(); len(commits) != 1 {
+		t.Fatalf("empty commits on org/gitops after server restart = %+v; want still 1", commits)
+	}
 	if merges, gitops := mergedPRs(gh), mergedPRs(forge.gitops); !slices.Equal(merges, []string{"21", "30"}) || !slices.Equal(gitops, []string{"5"}) {
 		t.Fatalf("merges after the restart: org/app %v, org/gitops %v; want #21 and #30, and #5, each once", merges, gitops)
 	}
@@ -775,7 +893,8 @@ func TestITHubReleaseControlRun(t *testing.T) {
 	e.Git("add", "docs/latency.md")
 	e.Git("commit", "--quiet", "-m", "fix: restore p99 latency (#31)")
 	e.Git("push", "--quiet", "origin", "main")
-	gh.setMain(e.Git("rev-parse", "HEAD"))
+	main2SHA := e.Git("rev-parse", "HEAD")
+	gh.setMain(main2SHA)
 	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/31/merge", s.Token, map[string]string{"headSha": fixSHA}); code != http.StatusOK {
 		t.Fatalf("merge the run's fix #31 under its hold = %d %s; want 200", code, body)
 	}
@@ -784,12 +903,45 @@ func TestITHubReleaseControlRun(t *testing.T) {
 		return doc.Attempt == 2 && doc.State == hubstore.ReleaseRunQualifying
 	})
 
-	// Attempt 2: qualification, release and the rollout of 0.21.1.
-	gh.add(releasePR(32, "0.21.1", rel2SHA))
+	// Attempt 2: qualification (passing rc_qualify.yml at main2SHA with no
+	// rc-sandbox-report artifact -> database_rollback "unproven"), release and
+	// the rollout of 0.21.1.
+	pr32 := releasePR(32, "0.21.1", rel2SHA)
+	pr32.BaseSHA = main2SHA
+	pr32.Files = []string{".release-please-manifest.json", "CHANGELOG.md"}
+	gh.add(pr32)
 	forge.gitops.add(fluxPR(6, "v0.21.1", flux2SHA, ""))
 	forge.setFile(flux2SHA, rolloutFile("v0.21.1"))
-	w.qualify(run, rel2SHA, "v0.21.1-rc.1")
+	forge.addQualifyRun(t, qualifyRun{
+		ID:         9201,
+		HeadSHA:    main2SHA,
+		HeadBranch: "main",
+		Event:      "push",
+		RunAttempt: 1,
+		Status:     "completed",
+		Conclusion: "success",
+		Jobs: []qualifyJob{
+			{Name: "rc_tag", Status: "completed", Conclusion: "success"},
+			{Name: "rc_sandbox_layer1", Status: "completed", Conclusion: "success"},
+			{Name: "rc_attest", Status: "completed", Conclusion: "success"},
+		},
+	})
 	w.release(32, "0.21.1")
+	var q2 *releaseQualItem
+	for _, q := range w.qualifications(main2SHA) {
+		if q.PlanID == plan.PlanID && strings.EqualFold(q.HeadSHA, main2SHA) && q.Status == hubstore.ReleaseQualPassed {
+			cp := q
+			q2 = &cp
+			break
+		}
+	}
+	if q2 == nil {
+		t.Fatalf("attempt 2 qualifications for %s = %+v; want passed qualification with planId=%s headSha=%s", main2SHA, w.qualifications(main2SHA), plan.PlanID, main2SHA)
+	}
+	rd2, err := releaseplan.ParseReadiness(q2.Attestation)
+	if err != nil || rd2.DatabaseRollback != "unproven" || !strings.EqualFold(rd2.HeadSHA, main2SHA) || rd2.PlanID != plan.PlanID {
+		t.Fatalf("attempt 2 readiness = %+v (err=%v); want valid readiness with database_rollback=unproven headSha=%s planId=%s", rd2, err, main2SHA, plan.PlanID)
+	}
 	w.waitRollout(run, "0.21.1")
 	s = startHub("0.21.1")
 	WaitFor(t, hubWait, "attempt 2 to soak", func() bool { return w.readRun(run).soaking() })

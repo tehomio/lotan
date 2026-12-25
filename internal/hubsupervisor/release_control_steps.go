@@ -1007,6 +1007,7 @@ func (r *rcRun) execQualification(steps []rcStep, s *rcStep) {
 		r.fail("run %s: listing earlier attempts: %w", r.run.RunID, err)
 		return
 	}
+	qualSynced := false
 	if r.c.o.Pipeline != nil {
 		mainTip := ""
 		if mainCI := findStep(steps, releasecontrol.StepMainCI); mainCI != nil {
@@ -1021,16 +1022,27 @@ func (r *rcRun) execQualification(steps []rcStep, s *rcStep) {
 			return e.detail.HeadSHA != "" && strings.EqualFold(e.detail.HeadSHA, mainTip)
 		})
 		if wf != "" && mainTip != "" && !usedInEarlier {
-			if _, syncErr := r.c.o.Pipeline.SyncMainQualification(r.ctx, r.c.o.Forge, r.repo, r.plan, wf, mainTip); syncErr != nil {
+			changed, syncErr := r.c.o.Pipeline.SyncMainQualification(r.ctx, r.c.o.Forge, r.repo, r.plan, wf, mainTip)
+			if syncErr != nil {
 				r.wait(s, fmt.Sprintf("syncing RC qualification for %s: %s", shortSHA(mainTip), scrubError(syncErr)))
 				return
 			}
+			qualSynced = changed
 		}
 	}
 	q, ok, err := r.latestQual()
 	if err != nil {
 		r.fail("run %s: reading qualifications: %w", r.run.RunID, err)
 		return
+	}
+	if r.c.o.Pipeline != nil && (qualSynced || (ok && !planPastQualification(r.plan.State) && (q.Status == hubstore.ReleaseQualPassed || q.Status == hubstore.ReleaseQualWaived))) {
+		if rerr := r.c.o.Pipeline.ReconcileRepo(r.ctx, r.repo); rerr != nil {
+			r.wait(s, fmt.Sprintf("reconciling release plan %s: %s", r.plan.PlanID, scrubError(rerr)))
+			return
+		}
+		if refreshed, gerr := r.c.o.Store.GetReleasePlan(r.ctx, r.plan.PlanID); gerr == nil {
+			r.plan = refreshed
+		}
 	}
 	if ok {
 		// A retry qualifies again: an earlier attempt's head (its failed

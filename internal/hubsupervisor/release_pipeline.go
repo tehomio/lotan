@@ -296,6 +296,23 @@ func (m *ReleasePipelineManager) Tick(ctx context.Context) ([]supervisorflows.Wa
 	return wakes, errors.Join(errs...)
 }
 
+// ReconcileRepo reconciles the live plans of repo once. Used after hub-side
+// qualification ingestion so release plans advance immediately without waiting
+// for the periodic ReleasePipelineInterval tick.
+func (m *ReleasePipelineManager) ReconcileRepo(ctx context.Context, repo hubstore.Repo) error {
+	if m == nil || m.Policy == nil || m.Store == nil {
+		return nil
+	}
+	pol := m.Policy(repo)
+	if !pol.Enabled {
+		return nil
+	}
+	r := m.newRun(repo, pol)
+	r.reconcile(ctx)
+	r.notify()
+	return errors.Join(r.errs...)
+}
+
 // plRun is one repository's pass.
 type plRun struct {
 	m   *ReleasePipelineManager

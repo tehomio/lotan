@@ -1432,6 +1432,8 @@ type forgePR struct {
 	Title  string
 	Ref    string
 	SHA    string
+	// BaseSHA is base.sha of the pull request; "" defaults to g.mainSHA (or forgeBaseSHA).
+	BaseSHA string
 	// Merged marks it merged at MergeSHA. Closed marks it closed without merging.
 	Merged   bool
 	Closed   bool
@@ -1559,7 +1561,17 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 	m.HandleFunc("GET /repos/org/app/commits/{sha}/status", g.authed(func(w http.ResponseWriter, _ *http.Request) {
 		g.json(w, http.StatusOK, map[string]any{"state": "success", "statuses": []any{}})
 	}))
+	m.HandleFunc("GET /repos/org/app/contents/{path...}", g.authed(func(w http.ResponseWriter, _ *http.Request) {
+		g.json(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+	}))
+	m.HandleFunc("GET /repos/org/app/actions/workflows/{wf}/runs", g.authed(func(w http.ResponseWriter, _ *http.Request) {
+		g.json(w, http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}})
+	}))
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		g.record(r.Method + " " + r.URL.Path + " (unhandled)")
+		http.NotFound(w, r)
+	})
+	g.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		ext := g.ext
 		g.mu.Unlock()
@@ -1569,10 +1581,8 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 				return
 			}
 		}
-		g.record(r.Method + " " + r.URL.Path + " (unhandled)")
-		http.NotFound(w, r)
-	})
-	g.Server = httptest.NewServer(m)
+		m.ServeHTTP(w, r)
+	}))
 	t.Cleanup(g.Close)
 	return g
 }
@@ -1638,7 +1648,7 @@ func (g *fakeGitHub) wire(p forgePR) map[string]any {
 		"number": p.Number, "title": p.Title, "body": p.Body, "state": "open", "draft": false,
 		"html_url": "https://github.example/org/app/pull/" + strconv.Itoa(p.Number),
 		"user":     map[string]any{"login": cmp.Or(p.Author, "dev")}, "labels": labels,
-		"head": map[string]any{"ref": p.Ref, "sha": p.SHA}, "base": map[string]any{"ref": "main", "sha": forgeBaseSHA},
+		"head": map[string]any{"ref": p.Ref, "sha": p.SHA}, "base": map[string]any{"ref": "main", "sha": cmp.Or(p.BaseSHA, g.mainSHA, forgeBaseSHA)},
 		"mergeable": state != "dirty", "mergeable_state": state,
 	}
 	if p.Merged {
