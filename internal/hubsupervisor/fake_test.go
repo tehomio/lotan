@@ -329,15 +329,16 @@ func (t *fakeDoltTracker) FocusTree([]string) ([]beads.Record, error) {
 	return out, nil
 }
 
-func (t *fakeDoltTracker) ClosedSince(time.Time, []string) (int, error)   { return 0, nil }
-func (t *fakeDoltTracker) ResearchGoals() (map[string]string, error)      { return nil, nil }
-func (t *fakeDoltTracker) Subtree(root string) ([]beads.Record, error)    { return nil, nil }
-func (t *fakeDoltTracker) Children(beadID string) ([]beads.Record, error) { return nil, nil }
-func (t *fakeDoltTracker) Claim(string) error                             { return nil }
-func (t *fakeDoltTracker) Release(string, string) error                   { return nil }
-func (t *fakeDoltTracker) Block(string, string) error                     { return nil }
-func (t *fakeDoltTracker) Note(string, string) error                      { return nil }
-func (t *fakeDoltTracker) RemoveLabel(string, string) error               { return nil }
+func (t *fakeDoltTracker) ClosedSince(time.Time, []string) (int, error)     { return 0, nil }
+func (t *fakeDoltTracker) ResearchGoals() (map[string]string, error)        { return nil, nil }
+func (t *fakeDoltTracker) Subtree(root string) ([]beads.Record, error)      { return nil, nil }
+func (t *fakeDoltTracker) Children(beadID string) ([]beads.Record, error)   { return nil, nil }
+func (t *fakeDoltTracker) DetachChildToDiscoveredFrom(string, string) error { return nil }
+func (t *fakeDoltTracker) Claim(string) error                               { return nil }
+func (t *fakeDoltTracker) Release(string, string) error                     { return nil }
+func (t *fakeDoltTracker) Block(string, string) error                       { return nil }
+func (t *fakeDoltTracker) Note(string, string) error                        { return nil }
+func (t *fakeDoltTracker) RemoveLabel(string, string) error                 { return nil }
 
 func (t *fakeDoltTracker) AddLabel(beadID, label string) error {
 	t.mu.Lock()

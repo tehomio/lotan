@@ -1160,13 +1160,17 @@ const (
 	depBlocks      = "blocks"
 	depParentChild = "parent-child"
 	depCausedBy    = "caused-by"
+	// depDiscoveredFrom is the non-blocking edge a detached chore keeps to
+	// the parent it was discovered from.
+	depDiscoveredFrom = "discovered-from"
 )
 
 type dependencyTarget struct{ id, kind string }
 
 // AddDep makes issueID depend on dependsOnID: depType "blocks" (dependsOnID
 // blocks issueID), "parent-child" (dependsOnID is issueID's parent), or
-// non-blocking "caused-by" (dependsOnID caused issueID). Both beads must exist
+// non-blocking "caused-by" (dependsOnID caused issueID) or "discovered-from"
+// (issueID was discovered while working dependsOnID). Both beads must exist
 // (beads.ErrNotFound otherwise). An edge already present is a no-op. Otherwise
 // it recomputes is_blocked and commits.
 func (c *Client) AddDep(issueID, dependsOnID, depType string) error {
@@ -1176,8 +1180,8 @@ func (c *Client) AddDep(issueID, dependsOnID, depType string) error {
 	if err := requireID("add dep", dependsOnID); err != nil {
 		return err
 	}
-	if depType != depBlocks && depType != depParentChild && depType != depCausedBy {
-		return errs.Beadsf("add dep: unsupported dependency type %q (want %q, %q, or %q)", depType, depBlocks, depParentChild, depCausedBy)
+	if depType != depBlocks && depType != depParentChild && depType != depCausedBy && depType != depDiscoveredFrom {
+		return errs.Beadsf("add dep: unsupported dependency type %q (want %q, %q, %q, or %q)", depType, depBlocks, depParentChild, depCausedBy, depDiscoveredFrom)
 	}
 	if issueID == dependsOnID {
 		return errs.Beadsf("add dep: %s cannot depend on itself", issueID)
@@ -1192,6 +1196,55 @@ func (c *Client) AddDep(issueID, dependsOnID, depType string) error {
 		inserted, err := c.insertDependency(ctx, tx, issueID, dependsOnID, depType)
 		if err != nil || !inserted {
 			return false, err
+		}
+		_, err = tx.ExecContext(ctx, sqlRecomputeBlocked)
+		return err == nil, err
+	})
+}
+
+// DetachChildToDiscoveredFrom converts childID's parent-child edge to parentID
+// into a non-blocking discovered-from edge, so closing parentID no longer
+// waits on childID while childID keeps its link back to it. The delete, the
+// insert and the is_blocked recompute share one transaction and one Dolt
+// commit. Both beads must exist (beads.ErrNotFound otherwise). With no
+// parent-child edge to remove the call succeeds only when the discovered-from
+// edge is already there (a retry); otherwise it is an error and nothing is
+// written.
+func (c *Client) DetachChildToDiscoveredFrom(childID, parentID string) error {
+	childID, parentID = strings.TrimSpace(childID), strings.TrimSpace(parentID)
+	if err := requireID("detach child", childID); err != nil {
+		return err
+	}
+	if err := requireID("detach child", parentID); err != nil {
+		return err
+	}
+	if childID == parentID {
+		return errs.Beadsf("detach child: %s cannot be its own parent", childID)
+	}
+	message := "lotan-hub: detach " + childID + " from " + parentID
+	return c.write("detach child", message, 0, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		for _, id := range []string{childID, parentID} {
+			if err := requireIssue(ctx, tx, id); err != nil {
+				return false, err
+			}
+		}
+		res, err := tx.ExecContext(ctx, sqlRemoveDependency, childID, parentID, depParentChild)
+		if err != nil {
+			return false, err
+		}
+		removed, err := res.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		inserted, err := c.insertDependency(ctx, tx, childID, parentID, depDiscoveredFrom)
+		if err != nil {
+			return false, err
+		}
+		if removed == 0 && !inserted {
+			return false, nil // already detached
+		}
+		if removed == 0 {
+			return false, errs.Beadsf("detach child: %s is not a child of %s", childID, parentID)
 		}
 		_, err = tx.ExecContext(ctx, sqlRecomputeBlocked)
 		return err == nil, err
