@@ -1630,12 +1630,9 @@ func buildVaultStatus(fs *pflag.FlagSet) func() (serverAction, error) {
 			method: http.MethodGet,
 			path:   repoPath(*hubRepo, "vault") + "/status",
 			render: func(raw []byte) string {
-				st := decodeInto[struct {
-					Configured bool   `json:"configured"`
-					Mount      string `json:"mount"`
-					Healthy    bool   `json:"healthy"`
-				}](raw)
-				return fmt.Sprintf("vault configured=%t healthy=%t mount=%s", st.Configured, st.Healthy, st.Mount)
+				st := decodeInto[hubvault.StatusResult](raw)
+				return fmt.Sprintf("vault reachable=%t initialized=%t sealed=%t token_valid=%t ttl=%ds",
+					st.Reachable, st.Initialized, st.Sealed, st.TokenValid, st.TokenTTLSecs)
 			},
 		}, nil
 	}
@@ -1716,6 +1713,9 @@ func buildVaultSeed(fs *pflag.FlagSet) func() (serverAction, error) {
 		if err := validateVaultTargetFlags(*secretID, *mount, *path); err != nil {
 			return serverAction{}, err
 		}
+		if *secretID != "" && (*generator != "" || *encoding != "" || *length != 0 || *bcryptCost != 0 || *comment != "" || len(*keySpecs) > 0) {
+			return serverAction{}, errors.New("--secret-id cannot be combined with generator/encoding/length/bcrypt-cost/comment/key-spec flags")
+		}
 		if *secretID == "" && *generator == "" && len(*keySpecs) == 0 {
 			return serverAction{}, errors.New("inline --path requires --generator or --key-spec")
 		}
@@ -1756,8 +1756,15 @@ func buildVaultSeed(fs *pflag.FlagSet) func() (serverAction, error) {
 			body:   req,
 			render: func(raw []byte) string {
 				res := decodeInto[hubvault.SeedResult](raw)
-				return fmt.Sprintf("vault seed %s/%s: mode=%s version=%d noop=%t",
+				out := fmt.Sprintf("vault seed %s/%s: mode=%s version=%d noop=%t",
 					res.Mount, res.Path, res.Mode, res.Version, res.Noop)
+				if res.Fingerprint != "" {
+					out += fmt.Sprintf(" fingerprint=%s", res.Fingerprint)
+				}
+				if res.PublicKey != "" {
+					out += fmt.Sprintf(" public_key=%s", res.PublicKey)
+				}
+				return out
 			},
 		}, nil
 	}

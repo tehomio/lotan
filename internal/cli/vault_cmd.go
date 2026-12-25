@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/term"
 	"github.com/tehomio/lotan/internal/worker"
 )
 
@@ -101,15 +102,16 @@ func runVaultSubcommand(argv []string, opts options, stdout, stderr io.Writer) i
 			return 1
 		}
 	} else if resp.ErrorCode == "" {
-		_, _ = fmt.Fprintf(stdout, "vault probe %s/%s: verdict=%s secret_exists=%t version=%d\n",
-			resp.Result.Mount, resp.Result.Path, resp.Result.Verdict, resp.Result.SecretExists, resp.Result.CurrentVersion)
+		_, _ = fmt.Fprintln(stdout, term.ScrubTerminalText(fmt.Sprintf("vault probe %s/%s: verdict=%s secret_exists=%t version=%d",
+			resp.Result.Mount, resp.Result.Path, resp.Result.Verdict, resp.Result.SecretExists, resp.Result.CurrentVersion)))
 	}
 
 	if resp.ErrorCode != "" {
-		_, _ = fmt.Fprintf(stderr, "vault probe refused (%s): %s\n", resp.ErrorCode, resp.ErrorMessage)
+		_, _ = fmt.Fprintln(stderr, term.ScrubTerminalText(fmt.Sprintf("vault probe refused (%s): %s", resp.ErrorCode, resp.ErrorMessage)))
 		return 1
 	}
 	if *requirePresent && resp.Result.Verdict != "present" {
+		_, _ = fmt.Fprintln(stderr, term.ScrubTerminalText(fmt.Sprintf("vault probe: verdict=%s (require-present)", resp.Result.Verdict)))
 		return 1
 	}
 	return 0

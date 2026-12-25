@@ -385,9 +385,12 @@ func TestSupervisorServerActionsRefuseMalformedCommandsBeforeCallingTheHub(t *te
 	if _, _, _, _, hits := hub.got(); hits != 0 {
 		t.Fatalf("the hub took %d request(s) from malformed commands, want 0", hits)
 	}
-	// `deploy` alone is still the built-in plugin's read-only configuration view.
+	// `deploy` and `vault` alone are still the built-in plugin's read-only configuration view.
 	if code, _, errOut := runCapture(t, "supervisor", "deploy", "--json"); code != exitOK {
 		t.Fatalf("supervisor deploy --json = exit %d stderr %q, want the plugin view", code, errOut)
+	}
+	if code, _, errOut := runCapture(t, "supervisor", "vault", "--json"); code != exitOK {
+		t.Fatalf("supervisor vault --json = exit %d stderr %q, want the plugin view", code, errOut)
 	}
 }
 
@@ -495,7 +498,7 @@ func TestSupervisorVaultServerActionsAndBarePluginRegression(t *testing.T) {
 			args:       []string{"vault", "status", "--hub-repo", "org/repo", "--json"},
 			wantMethod: http.MethodGet,
 			wantURI:    "/api/v1/repos/org%2Frepo/vault/status",
-			reply:      `{"configured":true,"healthy":true,"mount":"kv"}`,
+			reply:      `{"reachable":true,"initialized":true,"sealed":false,"tokenValid":true,"tokenTtlSeconds":3600}`,
 		},
 		{
 			name:       "vault probe",
@@ -541,17 +544,15 @@ func TestSupervisorVaultServerActionsAndBarePluginRegression(t *testing.T) {
 		})
 	}
 
-	t.Run("bare supervisor vault keeps plugin output", func(t *testing.T) {
-		rec := startActionHub(t, http.StatusOK, `{}`)
-		code, out, errOut := runCapture(t, "supervisor", "vault", "--json")
+	t.Run("vault status text output", func(t *testing.T) {
+		startActionHub(t, http.StatusOK, `{"reachable":true,"initialized":true,"sealed":false,"tokenValid":true,"tokenTtlSeconds":3600}`)
+		code, out, errOut := runCapture(t, "supervisor", "vault", "status", "--hub-repo", "org/repo")
 		if code != 0 {
 			t.Fatalf("exit %d stderr %q", code, errOut)
 		}
-		if _, _, _, _, hits := rec.got(); hits != 0 {
-			t.Fatalf("bare supervisor vault contacted hub (%d hits)", hits)
-		}
-		if !strings.Contains(out, `"lotan.supervisor.vault/v1"`) {
-			t.Fatalf("stdout = %s, want schema lotan.supervisor.vault/v1", out)
+		want := "vault reachable=true initialized=true sealed=false token_valid=true ttl=3600s"
+		if strings.TrimSpace(out) != want {
+			t.Fatalf("stdout = %q, want %q", strings.TrimSpace(out), want)
 		}
 	})
 }
