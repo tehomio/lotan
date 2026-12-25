@@ -92,6 +92,9 @@ func TestVaultHTTPRoutesStatusProbeSeedAndErrors(t *testing.T) {
 		{"path-not-allowed", hubvault.ErrPathNotAllowed, http.StatusForbidden, "path-not-allowed", AuditDenied},
 		{"human-secret-denied", hubvault.ErrHumanSecretDenied, http.StatusForbidden, "human-secret-denied", AuditDenied},
 		{"unsupported-kv-version", hubvault.ErrUnsupportedKVVersion, http.StatusUnprocessableEntity, "unsupported-kv-version", AuditDenied},
+		{"invalid-reader-policy", mustAuthorizeProbeErr(t, hubvault.ProbeRequest{Path: "app/x", ReaderPolicy: "../escape"}), http.StatusBadRequest, "bad-request", AuditDenied},
+		{"invalid-reader-role", mustAuthorizeProbeErr(t, hubvault.ProbeRequest{Path: "app/x", ReaderAuthRole: "../escape"}), http.StatusBadRequest, "bad-request", AuditDenied},
+		{"invalid-overlong-path", mustAuthorizeProbeErr(t, hubvault.ProbeRequest{Path: strings.Repeat("a", 513)}), http.StatusBadRequest, "bad-request", AuditDenied},
 		{"vault-reauth", hubvault.ErrReauth, http.StatusServiceUnavailable, "unavailable", AuditFailed},
 		{"vault-generic", errors.New("vault unreachable"), http.StatusBadGateway, "vault-error", AuditFailed},
 	} {
@@ -177,6 +180,10 @@ func TestVaultHTTPRoutesStatusProbeSeedAndErrors(t *testing.T) {
 		{"partial-pair-exists", hubvault.ErrPartialPairExists, http.StatusConflict, "partial-pair-exists", AuditDenied},
 		{"secret-deleted", hubvault.ErrSecretDeleted, http.StatusConflict, "secret-deleted", AuditDenied},
 		{"unsupported-kv-version", hubvault.ErrUnsupportedKVVersion, http.StatusUnprocessableEntity, "unsupported-kv-version", AuditDenied},
+		{"invalid-length", mustAuthorizeSeedErr(t, hubvault.SeedRequest{Path: "app/x", Spec: hubvault.SecretGeneratorSpec{Generator: hubvault.GeneratorRandom, Length: 4}}), http.StatusBadRequest, "bad-request", AuditDenied},
+		{"invalid-encoding", mustAuthorizeSeedErr(t, hubvault.SeedRequest{Path: "app/x", Spec: hubvault.SecretGeneratorSpec{Generator: hubvault.GeneratorRandom, Encoding: "bogus"}}), http.StatusBadRequest, "bad-request", AuditDenied},
+		{"invalid-unknown-generator", mustAuthorizeSeedErr(t, hubvault.SeedRequest{Path: "app/x", Spec: hubvault.SecretGeneratorSpec{Generator: "nope"}}), http.StatusBadRequest, "bad-request", AuditDenied},
+		{"invalid-missing-generator", mustAuthorizeSeedErr(t, hubvault.SeedRequest{Path: "app/x"}), http.StatusBadRequest, "bad-request", AuditDenied},
 		{"reauth", hubvault.ErrReauth, http.StatusServiceUnavailable, "unavailable", AuditFailed},
 	} {
 		vault.seedFn = func(context.Context, hubstore.Repo, hubvault.SeedRequest) (hubvault.SeedResult, error) {
@@ -921,6 +928,24 @@ func TestWorkerVaultProbeHubErrorReasonContract(t *testing.T) {
 			wantReason: worker.VaultProbeReasonInvalid,
 		},
 		{
+			name:       "malformed-reader-policy-is-invalid",
+			probeErr:   mustAuthorizeProbeErr(t, hubvault.ProbeRequest{Path: "app/sec", ReaderPolicy: "../escape"}),
+			req:        &hubpb.VaultProbeRequest{RequestId: "c-rp", LeaseId: liveLease.LeaseID, FencingToken: liveLease.FencingToken, Path: "app/sec", ReaderPolicy: "../escape"},
+			wantReason: worker.VaultProbeReasonInvalid,
+		},
+		{
+			name:       "malformed-reader-role-is-invalid",
+			probeErr:   mustAuthorizeProbeErr(t, hubvault.ProbeRequest{Path: "app/sec", ReaderAuthRole: "../escape"}),
+			req:        &hubpb.VaultProbeRequest{RequestId: "c-rr", LeaseId: liveLease.LeaseID, FencingToken: liveLease.FencingToken, Path: "app/sec", ReaderAuthRole: "../escape"},
+			wantReason: worker.VaultProbeReasonInvalid,
+		},
+		{
+			name:       "overlong-path-is-invalid",
+			probeErr:   mustAuthorizeProbeErr(t, hubvault.ProbeRequest{Path: strings.Repeat("a", 513)}),
+			req:        &hubpb.VaultProbeRequest{RequestId: "c-long", LeaseId: liveLease.LeaseID, FencingToken: liveLease.FencingToken, Path: strings.Repeat("a", 513)},
+			wantReason: worker.VaultProbeReasonInvalid,
+		},
+		{
 			name:       "unparsable-deletion-time-arrives-as-unavailable",
 			probeErr:   errors.New("hubvault: vault kv metadata: invalid deletion_time"),
 			req:        &hubpb.VaultProbeRequest{RequestId: "c-deltime", LeaseId: liveLease.LeaseID, FencingToken: liveLease.FencingToken, Path: "app/sec"},
@@ -939,4 +964,42 @@ func TestWorkerVaultProbeHubErrorReasonContract(t *testing.T) {
 			}
 		})
 	}
+}
+
+// vaultAuthzResolver is a real hubvault policy resolver whose seed prefix
+// admits app/ for repo "o/r", so malformed inputs fail inside the authorizer
+// exactly as they do on a live hub.
+func vaultAuthzResolver(t *testing.T) *hubvault.PolicyResolver {
+	t.Helper()
+	r, err := hubvault.NewPolicyResolver(hubvault.VaultPolicyConfig{
+		ProbePolicy:      "lotan-probe",
+		SeedPolicy:       "lotan-seed",
+		DefaultMount:     "kv",
+		DefaultAuthMount: "kubernetes",
+		Repos:            map[string]hubvault.RepoVaultPolicy{"o/r": {SeedPrefixes: []string{"kv/app/"}}},
+	})
+	if err != nil {
+		t.Fatalf("NewPolicyResolver: %v", err)
+	}
+	return r
+}
+
+// mustAuthorizeProbeErr returns the error the real resolver yields for req.
+func mustAuthorizeProbeErr(t *testing.T, req hubvault.ProbeRequest) error {
+	t.Helper()
+	_, err := vaultAuthzResolver(t).AuthorizeProbe("o/r", "r", req)
+	if err == nil {
+		t.Fatalf("AuthorizeProbe(%+v) succeeded, want validation error", req)
+	}
+	return err
+}
+
+// mustAuthorizeSeedErr returns the error the real resolver yields for req.
+func mustAuthorizeSeedErr(t *testing.T, req hubvault.SeedRequest) error {
+	t.Helper()
+	_, err := vaultAuthzResolver(t).AuthorizeSeed("o/r", "r", req)
+	if err == nil {
+		t.Fatalf("AuthorizeSeed(%+v) succeeded, want validation error", req)
+	}
+	return err
 }

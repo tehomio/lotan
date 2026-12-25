@@ -31,7 +31,27 @@ var (
 	// ErrAddMissingKeysUnregistered is returned when add-missing-keys seeding
 	// targets an unregistered path matched only via seed_prefixes.
 	ErrAddMissingKeysUnregistered = errors.New("hubvault: add-missing-keys is allowed only for registered mechanical secrets")
+	// ErrInvalidRequest matches (via errors.Is) any error AuthorizeProbe or
+	// AuthorizeSeed returns because the request itself is malformed (bad path,
+	// mount, reader policy/role, key name, seed mode or generator spec), as
+	// opposed to a policy denial or a Vault failure.
+	ErrInvalidRequest = errors.New("hubvault: invalid request")
 )
+
+// invalidRequestError marks a request-validation failure while preserving the
+// underlying message; it matches ErrInvalidRequest.
+type invalidRequestError struct{ err error }
+
+func (e invalidRequestError) Error() string        { return e.err.Error() }
+func (e invalidRequestError) Unwrap() error        { return e.err }
+func (e invalidRequestError) Is(target error) bool { return target == ErrInvalidRequest }
+
+func invalidRequest(err error) error {
+	if err == nil {
+		return nil
+	}
+	return invalidRequestError{err: err}
+}
 
 // SecretSpec is one trusted `[vault.secrets."<id>"]` registry entry.
 type SecretSpec struct {
@@ -367,10 +387,10 @@ func (r *PolicyResolver) AuthorizeProbe(hubRepoID, repoName string, req ProbeReq
 		}
 		vaultPath = req.Path
 		if err := ValidateVaultMount(mount); err != nil {
-			return ResolvedProbe{}, err
+			return ResolvedProbe{}, invalidRequest(err)
 		}
 		if err := validateSecretPath(vaultPath); err != nil {
-			return ResolvedProbe{}, err
+			return ResolvedProbe{}, invalidRequest(err)
 		}
 		if spec, ok := r.secretsByCoord[secretCoord{mount: mount, path: vaultPath}]; ok {
 			if !specAllowsRepo(spec, hubRepoID, repoName) {
@@ -416,20 +436,20 @@ func (r *PolicyResolver) AuthorizeProbe(hubRepoID, repoName string, req ProbeReq
 
 	for _, k := range out.RequiredKeys {
 		if err := ValidateVaultKeyName(k); err != nil {
-			return ResolvedProbe{}, fmt.Errorf("hubvault: invalid required key %q: %w", k, err)
+			return ResolvedProbe{}, invalidRequest(fmt.Errorf("hubvault: invalid required key %q: %w", k, err))
 		}
 	}
 	if out.ReaderPolicy != "" {
 		if err := validateSecretPath(out.ReaderPolicy); err != nil {
-			return ResolvedProbe{}, fmt.Errorf("hubvault: invalid reader_policy: %w", err)
+			return ResolvedProbe{}, invalidRequest(fmt.Errorf("hubvault: invalid reader_policy: %w", err))
 		}
 	}
 	if out.ReaderAuthRole != "" {
 		if err := validateSegment("reader_auth_role", out.ReaderAuthRole); err != nil {
-			return ResolvedProbe{}, err
+			return ResolvedProbe{}, invalidRequest(err)
 		}
 		if err := ValidateVaultMount(out.ReaderAuthMount); err != nil {
-			return ResolvedProbe{}, fmt.Errorf("hubvault: invalid reader_auth_mount: %w", err)
+			return ResolvedProbe{}, invalidRequest(fmt.Errorf("hubvault: invalid reader_auth_mount: %w", err))
 		}
 	}
 
@@ -450,7 +470,7 @@ func (r *PolicyResolver) AuthorizeSeed(hubRepoID, repoName string, req SeedReque
 	}
 	mode, err := ValidateSeedMode(req.Mode)
 	if err != nil {
-		return ResolvedSeed{}, err
+		return ResolvedSeed{}, invalidRequest(err)
 	}
 	repoPol := r.RepoPolicy(hubRepoID, repoName)
 
@@ -490,10 +510,10 @@ func (r *PolicyResolver) AuthorizeSeed(hubRepoID, repoName string, req SeedReque
 		}
 		vaultPath = req.Path
 		if err := ValidateVaultMount(mount); err != nil {
-			return ResolvedSeed{}, err
+			return ResolvedSeed{}, invalidRequest(err)
 		}
 		if err := validateSecretPath(vaultPath); err != nil {
-			return ResolvedSeed{}, err
+			return ResolvedSeed{}, invalidRequest(err)
 		}
 		if spec, ok := r.secretsByCoord[secretCoord{mount: mount, path: vaultPath}]; ok {
 			// Explicit source="human" ALWAYS wins over seed_prefixes.
@@ -514,7 +534,7 @@ func (r *PolicyResolver) AuthorizeSeed(hubRepoID, repoName string, req SeedReque
 				return ResolvedSeed{}, ErrAddMissingKeysUnregistered
 			}
 			if err := req.Spec.Validate(); err != nil {
-				return ResolvedSeed{}, err
+				return ResolvedSeed{}, invalidRequest(err)
 			}
 			genSpec = req.Spec
 		}
