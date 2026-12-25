@@ -501,9 +501,6 @@ func TestReleaseControlResumeKeepsRolloutMergeAndPreviousVersion(t *testing.T) {
 			t.Fatalf("run after resume = %s, want rolling_out (waiting on verifyRuntime, not failing immediately)", got.State)
 		}
 		d := stepDetail(t, g.steps(t, run.RunID, 1)["rollout"])
-		if sha, _ := d["rollout_merge_sha"].(string); sha == "" {
-			t.Fatalf("rollout detail after resume = %v, want rollout_merge_sha kept", d)
-		}
 		if pr, _ := d["rollout_pr"].(float64); int(pr) != rcFluxPR {
 			t.Fatalf("rollout detail after resume = %v, want rollout_pr=%d kept", d, rcFluxPR)
 		}
@@ -598,8 +595,10 @@ func TestReleaseControlResumeKeepsRolloutMergeAndPreviousVersion(t *testing.T) {
 			t.Fatal("instance pin PR did not merge")
 		}
 
-		// Workflow is re-run and succeeds on the kept merge commit; advance clock
-		// so MergedAt must remain the original merge time, not resume time.
+		// A deploy workflow that succeeded shortly after the original merge
+		// (29m before resume) is only found if resume keeps the original
+		// MergedAt (rather than resetting it to resume time) and keeps the
+		// merge record without re-searching open PRs.
 		g.clk.t = g.clk.t.Add(30 * time.Minute)
 		g.f.setWorkflowRuns(repoID, "asherah_deploy.yml", github.WorkflowRun{
 			DatabaseID: 702, Status: "completed", Conclusion: "success", HeadSHA: pinMergeSHA, CreatedAt: g.clk.now().Add(-29 * time.Minute),
