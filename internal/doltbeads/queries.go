@@ -130,6 +130,9 @@ VALUES (?, ?, ?, '', '', '', 'open', ?, ?, ?, ?, 0)`
 SELECT ?, ?, ?, ?, ?, ? FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM dependencies WHERE issue_id = ? AND depends_on_issue_id = ? AND type = ?)`
 
+	// sqlRemoveDependency deletes one exact edge.
+	sqlRemoveDependency = `DELETE FROM dependencies WHERE issue_id = ? AND depends_on_issue_id = ? AND type = ?`
+
 	sqlDoltCommit = `CALL DOLT_COMMIT('-Am', ?)`
 )
 

@@ -41,6 +41,10 @@ const parentChildDependency = "parent-child"
 // follow-up bead back to the epic or bead that caused it.
 const CausedByDependency = "caused-by"
 
+// DiscoveredFromDependency is the non-blocking dependency type linking a bead
+// to the parent it was discovered from (a detached follow-up chore).
+const DiscoveredFromDependency = "discovered-from"
+
 // The four `bd` status values this package reads or writes. Named for the
 // same reason Bin and BlockingDependency are: SatisfiedStatuses,
 // WorkableStatuses, Release, Block, and Fake's status transitions all have
@@ -932,15 +936,41 @@ func (c *CLI) AddLabel(beadID, label string) error {
 
 // AddDep makes issueID depend on dependsOnID with edge type depType
 // (`bd dep add --type=<type> -- <issue> <depends-on>`): "blocks",
-// "parent-child" or the non-blocking "caused-by".
+// "parent-child" or the non-blocking "caused-by" and "discovered-from".
 func (c *CLI) AddDep(issueID, dependsOnID, depType string) error {
 	switch depType {
-	case "blocks", "parent-child", CausedByDependency:
+	case "blocks", parentChildDependency, CausedByDependency, DiscoveredFromDependency:
 	default:
 		return errs.Beadsf("add dep: unsupported dependency type %q", depType)
 	}
 	_, err := c.text(beadArgv("dep", []string{"add", "--type=" + depType}, issueID, dependsOnID))
 	return err
+}
+
+// DetachChildToDiscoveredFrom converts childID's parent-child edge to parentID
+// into a non-blocking discovered-from edge (`bd dep remove -- <child>
+// <parent>` then `bd dep add --type=discovered-from -- <child> <parent>`), so
+// the parent can close without waiting on the child. bd offers no single
+// command for it, so when the add fails after the remove succeeded the
+// parent-child edge is put back and the add error returned; if that restore
+// fails too, the error says the child is left with neither edge.
+func (c *CLI) DetachChildToDiscoveredFrom(childID, parentID string) error {
+	if strings.TrimSpace(childID) == "" || strings.TrimSpace(parentID) == "" {
+		return errs.Beadsf("detach child: empty bead id")
+	}
+	if childID == parentID {
+		return errs.Beadsf("detach child: %s cannot be its own parent", childID)
+	}
+	if _, err := c.text(beadArgv("dep", []string{"remove"}, childID, parentID)); err != nil {
+		return err
+	}
+	if err := c.AddDep(childID, parentID, DiscoveredFromDependency); err != nil {
+		if restoreErr := c.AddDep(childID, parentID, parentChildDependency); restoreErr != nil {
+			return errs.Beadsf("detach child: %s left with no edge to %s: add discovered-from: %v; restore parent-child: %v", childID, parentID, err, restoreErr)
+		}
+		return err
+	}
+	return nil
 }
 
 // RemoveLabel removes label from beadID (`bd label remove -- <id> <label>`).

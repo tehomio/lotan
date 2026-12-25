@@ -873,7 +873,7 @@ func TestCreate(t *testing.T) {
 }
 
 func TestAddDep(t *testing.T) {
-	for _, kind := range []string{"blocks", "parent-child", "caused-by"} {
+	for _, kind := range []string{"blocks", "parent-child", "caused-by", "discovered-from"} {
 		t.Run(kind+" inserts the edge, recomputes is_blocked and commits", func(t *testing.T) {
 			f, c := newFakeDolt(t)
 			beadsExist(f, "b-1", "b-2")
@@ -923,6 +923,96 @@ func TestAddDep(t *testing.T) {
 			f, c := newFakeDolt(t)
 			if err := c.AddDep(a[0], a[1], a[2]); !errors.Is(err, errs.ErrBeads) {
 				t.Errorf("AddDep%v = %v, want errs.ErrBeads", a, err)
+			}
+			if len(f.events()) != 0 {
+				t.Errorf("events = %v", f.events())
+			}
+		}
+	})
+}
+
+func TestDetachChildToDiscoveredFrom(t *testing.T) {
+	t.Run("swaps parent-child for discovered-from, recomputes is_blocked and commits in one transaction", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		beadsExist(f, "chore-1", "epic-1")
+		f.respond("DELETE FROM dependencies", affected(1))
+		f.respond("INSERT INTO dependencies", affected(1))
+		f.respond("UPDATE issues SET is_blocked", affected(1))
+		if err := c.DetachChildToDiscoveredFrom("chore-1", "epic-1"); err != nil {
+			t.Fatal(err)
+		}
+		del := f.sent("DELETE FROM dependencies")
+		if len(del) != 1 || del[0].args[0] != "chore-1" || del[0].args[1] != "epic-1" || del[0].args[2] != "parent-child" {
+			t.Fatalf("delete = %+v", del)
+		}
+		ins := f.sent("INSERT INTO dependencies")
+		if len(ins) != 1 || ins[0].args[1] != "chore-1" || ins[0].args[2] != "discovered-from" || ins[0].args[3] != "epic-1" {
+			t.Fatalf("insert = %+v", ins)
+		}
+		commit := f.sent("CALL DOLT_COMMIT")
+		if len(f.sent("UPDATE issues SET is_blocked")) != 1 || len(commit) != 1 || commit[0].args[0] != "lotan-hub: detach chore-1 from epic-1" || ended(f) != "commit" {
+			t.Errorf("events = %v", f.events())
+		}
+		// The delete and insert precede the recompute and the commit, so the
+		// epic's containment is gone before is_blocked is derived.
+		events := f.events()
+		pos := func(sub string) int {
+			for i, e := range events {
+				if strings.Contains(e, sub) {
+					return i
+				}
+			}
+			return -1
+		}
+		if del, ins, rec, com := pos("DELETE FROM dependencies"), pos("INSERT INTO dependencies"), pos("WITH RECURSIVE"), pos("DOLT_COMMIT"); del < 0 || del >= ins || ins >= rec || rec >= com {
+			t.Errorf("events out of order: %v", events)
+		}
+	})
+
+	t.Run("an already detached child is a no-op", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		beadsExist(f, "chore-1", "epic-1")
+		f.respond("DELETE FROM dependencies", affected(0))
+		f.respond("INSERT INTO dependencies", affected(0))
+		if err := c.DetachChildToDiscoveredFrom("chore-1", "epic-1"); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.sent("is_blocked")) != 0 || len(f.sent("DOLT_COMMIT")) != 0 || ended(f) != "rollback" {
+			t.Errorf("events = %v", f.events())
+		}
+	})
+
+	t.Run("a bead that is not a child is refused and nothing is written", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		beadsExist(f, "chore-1", "epic-1")
+		f.respond("DELETE FROM dependencies", affected(0))
+		f.respond("INSERT INTO dependencies", affected(1))
+		if err := c.DetachChildToDiscoveredFrom("chore-1", "epic-1"); !errors.Is(err, errs.ErrBeads) {
+			t.Fatalf("err = %v, want errs.ErrBeads", err)
+		}
+		if len(f.sent("DOLT_COMMIT")) != 0 || ended(f) != "rollback" {
+			t.Errorf("events = %v", f.events())
+		}
+	})
+
+	t.Run("a missing either end is ErrNotFound and nothing is written", func(t *testing.T) {
+		for _, existing := range [][]string{{"chore-1"}, {"epic-1"}} {
+			f, c := newFakeDolt(t)
+			beadsExist(f, existing...)
+			if err := c.DetachChildToDiscoveredFrom("chore-1", "epic-1"); !errors.Is(err, beads.ErrNotFound) {
+				t.Fatalf("with only %v = %v, want ErrNotFound", existing, err)
+			}
+			if len(f.sent("DELETE")) != 0 || len(f.sent("INSERT")) != 0 || len(f.sent("DOLT_COMMIT")) != 0 {
+				t.Errorf("events = %v", f.events())
+			}
+		}
+	})
+
+	t.Run("an empty id or self edge is refused before the database is touched", func(t *testing.T) {
+		for _, a := range [][2]string{{"", "epic-1"}, {"chore-1", " "}, {"chore-1", "chore-1"}} {
+			f, c := newFakeDolt(t)
+			if err := c.DetachChildToDiscoveredFrom(a[0], a[1]); !errors.Is(err, errs.ErrBeads) {
+				t.Errorf("Detach%v = %v, want errs.ErrBeads", a, err)
 			}
 			if len(f.events()) != 0 {
 				t.Errorf("events = %v", f.events())
