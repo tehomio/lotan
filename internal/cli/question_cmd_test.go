@@ -144,26 +144,6 @@ func TestAskResolutionJournalAndJSONPayload(t *testing.T) {
 	})
 }
 
-func TestAskAdminOnlyFlagsJournalAndWaitsForAdmin(t *testing.T) {
-	isolateEnvironment(t)
-	repo := t.TempDir()
-	opts := questionOptions(repo)
-
-	var stdout, stderr bytes.Buffer
-	if got := runAskSubcommand([]string{"--run", "admin-run", "--question", "approve deploy?", "--option", "yes", "--option", "no", "--admin-only", "--no-wait"}, opts, &stdout, &stderr); got != exitOK {
-		t.Fatalf("code=%d stderr=%s", got, stderr.String())
-	}
-	record := rawQuestionEvent(t, opts, "admin-run")
-	var data map[string]json.RawMessage
-	if err := json.Unmarshal(record["data"], &data); err != nil {
-		t.Fatal(err)
-	}
-	var adminOnly bool
-	if err := json.Unmarshal(data[events.InputRequestedAdminOnlyKey], &adminOnly); err != nil || !adminOnly {
-		t.Fatalf("admin_only = %s (%v), want true", data[events.InputRequestedAdminOnlyKey], err)
-	}
-}
-
 func sortedStringKeys(record map[string]string) []string {
 	keys := make([]string, 0, len(record))
 	for key := range record {

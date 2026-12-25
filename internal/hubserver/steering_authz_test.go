@@ -212,17 +212,20 @@ func TestWorkerAnswerVersionGateForNonAdmins(t *testing.T) {
 		fc := registerWithVersion("allowed-"+string(rune('a'+i)), ver)
 		answers := "/api/v1/clients/" + fc.id() + "/answers"
 		for _, caller := range []struct {
-			name string
-			hdr  map[string]string
+			name     string
+			hdr      map[string]string
+			wantRole string
 		}{
-			{"operator", as(op, hostA)},
-			{"supervisor", supHdr},
+			{"operator", as(op, hostA), RoleOperator},
+			{"supervisor", supHdr, RoleSupervisor},
 		} {
 			r, b := h.call(http.MethodPost, hostA, answers, `{"run":"r1","questionId":"q-ok","text":"yes"}`, caller.hdr)
 			if r.StatusCode != http.StatusNoContent {
 				t.Fatalf("version %q caller %s = %d %s, want 204", ver, caller.name, r.StatusCode, b)
 			}
-			recv(t, fc.requests)
+			if got := recv(t, fc.requests).GetAnswerQuestion().GetRole(); got != caller.wantRole {
+				t.Fatalf("version %q caller %s relayed role = %q, want %q", ver, caller.name, got, caller.wantRole)
+			}
 		}
 	}
 }
