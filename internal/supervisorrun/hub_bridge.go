@@ -305,7 +305,7 @@ func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) 
 	defer sub.Cancel()
 	if state != nil {
 		if err := stream.send(stateMsg(*state, active)); err != nil {
-			return false, b.classify(err)
+			return false, b.classify(b.recvErrAfterSend(raw, err))
 		}
 	}
 	b.mu.Lock()
@@ -362,7 +362,8 @@ func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) 
 			}
 			if cmd := msg.GetCommand(); cmd != nil {
 				if err := stream.send(b.answer(sctx, cmd)); err != nil {
-					recvErr <- err
+					// This goroutine owns Recv, so it reads the real status.
+					recvErr <- b.recvErrAfterSend(raw, err)
 					return
 				}
 			}
@@ -405,7 +406,7 @@ func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) 
 			}
 			if m := eventMsg(ev); m != nil {
 				if err := stream.send(m); err != nil {
-					return wasHealthy, b.classify(err)
+					return wasHealthy, b.classify(streamErrAfterSend(ctx, err, recvErr))
 				}
 			}
 		case err := <-recvErr:
@@ -417,12 +418,32 @@ func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) 
 }
 
 // recvErrAfterSend returns the stream's real failure after a failed Send,
-// which only reports io.EOF.
+// which only reports io.EOF. It must run only where nothing else is calling
+// Recv; messages the hub sent before ending the stream are dropped.
 func (b *HubBridge) recvErrAfterSend(raw grpc.BidiStreamingClient[hubpb.SupervisorConnectRequest, hubpb.SupervisorConnectResponse], sendErr error) error {
-	if _, err := raw.Recv(); err != nil {
-		return err
+	if !errors.Is(sendErr, io.EOF) {
+		return sendErr
 	}
-	return sendErr
+	for {
+		if _, err := raw.Recv(); err != nil {
+			return err
+		}
+	}
+}
+
+// streamErrAfterSend returns the stream's real failure after a failed Send
+// once the receive goroutine owns Recv: a bare io.EOF must never be read as
+// the hub answering, so it waits for the status that goroutine reports.
+func streamErrAfterSend(ctx context.Context, sendErr error, recvErr <-chan error) error {
+	if !errors.Is(sendErr, io.EOF) {
+		return sendErr
+	}
+	select {
+	case err := <-recvErr:
+		return err
+	case <-ctx.Done():
+		return sendErr
+	}
 }
 
 func (b *HubBridge) classify(err error) error {

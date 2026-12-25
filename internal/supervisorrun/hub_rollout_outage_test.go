@@ -2,11 +2,16 @@ package supervisorrun
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubpb"
@@ -786,5 +791,84 @@ func TestHubBridgeSilentStreamEscalatesLostRollout(t *testing.T) {
 	nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetEvent, "event on same silent stream")
 	if got := hub.attemptCount(); got != 1 {
 		t.Fatalf("connect attempts = %d, want 1 (silent stream must not be torn down)", got)
+	}
+}
+
+// endingHub reads the hello and then ends the stream with codes.Unavailable,
+// like a hub that is shutting down.
+type endingHub struct {
+	hubpb.UnimplementedHubServiceServer
+}
+
+func (endingHub) SupervisorConnect(stream grpc.BidiStreamingServer[hubpb.SupervisorConnectRequest, hubpb.SupervisorConnectResponse]) error {
+	_, _ = stream.Recv()
+	return status.Error(codes.Unavailable, "hub shutting down")
+}
+
+func TestHubRolloutOutageFailedSendSurfacesUnavailableNotHubAnswered(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	hubpb.RegisterHubServiceServer(srv, endingHub{})
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(srv.Stop)
+
+	store := NewStore(testHome(t))
+	clk := newFakeClock()
+	feed := NewFeed()
+	// A large state push takes long enough to marshal that the hub has
+	// already ended the stream when it is sent, so Send returns a bare io.EOF
+	// instead of the hub's status.
+	feed.Observe(RuntimeState{SupervisorID: "sup-1", RecycleReason: strings.Repeat("r", 8<<20)})
+	b, err := NewHubBridge(HubBridgeConfig{
+		Address:      l.Addr().String(),
+		SupervisorID: "sup-1",
+		Host:         "box-a",
+		Feed:         feed,
+		Dispatcher:   &Dispatcher{Sink: newFakeSink(), Feed: feed, Store: store},
+		Clock:        clk,
+		BackoffMin:   2 * time.Minute,
+		BackoffMax:   2 * time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.ObserveReleaseRun(ReleaseRunSnapshot{
+		RunID:           "run-eof",
+		Repo:            "tehomio/lotan",
+		State:           string(releasecontrol.StateRollingOut),
+		RolloutRepo:     "tehomio/tevel",
+		RolloutMergeSHA: "abcdef1234567890",
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- b.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run = %v, want nil", err)
+		}
+	})
+
+	escStore := NewEscalationStore(store, clk)
+	for range 8 {
+		clk.waitForTimerExcept(hubHealthyAfter)
+		clk.Advance(2 * time.Minute)
+	}
+	clk.waitForTimerExcept(hubHealthyAfter)
+	open, err := escStore.List(ctx)
+	if err != nil || len(open) != 1 || open[0].Kind != EscalationKindHubLostDuringRollout {
+		t.Fatalf("escalations after 16m of Unavailable endings = %+v, err=%v; want 1 hub-lost escalation", open, err)
+	}
+
+	// More Unavailable endings must keep the escalation open.
+	for range 3 {
+		clk.Advance(2 * time.Minute)
+		clk.waitForTimerExcept(hubHealthyAfter)
+	}
+	if open, err = escStore.List(ctx); err != nil || len(open) != 1 {
+		t.Fatalf("escalations after further Unavailable endings = %+v, err=%v; want still 1 open", open, err)
 	}
 }
