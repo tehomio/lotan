@@ -538,13 +538,20 @@ func TestOIDCOperatorAnswersAnApprovalAsThemselves(t *testing.T) {
 		}
 	}
 
-	// A change whose handler writes no audit row of its own is recorded too.
+	// A drain removal writes its own audit row, attributed to the person.
 	if r, _ := h.call(http.MethodDelete, hostA, "/api/v1/repos/org%2Fapp/drains/app-9", "", as(op, hostA)); r.StatusCode >= 500 {
 		t.Fatalf("operator drain removal = %d", r.StatusCode)
 	}
+	if rows := h.audit(actionDrainRemove); len(rows) != 1 || rows[0].ActorName != "oidc:lotan-server" {
+		t.Fatalf("drain.remove audit = %+v, want the removal attributed to the person", rows)
+	}
+	// A change whose handler writes no audit row of its own is recorded too.
+	if r, _ := h.call(http.MethodPost, hostA, "/api/v1/clients/c-none/answers", `{"run":"r","questionId":"q","text":"yes"}`, as(op, hostA)); r.StatusCode >= 500 {
+		t.Fatalf("operator answer = %d", r.StatusCode)
+	}
 	req := h.audit("api.request")
-	if len(req) != 1 || req[0].ActorName != "oidc:lotan-server" || !strings.HasPrefix(req[0].Target, "DELETE /api/v1/repos/") {
-		t.Fatalf("api.request audit = %+v, want the drain removal attributed to the person", req)
+	if len(req) != 1 || req[0].ActorName != "oidc:lotan-server" || !strings.HasPrefix(req[0].Target, "POST /api/v1/clients/") {
+		t.Fatalf("api.request audit = %+v, want the answer attributed to the person", req)
 	}
 }
 

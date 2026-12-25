@@ -70,6 +70,14 @@ type ServiceOptions struct {
 	// DeployAuthRefresh is the period of the DeployAuthState re-push to a
 	// connected dispatched worker; zero means DefaultDeployAuthRefresh.
 	DeployAuthRefresh time.Duration
+	// WakeAckTimeout bounds the wait for a supervisor's SupervisorAck to a
+	// pushed wake before it counts as dropped; zero means
+	// DefaultWakeAckTimeout.
+	WakeAckTimeout time.Duration
+	// OnWakeOutcome, when set, receives every pushed wake's outcome per
+	// supervisor (e.g. the hub's wake-health tracker). It runs on the
+	// wake's ack goroutine and must not block.
+	OnWakeOutcome func(supervisorID string, wake *hubpb.SupervisorWake, outcome WakeOutcome)
 }
 
 // Service implements hubpb.HubServiceServer over a Registry and relays hub

@@ -751,9 +751,14 @@ func authorizeClient(ctx context.Context, reg *Registry, clientID string) error 
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") && !s.publicAPIRoute(r) {
-			// The oidc tier: the release step routes accept only a GitHub
-			// Actions OIDC token, never a hub credential.
-			if action, ok := releaseStepRoute(r); ok {
+			// The oidc tier: the release step and CI deploy job routes
+			// accept only a GitHub Actions OIDC token, never a hub
+			// credential.
+			action, ok := releaseStepRoute(r)
+			if !ok {
+				action, ok = deployJobRoute(r)
+			}
+			if ok {
 				var admitted bool
 				r, admitted = s.authenticateOIDC(w, r, action)
 				if !admitted {
@@ -1077,8 +1082,8 @@ func apiSegments(r *http.Request) ([]string, bool) {
 // humanOnlyRoute reports whether the method and path segments (api v1 <area>
 // ...) are reserved for a human admin: token admin, client forget, approval
 // decisions, release-train open/holds, release-owner take/return,
-// release run resume/cancel/confirm, defects/resume, epic acceptance waivers
-// and deploy-auth grants and revocations.
+// release run resume/cancel/confirm, defects/resume, epic acceptance waivers,
+// drain closeout holds and deploy-auth grants and revocations.
 func humanOnlyRoute(method string, seg []string) bool {
 	if len(seg) < 3 || seg[0] != "api" || seg[1] != "v1" {
 		return false
@@ -1113,6 +1118,11 @@ func humanOnlyRoute(method string, seg []string) bool {
 		if len(seg) >= 9 && seg[4] == "release-runs" && seg[6] == "steps" && seg[8] == "confirm" {
 			return true
 		}
+		// An epic drain's closeout hold is set and lifted only by a person
+		// (an admin: the role table lists no other tier for it).
+		if len(seg) == 7 && seg[4] == "drains" && seg[6] == "hold" {
+			return true
+		}
 		// Blanket deploy authorization is granted and revoked only by a
 		// person; reading it is not human-only.
 		if len(seg) >= 5 && seg[4] == "deploy-auth" && method != http.MethodGet && method != http.MethodHead {
@@ -1139,7 +1149,7 @@ func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string
 		}
 		if len(seg) >= 5 {
 			switch seg[4] {
-			case "drains", "beads", "prs", "release-train", "release-plans", "release-qualifications", "release-promotions", "release-owner", "release-runs", "deploy", "deploy-auth", "defects", "soaks", "rollback", "devops":
+			case "drains", "beads", "prs", "release-train", "release-plans", "release-qualifications", "release-promotions", "release-owner", "release-runs", "deploy", "deploy-auth", "deploy-jobs", "defects", "soaks", "rollback", "devops":
 				return true, seg[3], "", ""
 			}
 		}
@@ -1160,6 +1170,8 @@ func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string
 		return true, "", "", ""
 	case "approvals", "audit":
 		return true, "", "", ""
+	case "locks":
+		return len(seg) == 3, "", "", ""
 	case "release-prs":
 		return len(seg) == 3, "", "", ""
 	}
@@ -1252,12 +1264,12 @@ func (s *Server) supervisorAdmitted(w http.ResponseWriter, r *http.Request, p Pr
 		// (handleHubRepoList, handleClients).
 		return true
 	}
-	// The leases, approvals and audit collections: a named ?hub_repo_id=
-	// outside p's scope is refused; without one, the handler answers for
-	// every repository p covers (handleLeaseList, handleApprovalList and
-	// scopedAudit filter the rows).
+	// The leases, approvals, audit and locks collections: a named
+	// ?hub_repo_id= outside p's scope is refused; without one, the handler
+	// answers for every repository p covers (handleLeaseList,
+	// handleApprovalList, scopedAudit and handleLockList filter the rows).
 	read := r.Method == http.MethodGet || r.Method == http.MethodHead
-	if len(seg) != 3 || !read || (seg[2] != "leases" && seg[2] != "approvals" && seg[2] != "audit") {
+	if len(seg) != 3 || !read || (seg[2] != "leases" && seg[2] != "approvals" && seg[2] != "audit" && seg[2] != "locks") {
 		return deny(errForbiddenSupervisor.Error())
 	}
 	if id := r.URL.Query().Get("hub_repo_id"); id != "" {
@@ -1369,6 +1381,14 @@ func (s *Server) scopedAdminAdmitted(w http.ResponseWriter, r *http.Request, p P
 	case "release-prs", "audit", "events":
 		if get && n == 3 {
 			return true // the handler filters by the token's repositories
+		}
+	case "locks":
+		if get && n == 3 {
+			if id := r.URL.Query().Get("hub_repo_id"); id != "" {
+				auditRepo = id
+				return s.supervisorRepoAllowed(w, r, p, id)
+			}
+			return true // handleLockList filters
 		}
 	case "tokens":
 		return deny(errScopedTokenAdmin)

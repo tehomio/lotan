@@ -124,6 +124,15 @@ func validFleetVersion(v string) bool {
 	return ok
 }
 
+// hostConfigSettingKeys are the host-config tuning keys (the host's own
+// ~/.lotan/config.toml, scope host-wide) a fleet target may publish with no
+// repo. It mirrors the host-config allowlist the client compiles in
+// (lifecycleconfig's host-config settings); each host re-validates the key
+// and its value range before writing anything.
+var hostConfigSettingKeys = map[string]bool{
+	"disk.gocache_max_gib": true,
+}
+
 // validateFleetTarget checks a target before it is published.
 func validateFleetTarget(t *hubpb.FleetTarget) error {
 	switch {
@@ -142,9 +151,14 @@ func validateFleetTarget(t *hubpb.FleetTarget) error {
 		return fmt.Errorf("%w: unknown direction %d", ErrFleetTarget, t.GetDirection())
 	}
 	for _, hs := range t.GetSettings() {
+		key := strings.TrimSpace(hs.GetKey())
 		switch {
-		case strings.TrimSpace(hs.GetKey()) == "" || strings.TrimSpace(hs.GetRepo()) == "":
-			return fmt.Errorf("%w: a host setting needs a key and a repo", ErrFleetTarget)
+		case key == "":
+			return fmt.Errorf("%w: a host setting needs a key", ErrFleetTarget)
+		case strings.TrimSpace(hs.GetRepo()) == "" && !hostConfigSettingKeys[key]:
+			// Only a host-config tuning key applies to the whole host; a
+			// lifecycle setting is per repository.
+			return fmt.Errorf("%w: host setting %s needs a repo (only host-config keys apply host-wide)", ErrFleetTarget, key)
 		case hs.GetMinVersion() != "" && !validFleetVersion(hs.GetMinVersion()):
 			return fmt.Errorf("%w: host setting %s has an invalid min_version %q", ErrFleetTarget, hs.GetKey(), hs.GetMinVersion())
 		}

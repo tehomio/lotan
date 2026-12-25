@@ -230,8 +230,9 @@ func releaseStepRoute(r *http.Request) (action string, ok bool) {
 	return "", false
 }
 
-// authenticateOIDC is the oidc auth tier: the request must carry a GitHub
-// Actions OIDC token that Options.ReleaseOIDC verifies. Hub tokens, session
+// authenticateOIDC is the oidc auth tier (the release step and CI deploy job
+// claim and result routes): the request must carry a GitHub Actions OIDC
+// token that Options.ReleaseOIDC verifies. Hub tokens, session
 // cookies and --insecure-no-auth never admit these routes. A refusal is
 // audited as denied and answered 401 (503 when no verifier is configured).
 func (s *Server) authenticateOIDC(w http.ResponseWriter, r *http.Request, action string) (*http.Request, bool) {
@@ -242,21 +243,25 @@ func (s *Server) authenticateOIDC(w http.ResponseWriter, r *http.Request, action
 	deny := func(reason string) {
 		s.auditBestEffort(r, AuditEvent{Action: action, Target: target, Outcome: AuditDenied, Reason: reason})
 	}
+	unauth, unconfigured := errOIDC, "release step claims are not configured on this hub"
+	if action == actionDeployCIClaim || action == actionDeployCIResult {
+		unauth, unconfigured = errDeployOIDC, "CI deploy job claims are not configured on this hub"
+	}
 	if s.opts.ReleaseOIDC == nil {
 		deny("no OIDC verifier is configured")
-		writeError(w, http.StatusServiceUnavailable, "unavailable", "release step claims are not configured on this hub")
+		writeError(w, http.StatusServiceUnavailable, "unavailable", unconfigured)
 		return r, false
 	}
 	tok, ok := bearer(r.Header.Get("Authorization"))
 	if !ok || tok == "" {
-		deny(errOIDC.Error())
-		writeError(w, http.StatusUnauthorized, "unauthenticated", errOIDC.Error())
+		deny(unauth.Error())
+		writeError(w, http.StatusUnauthorized, "unauthenticated", unauth.Error())
 		return r, false
 	}
 	claims, err := s.opts.ReleaseOIDC.Verify(r.Context(), tok)
 	if err != nil {
-		deny(errOIDC.Error() + ": " + redact.Secrets(err.Error()))
-		writeError(w, http.StatusUnauthorized, "unauthenticated", errOIDC.Error())
+		deny(unauth.Error() + ": " + redact.Secrets(err.Error()))
+		writeError(w, http.StatusUnauthorized, "unauthenticated", unauth.Error())
 		return r, false
 	}
 	p := Principal{Role: RoleOIDC, Name: "github-actions:" + claims.Repository}

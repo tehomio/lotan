@@ -156,3 +156,25 @@ func TestAllGroupsTargetCountsAGroupWhoseFirstHostJoinsLater(t *testing.T) {
 		t.Fatalf("late group status = %+v, want late-1 lagging behind generation 3", st)
 	}
 }
+
+// A host-config tuning key (the host's own ~/.lotan/config.toml) applies to
+// the whole host, so a fleet target publishes it with no repo; a lifecycle
+// key still needs its repo.
+func TestFleetTargetAdmitsHostConfigKeysWithoutARepo(t *testing.T) {
+	srv, _ := startServer(t, Options{AllowUnauthenticated: true})
+	if err := srv.SetFleetTarget("", &hubpb.FleetTarget{Version: "0.21.0", Generation: 1, Settings: []*hubpb.FleetHostSetting{
+		{Key: "acceptance.mode", Value: "off"},
+	}}); err == nil {
+		t.Fatal("a repo-less lifecycle setting was published, want refused")
+	}
+	if err := srv.SetFleetTarget("", &hubpb.FleetTarget{Version: "0.21.0", Generation: 1, Settings: []*hubpb.FleetHostSetting{
+		{Key: "vault.token_file", Value: "/tmp/x"},
+	}}); err == nil {
+		t.Fatal("a repo-less key outside the host-config allowlist was published, want refused")
+	}
+	if err := srv.SetFleetTarget("", &hubpb.FleetTarget{Version: "0.21.0", Generation: 1, Settings: []*hubpb.FleetHostSetting{
+		{Key: "disk.gocache_max_gib", Value: "20"},
+	}}); err != nil {
+		t.Fatalf("a repo-less disk.gocache_max_gib setting was refused: %v", err)
+	}
+}
