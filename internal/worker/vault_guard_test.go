@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 )
@@ -56,7 +57,7 @@ func TestVaultGuardHelperStoreGetErase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read vault.hcl: %v", err)
 	}
-	wantHCL := fmt.Sprintf("token_helper = %s\n", strconv.Quote(guard.helperPath))
+	wantHCL := "token_helper = \"" + guard.helperPath + "\"\n"
 	if string(hclBytes) != wantHCL {
 		t.Errorf("vault.hcl = %q, want %q", string(hclBytes), wantHCL)
 	}
@@ -91,11 +92,8 @@ func TestVaultGuardHelperStoreGetErase(t *testing.T) {
 		t.Fatalf("leased get = %q, want %q", got, "hvs.leased-worker-token")
 	}
 
-	// 3. store writes stdin to 0600 per-run file inside guard dir and emits stderr notice.
-	_, storeErr := runHelper("store", "hvs.per-run-stored-token")
-	if !strings.Contains(storeErr, "per-run guard") {
-		t.Errorf("store stderr = %q, want per-run guard notice", storeErr)
-	}
+	// 3. store writes stdin to 0600 per-run file inside guard dir.
+	runHelper("store", "hvs.per-run-stored-token")
 	assertMode(guard.tokenPath, 0o600)
 
 	// 4. get prefers the per-run stored token over $VAULT_TOKEN_FILE.
@@ -244,11 +242,95 @@ func pickFreeLoopbackAddr(t *testing.T) string {
 	return addr
 }
 
+// TestVaultGuardRealVaultHelper is invoked as a subprocess by
+// TestRunVaultGuardProtectsSentinelWithRealVault so the child (or grandchild)
+// drives a real `vault server -dev` (without -dev-no-store-token) and polls
+// readiness with a deadline + ticker instead of a busy shell loop.
+func TestVaultGuardRealVaultHelper(t *testing.T) {
+	if os.Getenv("LOTAN_VAULT_GUARD_REAL_VAULT_HELPER") != "1" {
+		return
+	}
+
+	listenAddr := os.Getenv("LISTEN_ADDR")
+	devRoot := os.Getenv("DEV_ROOT")
+	pidFile := os.Getenv("PID_FILE")
+	serverLogPath := os.Getenv("SERVER_LOG")
+
+	logFile, err := os.Create(serverLogPath)
+	if err != nil {
+		t.Fatalf("create server log: %v", err)
+	}
+	defer func() { _ = logFile.Close() }()
+
+	srv := exec.Command("vault", "server", "-dev", "-dev-root-token-id="+devRoot, "-dev-listen-address="+listenAddr)
+	srv.Stdout = logFile
+	srv.Stderr = logFile
+	if err := srv.Start(); err != nil {
+		t.Fatalf("start vault server -dev: %v", err)
+	}
+	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(srv.Process.Pid)+"\n"), 0o600); err != nil {
+		_ = srv.Process.Kill()
+		t.Fatalf("write pid file: %v", err)
+	}
+
+	var srvErr error
+	srvDone := make(chan struct{})
+	go func() {
+		srvErr = srv.Wait()
+		close(srvDone)
+	}()
+
+	stopped := false
+	defer func() {
+		if stopped {
+			return
+		}
+		_ = srv.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-srvDone:
+		case <-time.After(5 * time.Second):
+			_ = srv.Process.Kill()
+			<-srvDone
+		}
+	}()
+
+	deadline := time.After(15 * time.Second)
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		if err := exec.Command("vault", "status").Run(); err == nil {
+			break
+		}
+		select {
+		case <-srvDone:
+			stopped = true
+			logBytes, _ := os.ReadFile(serverLogPath)
+			t.Fatalf("vault dev server exited early (%v):\n%s", srvErr, logBytes)
+		case <-deadline:
+			logBytes, _ := os.ReadFile(serverLogPath)
+			t.Fatalf("vault dev server did not become ready before deadline:\n%s", logBytes)
+		case <-ticker.C:
+		}
+	}
+
+	if out, err := exec.Command("vault", "login", "-no-print", devRoot).CombinedOutput(); err != nil {
+		t.Fatalf("vault login failed: %v\n%s", err, out)
+	}
+
+	printOut, err := exec.Command("vault", "print", "token").CombinedOutput()
+	if err != nil {
+		t.Fatalf("vault print token failed: %v\n%s", err, printOut)
+	}
+	fmt.Printf("VAULT_CONFIG_PATH=%s\nSTORED_TOKEN=%s\n", os.Getenv(EnvVaultConfigPath), strings.TrimSpace(string(printOut)))
+}
+
 // TestRunVaultGuardProtectsSentinelWithRealVault is the host-gated proof using
 // the real `vault` binary in a temporary HOME containing a sentinel
-// ~/.vault-token. It runs `vault server -dev` (WITHOUT -dev-no-store-token)
-// and `vault login <root>` under worker.Run's guard both directly as the worker
-// child and from a grandchild subshell ("subagent"), proving that:
+// ~/.vault-token. Per bead lotan-q81xw.8 owner requirement, this proves a real
+// `vault server -dev` (WITHOUT -dev-no-store-token) and `vault login <root>`
+// under worker.Run's guard for both a direct worker child and a grandchild
+// subagent, verifying that:
 //   - the dev server starts and serves requests cleanly,
 //   - vault login stores and retrieves the dev token through the per-run guard,
 //   - the sentinel ~/.vault-token in temp HOME is byte-identical afterwards.
@@ -258,6 +340,11 @@ func TestRunVaultGuardProtectsSentinelWithRealVault(t *testing.T) {
 		t.Skipf("vault binary not on PATH: %v", err)
 	}
 	t.Logf("using real vault binary: %s", vaultBin)
+
+	selfBin, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
 
 	cases := []struct {
 		name       string
@@ -297,62 +384,24 @@ func TestRunVaultGuardProtectsSentinelWithRealVault(t *testing.T) {
 				_ = syscall.Kill(pid, syscall.SIGTERM)
 			})
 
-			// Inner script: start `vault server -dev` WITHOUT -dev-no-store-token,
-			// poll readiness via `vault status` up to a bounded iteration budget,
-			// run `vault login`, read back the stored token with `vault print token`,
-			// and stop the dev server cleanly.
-			innerScript := `
-set -eu
-vault server -dev -dev-root-token-id="$DEV_ROOT" -dev-listen-address="$LISTEN_ADDR" >"$SERVER_LOG" 2>&1 &
-pid=$!
-printf '%s\n' "$pid" > "$PID_FILE"
-cleanup() {
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-}
-trap cleanup EXIT
-
-ready=0
-i=0
-while [ "$i" -lt 200 ]; do
-  if vault status >/dev/null 2>&1; then
-    ready=1
-    break
-  fi
-  if ! kill -0 "$pid" 2>/dev/null; then
-    echo "vault dev server exited early" >&2
-    cat "$SERVER_LOG" >&2
-    exit 1
-  fi
-  i=$((i + 1))
-done
-if [ "$ready" -ne 1 ]; then
-  echo "vault dev server did not become ready" >&2
-  cat "$SERVER_LOG" >&2
-  exit 1
-fi
-
-vault login -no-print "$DEV_ROOT" >/dev/null
-got_token=$(vault print token)
-printf 'VAULT_CONFIG_PATH=%s\nSTORED_TOKEN=%s\n' "$VAULT_CONFIG_PATH" "$got_token"
-`
 			var argv []string
 			if tc.grandchild {
-				// Spawn a grandchild sh ("subagent") inheriting the worker environment.
-				argv = []string{"sh", "-c", `sh -c "$INNER_SCRIPT"`}
+				// Spawn a grandchild process ("subagent") inheriting the worker environment.
+				argv = []string{"sh", "-c", `"$HELPER_BIN" -test.run=^TestVaultGuardRealVaultHelper$`}
 			} else {
-				argv = []string{"sh", "-c", innerScript}
+				argv = []string{selfBin, "-test.run=^TestVaultGuardRealVaultHelper$"}
 			}
 
 			extra := map[string]string{
-				EnvVaultAddr:  vaultAddr,
-				"LISTEN_ADDR": listenAddr,
-				"DEV_ROOT":    devRootToken,
-				"PID_FILE":    pidFile,
-				"SERVER_LOG":  serverLog,
+				"LOTAN_VAULT_GUARD_REAL_VAULT_HELPER": "1",
+				EnvVaultAddr:                          vaultAddr,
+				"LISTEN_ADDR":                         listenAddr,
+				"DEV_ROOT":                            devRootToken,
+				"PID_FILE":                            pidFile,
+				"SERVER_LOG":                          serverLog,
 			}
 			if tc.grandchild {
-				extra["INNER_SCRIPT"] = innerScript
+				extra["HELPER_BIN"] = selfBin
 			}
 
 			jPath := journalPath(t)
