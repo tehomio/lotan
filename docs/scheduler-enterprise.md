@@ -1656,8 +1656,11 @@ promotes an overdue record to `needs_decision` with a timeout diagnosis, and a
 wake that cannot be delivered or a harness that goes down promotes it at once:
 triage always fails open. `triage_timeout_seconds = 0` seeds `needs_decision`
 directly. A pushed `flow="question"`, `kind="worker-question"` wake runs the
-question triage at once instead of waiting for the 15-second pass. An
-`approval-decided` wake (the operator decided a hub card) never opens one: it
+question triage at once (keeping the pushed payload as a fallback when
+`PendingQuestions` misses or fails for that client) instead of waiting for the
+15-second pass. Owner-decision wakes (`parked-needs-human`, `blocker-held`)
+open a `needs_decision` escalation directly without waking the supervisor LLM.
+An `approval-decided` wake (the operator decided a hub card) never opens one: it
 is sent `actionable`, the runner refuses to seed it whatever its severity, and
 it closes the open escalations about the same card (target = approval id),
 the card's target in the same repository (a leading `#` ignored) or its bead.
@@ -1931,22 +1934,27 @@ the pane runs `agy --model <interactive_prompt_model> --mode auto -i
   answers routine and safe reversible unblock questions itself, which closes the
   question with no pane ever opening, or runs `lotan supervisor question escalate
   --reason "<why operator is needed>" QUESTION_ID`, which opens the pane on the
-  next pass with that reason attached; `admin_only` questions cannot be answered
-  by the supervisor and must be escalated for an admin to answer directly. While prompt panes or question triage are
+  next pass with that reason attached. `admin_only` questions skip LLM triage
+  and go straight to the owner immediately. Question triage wakes jump ahead of
+  other pending wakes in the supervisor queue so they flush first at the next
+  turn boundary. While prompt panes or question triage are
   active, the status collector suppresses duplicate `status:question:*` wakes so
-  every question goes through this structured triage path once. The pane also
-  opens when `question_triage_timeout_seconds` (240) pass after the wake was
-  delivered (or `triage_max_queue_wait_seconds`, 600, while it waits in the
-  queue; `lotan supervisor triage extend QUESTION_ID` adds
+  every question goes through this structured triage path once. The question is
+  also handed to the owner when `question_triage_timeout_seconds` (240) pass
+  after the wake was delivered (or at most 60 s — capped by
+  `min(triage_max_queue_wait_seconds, 60)` — while it waits undelivered behind
+  an active turn; `lotan supervisor triage extend QUESTION_ID` adds
   `triage_extend_seconds` once), when the harness is down, or when the wake
   cannot be delivered: triage always fails open to the operator. Approval
   cards are never triaged.
-- **Headless hosts:** with no prompt-pane launcher, question triage still runs
-  (unless `question_triage_timeout_seconds = -1`), and the runner never creates
-  the prompt directory. A question triage hands to the operator becomes a
-  `needs_decision` escalation (flow `question`, kind `worker-question`, target
-  the question id, action `reply`), resolved automatically once the question is
-  answered. For an `admin_only` question, the escalation guides an admin to
+- **Hub escalation & headless hosts:** whenever a question is handed to the
+  owner (on both desktop hosts with a prompt-pane launcher and headless hosts
+  without one), the runner opens a `needs_decision` escalation (flow `question`,
+  kind `worker-question`, target the question id, action `reply`) carrying the
+  question's own text, resolved automatically once the question is answered. On
+  headless hosts, question triage still runs (unless
+  `question_triage_timeout_seconds = -1`) and the runner never creates the prompt
+  directory. For an `admin_only` question, the escalation guides an admin to
   answer the question directly in the Hub Questions view (or locally with
   `lotan answer`), answering the escalation card itself is refused, and any
   still-pending `admin_only` question whose escalation was marked `answered` is

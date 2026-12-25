@@ -329,3 +329,37 @@ func TestNilPromptLauncherPollsQuestionsOnlyForTriage(t *testing.T) {
 		})
 	}
 }
+
+func TestPartialPendingQuestionsFailureDoesNotDropUnreadClientQuestion(t *testing.T) {
+	g := newPromptRig(t)
+	g.src.set(nil, q1, q2)
+	g.start()
+
+	k1 := QuestionPromptKey(q1.RepoID, q1.RunID, q1.QuestionID)
+	k2 := QuestionPromptKey(q2.RepoID, q2.RunID, q2.QuestionID)
+	st := g.state()
+	if len(st.PromptPanes) != 2 || len(st.Escalations) != 2 {
+		t.Fatalf("initial state: prompt_panes=%d escalations=%d, want 2 each", len(st.PromptPanes), len(st.Escalations))
+	}
+	pane2 := st.PromptPanes[k2].PaneID
+	esc2 := st.PromptPanes[k2].EscalationID
+
+	// Next pass: r1 was read and q1 is answered (absent), while c9 failed to read.
+	g.src.set(&PartialPendingQuestionsError{
+		UnreadableRepoIDs: []string{q2.RepoID},
+		Err:               errors.New("c9: connection refused"),
+	})
+	g.tick()
+
+	st = g.state()
+	if _, ok := st.PromptPanes[k1]; ok {
+		t.Fatalf("answered readable question %s was not dropped", k1)
+	}
+	rec2, ok := st.PromptPanes[k2]
+	if !ok || rec2.PaneID != pane2 || rec2.EscalationID != esc2 {
+		t.Fatalf("unread client question %s was dropped or altered: %+v (want pane=%s esc=%s)", k2, rec2, pane2, esc2)
+	}
+	if len(st.Escalations) != 1 || st.Escalations[0].ID != esc2 {
+		t.Fatalf("escalations = %+v, want only unread client escalation %s preserved", st.Escalations, esc2)
+	}
+}

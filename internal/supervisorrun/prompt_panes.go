@@ -25,6 +25,34 @@ const (
 // file alone.
 var ErrPromptListUnsupported = errors.New("supervisor prompt panes cannot be listed on this multiplexer")
 
+// PartialPendingQuestionsError is returned alongside the readable questions
+// when some repositories or Hub clients could not be read. UnreadableRepoIDs
+// names the RepoID prefixes whose tracked prompt records and escalations must
+// not be dropped or closed on this pass.
+type PartialPendingQuestionsError struct {
+	UnreadableRepoIDs []string
+	Err               error
+}
+
+// Error implements error.
+func (e *PartialPendingQuestionsError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return "pending questions partially unavailable"
+}
+
+// Unwrap returns the underlying read error.
+func (e *PartialPendingQuestionsError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 // PendingQuestion is one unanswered `lotan ask` question in the supervisor's
 // scope. RepoRoot set means a local repo; otherwise ClientID names the Hub
 // client the question is answered through. BeadID is the asking run's bead,
@@ -194,10 +222,24 @@ func (r *Runner) promptPass(ctx context.Context) {
 		desired[ApprovalPromptKey(a.ID)] = promptItem{kind: promptKindApproval, name: "lotan approval " + a.ID, a: &a}
 	}
 	questionsKnown := true
+	var (
+		qs              []PendingQuestion
+		unreadableRepos map[string]bool
+	)
 	if pc.Questions != nil {
-		qs, err := pc.Questions.PendingQuestions(ctx)
+		qs, err = pc.Questions.PendingQuestions(ctx)
 		if err != nil {
-			questionsKnown = false
+			var partial *PartialPendingQuestionsError
+			if errors.As(err, &partial) && len(partial.UnreadableRepoIDs) > 0 {
+				unreadableRepos = make(map[string]bool, len(partial.UnreadableRepoIDs))
+				for _, repoID := range partial.UnreadableRepoIDs {
+					if repoID != "" {
+						unreadableRepos[repoID] = true
+					}
+				}
+			} else {
+				questionsKnown = false
+			}
 			if !r.promptQuestionsErrLogged {
 				r.promptQuestionsErrLogged = true
 				r.cfg.Logf("prompt panes: pending questions unavailable, keeping question panes: %s", scrubbedHarnessError(err.Error()))
@@ -214,7 +256,35 @@ func (r *Runner) promptPass(ctx context.Context) {
 		if strings.HasPrefix(key, promptKindApproval+":") {
 			return !headless
 		}
-		return questionsKnown
+		if !questionsKnown {
+			return false
+		}
+		for repoID := range unreadableRepos {
+			if strings.HasPrefix(key, promptKindQuestion+":"+repoID+":") {
+				return false
+			}
+		}
+		return true
+	}
+	// Merge Hub-pushed worker-question fallbacks when PendingQuestions missed
+	// or failed for that client.
+	for key, pq := range r.pushedQuestions {
+		if slices.ContainsFunc(qs, func(x PendingQuestion) bool {
+			return x.QuestionID == pq.q.QuestionID && (pq.q.RunID == "" || x.RunID == pq.q.RunID)
+		}) {
+			delete(r.pushedQuestions, key)
+			continue
+		}
+		if pq.fresh || !resolvable(key) {
+			q := pq.q
+			if _, exists := desired[key]; !exists {
+				desired[key] = promptItem{kind: promptKindQuestion, name: "lotan ask " + q.RunID, q: &q}
+			}
+			pq.fresh = false
+			r.pushedQuestions[key] = pq
+			continue
+		}
+		delete(r.pushedQuestions, key)
 	}
 	tracked := map[string]PromptPaneRecord{}
 	for k, rec := range st.PromptPanes {
@@ -285,6 +355,10 @@ func (r *Runner) promptPass(ctx context.Context) {
 			if item.q != nil {
 				rec.QuestionID = item.q.QuestionID
 				rec.AdminOnly = item.q.AdminOnly
+				if item.q.AdminOnly {
+					r.handToOperator(ctx, tracked, key, item, rec, "admin-only question requires an admin")
+					continue
+				}
 				if r.triageAvailable() {
 					r.startTriage(ctx, tracked, key, item, rec)
 					continue
@@ -303,14 +377,14 @@ func (r *Runner) promptPass(ctx context.Context) {
 			r.handToOperator(ctx, tracked, key, item, rec, reason)
 			continue
 		}
-		if headless {
-			if item.q != nil {
-				if rec.EscalationID == "" {
-					r.handToOperator(ctx, tracked, key, item, rec, "question awaits the operator")
-				} else if item.q.AdminOnly {
-					r.reopenAnsweredAdminOnlyEscalation(tracked, key, rec, st)
-				}
+		if item.q != nil {
+			if rec.EscalationID == "" {
+				rec = r.ensureQuestionEscalation(tracked, key, item, rec, "question awaits the operator")
+			} else if item.q.AdminOnly {
+				r.reopenAnsweredAdminOnlyEscalation(tracked, key, rec, st)
 			}
+		}
+		if headless {
 			continue
 		}
 		if rec.GaveUp {
@@ -347,22 +421,29 @@ func (r *Runner) promptPass(ctx context.Context) {
 	}
 }
 
-// handToOperator gives item to the operator for reason: it opens the prompt
-// pane, or on a headless host records a needs_decision escalation for the
-// question.
+// handToOperator gives item to the operator for reason: for a question, it
+// always opens and persists a needs_decision escalation (carrying the
+// question's own text) so Hub "Needs you" surfaces it even on desktop hosts,
+// and when a prompt Launcher is configured it also opens the interactive
+// prompt pane.
 func (r *Runner) handToOperator(ctx context.Context, tracked map[string]PromptPaneRecord, key string, item promptItem, rec PromptPaneRecord, reason string) {
 	if item.q != nil {
 		rec.AdminOnly = item.q.AdminOnly
+		rec = r.ensureQuestionEscalation(tracked, key, item, rec, reason)
 	}
 	if r.cfg.Prompts.Launcher != nil {
 		if item.q != nil {
 			r.cfg.Logf("prompt panes: %s: %s; opening the operator prompt pane", key, reason)
 		}
 		r.launchPrompt(ctx, tracked, key, item, rec)
-		return
 	}
+}
+
+// ensureQuestionEscalation opens (or updates) the Hub needs_decision
+// escalation for item.q and persists rec.EscalationID into RuntimeState.
+func (r *Runner) ensureQuestionEscalation(tracked map[string]PromptPaneRecord, key string, item promptItem, rec PromptPaneRecord, reason string) PromptPaneRecord {
 	if item.q == nil {
-		return
+		return rec
 	}
 	if rec.Escalated && rec.EscalationReason != "" {
 		reason = "escalated by the supervisor: " + rec.EscalationReason
@@ -376,10 +457,11 @@ func (r *Runner) handToOperator(ctx context.Context, tracked map[string]PromptPa
 	})
 	if err != nil {
 		r.cfg.Logf("prompt panes: %s: record operator escalation: %v", key, err)
-		return
+		return rec
 	}
 	tracked[key] = rec
 	r.cfg.Logf("prompt panes: %s: %s; escalation %s opened for the operator", key, reason, id)
+	return rec
 }
 
 // reopenAnsweredAdminOnlyEscalation reopens a headless escalation tied to a

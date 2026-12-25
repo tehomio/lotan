@@ -370,3 +370,26 @@ func TestPendingQuestionsFromLocalBoardsAndHubClients(t *testing.T) {
 		t.Errorf("every target failing = %+v, nil; want an error", qs)
 	}
 }
+
+func TestPartialPendingQuestionsFailureDoesNotDropUnreadClientQuestion(t *testing.T) {
+	hub := newFakeHub(t)
+	hub.states["c-ok"] = &hubpb.RepoState{Board: &hubpb.BoardView{Fleet: &hubpb.FleetView{
+		Questions: []*hubpb.QuestionView{{Run: "run-ok", QuestionId: "q-ok", Question: "Proceed?"}},
+	}}}
+	var logs logLines
+	src := &prodPendingQuestions{hub: hub.client(), logf: logs.logf, targets: staticTargets{
+		{RepoRoot: "/remote/ok", ClientID: "c-ok"},
+		{RepoRoot: "/remote/down", ClientID: "c-down"},
+	}}
+	qs, err := src.PendingQuestions(context.Background())
+	if len(qs) != 1 || qs[0].QuestionID != "q-ok" {
+		t.Fatalf("questions = %+v, want [q-ok]", qs)
+	}
+	var partial *supervisorrun.PartialPendingQuestionsError
+	if !errors.As(err, &partial) {
+		t.Fatalf("err = %v, want *supervisorrun.PartialPendingQuestionsError", err)
+	}
+	if !slices.Equal(partial.UnreadableRepoIDs, []string{"c-down"}) {
+		t.Fatalf("UnreadableRepoIDs = %q, want [c-down]", partial.UnreadableRepoIDs)
+	}
+}

@@ -168,6 +168,10 @@ func (r *Runner) onFlowResult(res flowResult) {
 			r.cfg.Logf("flow %s: %s on an answered subject (escalation %s) did not get worse; kept quiet", res.name, e.Kind, seeded[i].ID)
 			continue
 		}
+		if supervisorflows.IsOwnerDecisionKind(e.Flow, e.Kind, "") {
+			r.cfg.Logf("flow %s: %s (escalation %s) requires an owner decision; not waking the LLM", res.name, e.Kind, seeded[i].ID)
+			continue
+		}
 		w := Wake{
 			Source: "flow:" + res.name,
 			// Only the flow-chosen kind rides outside the envelope: every
@@ -201,6 +205,9 @@ func (r *Runner) onFlowResult(res flowResult) {
 // at once).
 func seedsEscalation(e supervisorflows.WakeException) bool {
 	if e.Severity != supervisorflows.WakeActionable {
+		return true
+	}
+	if supervisorflows.IsOwnerDecisionKind(e.Flow, e.Kind, "") {
 		return true
 	}
 	sev, _, _ := supervisorflows.Classify(e.Flow, e.Kind, e.Severity, e.Facts)
