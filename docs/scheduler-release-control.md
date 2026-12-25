@@ -46,6 +46,15 @@ An unknown key, a value out of range, a missing forge or a repository without
 The full key list is in
 [`scheduler-web.md`](./scheduler-web.md#--supervisor-config).
 
+**Upgrade and rollback (`lotan-server >= 0.26.0`).** The full
+`[repos."<id>".release_control]` table — including `require_probes`,
+`[repos."<id>".release_control.probes."<name>"]` (`url`, `workflow`, `repo`,
+`ref`), and `[repos."<id>".release_control.operator_targets."<name>"]` — is
+only understood by `lotan-server >= 0.26.0`. Add these keys to
+`--supervisor-config` only after `0.26.0` is settled (deployed and soaked), and
+remove them before rolling back to a version `< 0.26.0`, because unknown keys
+stop `lotan-server` with exit code `2` on older versions.
+
 Hosts opt in to the fleet version with the local-only `[update] follow =
 "hub"`. It cannot be combined with `auto_update = true`; configuration loading
 refuses the pair, naming both keys.
