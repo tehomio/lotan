@@ -369,3 +369,68 @@ func TestClientProbeKVv1MountRefusedAndNon200StatusError(t *testing.T) {
 		t.Fatalf("Probe(mount=boom) err = %v, want %q", err, "HTTP 500")
 	}
 }
+
+func TestClientProbeMixedCaseReaderPolicy(t *testing.T) {
+	ctx := context.Background()
+	v := newFakeVault(t)
+	v.kv["kv/app/sec"] = &fakeKVv2Entry{
+		version: 1,
+		data:    map[string]any{"token": "secret-val"},
+	}
+	// Vault lowercases policy names in both auth roles and sys/policies/acl.
+	v.authRoles["kubernetes/app-role"] = map[string]any{
+		"token_policies": []string{"app-reader"},
+	}
+	v.aclPolicies["app-reader"] = `path "kv/data/app/sec" { capabilities = ["read"] }`
+	v.authRoles["kubernetes/missing-pol-role"] = map[string]any{
+		"token_policies": []string{"missing-policy"},
+	}
+
+	c := newClient(t, v)
+
+	// Role binding + mixed-case reader_policy matches Vault's lowercased token_policies.
+	resRole, err := c.Probe(ctx, ProbeRequest{
+		Mount:          "kv",
+		Path:           "app/sec",
+		RequiredKeys:   []string{"token"},
+		ReaderAuthRole: "app-role",
+		ReaderPolicy:   "App-Reader",
+	})
+	if err != nil {
+		t.Fatalf("Probe(role + mixed-case policy): %v", err)
+	}
+	if resRole.Verdict != VerdictPresent || !resRole.ReaderExists || !resRole.ReaderAllowed ||
+		!slices.Equal(resRole.EvaluatedPolicies, []string{"app-reader"}) {
+		t.Fatalf("Probe(role + mixed-case policy) = %+v, want present with evaluatedPolicies=[app-reader]", resRole)
+	}
+
+	// Direct mixed-case reader_policy (no auth role) fetches Vault's lowercased ACL policy.
+	resDirect, err := c.Probe(ctx, ProbeRequest{
+		Mount:        "kv",
+		Path:         "app/sec",
+		RequiredKeys: []string{"token"},
+		ReaderPolicy: "App-Reader",
+	})
+	if err != nil {
+		t.Fatalf("Probe(direct mixed-case policy): %v", err)
+	}
+	if resDirect.Verdict != VerdictPresent || !resDirect.ReaderExists || !resDirect.ReaderAllowed ||
+		!slices.Equal(resDirect.EvaluatedPolicies, []string{"app-reader"}) {
+		t.Fatalf("Probe(direct mixed-case policy) = %+v, want present with evaluatedPolicies=[app-reader]", resDirect)
+	}
+
+	// Missing policy with mixed-case reader_policy matches MissingPolicies case-insensitively.
+	resMissing, err := c.Probe(ctx, ProbeRequest{
+		Mount:          "kv",
+		Path:           "app/sec",
+		ReaderAuthRole: "missing-pol-role",
+		ReaderPolicy:   "Missing-Policy",
+	})
+	if err != nil {
+		t.Fatalf("Probe(missing mixed-case policy): %v", err)
+	}
+	if resMissing.Verdict != VerdictReaderMissing || resMissing.ReaderExists ||
+		!slices.Equal(resMissing.MissingPolicies, []string{"missing-policy"}) {
+		t.Fatalf("Probe(missing mixed-case policy) = %+v, want reader-missing with missingPolicies=[missing-policy]", resMissing)
+	}
+}

@@ -307,8 +307,9 @@ func (c *Client) Probe(ctx context.Context, req ProbeRequest) (ProbeResult, erro
 			return ProbeResult{}, err
 		}
 	}
-	if req.ReaderPolicy != "" {
-		if err := validateSecretPath(req.ReaderPolicy); err != nil {
+	readerPolicy := strings.ToLower(req.ReaderPolicy)
+	if readerPolicy != "" {
+		if err := validateSecretPath(readerPolicy); err != nil {
 			return ProbeResult{}, fmt.Errorf("hubvault: invalid reader policy: %w", err)
 		}
 	}
@@ -418,7 +419,7 @@ func (c *Client) Probe(ctx context.Context, req ProbeRequest) (ProbeResult, erro
 		}
 
 		// 3. Optional reader auth-role and ACL policy evaluation.
-		if !probeTokenDenied && (req.ReaderPolicy != "" || req.ReaderAuthRole != "") {
+		if !probeTokenDenied && (readerPolicy != "" || req.ReaderAuthRole != "") {
 			res.ReaderChecked = true
 			res.ReaderExists = true
 			var (
@@ -466,8 +467,11 @@ func (c *Client) Probe(ctx context.Context, req ProbeRequest) (ProbeResult, erro
 							}
 						}
 						if res.EvalError == "" {
+							for i, p := range combined {
+								combined[i] = strings.ToLower(p)
+							}
 							policySet = dedupeSortedStrings(combined)
-							if req.ReaderPolicy != "" && !slices.Contains(policySet, req.ReaderPolicy) {
+							if readerPolicy != "" && !slices.Contains(policySet, readerPolicy) {
 								rolePolicyMismatch = true
 								res.ReaderAllowed = false
 								res.Detail = "auth role does not bind expected reader_policy"
@@ -485,7 +489,7 @@ func (c *Client) Probe(ctx context.Context, req ProbeRequest) (ProbeResult, erro
 					return statusError("auth/role", rStatus)
 				}
 			} else {
-				policySet = []string{req.ReaderPolicy}
+				policySet = []string{readerPolicy}
 			}
 
 			if !probeTokenDenied && res.ReaderExists && res.EvalError == "" && !rolePolicyMismatch {
@@ -544,7 +548,7 @@ func (c *Client) Probe(ctx context.Context, req ProbeRequest) (ProbeResult, erro
 
 				if !probeTokenDenied && res.EvalError == "" {
 					switch {
-					case req.ReaderPolicy != "" && slices.Contains(res.MissingPolicies, req.ReaderPolicy):
+					case readerPolicy != "" && slices.Contains(res.MissingPolicies, readerPolicy):
 						res.ReaderExists = false
 						res.Detail = "reader ACL policy not found"
 					case req.ReaderAuthRole != "" && len(policySet) > 0 && len(res.EvaluatedPolicies) == 0 && len(res.MissingPolicies) == len(policySet):

@@ -7788,7 +7788,9 @@ repos = ["org/app"]
 source = "mechanical"
 mount = "kv"
 path = "app/deploy-token"
-reader_policy = "vso-deploy"
+reader_auth_role = "vso-deploy-role"
+reader_auth_mount = "kubernetes"
+reader_policy = "VSO-Deploy"
 generator = "random"
 encoding = "hex"
 length = 32
@@ -7955,6 +7957,23 @@ auto_seed_mechanical = true
 			t.Errorf("probe after seed = %+v, want present with keys [private_key public_key]", v)
 		}
 
+		// 7b. request-level mixed-case readerPolicy matches Vault's lowercased role policy and ACL
+		code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/vault/probe", supToken, map[string]any{
+			"secretId":     "app-ssh",
+			"checkKeys":    true,
+			"readerPolicy": "VSO-App-Pol",
+		})
+		outputs["probe-mixed-case-reader-policy"] = string(body)
+		if code != http.StatusOK {
+			t.Errorf("probe with mixed-case readerPolicy = %d %s, want 200", code, body)
+		} else {
+			var mv probeView
+			decodeJSON(t, "probe mixed-case readerPolicy", string(body), &mv)
+			if mv.Verdict != "present" || !mv.SecretExists {
+				t.Errorf("probe with mixed-case readerPolicy = %+v, want verdict=present secretExists=true", mv)
+			}
+		}
+
 		// 8. opt-in add-missing-keys preserves existing key and adds only missing key
 		origVal := "preserve-existing-" + strings.Repeat("Z9", 8)
 		fv.seedKV("kv/app/multi", map[string]any{"existing_key": origVal})
@@ -8012,7 +8031,9 @@ auto_seed_mechanical = true
 			e.Setenv("LOTAN_HUB_SUPERVISOR_TOKEN_FILE", "")
 		}()
 
-		// 1. Reader policy missing -> 409 vault-preflight-failed (reader-missing), zero adapter runs.
+		// 1. Auth role binds lowercased "vso-deploy" matching config reader_policy="VSO-Deploy",
+		//    but ACL policy is missing -> 409 vault-preflight-failed (reader-missing), zero adapter runs.
+		fv.setAuthRole("kubernetes", "vso-deploy-role", []string{"vso-deploy"})
 		code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", supToken, map[string]any{
 			"adapter":   "marker-strict",
 			"deploySha": mainSHA,
