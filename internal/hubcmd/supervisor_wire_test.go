@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -164,17 +163,7 @@ func TestDeployExecutorWiresLockManagerAndWorkflowDispatcher(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	var dispatchedPath string
-	var dispatchedBody map[string]any
-	forgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		dispatchedPath = r.URL.Path
-		if err := json.NewDecoder(r.Body).Decode(&dispatchedBody); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	t.Cleanup(forgeSrv.Close)
+	forgeSrv := newFakeWorkflowDispatch(t)
 
 	tok := writeFile(t, filepath.Join(t.TempDir(), "forge-tok"), "ghs_"+strings.Repeat("b", 30)+"\n")
 	cfg, err := ParseSupervisorConfig(fmt.Sprintf(`
@@ -191,7 +180,7 @@ workflow_target = "tf/homelab"
 never_blanket = true
 lock_key = "tf-homelab"
 lock_ttl = "20m"
-`, tok, forgeSrv.URL))
+`, tok, forgeSrv.srv.URL))
 	if err != nil {
 		t.Fatalf("ParseSupervisorConfig: %v", err)
 	}
@@ -215,6 +204,7 @@ lock_ttl = "20m"
 	if res.Job == nil || res.Job.ID == "" {
 		t.Fatalf("Execute(1st) returned nil Job: %+v", res)
 	}
+	dispatchedPath, dispatchedBody := forgeSrv.last()
 	if wantPath := "/repos/tehomio/tevel/actions/workflows/deploy_tf_homelab.yml/dispatches"; dispatchedPath != wantPath {
 		t.Fatalf("dispatched path = %q, want %q", dispatchedPath, wantPath)
 	}
@@ -245,12 +235,21 @@ lock_ttl = "20m"
 }
 
 func TestServeWiresSharedOIDCVerifierForWorkflowDeployOnly(t *testing.T) {
-	privateHome(t)
-	clearForgeEnv(t)
-	dbPath := filepath.Join(t.TempDir(), "hub.sqlite")
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
 	fakeGH := newFakeGitHub(t, "main", strings.Repeat("c", 40))
 	tok := writeFile(t, filepath.Join(t.TempDir(), "forge-tok"), "ghs_"+strings.Repeat("d", 30)+"\n")
-	cfgPath := writeSupervisorConfig(t, fmt.Sprintf(`
+
+	for _, tc := range []struct {
+		name       string
+		cfg        string
+		wantStatus int
+	}{
+		{
+			name: "with github_workflow adapter wires OIDC verifier",
+			cfg: fmt.Sprintf(`
 [forge]
 token_file = %q
 api_url = %q
@@ -261,26 +260,36 @@ workflow_repo = "tehomio/tevel"
 workflow_file = "deploy_tf_homelab.yml"
 workflow_target = "tf/homelab"
 lock_key = "tf-homelab"
-`, tok, fakeGH.srv.URL))
+`, tok, fakeGH.srv.URL),
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "without release control or workflow adapter leaves OIDC unwired",
+			cfg:        "",
+			wantStatus: http.StatusServiceUnavailable,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			privateHome(t)
+			clearForgeEnv(t)
+			dbPath := filepath.Join(t.TempDir(), "hub.sqlite")
+			cfgPath := writeSupervisorConfig(t, tc.cfg)
+			var stderr lockedBuffer
+			addr := serveWithSeams(t, &stderr, []Option{
+				WithReleaseOIDCKeys(staticOIDCKeys{"deploy-kid": &key.PublicKey}),
+			}, "--db-dsn", dbPath, "--supervisor-config", cfgPath)
 
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stderr lockedBuffer
-	addr := serveWithSeams(t, &stderr, []Option{
-		WithReleaseOIDCKeys(staticOIDCKeys{"deploy-kid": &key.PublicKey}),
-	}, "--db-dsn", dbPath, "--supervisor-config", cfgPath)
-
-	// Without ReleaseOIDC wired, /deploy-jobs/{id}/claim would return 503;
-	// with the shared huboidc.Verifier wired, a missing/invalid OIDC token
-	// returns 401 Unauthorized.
-	resp, err := http.Post("http://"+addr+"/api/v1/deploy-jobs/job-missing/claim", "application/json", strings.NewReader(`{"nonce":"x"}`))
-	if err != nil {
-		t.Fatalf("POST /deploy-jobs/claim: %v", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("POST /deploy-jobs/claim status = %d, want 401 (OIDC verifier wired)", resp.StatusCode)
+			// Without ReleaseOIDC wired, /deploy-jobs/{id}/claim returns 503;
+			// with the shared huboidc.Verifier wired, a missing OIDC token
+			// returns 401 Unauthorized.
+			resp, err := http.Post("http://"+addr+"/api/v1/deploy-jobs/job-missing/claim", "application/json", strings.NewReader(`{"nonce":"x"}`))
+			if err != nil {
+				t.Fatalf("POST /deploy-jobs/claim: %v", err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("POST /deploy-jobs/claim status = %d, want %d", resp.StatusCode, tc.wantStatus)
+			}
+		})
 	}
 }

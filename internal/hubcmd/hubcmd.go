@@ -376,6 +376,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		releaseLink.Ctx = loops
 		releaseLink.Now, releaseLink.Interval = seams.now, seams.releaseControlInterval
 	}
+	wakeOutcomes := make(chan hubsupervisor.WakeOutcomeEvent, 64)
 	srvOpts := hubserver.Options{
 		ServerVersion: version,
 		StaleAfter:    *staleAfter,
@@ -420,13 +421,12 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 				Outcome:      out.Status,
 				Reason:       out.Reason,
 			}
-			go func() {
-				wctx, cancel := context.WithTimeout(loops, repoLookupTimeout)
-				defer cancel()
-				if err := host.RecordWakeOutcome(wctx, ev); err != nil && loops.Err() == nil {
-					log.Warn("wake health: recording wake outcome failed", "supervisor", supervisorID, "flow", ev.Flow, "err", err)
-				}
-			}()
+			select {
+			case wakeOutcomes <- ev:
+			case <-loops.Done():
+			default:
+				log.Warn("wake health: outcome queue full, dropping event", "supervisor", supervisorID, "flow", ev.Flow)
+			}
 		},
 	}
 	if cfg.OIDC != nil {
@@ -543,6 +543,21 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	})
 	if host != nil {
 		wg.Go(func() { host.Run(loops) })
+		wg.Go(func() {
+			for {
+				select {
+				case <-loops.Done():
+					return
+				case ev := <-wakeOutcomes:
+					wctx, cancel := context.WithTimeout(loops, repoLookupTimeout)
+					err := host.RecordWakeOutcome(wctx, ev)
+					cancel()
+					if err != nil && loops.Err() == nil {
+						log.Warn("wake health: recording wake outcome failed", "supervisor", ev.SupervisorID, "flow", ev.Flow, "err", err)
+					}
+				}
+			}
+		})
 	}
 	if supCfg != nil && supCfg.hasWorkflowAdapter() {
 		wg.Go(func() {

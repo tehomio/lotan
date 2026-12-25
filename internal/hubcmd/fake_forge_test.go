@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -39,6 +40,40 @@ func newFakeGitHub(t *testing.T, headRef, headSHA string) *fakeGitHub {
 	g.srv = httptest.NewServer(mux)
 	t.Cleanup(g.srv.Close)
 	return g
+}
+
+// fakeWorkflowDispatch is a loopback GitHub workflow-dispatch endpoint that
+// records the last received request path and JSON body and replies 204.
+type fakeWorkflowDispatch struct {
+	srv  *httptest.Server
+	mu   sync.Mutex
+	path string
+	body map[string]any
+}
+
+func newFakeWorkflowDispatch(t *testing.T) *fakeWorkflowDispatch {
+	t.Helper()
+	f := &fakeWorkflowDispatch{}
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		f.mu.Lock()
+		f.path = r.URL.Path
+		f.body = body
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *fakeWorkflowDispatch) last() (string, map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.path, f.body
 }
 
 // poisonedGH puts a gh executable first on PATH that records its execution in

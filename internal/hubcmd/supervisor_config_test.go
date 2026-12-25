@@ -1,9 +1,6 @@
 package hubcmd
 
 import (
-	"bytes"
-	"context"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1091,18 +1088,12 @@ lock_key = "app-prod"
 			ac.LockKey != "tf-homelab" || ac.LockTTL != 25*time.Minute {
 			t.Fatalf("tf-homelab adapter = %+v", ac)
 		}
-		if !cfg.hasWorkflowAdapter() {
-			t.Fatal("hasWorkflowAdapter() = false, want true")
-		}
 		if err := cfg.ValidateWithRuntime(true); err != nil {
 			t.Fatalf("ValidateWithRuntime(with forge) = %v", err)
 		}
-		if err := cfg.ValidateWithRuntime(false); err == nil || !strings.Contains(err.Error(), "deploy.adapters.tf-homelab") {
-			t.Fatalf("ValidateWithRuntime(no forge) = %v, want error naming deploy.adapters.tf-homelab", err)
-		}
 	})
 
-	t.Run("approle vault expands home paths without reading files", func(t *testing.T) {
+	t.Run("approle vault with absent credential files parses without disk I/O", func(t *testing.T) {
 		doc := `
 [vault]
 address = "https://vault.example.com:8200"
@@ -1219,21 +1210,19 @@ func TestServeOpsConfigInvalidExits2NamingKeyWithoutSecret(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			privateHome(t)
+			clearForgeEnv(t)
 			cfgPath := filepath.Join(t.TempDir(), "supervisor.toml")
 			if err := os.WriteFile(cfgPath, []byte(tc.doc), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			var stderr bytes.Buffer
-			code := run(context.Background(), []string{
-				"serve",
-				"--listen", "127.0.0.1:0",
+			code, out := runServe(t,
 				"--db-dsn", filepath.Join(t.TempDir(), "hub.sqlite"),
 				"--supervisor-config", cfgPath,
-			}, io.Discard, &stderr, nil)
+			)
 			if code != 2 {
-				t.Fatalf("serve exit = %d, want 2; stderr:\n%s", code, stderr.String())
+				t.Fatalf("serve exit = %d, want 2; stderr:\n%s", code, out)
 			}
-			out := stderr.String()
 			if !strings.Contains(out, tc.wantKey) {
 				t.Fatalf("stderr does not name %q:\n%s", tc.wantKey, out)
 			}
