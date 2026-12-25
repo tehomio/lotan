@@ -1273,3 +1273,109 @@ func TestReleaseControlRequiredProbesWithoutReaderNeverPass(t *testing.T) {
 		}
 	})
 }
+
+func TestVerifyWorkflowsTimesOutAfterRolloutVerifyTimeout(t *testing.T) {
+	t.Run("rollout verification fails after ReleaseRolloutVerifyTimeout and propagates merge timestamp", func(t *testing.T) {
+		ctx := context.Background()
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+		g.pol.Fleet = false
+		g.pol.RequireProbes = new(true)
+		probes := &recordingProbeReader{ok: false, detail: "HTTP 503"}
+		g.pol.Soak.Probes = probes
+		p := g.plan(t, rcPlan)
+		p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
+		if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+			t.Fatal(err)
+		}
+		run := g.attach(t)
+		g.qualify(t, rcItemSHA, "")
+		merge := "0000000000000000000000000000000000abc00a"
+		for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
+			g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{DatabaseID: 1, Status: "completed", Conclusion: "success", HeadSHA: merge})
+		}
+		// Advance to rollout step.
+		for range 10 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			if g.run(t, run.RunID).State == hubstore.ReleaseRunRollingOut {
+				break
+			}
+		}
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+			t.Fatalf("state = %s, want rolling_out", got.State)
+		}
+		// One tick during rollout should have passed MergedAt via ProbeMinCreatedAt.
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		probes.mu.Lock()
+		seenCount := len(probes.minSeen)
+		probes.mu.Unlock()
+		if seenCount == 0 {
+			t.Fatal("verifyWorkflows did not attach rollout merge timestamp to probe context")
+		}
+		// Advance past ReleaseRolloutVerifyTimeout (20m) with probe still failing.
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout + time.Minute)
+		g.tick(t)
+		step := g.steps(t, run.RunID, 1)["rollout"]
+		if step.Status != hubstore.ReleaseStepFailed {
+			t.Fatalf("rollout step after %s with bad probe = %s (%s), want failed", hubsupervisor.ReleaseRolloutVerifyTimeout, step.Status, step.DetailJSON)
+		}
+	})
+
+	t.Run("rollback verification fails and escalates to needs_human after ReleaseRolloutVerifyTimeout", func(t *testing.T) {
+		ctx := context.Background()
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+		g.pol.Fleet = false
+		g.pol.RequireProbes = new(true)
+		probes := &recordingProbeReader{ok: true, detail: "HTTP 200"}
+		g.pol.Soak.Probes = probes
+		p := g.plan(t, rcPlan)
+		p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
+		if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+			t.Fatal(err)
+		}
+		run := g.attach(t)
+		g.qualify(t, rcItemSHA, "")
+		merge := "0000000000000000000000000000000000abc00a"
+		for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
+			g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{DatabaseID: 1, Status: "completed", Conclusion: "success", HeadSHA: merge})
+		}
+		g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 30)
+
+		// Fail soak (2 consecutive probe failures) -> triggers rollback.
+		probes.mu.Lock()
+		probes.ok, probes.detail = false, "HTTP 503"
+		probes.mu.Unlock()
+		g.until(t, run.RunID, hubstore.ReleaseRunRollingBack, 15)
+
+		// Let revert PR open and merge, and set apply workflows green on the revert commit
+		// while probes stay bad.
+		for range 10 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			rb := g.steps(t, run.RunID, 1)["rollback"]
+			if strings.Contains(rb.DetailJSON, `"rollout_merge_sha"`) {
+				var det struct {
+					RolloutMergeSHA string `json:"rollout_merge_sha"`
+				}
+				_ = json.Unmarshal([]byte(rb.DetailJSON), &det)
+				if det.RolloutMergeSHA != "" {
+					for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
+						g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{DatabaseID: 2, Status: "completed", Conclusion: "success", HeadSHA: det.RolloutMergeSHA})
+					}
+					break
+				}
+			}
+		}
+
+		// Advance past ReleaseRolloutVerifyTimeout with probe still failing -> rollback fails to needs_human.
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout + time.Minute)
+		g.tick(t)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunNeedsHuman {
+			t.Fatalf("state after rollback verify timeout = %s, want needs_human", got.State)
+		}
+		if rb := g.steps(t, run.RunID, 1)["rollback"]; rb.Status != hubstore.ReleaseStepFailed {
+			t.Fatalf("rollback step = %s (%s), want failed", rb.Status, rb.DetailJSON)
+		}
+	})
+}

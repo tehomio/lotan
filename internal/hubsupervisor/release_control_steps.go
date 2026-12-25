@@ -1680,12 +1680,20 @@ func (r *rcRun) mergeRolloutByNumber(repo hubstore.Repo, n int, s *rcStep) bool 
 }
 
 // verifyWorkflows verifies a rollout by its apply workflows on the merge
-// commit and the configured probes.
+// commit and the configured probes; not within ReleaseRolloutVerifyTimeout of
+// since is a failed attempt (or failed rollback on the rollback path).
 func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since time.Time) {
+	waitOrTimeout := func(why string) {
+		if !since.IsZero() && r.now.Sub(since) >= ReleaseRolloutVerifyTimeout {
+			r.diagnose(s, fmt.Sprintf("rollout verification did not pass within %s (%s)", ReleaseRolloutVerifyTimeout, why))
+			return
+		}
+		r.wait(s, why)
+	}
 	for _, wf := range r.pol.rolloutWorkflows(r.archetype()) {
 		runs, err := r.c.o.Forge.ListWorkflowFileRuns(r.ctx, repo, wf, hubforge.WorkflowRunQuery{Since: since.Add(-time.Minute)})
 		if err != nil {
-			r.wait(s, wf+": "+scrubError(err))
+			waitOrTimeout(wf + ": " + scrubError(err))
 			return
 		}
 		var mine []github.WorkflowRun
@@ -1695,13 +1703,13 @@ func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since
 			}
 		}
 		if len(mine) == 0 {
-			r.wait(s, "waiting for "+wf+" on "+shortSHA(sha))
+			waitOrTimeout("waiting for " + wf + " on " + shortSHA(sha))
 			return
 		}
 		switch outcome, _ := ciOutcome(mine[:1]); outcome {
 		case releasecontrol.CISuccess:
 		case releasecontrol.CIPending:
-			r.wait(s, wf+" is running on "+shortSHA(sha))
+			waitOrTimeout(wf + " is running on " + shortSHA(sha))
 			return
 		default:
 			r.diagnose(s, fmt.Sprintf("%s failed on %s (%s)", wf, shortSHA(sha), outcome))
@@ -1710,23 +1718,24 @@ func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since
 	}
 	needProbes := r.pol.ProbesRequired(r.archetype()) || len(r.pol.Probes) > 0
 	if p := r.pol.Soak.Probes; p != nil {
-		res, err := p.RunProbes(r.ctx)
-		if err != nil {
-			r.wait(s, "probes: "+scrubError(err))
-			return
-		}
-		if len(res) == 0 {
-			r.wait(s, "probes: probe reader returned no probe readings")
-			return
-		}
+		probeCtx := releasesoak.WithProbeMinCreatedAt(r.ctx, since)
+		res, err := p.RunProbes(probeCtx)
 		for _, pr := range res {
 			if !pr.OK {
-				r.wait(s, "probe "+pr.Name+" is not good yet: "+pr.Detail)
+				waitOrTimeout("probe " + pr.Name + " is not good yet: " + pr.Detail)
 				return
 			}
 		}
+		if err != nil {
+			waitOrTimeout("probes: " + scrubError(err))
+			return
+		}
+		if len(res) == 0 {
+			waitOrTimeout("probes: probe reader returned no probe readings")
+			return
+		}
 	} else if needProbes {
-		r.wait(s, "probes: no probe reader is configured")
+		waitOrTimeout("probes: no probe reader is configured")
 		return
 	}
 	r.succeed(s)
@@ -1900,7 +1909,11 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 			}
 		}
 		ev := &releasesoak.Evaluator{Config: soakCfg, Now: func() time.Time { return r.now }}
-		next, dec := ev.Evaluate(r.ctx, state, r.baseline(), r.pol.Soak)
+		soakCtx := r.ctx
+		if ro := findStep(steps, releasecontrol.StepRollout); ro != nil && ro.detail.MergedAt != nil {
+			soakCtx = releasesoak.WithProbeMinCreatedAt(soakCtx, *ro.detail.MergedAt)
+		}
+		next, dec := ev.Evaluate(soakCtx, state, r.baseline(), r.pol.Soak)
 		if !r.saveSoak(next) {
 			return
 		}

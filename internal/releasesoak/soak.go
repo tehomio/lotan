@@ -38,6 +38,9 @@ const (
 	// DefaultHealthConsecutiveFailures is the number of consecutive failed
 	// service health probes that fails the soak.
 	DefaultHealthConsecutiveFailures = 2
+	// DefaultProbeConsecutiveFailures is the number of consecutive failed
+	// configured probes that fails the soak.
+	DefaultProbeConsecutiveFailures = 2
 	// DefaultLogRateAllowancePerMin is the fixed WARN+ERROR lines/min allowance
 	// above the baseline rate before the server log signal fails.
 	DefaultLogRateAllowancePerMin = 1.0
@@ -142,6 +145,7 @@ type Config struct {
 	MissingDataThreshold     time.Duration
 	WorkerGoneThreshold      time.Duration
 	HealthConsecutiveFailure int
+	ProbeConsecutiveFailure  int
 	// LogRateAllowancePerMin is the fixed allowance added to the baseline
 	// WARN+ERROR rate (lines/min). Negative values are clamped to 0; 0 uses
 	// DefaultLogRateAllowancePerMin unless ZeroLogAllowance is true.
@@ -167,6 +171,9 @@ func (c Config) normalized(hasProbeReader bool) Config {
 	}
 	if out.HealthConsecutiveFailure <= 0 {
 		out.HealthConsecutiveFailure = DefaultHealthConsecutiveFailures
+	}
+	if out.ProbeConsecutiveFailure <= 0 {
+		out.ProbeConsecutiveFailure = DefaultProbeConsecutiveFailures
 	}
 	if out.ZeroLogAllowance {
 		out.LogRateAllowancePerMin = 0
@@ -227,6 +234,7 @@ type State struct {
 	VerifiedProc   ProcessReading `json:"verifiedProcess,omitempty"`
 
 	ConsecutiveHealthFailures int                         `json:"consecutiveHealthFailures,omitempty"`
+	ConsecutiveProbeFailures  map[string]int              `json:"consecutiveProbeFailures,omitempty"`
 	MissingClientsSince       map[string]time.Time        `json:"missingClientsSince,omitempty"`
 	Drains                    map[string]RepoDrainState   `json:"drains,omitempty"`
 	Signals                   map[SignalKind]*SignalState `json:"signals,omitempty"`
@@ -393,6 +401,12 @@ func (s State) clone() State {
 		out.MissingClientsSince = make(map[string]time.Time, len(s.MissingClientsSince))
 		for k, v := range s.MissingClientsSince {
 			out.MissingClientsSince[k] = v
+		}
+	}
+	if s.ConsecutiveProbeFailures != nil {
+		out.ConsecutiveProbeFailures = make(map[string]int, len(s.ConsecutiveProbeFailures))
+		for k, v := range s.ConsecutiveProbeFailures {
+			out.ConsecutiveProbeFailures[k] = v
 		}
 	}
 	if s.Drains != nil {

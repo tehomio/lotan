@@ -368,16 +368,20 @@ func TestAlertsAndProbesSignals(t *testing.T) {
 		t.Fatalf("new alert: outcome=%s signal=%s, want failed/alerts", dec.Outcome, dec.FailedSignal)
 	}
 
-	// Configured probe failure fails the soak.
+	// Configured probe failure fails the soak after two consecutive failures.
 	probeSrc := newHealthyFakeSources(t0)
 	probeSrc.useProbes = true
 	probeSrc.probes = []releasesoak.ProbeReading{
 		{Name: "zaphon-smoke", OK: false, Detail: "HTTP 502"},
 	}
 	probeState := releasesoak.NewState(t0, 60, probeSrc.proc)
+	probeState, dec = eval.Evaluate(ctx, probeState, baseline, probeSrc.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("1st failed probe: outcome=%s, want soaking (borderline)", dec.Outcome)
+	}
 	_, dec = eval.Evaluate(ctx, probeState, baseline, probeSrc.Sources())
 	if dec.Outcome != releasesoak.OutcomeFailed || dec.FailedSignal != releasesoak.SignalProbes {
-		t.Fatalf("failed probe: outcome=%s signal=%s, want failed/probes", dec.Outcome, dec.FailedSignal)
+		t.Fatalf("2nd failed probe: outcome=%s signal=%s, want failed/probes", dec.Outcome, dec.FailedSignal)
 	}
 
 	// Empty probe readings are treated as missing data, never a silent pass.
@@ -392,6 +396,84 @@ func TestAlertsAndProbesSignals(t *testing.T) {
 	}
 	if st := emptyState.Signals[releasesoak.SignalProbes]; st == nil || st.Status != releasesoak.StatusMissing {
 		t.Fatalf("empty probe readings signal state = %+v, want missing", st)
+	}
+}
+
+func TestProbesRequireTwoConsecutiveFailures(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	t0 := baseTime()
+	now := t0
+	baseline := standardBaseline(t0)
+
+	src := newHealthyFakeSources(t0)
+	src.useProbes = true
+	src.probes = []releasesoak.ProbeReading{
+		{Name: "asherah", OK: false, Detail: "request timed out"},
+	}
+	state := releasesoak.NewState(t0, 60, src.proc)
+	eval := &releasesoak.Evaluator{Now: func() time.Time { return now }}
+
+	// 1st failure is borderline, not immediate failure.
+	state, dec := eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("1st probe failure: outcome=%s, want soaking", dec.Outcome)
+	}
+	if st := state.Signals[releasesoak.SignalProbes]; st == nil || st.Status != releasesoak.StatusBorderline {
+		t.Fatalf("1st probe failure signal = %+v, want borderline", st)
+	}
+
+	// A healthy sample resets the consecutive failure counter.
+	now = t0.Add(time.Minute)
+	src.probes = []releasesoak.ProbeReading{{Name: "asherah", OK: true, Detail: "HTTP 200"}}
+	state, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("recovery sample: outcome=%s, want soaking", dec.Outcome)
+	}
+
+	// Another single failure is borderline again (counter was reset).
+	now = t0.Add(2 * time.Minute)
+	src.probes = []releasesoak.ProbeReading{{Name: "asherah", OK: false, Detail: "request timed out"}}
+	state, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("single failure after recovery: outcome=%s, want soaking", dec.Outcome)
+	}
+
+	// 2nd consecutive failure fails the soak.
+	now = t0.Add(3 * time.Minute)
+	state, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeFailed || dec.FailedSignal != releasesoak.SignalProbes {
+		t.Fatalf("2nd consecutive probe failure: outcome=%s signal=%s, want failed/probes", dec.Outcome, dec.FailedSignal)
+	}
+}
+
+func TestUnreadableProbeDoesNotHideConsecutiveFailure(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	t0 := baseTime()
+	now := t0
+	baseline := standardBaseline(t0)
+
+	src := newHealthyFakeSources(t0)
+	src.useProbes = true
+	src.probes = []releasesoak.ProbeReading{{Name: "b-health", OK: false, Detail: "HTTP 503"}}
+	src.probesErr = errors.New("probe a-smoke: forge 502")
+	state := releasesoak.NewState(t0, 60, src.proc)
+	eval := &releasesoak.Evaluator{Now: func() time.Time { return now }}
+
+	// 1st sample: unreadable error + 1st failure -> soaking (borderline/missing), not failed yet.
+	state, dec := eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("1st sample: outcome=%s, want soaking", dec.Outcome)
+	}
+
+	// 2nd consecutive failure of b-health must fail the soak even while a-smoke is still unreadable.
+	now = t0.Add(time.Minute)
+	_, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeFailed || dec.FailedSignal != releasesoak.SignalProbes {
+		t.Fatalf("2nd sample with unreadable + failed probe: outcome=%s signal=%s, want failed/probes", dec.Outcome, dec.FailedSignal)
 	}
 }
 

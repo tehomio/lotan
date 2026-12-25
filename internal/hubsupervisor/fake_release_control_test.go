@@ -412,6 +412,22 @@ func (quietSignals) RunProbes(context.Context) ([]releasesoak.ProbeReading, erro
 	return []releasesoak.ProbeReading{{Name: "smoke", OK: true}}, nil
 }
 
+type recordingProbeReader struct {
+	mu      sync.Mutex
+	ok      bool
+	detail  string
+	minSeen []time.Time
+}
+
+func (f *recordingProbeReader) RunProbes(ctx context.Context) ([]releasesoak.ProbeReading, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if t, ok := releasesoak.ProbeMinCreatedAt(ctx); ok {
+		f.minSeen = append(f.minSeen, t)
+	}
+	return []releasesoak.ProbeReading{{Name: "asherah", OK: f.ok, Detail: f.detail}}, nil
+}
+
 // fakeSides answers the combined-change review rule's "what did each side
 // change": heads in shared changed the same Go package on both sides.
 type fakeSides struct {
