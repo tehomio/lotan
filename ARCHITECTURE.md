@@ -200,8 +200,13 @@ which journals the agent's lifetime and forwards signals.
   `ConnectResponse.vault_probe_result` (`VaultProbeResponse`) answers with a
   verdict (`present`, `missing`, `policy-denied` or `reader-missing`), key
   names and booleans. Neither message carries a secret value. The host relay in
-  `internal/hubclient` forwards these messages over `Connect`; the hub handler
-  is not yet wired.
+  `internal/hubclient` forwards these messages over `Connect`.
+  `internal/hubserver` (`Service.dispatchVaultProbe`, `handleWorkerVaultProbe`
+  in `vault_api.go`) handles each probe on a bounded goroutine (32 slots) off
+  the `Connect` receive loop, verifies lease ownership, fencing token, live
+  state, and expiry against the store, and calls `Options.Vault` scoped to the
+  lease's repository. Until `internal/hubcmd` wires `Options.Vault`, the
+  handler answers `ERROR_CODE_UNAVAILABLE`.
 - **Sandboxed pane to host.** A sandboxed pane has no route to the hub, so
   `internal/worker/vault_probe.go` defines a file IPC in the pane's run
   directory: the pane's `RequestVaultProbe` writes a
@@ -267,9 +272,14 @@ which journals the agent's lifetime and forwards signals.
   `internal/hubserver/release_pipeline.go`, refreshed by
   `ChangeReleasePipeline` `release-pipeline` SSE events), tracked Release
   Please PR list (`GET /api/v1/release-prs`, refreshed by `ChangeReleasePRs`
-  `release-prs` SSE events), deploy, the repository's blanket deploy
+  `release-prs` SSE events), deploy (merging repository-level
+  `Options.RepoPreflightVault` and request `preflightVault` checks), the
+  repository's blanket deploy
   authorization read (`GET /api/v1/repos/{repoId}/deploy-auth`, refreshed
-  by `deploy-auth` SSE events), approvals list and decide (approving a
+  by `deploy-auth` SSE events), Vault diagnostics and mechanical seeding
+  (`GET /api/v1/repos/{repoId}/vault/status`, `POST .../vault/probe`, and
+  `POST .../vault/seed` in `internal/hubserver/vault_api.go`, answering `503
+  unavailable` until `internal/hubcmd` wires `Options.Vault`), approvals list and decide (approving a
   `renovate-merge` or `release-pr-merge` card makes the hub merge that PR
   itself; deciding `release-plan-approve` or `release-promote` advances or
   cancels the linked release plan), a plan's release control document
@@ -1040,7 +1050,7 @@ answer "where does X live?".
 
 | Package | Owns |
 |---|---|
-| `internal/hubserver` | The gRPC service, HTTP mux, authentication (bearer tokens, the admin-token cookie, OIDC sign-in and sessions in `oidc.go`, and the human role route table in `tiers.go`), relay of requests and terminal bytes, the audited supervisor action API with its rolling 24-hour budgets, guardrails and fix-bead dedup, the hub's per-escalation check state behind the needs-you and digest counts, the push alert webhook route and its `AlertWebhookHandler` seam, the DevOps ingest and read routes and their `DevOpsIngester` seam, the defect ingest route and defect, soak, retro (which backfills the retro-confirmed origin onto the defect row and its primary forward-fix bead) and rollback routes behind the `DefectWebhookHandler` and `DefectsBackend` seams, `PostDeploy` (the one post-deploy verify, soak and auto-rollback path), the security ingest, read, rotate and audit routes and their `SecurityWebhookHandler`, `SecurityRotator` and `SecurityAuditor` seams, execution of approved `security-cve-merge` and `security-rotate` cards, supervisor wake delivery, the release run routes behind the `ReleaseRunController` and `ReleasePlanSource` seams, the OIDC-tier release step claim and result routes (`GitHubOIDC`, `JWKSKeySet`), and the per-host-group fleet version target (`SetFleetTarget`, `FleetStatus`, `RepoWorkersAt`). `internal/hubcmd` sets `ReleaseRuns`, `ReleasePlans`, `ReleaseOIDC`, `ReleaseOperatorTargets` and `ReleaseControlEnabled` only when a repository enables release control; otherwise those routes answer `409` or `503` |
+| `internal/hubserver` | The gRPC service, HTTP mux, authentication (bearer tokens, the admin-token cookie, OIDC sign-in and sessions in `oidc.go`, and the human role route table in `tiers.go`), relay of requests and terminal bytes, the audited supervisor action API with its rolling 24-hour budgets, guardrails and fix-bead dedup, the hub's per-escalation check state behind the needs-you and digest counts, the push alert webhook route and its `AlertWebhookHandler` seam, the DevOps ingest and read routes and their `DevOpsIngester` seam, the defect ingest route and defect, soak, retro (which backfills the retro-confirmed origin onto the defect row and its primary forward-fix bead) and rollback routes behind the `DefectWebhookHandler` and `DefectsBackend` seams, `PostDeploy` (the one post-deploy verify, soak and auto-rollback path), the security ingest, read, rotate and audit routes and their `SecurityWebhookHandler`, `SecurityRotator` and `SecurityAuditor` seams, the Vault diagnostics and mechanical seeding routes and lease-fenced worker `VaultProbe` handler (`vault_api.go`) behind the `VaultService` seam (`Options.Vault`, not yet wired by `internal/hubcmd`) and deploy Vault pre-flight (`Options.RepoPreflightVault`), execution of approved `security-cve-merge` and `security-rotate` cards, supervisor wake delivery, the release run routes behind the `ReleaseRunController` and `ReleasePlanSource` seams, the OIDC-tier release step claim and result routes (`GitHubOIDC`, `JWKSKeySet`), and the per-host-group fleet version target (`SetFleetTarget`, `FleetStatus`, `RepoWorkersAt`). `internal/hubcmd` sets `ReleaseRuns`, `ReleasePlans`, `ReleaseOIDC`, `ReleaseOperatorTargets` and `ReleaseControlEnabled` only when a repository enables release control; otherwise those routes answer `409` or `503` |
 | `internal/hubclient` | The conductor's best-effort connection to the hub, the atomic `<StateDir>/hub-state/deploy-auth.json` mirror of `DeployAuthState`, and the local handling of relayed hub requests, including a guarded branch reset and secret-scrubbed `PaneTail` and `RunEvents` reads |
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook; epic acceptance leases (`workflow = "acceptance"`, pinned to the `epic/<id>` tip, leased ahead of drained beads; beads then follow drains tiered by each drain bead's priority) whose reports the hub evaluates into `acceptance_json`, deduplicated remediation child beads or an `epic-acceptance-escalated` wake; a per-repository minimum client version (`SetMinClientVersion`, in memory, set by the release controller) withholds leases from workers below it or with an unparseable version |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor; rotation primitives (KV v2 key replacement with check-and-set, AppRole secret-id generation and accessor destroy, lease revocation) |
@@ -1839,6 +1849,32 @@ unavailable instead of running the agent unsandboxed.
   (`VaultProbeMaxClaimsPerScan`, 16), per lease (4), and globally (16). It
   answers `refused` on a `lease_id` mismatch and `unavailable` on a 15-second
   timeout or `Connect` disconnect, and deletes every `.inflight` file when done.
+- Hub Vault HTTP routes (`internal/hubserver/vault_api.go`) admit `admin` and
+  repository-scoped `supervisor` tokens and refuse workers (`403`). They
+  validate mounts, paths, key names, and seed modes before calling
+  `Options.Vault`, reject unknown JSON fields on `vault/seed` (`400`) so no
+  literal secret value enters the hub, and answer `503 unavailable` when
+  `Options.Vault` is nil or Vault requires re-authentication
+  (`hubvault.ErrReauth`). Policy denials map to `403` (`human-secret-denied`,
+  `path-not-allowed`), seed conflicts to `409` (`already-exists`,
+  `cas-conflict`, `partial-pair-exists`), and other Vault errors to `502`
+  (`vault-error`). Probe and seed audit rows scrub and bound targets
+  (`safeAuditIdentifier`, 128 bytes) and record only non-secret metadata, with
+  zero secret echo.
+- The hub worker `VaultProbe` handler (`internal/hubserver/service.go`,
+  `vault_api.go`) runs off the `Connect` receive loop under a 32-slot semaphore
+  (`maxWorkerVaultProbes`) so slow Vault I/O never stalls worker streams. It
+  fails closed with `ERROR_CODE_REFUSED` on a missing, foreign, stale-fenced,
+  non-live, or expired lease or a policy denial, `ERROR_CODE_INVALID` on bad
+  inputs, and `ERROR_CODE_UNAVAILABLE` when `Options.Vault` is nil, all 32
+  slots are busy, or the store or Vault fails. Every worker probe writes a
+  `RoleWorker` `vault.probe` audit row with scrubbed targets and zero secret
+  echo.
+- `POST /api/v1/repos/{repoId}/deploy` validates each request `preflightVault`
+  spec (`400`), merges repository-level `Options.RepoPreflightVault` and
+  request specs through `hubdeploy.MergePreflightSpecs`, and fails closed with
+  `409 vault-preflight-failed` (audited as `denied` with non-secret pre-flight
+  results) on `hubdeploy.ErrVaultPreflightFailed`.
 - `internal/hubclient` rewrites `<StateDir>/hub-state/deploy-auth.json` with
   `connected=false` and `effective=false` on startup, failed `Register`, and
   `Connect` stream disconnect, so sandboxed workers fail closed when offline.

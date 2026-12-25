@@ -2824,3 +2824,76 @@ func TestApprovalRoutesFollowAdminTokenRepoScope(t *testing.T) {
 		}
 	}
 }
+
+func TestDeployPreflightVaultMergeAndConflictMapping(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+
+	dep := &fakeDeployer{}
+	_, base := startServer(t, Options{
+		AuthToken:         testToken,
+		Store:             st,
+		Deployer:          dep,
+		DeployCommitCheck: func(context.Context, hubstore.Repo, string) error { return nil },
+		RepoPreflightVault: func(repo hubstore.Repo) []hubdeploy.VaultPreflightSpec {
+			return []hubdeploy.VaultPreflightSpec{{SecretID: "repo-declarative-secret"}}
+		},
+	})
+
+	// 1. Repo-level declarative specs merge additively ahead of per-request specs.
+	var gotReq hubdeploy.Request
+	dep.fn = func(req hubdeploy.Request) (hubdeploy.Result, error) {
+		gotReq = req
+		return hubdeploy.Result{
+			Adapter: req.Adapter,
+			Preflight: []hubdeploy.VaultPreflightResult{
+				{SecretID: "repo-declarative-secret", Verdict: hubdeploy.PreflightVerdictPresent, SecretExists: true},
+				{SecretID: "req-extra-secret", Verdict: hubdeploy.PreflightVerdictPresent, SecretExists: true},
+			},
+		}, nil
+	}
+	code, okBody := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", testToken,
+		`{"adapter":"prod","deploySha":"1234567","preflightVault":[{"secretId":"req-extra-secret","autoSeedMechanical":true}]}`)
+	if code != http.StatusOK {
+		t.Fatalf("deploy with preflight = %d %v, want 200", code, okBody)
+	}
+	if len(gotReq.PreflightVault) != 2 ||
+		gotReq.PreflightVault[0].SecretID != "repo-declarative-secret" ||
+		gotReq.PreflightVault[1].SecretID != "req-extra-secret" ||
+		!gotReq.PreflightVault[1].AutoSeedMechanical {
+		t.Fatalf("merged PreflightVault = %+v, want [repo-declarative-secret, req-extra-secret(autoSeed)]", gotReq.PreflightVault)
+	}
+
+	// 2. ErrVaultPreflightFailed maps to 409 vault-preflight-failed with preflight results and AuditDenied.
+	dep.fn = func(req hubdeploy.Request) (hubdeploy.Result, error) {
+		return hubdeploy.Result{}, &hubdeploy.VaultPreflightError{
+			Results: []hubdeploy.VaultPreflightResult{
+				{SecretID: "repo-declarative-secret", Verdict: "policy-denied", DeniedActor: "reader", Detail: "reader policy denies read"},
+			},
+		}
+	}
+	code, failBody := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", testToken,
+		`{"adapter":"prod","deploySha":"1234567"}`)
+	if code != http.StatusConflict || failBody["error"] != "vault-preflight-failed" {
+		t.Fatalf("deploy preflight failed = %d %v, want 409 vault-preflight-failed", code, failBody)
+	}
+	pfList, ok := failBody["preflight"].([]any)
+	if !ok || len(pfList) != 1 {
+		t.Fatalf("preflight results = %v, want 1 item", failBody["preflight"])
+	}
+	first, _ := pfList[0].(map[string]any)
+	if first["secretId"] != "repo-declarative-secret" || first["verdict"] != "policy-denied" {
+		t.Fatalf("preflight[0] = %v, want secretId=repo-declarative-secret verdict=policy-denied", first)
+	}
+	rows := auditRows(t, base, testToken, "action="+actionDeploy+"&hub_repo_id="+url.QueryEscape(actionRepo))
+	if !hasAudit(rows, actionDeploy, AuditDenied, RoleAdmin, "prod") {
+		t.Fatalf("missing denied deploy.exec audit row in %v", rows)
+	}
+
+	// 3. Invalid per-request preflight spec is refused 400 before executing.
+	code, badBody := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", testToken,
+		`{"adapter":"prod","deploySha":"1234567","preflightVault":[{}]}`)
+	if code != http.StatusBadRequest || badBody["error"] != "bad-request" {
+		t.Fatalf("invalid preflightVault = %d %v, want 400 bad-request", code, badBody)
+	}
+}
