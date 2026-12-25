@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/config"
@@ -221,7 +222,8 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 		f.Escalate = escalate
 		rec, err = store.Update(ctx, id, f)
 	case "answer":
-		rec, err = store.Answer(ctx, id, answerText, choreBead)
+		// A local answer is trusted: no actor, no role (reads as admin).
+		rec, err = store.Answer(ctx, id, answerText, choreBead, "", "")
 	case "resolve":
 		rec, err = store.Resolve(ctx, id, reason, causeGone)
 	case "park":
@@ -249,7 +251,9 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 
 // escalationListText renders one line per escalation: id, flow/kind (kind
 // alone when the supervisor raised it), target, summary, then its severity
-// and disposition tags.
+// and disposition tags. An information-only answer (from a role but admin) is
+// marked with its answerer and role whatever the disposition, so a parked or
+// reopened record still shows it authorizes nothing privileged.
 func escalationListText(recs []supervisorrun.EscalationRecord) string {
 	if len(recs) == 0 {
 		return "no open escalations"
@@ -272,9 +276,23 @@ func escalationListText(recs []supervisorrun.EscalationRecord) string {
 		case r.IsAnswered():
 			line += "  [answered]"
 		}
+		if r.Answer != "" && r.AnswerInformationOnly {
+			line += "  " + escalationAnswerAttribution(r.AnsweredBy, r.AnswerRole)
+		}
 		b.WriteString(line + "\n")
 	}
 	return term.ScrubTerminalText(strings.TrimRight(b.String(), "\n"))
+}
+
+// escalationAnswerAttribution names a non-admin answerer, e.g. answered by
+// "oidc:ada" (operator role, information only); actor and role are escaped so
+// a crafted name cannot break the line.
+func escalationAnswerAttribution(actor, role string) string {
+	if strings.TrimSpace(actor) == "" {
+		actor = "unknown"
+	}
+	role = strings.Trim(strconv.Quote(strings.TrimSpace(role)), `"`)
+	return fmt.Sprintf("answered by %q (%s role, information only)", actor, role)
 }
 
 // blindAlertsAtRisk makes an alert-source-unavailable record whose reason

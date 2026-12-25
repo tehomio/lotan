@@ -57,7 +57,7 @@ func TestSev1WakeSkipsTriageAndAnsweredSubjectWakesOnlyWhenWorse(t *testing.T) {
 	}
 	g.settle()
 
-	if _, err := NewEscalationStore(g.store, g.clock).Answer(ctx, rec.ID, "replacement is on the way", ""); err != nil {
+	if _, err := NewEscalationStore(g.store, g.clock).Answer(ctx, rec.ID, "replacement is on the way", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	// The same state again: quiet. The marker wake proves nothing came before it.
@@ -160,7 +160,7 @@ func TestDismissKeepsTheAnswerAndCauseGoneForgetsIt(t *testing.T) {
 		return rec
 	}
 	rec := raise()
-	if _, err := es.Answer(ctx, rec.ID, "I reboot it myself", "c-1"); err != nil {
+	if _, err := es.Answer(ctx, rec.ID, "I reboot it myself", "c-1", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := es.Resolve(ctx, rec.ID, "dismissed", false); err != nil {
@@ -187,6 +187,46 @@ func TestDismissKeepsTheAnswerAndCauseGoneForgetsIt(t *testing.T) {
 	}
 	if again := raise(); !again.NeedsDecision() {
 		t.Fatalf("recurrence after cause_gone = %+v, want a new needs_decision episode", again)
+	}
+}
+
+// TestAnswerKeepsTheAnswererAndRole pins that the Hub-authenticated actor
+// and role stay with the answer on the record and its memory, so a record the
+// memory reattaches to after a dismissal still says a non-admin answer is
+// information only; an admin role in any case is not.
+func TestAnswerKeepsTheAnswererAndRole(t *testing.T) {
+	ctx := context.Background()
+	es := NewEscalationStore(NewStore(testHome(t)), newFakeClock())
+	cycle := func(target, actor, role string) (answered, again EscalationRecord) {
+		t.Helper()
+		rec, _, err := es.Record(ctx, EscalationFields{Kind: "reboot-needed", Repo: "r", Target: target, Summary: "reboot"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answered, err = es.Answer(ctx, rec.ID, "merge #12", "", actor, role); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := es.Resolve(ctx, rec.ID, "dismissed", false); err != nil {
+			t.Fatal(err)
+		}
+		if again, _, err = es.Record(ctx, EscalationFields{Kind: "reboot-needed", Repo: "r", Target: target, Summary: "reboot"}); err != nil {
+			t.Fatal(err)
+		}
+		return answered, again
+	}
+
+	answered, again := cycle("greenboi", " oidc:ada ", "operator")
+	for name, r := range map[string]EscalationRecord{"answered": answered, "reattached": again} {
+		if r.Answer != "merge #12" || r.AnsweredBy != "oidc:ada" || r.AnswerRole != "operator" || !r.AnswerInformationOnly {
+			t.Fatalf("%s record = %+v, want oidc:ada's operator answer marked information only", name, r)
+		}
+	}
+	if !again.IsAnswered() {
+		t.Fatalf("reattached record = %+v, want it quiet (answered)", again)
+	}
+
+	if answered, again := cycle("blueboi", "oidc:boss", "Admin"); answered.AnswerInformationOnly || again.AnswerInformationOnly || again.AnswerRole != "Admin" {
+		t.Fatalf("admin answer = %+v, reattached %+v, want it not information only", answered, again)
 	}
 }
 
@@ -279,7 +319,7 @@ func TestAnsweredEscalationReopensWhenWorseAcrossReposAndAfterMemoryExpires(t *t
 		if err != nil {
 			t.Fatal(err)
 		}
-		if rec, err = es.Answer(ctx, rec.ID, "known flake", ""); err != nil {
+		if rec, err = es.Answer(ctx, rec.ID, "known flake", "", "", ""); err != nil {
 			t.Fatal(err)
 		}
 		return rec
@@ -355,7 +395,7 @@ func TestAnsweredAlertReopensWhenTheSameAlertTurnsCritical(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := es.Answer(ctx, rec.ID, "fan replacement is on the way", ""); err != nil {
+	if _, err := es.Answer(ctx, rec.ID, "fan replacement is on the way", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -512,7 +552,7 @@ func TestQuietAlertNeverClosesASev1(t *testing.T) {
 	if risky.Severity != supervisorflows.Sev1 || plain.Severity != supervisorflows.Sev2 {
 		t.Fatalf("records = %s / %s, want sev1 and sev2", risky.Severity, plain.Severity)
 	}
-	if _, err := es.Answer(ctx, risky.ID, "disk ordered", ""); err != nil {
+	if _, err := es.Answer(ctx, risky.ID, "disk ordered", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -582,7 +622,7 @@ func TestWorseAlertNeverLowersASev1(t *testing.T) {
 			if settle == "parked" {
 				_, err = es.Park(ctx, rec.ID, "replacement fan ordered", "fan replaced")
 			} else {
-				_, err = es.Answer(ctx, rec.ID, "replacement fan ordered", "")
+				_, err = es.Answer(ctx, rec.ID, "replacement fan ordered", "", "", "")
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -626,7 +666,7 @@ func TestWorseAlertNeverLowersASev1(t *testing.T) {
 			return out
 		}
 		first := seed(map[string]any{"epic": "ep-2", supervisorflows.FactAtRisk: []any{"release"}, supervisorflows.FactBlocking: true, supervisorflows.FactConditionRank: 1})
-		if _, err := es.Answer(ctx, first.ID, "rerunning the release", ""); err != nil {
+		if _, err := es.Answer(ctx, first.ID, "rerunning the release", "", "", ""); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := es.Resolve(ctx, first.ID, "dismissed", false); err != nil {
