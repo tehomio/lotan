@@ -2,6 +2,7 @@ package supervisorrun
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"slices"
@@ -265,5 +266,128 @@ func TestQuestionInTriageFailsOpenWhenTheHarnessExits(t *testing.T) {
 	g.sync()
 	if esc := g.escalation(); !esc.NeedsDecision() || esc.Target != "qt1" || !strings.Contains(esc.Diagnosis, "unavailable") {
 		t.Fatalf("after the harness died = %+v, want a needs_decision reply escalation", esc)
+	}
+}
+
+func TestAdminOnlyTriageWakeCarriesAdminOnlyJSONField(t *testing.T) {
+	extractJSON := func(t *testing.T, detail string) map[string]any {
+		t.Helper()
+		_, rest, ok := strings.Cut(detail, untrustedQuestionOpen+"\n")
+		if !ok {
+			t.Fatalf("wake detail missing %s:\n%s", untrustedQuestionOpen, detail)
+		}
+		raw, _, ok := strings.Cut(rest, "\n"+untrustedQuestionClose)
+		if !ok {
+			t.Fatalf("wake detail missing %s:\n%s", untrustedQuestionClose, detail)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(raw), &obj); err != nil {
+			t.Fatalf("unmarshal triage json %q: %v", raw, err)
+		}
+		return obj
+	}
+
+	adminQ := qt
+	adminQ.AdminOnly = true
+	adminWake := buildTriageWake(PromptConfig{}, adminQ)
+	adminObj := extractJSON(t, adminWake.Detail)
+	if v, ok := adminObj["admin_only"].(bool); !ok || !v {
+		t.Fatalf("admin-only triage JSON = %v, want admin_only=true", adminObj)
+	}
+}
+
+func TestHeadlessAdminOnlyQuestionEscalationAndAutoReopen(t *testing.T) {
+	adminQ := qt
+	adminQ.QuestionID = "qt-admin"
+	adminQ.Question = "Approve production deploy?"
+	adminQ.AdminOnly = true
+
+	g := newTriageRig(t, adminQ)
+	g.prompt() // bootstrap
+	g.settle()
+	g.prompt() // triage wake
+
+	if _, err := EscalateQuestion(context.Background(), g.store, adminQ.QuestionID, "admin approval required"); err != nil {
+		t.Fatal(err)
+	}
+	g.tick()
+
+	esc := g.escalation()
+	if !esc.NeedsDecision() || esc.Recommendation == "" {
+		t.Fatalf("headless admin-only escalation = %+v, want needs_decision with non-empty Recommendation", esc)
+	}
+	d := &Dispatcher{Sink: newFakeSink(), Store: g.store, Feed: NewFeed()}
+	if err := d.AnswerEscalation(context.Background(), esc.ID, "yes, deploy", "oidc:boss", "admin"); !errors.Is(err, ErrEscalationRefused) {
+		t.Fatalf("AnswerEscalation = %v, want ErrEscalationRefused", err)
+	}
+
+	// Simulate an answered state (e.g., from an older client/path) while the admin-only question is still pending.
+	es := NewEscalationStore(g.store, g.clock)
+	if _, err := es.Answer(context.Background(), esc.ID, "yes, deploy", "", "oidc:ada", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.escalation(); !got.IsAnswered() {
+		t.Fatalf("precondition: escalation = %+v, want answered", got)
+	}
+
+	// Next headless promptPass must reopen it to needs_decision with WhatChanged while preserving answer attribution.
+	g.tick()
+	reopened := g.escalation()
+	if !reopened.NeedsDecision() || reopened.WhatChanged == "" || reopened.Recommendation == "" {
+		t.Fatalf("reopened escalation = %+v, want needs_decision with WhatChanged and Recommendation", reopened)
+	}
+	if reopened.Answer != "yes, deploy" || reopened.AnsweredBy != "oidc:ada" || reopened.AnswerRole != "operator" || !reopened.AnswerInformationOnly {
+		t.Fatalf("reopened escalation lost answer attribution: %+v", reopened)
+	}
+}
+
+func TestReopenQuestionEscalationReopensAnsweredAndPreservesAttribution(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock()
+	store := NewStore(testHome(t))
+	es := NewEscalationStore(store, clock)
+
+	// Case 1: matched via PromptPanes.
+	q1 := PendingQuestion{RepoID: "r1", ClientID: "c1", RunID: "run-1", QuestionID: "q-reopen-1", Question: "Deploy?", AdminOnly: true}
+	var id1 string
+	if _, err := store.Update(func(s *RuntimeState) {
+		id1 = upsertQuestionEscalation(s, q1, "needs admin", clock.Now())
+		mergePromptRecord(s, PromptPaneRecord{
+			Key: QuestionPromptKey(q1.RepoID, q1.RunID, q1.QuestionID), Kind: promptKindQuestion,
+			QuestionID: q1.QuestionID, EscalationID: id1, AdminOnly: true,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Answer(ctx, id1, "go ahead", "", "oidc:ada", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	rec, reopened, err := es.ReopenQuestionEscalation(ctx, q1.QuestionID, "supervisor relay refused", "Answer directly in Hub Questions")
+	if err != nil || !reopened {
+		t.Fatalf("ReopenQuestionEscalation(q1) = %+v, %v, %v; want reopened=true", rec, reopened, err)
+	}
+	if !rec.NeedsDecision() || rec.WhatChanged != "supervisor relay refused" || rec.Recommendation != "Answer directly in Hub Questions" ||
+		rec.Answer != "go ahead" || rec.AnsweredBy != "oidc:ada" || rec.AnswerRole != "operator" || !rec.AnswerInformationOnly {
+		t.Fatalf("reopened q1 = %+v", rec)
+	}
+	// Already needs_decision: second call is a no-op returning reopened=false.
+	if _, reopenedAgain, err := es.ReopenQuestionEscalation(ctx, q1.QuestionID, "again", "rec"); err != nil || reopenedAgain {
+		t.Fatalf("second ReopenQuestionEscalation = %v, %v; want false, nil", reopenedAgain, err)
+	}
+
+	// Case 2: matched via Flow == QuestionWakeFlow && Target == questionID (no PromptPanes entry).
+	q2 := PendingQuestion{RepoID: "r1", ClientID: "c1", RunID: "run-2", QuestionID: "q-reopen-2", Question: "Deploy 2?", AdminOnly: true}
+	var id2 string
+	if _, err := store.Update(func(s *RuntimeState) {
+		id2 = upsertQuestionEscalation(s, q2, "needs admin", clock.Now())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Answer(ctx, id2, "ship it", "", "oidc:boss", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	rec2, reopened2, err := es.ReopenQuestionEscalation(ctx, q2.QuestionID, "refused", "Answer directly")
+	if err != nil || !reopened2 || !rec2.NeedsDecision() || rec2.WhatChanged != "refused" || rec2.AnsweredBy != "oidc:boss" || rec2.AnswerRole != "admin" {
+		t.Fatalf("ReopenQuestionEscalation(q2) = %+v, %v, %v", rec2, reopened2, err)
 	}
 }

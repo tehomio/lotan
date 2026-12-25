@@ -29,6 +29,9 @@ var (
 	ErrUnknownEscalation = errors.New("supervisorrun: unknown escalation")
 	// ErrInvalidEscalation: the request is malformed.
 	ErrInvalidEscalation = errors.New("supervisorrun: invalid escalation")
+	// ErrEscalationRefused: the escalation action is refused by policy (for
+	// example, answering an escalation tied to an admin-only worker question).
+	ErrEscalationRefused = errors.New("supervisorrun: escalation action refused")
 )
 
 // Bounds on an escalation's strings, applied with supervisorflows.Scrub.
@@ -766,6 +769,8 @@ func pruneEscalations(s *RuntimeState, flow string, rep supervisorflows.FlowRepo
 	}, true, now)
 }
 
+const adminOnlyQuestionRecommendation = "Answer this admin-only question directly in the Hub Questions view (or locally with `lotan answer`); the supervisor cannot relay answers to admin-only questions."
+
 // upsertQuestionEscalation opens, inside a runtime-state update, the
 // needs_decision escalation a headless runner raises for pending question q
 // in place of an operator prompt pane, with reason as its diagnosis, and
@@ -787,6 +792,9 @@ func upsertQuestionEscalation(s *RuntimeState, q PendingQuestion, reason string,
 		Disposition:     EscalationDispositionNeedsDecision,
 		CreatedAt:       now, UpdatedAt: now,
 	}
+	if q.AdminOnly {
+		cand.Recommendation = adminOnlyQuestionRecommendation
+	}
 	deriveRecord(&cand)
 	if i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool {
 		return x.ID == cand.ID || sameSubject(x.Subject, cand.Subject)
@@ -795,8 +803,65 @@ func upsertQuestionEscalation(s *RuntimeState, q PendingQuestion, reason string,
 			s.Escalations[i].Disposition = EscalationDispositionNeedsDecision
 			s.Escalations[i].UpdatedAt = now
 		}
+		if q.AdminOnly && s.Escalations[i].Recommendation == "" {
+			s.Escalations[i].Recommendation = cand.Recommendation
+			s.Escalations[i].UpdatedAt = now
+		}
 		return s.Escalations[i].ID
 	}
 	s.Escalations = append(s.Escalations, cand)
 	return cand.ID
+}
+
+// ReopenQuestionEscalation reopens an open answered escalation tied to
+// questionID back to needs_decision with whatChanged and recommendation while
+// preserving its existing answer and attribution.
+func (e *EscalationStore) ReopenQuestionEscalation(ctx context.Context, questionID, whatChanged, recommendation string) (EscalationRecord, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return EscalationRecord{}, false, err
+	}
+	questionID = strings.TrimSpace(questionID)
+	if questionID == "" {
+		return EscalationRecord{}, false, nil
+	}
+	whatChanged = scrubEscalationText(strings.TrimSpace(whatChanged), maxEscalationFieldBytes)
+	recommendation = scrubEscalationText(strings.TrimSpace(recommendation), maxEscalationRecommendationBytes)
+	now := e.now()
+	var rec EscalationRecord
+	reopened := false
+	if _, err := e.update(func(s *RuntimeState) {
+		idx := -1
+		for _, key := range sortedKeys(s.PromptPanes) {
+			p := s.PromptPanes[key]
+			if p.Kind != promptKindQuestion || p.QuestionID != questionID || p.EscalationID == "" {
+				continue
+			}
+			if i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return x.ID == p.EscalationID && x.IsAnswered() }); i >= 0 {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			idx = slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool {
+				return x.Flow == QuestionWakeFlow && x.Target == questionID && x.IsAnswered()
+			})
+		}
+		if idx < 0 {
+			return
+		}
+		r := &s.Escalations[idx]
+		r.Disposition = EscalationDispositionNeedsDecision
+		if whatChanged != "" {
+			r.WhatChanged = whatChanged
+		}
+		if recommendation != "" {
+			r.Recommendation = recommendation
+		}
+		r.UpdatedAt = now
+		rec = *r
+		reopened = true
+	}); err != nil {
+		return EscalationRecord{}, false, err
+	}
+	return rec, reopened, nil
 }

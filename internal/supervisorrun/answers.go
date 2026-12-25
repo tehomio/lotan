@@ -56,17 +56,26 @@ func (e *EscalationStore) Answer(ctx context.Context, id, text, choreBead, actor
 		}
 		found = true
 		r := &s.Escalations[i]
-		r.Disposition, r.Answer, r.AnsweredAt, r.WhatChanged, r.UpdatedAt = EscalationDispositionAnswered, text, now, "", now
-		r.AnsweredBy, r.AnswerRole, r.AnswerInformationOnly = actor, role, answerInformationOnly(role)
 		subject := r.Subject
 		if subject == "" {
 			subject = r.ID
 		}
+		effActor, effRole := actor, role
+		if effActor == "" && effRole == "" {
+			effActor, effRole = r.AnsweredBy, r.AnswerRole
+			if effActor == "" && effRole == "" {
+				if mem, ok := answerFor(s, subject); ok {
+					effActor, effRole = mem.Actor, mem.Role
+				}
+			}
+		}
+		r.Disposition, r.Answer, r.AnsweredAt, r.WhatChanged, r.UpdatedAt = EscalationDispositionAnswered, text, now, "", now
+		r.AnsweredBy, r.AnswerRole, r.AnswerInformationOnly = effActor, effRole, answerInformationOnly(effRole)
 		if s.Answers == nil {
 			s.Answers = map[string]AnswerMemory{}
 		}
 		s.Answers[subject] = AnswerMemory{
-			EscalationID: r.ID, Text: text, AnsweredAt: now, Actor: actor, Role: role, Snapshot: r.snapshot(),
+			EscalationID: r.ID, Text: text, AnsweredAt: now, Actor: effActor, Role: effRole, Snapshot: r.snapshot(),
 			Cause: r.Cause, ChoreBead: choreBead, ExpiresAt: now.Add(answerTTL),
 		}
 		rec = *r
