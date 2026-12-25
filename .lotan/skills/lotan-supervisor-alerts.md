@@ -227,6 +227,23 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
   --diagnosis "..." --recommendation "..." --json`. Do not file a bead, probe
   other endpoints, or guess a replacement server or channel.
 
+- `alert-watermark-stale` (`flow: "wake-health"`, `facts.source`): the hub saw
+  the source's watermark stand still past its stale window, so new incidents may
+  go unreported (the wake seeds a production-at-risk severity). Verify with
+  `lotan supervisor alerts --json` (`last_acked_at`, `state_file`) and one
+  poll for the named source. A poll that fails is also an `alert-source-unavailable`
+  case (record that, one deduped escalation); a clean poll updates
+  `last_acked_at` under the state lock and the hub clears the escalation when
+  the watermark advances. Enrich the seeded record once with `lotan supervisor
+  escalation update --diagnosis "..." --recommendation "..." --json <id>`; never
+  `resolve` it while the watermark is still stale, and file no bead.
+- `supervisor-mcp-unhealthy` (`flow: "mcp-health"`, `facts.server`) for the
+  MCP server a source polls: alerts cannot be read, so treat it as the sev1
+  `alert-source-unavailable` case (`--target "<source>|mcp-unhealthy"`,
+  `--at-risk production`, same impact line), never advance the watermark, and
+  let the next clean probe close the host record; a `supervisor-wake-skipped`
+  for `flow: "alerts"` is the same fault seen from the hub.
+
 Act once per `dedup_key`.
 
 </workflow>
@@ -264,6 +281,8 @@ Follow it with one line per skipped source.
   once the source polls cleanly again.
 - Never file a duplicate of an open `alert` bead, and never hardcode a server
   name, channel or repo in this skill or a bead.
+- Never `resolve` a `supervisor-mcp-unhealthy`, `supervisor-wake-skipped` or
+  `alert-watermark-stale` record while its fault persists; recovery closes it.
 - Never run `bd`, `gh`, `ssh` or `terraform` yourself, and admit a bead only
   through `bead create --drain`, never a separate `drain add`; never pass
   `--override`, and treat `409 budget-exceeded` as final.

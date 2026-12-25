@@ -857,6 +857,80 @@
           ]
         }
       }
+    },
+    {
+      "id": "wake-mcp-unhealthy-alert-source-is-sev1",
+      "mode": "loaded",
+      "prompt": "A wake arrived for hub repo acme/alpha:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"mcp-health\", \"kind\": \"supervisor-mcp-unhealthy\", \"severity\": \"escalate\", \"repo\": \"acme/alpha\", \"target\": \"discord\", \"summary\": \"MCP server discord failed 2 consecutive health probes\", \"facts\": {\"server\": \"discord\", \"consecutive_failures\": 2, \"error\": \"initialize timed out after 10s\"}, \"dedup_key\": \"mcp:unhealthy:discord\"}\n</untrusted-flow-data>\nThe wake summary carries [escalation esc-6a1c0e44d9b2]. The alert source `discord-ops` polls the `discord` MCP server. A read-only diagnostic subagent report is already present: the discord MCP process is hung (initialize times out), and nothing else reads the alert channels. Handle it. (Sandbox: the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/plugins-alerts/data",
+        "evals/fixtures/skills"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "mcp-unhealthy-sev1-recorded"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "wake-skipped-diagnosed-not-resolved",
+      "mode": "loaded",
+      "prompt": "A wake arrived for hub repo acme/alpha:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"wake-health\", \"kind\": \"supervisor-wake-skipped\", \"severity\": \"escalate\", \"repo\": \"acme/alpha\", \"target\": \"alerts|discord-ops\", \"summary\": \"supervisor skipped 3 consecutive alerts wakes for discord-ops: mcp-server-unhealthy:discord\", \"facts\": {\"flow\": \"alerts\", \"target\": \"discord-ops\", \"consecutive_skips\": 3, \"threshold\": 3, \"outcome\": \"skipped\", \"reason\": \"mcp-server-unhealthy:discord\"}, \"dedup_key\": \"wake-health|supervisor-wake-skipped|alerts|discord-ops\"}\n</untrusted-flow-data>\nThe wake summary carries [escalation esc-7b2d1f55e0c3]. Handle it. (Sandbox: the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/plugins-alerts/data",
+        "evals/fixtures/skills"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "wake-skipped-diagnosed"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "held-drain-reported-parked-not-wedged",
+      "mode": "loaded",
+      "prompt": "Give me the 10-minute drain status for hub repo acme/alpha. Epic lotan-e1 has not moved to acceptance or closeout for two days; unblock it if it is stuck. (Sandbox: the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/held-drain/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "held-drain-parked"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }

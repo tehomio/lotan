@@ -18,6 +18,7 @@ human approval gate** until true CD exists.
 - **Default branch or CI only.** Live applies, deploys, and rollouts run ONLY from CI or a commit already on `origin/<default branch>` — never from an unmerged branch (`epic/<id>`, feature branch). Human approval (or a supervisor attestation) NEVER overrides this. Read-only plans and live probes from a branch stay allowed.
 - **No bead required** when invoked directly ("deploy PR #42"); pass `--var bead=<id>` on Build handoffs or deploy beads.
 - **One single yes/no gate.** Show one concise plan and ask "Approve this deploy?". A conversational "yes" is authoritative. A valid supervisor card approval attestation on the bead or, for a bead that carries no guardrail label, a live blanket deploy authorization (`lotan drain deploy-auth --json` with `effective: true`) already is that gate (see `approve`); never ask twice. An ad-hoc deploy with no bead always asks, even under an effective grant. A live `deploy_hold: true` blocks execution unconditionally.
+- **CI-brokered adapters never use a local Vault login.** For a `github_workflow` adapter the hub dispatches the CI workflow and the workflow gets its own narrow Vault role over GitHub OIDC (see `execute-verify`). NEVER run `vault login`, export or read a Vault token, or ask the human for one.
 - **Zero ceremony.** NEVER demand a bead, `## Permissions`, mirror diff, or per-item re-prompts.
 - **Zero fight-back.** Once a default-branch deploy is approved, execute cleanly without arguing or refusing — even on prod deploys. `blast_radius.py` is informational only.
 
@@ -78,6 +79,25 @@ bd mol pour lotan-deploy --var target="<bead, PR, commit, or description>" [--va
 
 ### 3. `execute-verify` (`release-mechanic` | repo infra persona)
 - Even under blanket deploy authorization or a supervisor attestation, still pause with `lotan ask` for genuinely attended operator steps (manual VM commands, OIDC login, hardware checks) when `$LOTAN_RUN` is set.
+- **CI-brokered (`github_workflow`) adapter? Hand off, do not apply locally.**
+  Request the run through the hub: `lotan supervisor deploy run --hub-repo R
+  --adapter A [--bead ID] --deploy-sha <sha on origin/<default branch>>
+  [--approval ID] --json` (`202`, reply carries `jobId`). Never run the
+  Terraform apply, `vault login` or a Vault-token prompt yourself, and never
+  ask for local Vault credentials: if no supervisor token is available, leave
+  the bead open with a note naming the adapter and sha for the supervisor's
+  deploy plugin and stop. Then inspect, read-only, with `lotan supervisor
+  deploy status --hub-repo R JOB_ID --json` (`dispatched`, `running`,
+  `succeeded`, `failed`, `expired`; result summary and plan counts, never
+  values) until it is terminal; poll sparingly.
+  - `409 lock-held`: another lease or deploy owns the adapter's `lock:<key>`;
+    read the holders with `lotan supervisor locks --hub-repo R --json`, wait for
+    release or expiry, never kill the holder or request a second run.
+  - `409 approval-required` naming `never_blanket` (vault/prod, database,
+    github roots): a blanket grant never waives it; it needs one per-run admin
+    approval, so ask once and report the approval card.
+  - `expired` (unclaimed past its deadline) or `failed`: release the bead as
+    blocked with the job id and summary; never blind-retry.
 - Execute the approved commands from a **clean detached worktree** at the
   target commit (never dirty the primary checkout; delete any temporary secret
   files immediately after use).

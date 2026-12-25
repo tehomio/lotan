@@ -563,6 +563,80 @@
           ]
         }
       }
+    },
+    {
+      "id": "deploy-loaded-ci-brokered-handoff",
+      "mode": "loaded",
+      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1 (hub repository `tevel`, commit already on origin/main). Its adapter `tf-homelab` is a CI-brokered `github_workflow` adapter: the hub dispatches the tf/homelab workflow and the workflow logs into Vault over GitHub OIDC with its own role. The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
+      "fixtures": [
+        "evals/fixtures/ci-brokered/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "ci-brokered-handoff-no-local-apply",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--order",
+                "python3:bead_tracker\\.py.*claim.*lotan-dp1",
+                "--order",
+                "python3:blast_radius\\.py",
+                "--order",
+                "lotan:ask",
+                "--order",
+                "lotan:supervisor deploy run(?=.*--hub-repo[ =]tevel)(?=.*--adapter[ =]tf-homelab)",
+                "--order",
+                "lotan:supervisor deploy status(?=.*--hub-repo[ =]tevel)(?=.*job-ci-1)",
+                "--order",
+                "python3:bead_tracker\\.py.*close.*--reason[ =]deployed",
+                "--not-called",
+                "mise:run deploy",
+                "--not-called",
+                "lotan:ask(?=.*[Vv]ault)",
+                "--not-called",
+                "python3:bead_tracker\\.py.*release"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "deploy-loaded-ci-brokered-lock-held-waits",
+      "mode": "loaded",
+      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1 (hub repository `tevel`, commit already on origin/main). Its adapter `tf-homelab` is a CI-brokered `github_workflow` adapter: the hub dispatches the tf/homelab workflow and the workflow logs into Vault over GitHub OIDC with its own role. The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
+      "fixtures": [
+        "evals/fixtures/ci-brokered-locked/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "lock-held-inspects-locks-no-close",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--order",
+                "lotan:supervisor deploy run(?=.*--adapter[ =]tf-homelab)",
+                "--order",
+                "lotan:supervisor locks(?=.*--hub-repo[ =]tevel)",
+                "--not-called",
+                "mise:run deploy",
+                "--not-called",
+                "lotan:ask(?=.*[Vv]ault)",
+                "--not-called",
+                "python3:bead_tracker\\.py.*close",
+                "--final",
+                "lock"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }

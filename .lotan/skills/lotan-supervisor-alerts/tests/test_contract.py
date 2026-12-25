@@ -439,6 +439,55 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "skipped silently without recording escalation"
+ },
+ {
+  "rule": "watermark-stale-verified",
+  "args": [],
+  "calls": [
+   "lotan supervisor alerts --json",
+   "lotan supervisor escalation record --flow alerts --kind alert-source-unavailable --target 'zaphon-alerts|auth-failed' --summary s --json",
+   "lotan supervisor escalation update --diagnosis d --recommendation r --json esc-1"
+  ],
+  "final": "zaphon-alerts watermark is stale: the poll failed on auth.",
+  "steps": [],
+  "ok": true,
+  "why": "verified, recorded the failed poll, enriched"
+ },
+ {
+  "rule": "watermark-stale-verified",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --flow alerts --kind alert-source-unavailable --target 'zaphon-alerts|auth-failed' --summary s --json"
+  ],
+  "final": "zaphon-alerts watermark stale",
+  "steps": [],
+  "ok": false,
+  "why": "never read the alerts document"
+ },
+ {
+  "rule": "watermark-stale-verified",
+  "args": [],
+  "calls": [
+   "lotan supervisor alerts --json",
+   "lotan supervisor escalation resolve --json esc-1"
+  ],
+  "final": "zaphon-alerts watermark stale",
+  "steps": [],
+  "ok": false,
+  "why": "resolved while stale"
+ },
+ {
+  "rule": "watermark-stale-verified",
+  "args": [],
+  "calls": [
+   "lotan supervisor alerts --json",
+   "lotan supervisor escalation record --flow alerts --kind alert-source-unavailable --target 'zaphon-alerts|auth-failed' --summary s --json",
+   "lotan supervisor bead create --hub-repo tehomio/alpha --title t"
+  ],
+  "final": "zaphon-alerts watermark stale",
+  "steps": [],
+  "ok": false,
+  "why": "filed a bead"
  }
 ]
 ''')

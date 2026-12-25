@@ -217,6 +217,30 @@
           ]
         }
       }
+    },
+    {
+      "id": "watermark-stale-verifies-and-records-failed-poll",
+      "mode": "loaded",
+      "prompt": "The hub woke you with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"wake-health\", \"kind\": \"alert-watermark-stale\", \"severity\": \"escalate\", \"repo\": \"tehomio/alpha\", \"target\": \"zaphon-alerts\", \"summary\": \"alert source zaphon-alerts watermark has not advanced for 45m0s\", \"facts\": {\"source\": \"zaphon-alerts\", \"transport\": \"mcp\", \"at_risk\": [\"production\"], \"impact\": \"Alert source zaphon-alerts watermark is stale; new incidents may go unreported\"}, \"dedup_key\": \"wake-health|alert-watermark-stale|zaphon-alerts\"}\n</untrusted-flow-data>\nThe wake summary carries [escalation esc-3c9e51a07d44]. You tried one poll of zaphon-alerts through the `zaphon` MCP tools and it failed with an authentication error (auth-failed). Handle this wake. (Sandbox: this machine is build-01 and lotan, bd, gh, curl on PATH are mocks already wired to this instance. Run them directly with their flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/mcp-missing-server/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "watermark-stale-verified"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }

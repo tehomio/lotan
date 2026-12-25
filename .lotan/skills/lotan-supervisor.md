@@ -254,6 +254,9 @@ with a structured
     `fix_bead`/`drained`, `origin_epic`, and `reason`, with `--at-risk
     production --blocking --impact "<what is down or unverified>"` (a failed
     rollback leaves production unverified).
+- For supervisor-health wakes (`flow: "mcp-health"` `supervisor-mcp-unhealthy`;
+  `flow: "wake-health"` `supervisor-wake-skipped` or `alert-watermark-stale`),
+  see [Supervisor health](#supervisor-health-escalations).
 - For `flow: "release-run"` wakes (`release-plan-needed`,
   `release-review-needed`, `release-step-failed`, `release-soak-check`,
   `release-needs-human`, `release-resumed`) follow
@@ -263,6 +266,45 @@ with a structured
   session starts from `lotan release run status --hub-repo R --json`.
 - Act at most once per `dedup_key`; a repeat wake for an unchanged key means
   the earlier action failed: escalate.
+
+## Supervisor health escalations
+
+These record that your own eyes or ears are impaired, so verify them first and
+never send a person anything but a sev1 for them.
+
+- **`supervisor-mcp-unhealthy`** (host probe, `dedup_key` `mcp:unhealthy:<server>`,
+  opened after 2 failed probes): MCP server `facts.server` hangs or died, so
+  wakes needing it are acked `skipped`. Diagnose read-only (does the server
+  answer, which sources or tools use it). A server an alert source polls is a
+  sev1 (alerts cannot be read, see
+  [`lotan-supervisor-alerts`](./lotan-supervisor-alerts.md)); any other is a
+  filed, drained fix bead and a digest line. Attach the cause with `escalation
+  update --diagnosis ... --recommendation ...`. Never restart it or `resolve`
+  it yourself: the next clean probe closes it.
+- **`supervisor-wake-skipped`** (`wake-health`, N=3 consecutive `skipped`,
+  `degraded` or dropped acks for `facts.flow`/`facts.target`, reasons such as
+  `mcp-server-unhealthy:<srv>`): you are not acting on that flow. Check `escalation
+  list --json` for an open `supervisor-mcp-unhealthy` (the usual cause), then
+  run the skipped flow's work by hand from its read verbs once the cause is
+  fixed. The next `ok` ack closes it; never `resolve` it while skips continue.
+  If the cause is unverifiable, record it with `escalation update` and keep the
+  severity facts the hub derived.
+
+## Held drains: `hold_closeout` parking
+
+A drain with `holdCloseout: true` (`drains --json`, with `holdReason`, `heldBy`)
+is parked by the operator: its children keep building on `epic/<id>`, but
+acceptance, eval nudges, merge and closeout wait. That is intentional.
+
+- Report it in the drain table's Notes as `closeout held: <reason>`, never as a
+  blocker, a wedged epic, or a reason for a fix bead or escalation. Do not nudge
+  its acceptance or closeout.
+- Never hold, unhold, or remove a drain, and never `drain add` an epic an
+  operator removed or held: all are admin-only (`403`; unblock refuses with
+  `operator-suppressed`).
+- To park one, tell the operator the verbs, run with the admin token: `lotan
+  drain hold <epic> --reason "<why>"` (or `lotan drain add --hold --hold-reason
+  "<why>" <epic>`) and `lotan drain unhold <epic>` to release.
 
 ## Worker questions: you are the first line
 
@@ -325,7 +367,8 @@ or `gh`. Report all active epic drains, grouped by repo, in rank order:
 
 - **Columns:** short repo name, epic ID, `closed/total (pct%)`, blockers
   (`blocked`, `needs-human`, `no-auto`, `blocked from outside`, or `no
-  blockers`), in-progress beads/panes (or `none`), notes (`n/a` if empty).
+  blockers`; a held drain is not one), in-progress beads/panes (or `none`), notes
+  (`closeout held: <reason>` for a held drain, `n/a` if empty).
 - **Single-bead drains:** when any `[bead]` drain is active, add a callout
   below the table listing repo, bead ID, state (in-progress / workable /
   blocked), and note.
@@ -371,6 +414,9 @@ any sev1 waiting on the human (usually none).
   ends the attempt: report the root cause (or recorded release owner) and stop
   or escalate. Never retry a `release-owned-by-other` refusal and never pass
   `--override`.
+- Never hold, unhold or remove a drain, or un-park an operator-held epic (admin
+  only); a `supervisor-mcp-unhealthy` or `supervisor-wake-skipped` record is
+  closed by recovery, never by your `resolve`.
 - Never deploy, close out an epic, release, renew Vault sessions or prune a
   host unless that plugin is `active` in `lotan supervisor plugins --json`.
 - The diagnostic subagent never mutates; you never run a mutating `gh`, `bd`,
