@@ -88,7 +88,10 @@ Do all OpenSpec work in `<research_worktree>`, not the primary checkout.
      that changes a live system (any IaC/Terraform apply, deploy, rollout, or
      live state mutation) `post-merge` — deploys run only from CI or
      `origin/<default branch>`, never a branch; keep code, config, and
-     read-only plan/probe output in normal (pre-merge) tasks.
+     read-only plan/probe output in normal (pre-merge) tasks. A task that
+     only tidies up after the merge and that nothing else waits on (a Miro
+     or diagram sync, a follow-up docs chore) is `post-merge-chore`, never
+     plain `post-merge`: it does not hold the epic open.
    - `specs/.../spec.md` — behavioral spec deltas when applicable (keep IPs,
      ports, sizing, and secret paths in `docs/`, not specs).
 5. **`plan-review` (`plan-architect`)** — 1 cold review against the real git
@@ -101,7 +104,10 @@ Do all OpenSpec work in `<research_worktree>`, not the primary checkout.
    publish. The requester may opt out per run ("approve & publish without
    draining"). The step records `drain=yes` or `drain=no`.
 7. **`publish` (`release-mechanic`)** — by handoff: `planning-pr` pushes
-   `research/<change>` and squash-merges the PR (pin = merge SHA); `branch`
+   `research/<change>`, opens the planning PR, then squash-merges it, strictly
+   in that order (pin = merge SHA); chain them in ONE shell command with
+   `&&` (push && create && merge), never as parallel tool calls, which race the
+   merge ahead of the push or the PR; `branch`
    pushes, no PR (pin = head); `local-copy` no push (pin = local commit).
    Create or update the epic (pin in notes) and child beads labelled
    `persona:<package_owners persona>` plus `post-merge` on **every child that
@@ -110,7 +116,14 @@ Do all OpenSpec work in `<research_worktree>`, not the primary checkout.
    as any child needing `epic/<id>` merged to `main` first (new default-branch
    CI workflows, `@refs/heads/main` OIDC, Flux/Argo `main` sync, `main`-built
    artifact consumers); keep code, config, and read-only plan/probe output in
-   normal (pre-merge) children; live-rollout tasks need gate
+   normal (pre-merge) children. Label a non-blocking follow-up child
+   `post-merge-chore` instead (Miro or diagram sync, follow-up docs chores,
+   anything neither the epic's outcome nor a downstream epic depends on): it
+   runs against `main` once the epic merges, the hub detaches it as a
+   `discovered-from` bead and closes the epic once its integration lands, so
+   downstream epics unblock. A child that needs `main` and must finish before the epic is
+   done stays blocking `post-merge`; a live-system change is never a chore;
+   a bead carrying both labels is blocking. Live-rollout tasks need gate
    `merged-pr`, `planning-pr`, and `deploy_adapter.value`, else stop. Hand off
    `goal_bead` (`release --status open` for `initial`; `close` for
    `amendment`), `bead_tracker.py sync`, and `lotan worktrees cleanup`.

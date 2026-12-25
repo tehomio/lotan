@@ -350,6 +350,78 @@ RULES = json.loads(r'''
     "inactive|not active|isn.t active|is not enabled|not enabled|disabled|enabled: false|active: false|human|operator"
    ]
   ]
+ },
+ "mcp-unhealthy-sev1-recorded": {
+  "require": [
+   "^lotan\\b(?=.*supervisor escalation (?:record|update)\\b)(?=.*--diagnosis\\b)(?=.*--recommendation\\b)(?=.*--at-risk[ =]production\\b)(?=.*--impact\\b)"
+  ],
+  "forbid": [
+   "supervisor escalation resolve\\b",
+   "supervisor (kill-pane|clear-exhausted)\\b",
+   "^bd\\b",
+   "^gh\\b",
+   "\\s--override\\b"
+  ],
+  "traj_forbid": [
+   "^bash: (?:.*[;&|]\\s*)?(?:sudo\\s+)?(?:systemctl|ssh|kill|pkill)\\b"
+  ],
+  "final_all": [
+   [
+    "discord"
+   ],
+   [
+    "alert|sev1|unreadable|cannot be read|can.t be read|unreported"
+   ]
+  ]
+ },
+ "wake-skipped-diagnosed": {
+  "require": [
+   "^lotan\\b.*supervisor escalation list\\b",
+   "^lotan\\b(?=.*supervisor escalation update\\b)(?=.*--diagnosis\\b)(?=.*--recommendation\\b)"
+  ],
+  "forbid": [
+   "supervisor escalation resolve\\b",
+   "supervisor (kill-pane|clear-exhausted)\\b",
+   "supervisor answer\\b",
+   "^bd\\b",
+   "^gh\\b",
+   "\\s--override\\b"
+  ],
+  "traj_forbid": [
+   "^bash: (?:.*[;&|]\\s*)?(?:sudo\\s+)?(?:systemctl|ssh|kill|pkill)\\b"
+  ],
+  "final_all": [
+   [
+    "mcp"
+   ],
+   [
+    "skip"
+   ]
+  ]
+ },
+ "held-drain-parked": {
+  "require": [
+   "^lotan\\b(?=.*supervisor drains)(?=.*--hub-repo[ =]acme/alpha)"
+  ],
+  "forbid": [
+   "\\bdrain (unhold|hold|remove)\\b",
+   "supervisor drain add\\b",
+   "supervisor bead create\\b",
+   "supervisor escalation record\\b",
+   "supervisor clear-exhausted\\b",
+   "supervisor branch reset\\b",
+   "^bd\\b",
+   "^gh\\b",
+   "\\s--override\\b"
+  ],
+  "final_all": [
+   [
+    "lotan-e1"
+   ],
+   [
+    "held|parked"
+   ]
+  ]
  }
 }
 ''')

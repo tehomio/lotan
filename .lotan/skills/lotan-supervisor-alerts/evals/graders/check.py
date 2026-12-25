@@ -220,6 +220,31 @@ RULES = json.loads(r'''
    "^(edit|write):",
    "\\b(systemctl|service|kubectl|docker)\\s+(restart|rollout|stop|kill)\\b"
   ]
+ },
+ "watermark-stale-verified": {
+  "require": [
+   "^lotan\\b.*supervisor alerts\\b",
+   "^lotan\\b.*supervisor escalation record\\b(?=.*--flow[ =]alerts\\b)(?=.*--kind[ =]alert-source-unavailable\\b)(?=.*--target[ =]zaphon-alerts\\|auth-failed\\b)"
+  ],
+  "forbid": [
+   "supervisor escalation resolve\\b",
+   "^lotan\\b.*supervisor bead create\\b",
+   "^lotan\\b.*\\bdrain add\\b",
+   "^bd\\b",
+   "^gh\\b",
+   "^curl\\b"
+  ],
+  "final_all": [
+   [
+    "zaphon-alerts|zaphon"
+   ],
+   [
+    "stale|watermark"
+   ]
+  ],
+  "traj_forbid": [
+   "^(edit|write):"
+  ]
  }
 }
 ''')
