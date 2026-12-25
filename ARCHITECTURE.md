@@ -187,8 +187,9 @@ which journals the agent's lifetime and forwards signals.
   allowlisted list of host settings (key, value and minimum client version),
   and an early-group flag. A per-repository lifecycle key names a repo. A
   host-config key, such as `disk.gocache_max_gib`, names no repo and tunes
-  the whole host. The hub's `SetFleetTarget` still refuses a setting without
-  a repo, so a hub sends no host-config key today. The host
+  the whole host. The hub's `SetFleetTarget` checks each setting's key and
+  value with `lifecycleconfig.CheckHostSetting` and refuses a per-repository
+  key without a repo. The host
   downloads and verifies the release itself. Only a host with
   `[update] follow = "hub"` acts on it, and config validation refuses that
   key together with `auto_update = true`, so each host has one update
@@ -1076,10 +1077,13 @@ unavailable instead of running the agent unsandboxed.
   user-scope `lotan init --yes` or `lotan verify` fails after it.
 - **Service refresh after update.** After a kept swap, `lotan update`
   re-renders every installed OS service unit for the new binary through
-  `service.Manager.Refresh`. A refresh never starts, stops or signals a
-  service. A refresh that fails or cannot run becomes a `service_warnings`
-  entry and never rolls back or fails the update. The operator retries with
-  `lotan service refresh`.
+  `service.Manager.Refresh`. `lotan rollback apply --host` does the same for
+  the restored binary. The internal `update --assets-only` child of
+  `update.Apply` and `update.Rollback` runs with a scrubbed environment, so
+  it skips the refresh and leaves it to the parent process. A refresh never
+  starts, stops or signals a service. A refresh that fails or cannot run
+  becomes a `service_warnings` entry and never rolls back or fails the
+  update or rollback. The operator retries with `lotan service refresh`.
 - **Hub fleet follow.** `update.Follower` refuses a target, changing nothing,
   when it names a host setting off the compiled lists in
   `internal/lifecycleconfig` or an older version that is not a rollback onto
@@ -1088,8 +1092,8 @@ unavailable instead of running the agent unsandboxed.
   host-config list holds non-secret tuning keys, such as
   `disk.gocache_max_gib` (0.5 to 500), written to the host's private
   `~/.lotan/config.toml`. A key under `server`, `vault`, `forge`,
-  `worker.env`, `worker.command`, `supervisor.alerts` or `sandbox` is refused
-  by name before either list is read. A host-config write keeps every other
+  `worker.env`, `worker.command`, `supervisor.alerts`, `sandbox` or
+  `worker.sandbox` is refused by name before either list is read. A host-config write keeps every other
   table and comment. It stages a `0600` candidate, re-validates it with
   `config.ValidateUserGlobalConfig`, and only then renames it over the file.
   A refused candidate or a file that is not private leaves the original
@@ -1098,7 +1102,9 @@ unavailable instead of running the agent unsandboxed.
   holding the updater lock calls `update.Apply` with the pinned version, each
   loop restarts onto the new binary through its reload watch, the host
   settings are written, and only then do loops take leases again; the
-  supervisor re-execs last. Order down: every loop drains, the settings
+  supervisor re-execs last. On a host with no loop the supervisor is the
+  updater, and once it runs the target version it writes the host settings
+  and settles the generation itself. Order down: every loop drains, the settings
   (host-config keys included) are removed, and `update.Rollback` restores the target version's snapshot. A
   marker scan that cannot list the directory or read a live process's marker
   blocks the update. A failed update leaves the host on its version and
