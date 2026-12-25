@@ -383,7 +383,7 @@ func TestClientProbeMixedCaseReaderPolicy(t *testing.T) {
 	}
 	v.aclPolicies["app-reader"] = `path "kv/data/app/sec" { capabilities = ["read"] }`
 	v.authRoles["kubernetes/missing-pol-role"] = map[string]any{
-		"token_policies": []string{"missing-policy"},
+		"token_policies": []string{"app-reader", "missing-policy"},
 	}
 
 	c := newClient(t, v)

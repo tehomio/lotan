@@ -7892,10 +7892,12 @@ auto_seed_mechanical = true
 		}
 
 		type probeView struct {
-			Verdict      string   `json:"verdict"`
-			SecretExists bool     `json:"secretExists"`
-			Keys         []string `json:"keys"`
-			MissingKeys  []string `json:"missingKeys"`
+			Verdict       string   `json:"verdict"`
+			SecretExists  bool     `json:"secretExists"`
+			Keys          []string `json:"keys"`
+			MissingKeys   []string `json:"missingKeys"`
+			ReaderChecked bool     `json:"readerChecked"`
+			ReaderAllowed bool     `json:"readerAllowed"`
 		}
 		probeCLI := func(name string, args ...string) probeView {
 			t.Helper()
@@ -7969,8 +7971,8 @@ auto_seed_mechanical = true
 		} else {
 			var mv probeView
 			decodeJSON(t, "probe mixed-case readerPolicy", string(body), &mv)
-			if mv.Verdict != "present" || !mv.SecretExists {
-				t.Errorf("probe with mixed-case readerPolicy = %+v, want verdict=present secretExists=true", mv)
+			if mv.Verdict != "present" || !mv.SecretExists || !mv.ReaderChecked || !mv.ReaderAllowed {
+				t.Errorf("probe with mixed-case readerPolicy = %+v, want verdict=present secretExists=true readerChecked=true readerAllowed=true", mv)
 			}
 		}
 
