@@ -29,6 +29,11 @@ import (
 // operator anyway.
 const DefaultQuestionTriageTimeout = 240 * time.Second
 
+// DefaultQuestionTriageMaxQueueWait caps how long an undelivered worker
+// question triage wake may wait behind an active turn before failing open to
+// the owner.
+const DefaultQuestionTriageMaxQueueWait = 60 * time.Second
+
 // QuestionTriageSchema is the schema string of a question triage wake.
 const QuestionTriageSchema = "lotan.supervisor.question/v1"
 
@@ -79,6 +84,12 @@ func (r *Runner) triageAvailable() bool {
 	return r.cfg.Prompts.triageTimeout() > 0 && r.driverUp
 }
 
+// questionTriageQueueWait caps the undelivered queue wait of a worker
+// question triage wake to at most DefaultQuestionTriageMaxQueueWait.
+func (r *Runner) questionTriageQueueWait() time.Duration {
+	return min(r.triageQueueWait(), DefaultQuestionTriageMaxQueueWait)
+}
+
 // startTriage records the question as in triage, without a pane, and queues
 // its triage wake. A question whose triage cannot be persisted could not be
 // escalated and would restart triage every pass, so it fails open to the
@@ -89,7 +100,7 @@ func (r *Runner) startTriage(ctx context.Context, tracked map[string]PromptPaneR
 		triage.AdminOnly = item.q.AdminOnly
 	}
 	triage.TriageStartedAt = r.clock.Now().UTC()
-	triage.TriageDeadlineAt = triage.TriageStartedAt.Add(r.triageQueueWait())
+	triage.TriageDeadlineAt = triage.TriageStartedAt.Add(r.questionTriageQueueWait())
 	if err := r.savePromptRecord(tracked, triage); err != nil {
 		r.handToOperator(ctx, tracked, key, item, rec, "triage not recorded")
 		return
@@ -102,6 +113,8 @@ func (r *Runner) startTriage(ctx context.Context, tracked map[string]PromptPaneR
 func (r *Runner) triageOver(key string, rec PromptPaneRecord) string {
 	timeout := r.cfg.Prompts.triageTimeout()
 	switch {
+	case rec.AdminOnly:
+		return "admin-only question requires an admin"
 	case rec.Escalated:
 		return "escalated by the supervisor"
 	case timeout <= 0:
@@ -113,13 +126,16 @@ func (r *Runner) triageOver(key string, rec PromptPaneRecord) string {
 	case r.clock.Now().Before(rec.triageDeadline()):
 		return ""
 	case rec.TriageDeliveredAt.IsZero() && !rec.TriageDeadlineAt.IsZero():
-		return fmt.Sprintf("triage wake not delivered within %s", r.triageQueueWait())
+		return fmt.Sprintf("triage wake not delivered within %s", r.questionTriageQueueWait())
 	}
 	return fmt.Sprintf("not triaged within %s", timeout)
 }
 
 // queueTriageWake queues the question's triage wake, once per runner, so a
 // restarted runner re-wakes the new session for a question still in triage.
+// Question wakes jump ahead of non-question wakes in r.pending (preserving
+// FIFO order among question wakes) so they flush first at the next turn
+// boundary.
 func (r *Runner) queueTriageWake(key string, item promptItem) {
 	if item.q == nil || r.triageWoken[key] {
 		return
@@ -127,7 +143,11 @@ func (r *Runner) queueTriageWake(key string, item promptItem) {
 	r.triageWoken[key] = true
 	w := buildTriageWake(r.cfg.Prompts, *item.q)
 	w.triageKey = key
-	r.pending = append(r.pending, w)
+	idx := 0
+	for idx < len(r.pending) && r.pending[idx].triageKey != "" {
+		idx++
+	}
+	r.pending = slices.Insert(r.pending, idx, w)
 	r.notify(w)
 }
 
@@ -231,4 +251,59 @@ func EscalateQuestion(ctx context.Context, store *Store, questionID, reason stri
 		return nil, fmt.Errorf("%w: %s", ErrUnknownQuestion, questionID)
 	}
 	return marked, nil
+}
+
+// pendingQuestionFromWake decodes a Hub-pushed worker-question wake's Facts
+// into a PendingQuestion used as a fallback when PendingQuestions misses or
+// fails for that client.
+func pendingQuestionFromWake(e supervisorflows.WakeException) (PendingQuestion, bool) {
+	if len(e.Facts) == 0 {
+		return PendingQuestion{}, false
+	}
+	str := func(key string) string {
+		s, _ := e.Facts[key].(string)
+		return strings.TrimSpace(s)
+	}
+	questionID := str("question_id")
+	if questionID == "" {
+		questionID = strings.TrimSpace(e.Target)
+	}
+	question := str("question")
+	if questionID == "" || question == "" {
+		return PendingQuestion{}, false
+	}
+	clientID := str("client_id")
+	repoID := str("repo_key")
+	if repoID == "" {
+		repoID = clientID
+	}
+	if repoID == "" {
+		repoID = strings.TrimSpace(e.Repo)
+	}
+	if repoID == "" {
+		return PendingQuestion{}, false
+	}
+	var options []string
+	switch raw := e.Facts["options"].(type) {
+	case []string:
+		options = append(options, raw...)
+	case []any:
+		for _, v := range raw {
+			if s, ok := v.(string); ok {
+				options = append(options, s)
+			}
+		}
+	}
+	adminOnly, _ := e.Facts["admin_only"].(bool)
+	return PendingQuestion{
+		RepoID:     repoID,
+		ClientID:   clientID,
+		RunID:      str("run"),
+		BeadID:     str("bead"),
+		QuestionID: questionID,
+		Question:   question,
+		AskedBy:    str("asked_by"),
+		Options:    options,
+		AdminOnly:  adminOnly,
+	}, true
 }

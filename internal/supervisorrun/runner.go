@@ -200,6 +200,15 @@ type Runner struct {
 	// for; triageFailed those whose wake could not be delivered (by key).
 	triageWoken  map[string]bool
 	triageFailed map[string]bool
+
+	// pushedQuestions holds Hub-pushed worker-question payloads as fallbacks
+	// when PendingQuestions misses or fails for that client (by prompt key).
+	pushedQuestions map[string]pushedQuestion
+}
+
+type pushedQuestion struct {
+	q     PendingQuestion
+	fresh bool
 }
 
 // NewRunner returns an unstarted Runner.
@@ -264,6 +273,7 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		promptLaunchErrLogged: map[string]bool{},
 		triageWoken:           map[string]bool{},
 		triageFailed:          map[string]bool{},
+		pushedQuestions:       map[string]pushedQuestion{},
 	}, nil
 }
 
@@ -805,6 +815,10 @@ func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeExcepti
 		return
 	}
 	if e.Flow == QuestionWakeFlow && e.Kind == QuestionWakeKind && r.cfg.Prompts.Questions != nil && r.promptsActive() {
+		if q, ok := pendingQuestionFromWake(e); ok {
+			key := QuestionPromptKey(q.RepoID, q.RunID, q.QuestionID)
+			r.pushedQuestions[key] = pushedQuestion{q: q, fresh: true}
+		}
 		r.reconcilePrompts(ctx)
 		return
 	}
@@ -833,6 +847,10 @@ func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeExcepti
 			r.cfg.Logf("server flow %s: %s on an answered subject (escalation %s) did not get worse; kept quiet", e.Flow, e.Kind, id)
 			return
 		}
+	}
+	if supervisorflows.IsOwnerDecisionKind(e.Flow, e.Kind, "") {
+		r.cfg.Logf("server flow %s: %s (escalation %s) requires an owner decision; not waking the LLM", e.Flow, e.Kind, id)
+		return
 	}
 	w := Wake{
 		Source:  "flow:" + e.Flow,
