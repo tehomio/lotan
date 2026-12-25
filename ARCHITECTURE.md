@@ -581,7 +581,7 @@ which journals the agent's lifetime and forwards signals.
   gate uses on any bead or none); `operator` and other roles are refused on
   admin-only questions and on any question from a run working a `deploy` bead.
   The hub (`internal/hubserver/api.go`) refuses relaying a non-admin answer to
-  a client older than `0.27.1` (`409`, audited `denied`). Inside the
+  a client older than `0.27.2` (`409`, audited `denied`). Inside the
   supervisor runtime, `lotan answer` (`internal/cli/question_cmd.go`) stamps
   `role=supervisor` and refuses admin-only questions, and `lotan supervisor
   answer` (`internal/cli/supervisor_decide_cmd.go`) refuses admin-only
@@ -1836,7 +1836,7 @@ unavailable instead of running the agent unsandboxed.
   `worker.FindAnswer` and `WaitForAnswer` skip a non-admin answer to an
   admin-only question.
 - Hub `handleAnswer` (`internal/hubserver/api.go`) refuses non-admin answers
-  relayed to clients older than `minAnswerRoleClientVersion` (`0.27.1`) with
+  relayed to clients older than `minAnswerRoleClientVersion` (`0.27.2`) with
   `409`, audited as `denied`. It writes a `question.answer` audit row for
   every caller under `signInAuditTimeout` (3 seconds), decoupled from request
   cancellation. When the client accepts an answer and the audit write fails,
