@@ -600,12 +600,14 @@ The lines come in the order `closeout:`, `blocked:`, `needs-human:`,
 `no-auto:`, `post-merge:`, `wedged:` (`wedged: yes` when the Hub sends no
 reason). `closeout:` still prints when the Hub could not measure the drain
 (its tracker unreachable, `progress` null): the summary then falls back to
-the `lotan drain list` line. When unfinished drains have zero workable beads and
-no closeout is actively progressing, worker-mode `lotan drain status` checks
-live clients and supervisor escalations best-effort (falling back to each
-drain's `needs-human`, `no-auto`, and `blocked` lists on error) and prints
+the `lotan drain list` line. When every active drain is measured (`progress`
+non-null), unfinished drains have zero workable beads, and no closeout is
+actively progressing, worker-mode `lotan drain status` checks live clients and
+supervisor escalations best-effort and prints
 `the fleet is idle, it waits for: <decisions>` when no active run is making
-progress. All text is control-scrubbed. `--json` prints
+progress; if live-client state cannot be read, it falls back to each drain's
+`needs-human`, `no-auto`, and `blocked` lists and prints the idle line only
+when every unfinished drain is wedged. All text is control-scrubbed. `--json` prints
 the Hub's `HubDrainList` protojson unchanged, whose `progress` carries
 `postMerge`, `wedged` and `wedgedReason` beside `closeout`; see
 [Hub drain progress fields](scheduler-web.md#hub-drain-progress-fields).

@@ -418,6 +418,9 @@ func (h *hubDrains) list(only string, status bool) int {
 func (h *hubDrains) idleWaitReasons(drains []*hubpb.HubDrainEntry) []string {
 	entries := make([]drainstatus.Entry, len(drains))
 	for i, d := range drains {
+		if d.GetProgress() == nil {
+			return nil
+		}
 		entries[i] = hubDrainEntryToStatus(d)
 	}
 	if !drainstatus.FleetIdleCandidate(entries) {

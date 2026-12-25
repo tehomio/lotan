@@ -75,28 +75,51 @@ func (c focusContext) refuseNotDrain(id string, entries []drains.Entry, spellEmp
 // drainStatus measures the folded entries, or the one entry named id.
 func (c focusContext) drainStatus(id string) int {
 	allEntries := drains.Entries(c.board)
-	if id != "" {
-		if _, ok := drainEntriesFor(id, allEntries); !ok {
-			return c.refuseNotDrain(id, allEntries, false)
+	mode := string(c.cfg.SelectionMode())
+	client := newAdmissionBeads(c.cfg)
+	if id == "" {
+		report, err := drainstatus.Measure(allEntries, mode, client)
+		if err != nil {
+			return admissionError(c.stderr, err)
 		}
+		report.IdleWaitingFor = drainstatus.IdleWaitReasons(
+			report.Entries,
+			boardHasWorkingRun(c.board),
+			boardDecisionReasons(c.board),
+		)
+		report.DeployAuth = drainstatus.NewDeployAuth(c.board.DeployAuth, deployAuthNow(), false, "")
+		return c.emitDrainStatus(report)
 	}
-	report, err := drainstatus.Measure(allEntries, string(c.cfg.SelectionMode()), newAdmissionBeads(c.cfg))
+	only, ok := drainEntriesFor(id, allEntries)
+	if !ok {
+		return c.refuseNotDrain(id, allEntries, false)
+	}
+	report, err := drainstatus.Measure(only, mode, client)
 	if err != nil {
 		return admissionError(c.stderr, err)
 	}
-	report.IdleWaitingFor = drainstatus.IdleWaitReasons(
-		report.Entries,
-		boardHasWorkingRun(c.board),
-		boardDecisionReasons(c.board),
-	)
-	if id != "" {
-		filtered := make([]drainstatus.Entry, 0, 1)
-		for _, entry := range report.Entries {
-			if entry.ID == id {
-				filtered = append(filtered, entry)
-			}
+	others := make([]drains.Entry, 0, len(allEntries)-len(only))
+	for _, entry := range allEntries {
+		if entry.ID != id {
+			others = append(others, entry)
 		}
-		report.Entries = filtered
+	}
+	fleetEntries := report.Entries
+	allMeasured := true
+	if len(others) > 0 {
+		otherReport, err := drainstatus.Measure(others, mode, client)
+		if err != nil {
+			allMeasured = false
+		} else {
+			fleetEntries = append(append([]drainstatus.Entry(nil), report.Entries...), otherReport.Entries...)
+		}
+	}
+	if allMeasured {
+		report.IdleWaitingFor = drainstatus.IdleWaitReasons(
+			fleetEntries,
+			boardHasWorkingRun(c.board),
+			boardDecisionReasons(c.board),
+		)
 	}
 	report.DeployAuth = drainstatus.NewDeployAuth(c.board.DeployAuth, deployAuthNow(), false, "")
 	return c.emitDrainStatus(report)

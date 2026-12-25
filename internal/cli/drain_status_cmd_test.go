@@ -254,5 +254,26 @@ func TestDrainStatusReportsFleetIdleWaitingForDecisions(t *testing.T) {
 		if got := mustDrain(t, opts, "status", "A"); !strings.Contains(got, "the fleet is idle, it waits for: a-held (needs-human)\n") {
 			t.Fatalf("filtered status A should report fleet idle once all drains have 0 workable:\n%s", got)
 		}
+
+		// If unrelated drain B cannot be read, filtered status A still succeeds
+		// (exit 0) and omits the fleet-idle line / idle_waiting_for because
+		// idleness across all drains cannot be proved.
+		if fake.ShowErrors == nil {
+			fake.ShowErrors = map[string]error{}
+		}
+		fake.ShowErrors["B"] = beads.ErrNotFound
+		if got := mustDrain(t, opts, "status", "A"); strings.Contains(got, "the fleet is idle, it waits for:") {
+			t.Fatalf("filtered status A must omit fleet-idle line when drain B fails to measure:\n%s", got)
+		}
+		var unproved drainstatus.Report
+		if err := json.Unmarshal([]byte(mustDrain(t, jsonOpts, "status", "A")), &unproved); err != nil {
+			t.Fatalf("drain status A --json with unreadable B: %v", err)
+		}
+		if len(unproved.Entries) != 1 || unproved.Entries[0].ID != "A" {
+			t.Fatalf("filtered JSON entries with unreadable B = %+v, want only A", unproved.Entries)
+		}
+		if len(unproved.IdleWaitingFor) != 0 {
+			t.Fatalf("filtered JSON idle_waiting_for with unreadable B = %#v, want empty", unproved.IdleWaitingFor)
+		}
 	})
 }

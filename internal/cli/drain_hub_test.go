@@ -469,6 +469,31 @@ func TestDrainStatusReportsFleetIdleWaitingForDecisionsHub(t *testing.T) {
 		if strings.Contains(stdout.String(), "the fleet is idle, it waits for:") {
 			t.Fatalf("filtered hub status A must omit fleet-idle line while drain B has workable work:\n%s", stdout.String())
 		}
+
+		// When unrelated drain B has no measured progress (nil), filtered hub
+		// status A still exits 0 and omits the fleet-idle line.
+		srvUnmeasured := testHubDrainsServer(t, &hubpb.HubDrainList{
+			HubRepoId: "acme/app",
+			Drains: []*hubpb.HubDrainEntry{
+				{
+					BeadId: "A", Kind: "epic",
+					Progress: &hubpb.DrainView{
+						Id: "A", Kind: "epic", Priority: 1, Total: 1, Closed: 0, Workable: 0,
+						NeedsHuman: []string{"a-held"}, Wedged: true,
+					},
+				},
+				{BeadId: "B", Kind: "epic"},
+			},
+		})
+		stdout.Reset()
+		stderr.Reset()
+		hUnmeasured := &hubDrains{base: srvUnmeasured.URL, repoID: "acme/app", client: srvUnmeasured.Client(), stdout: &stdout, stderr: &stderr}
+		if code := hUnmeasured.list("A", true); code != exitOK {
+			t.Fatalf("list(A, status=true) with unmeasured B = %d, stderr=%q", code, stderr.String())
+		}
+		if strings.Contains(stdout.String(), "the fleet is idle, it waits for:") {
+			t.Fatalf("filtered hub status A must omit fleet-idle line when drain B has nil progress:\n%s", stdout.String())
+		}
 	})
 
 	t.Run("hub fallback omits fleet idle line when endpoints fail and drain is not wedged", func(t *testing.T) {

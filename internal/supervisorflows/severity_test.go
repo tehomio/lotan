@@ -200,7 +200,8 @@ func TestIsOwnerDecisionKindAndQuestionSubject(t *testing.T) {
 		want               string
 	}{
 		{UnblockFlowName, WakeParkedNeedsHuman, "lotan-1", map[string]any{FactBead: "lotan-1"}, "tehomio/lotan|owner-decision|parked-needs-human|lotan-1"},
-		{UnblockFlowName, WakeBlockerHeld, "lotan-blk", map[string]any{FactBead: "lotan-1"}, "tehomio/lotan|owner-decision|blocker-held|lotan-blk"},
+		{UnblockFlowName, WakeParkedNeedsHuman, "run-1", map[string]any{FactBead: "lotan-1"}, "tehomio/lotan|owner-decision|parked-needs-human|lotan-1"},
+		{UnblockFlowName, WakeBlockerHeld, "lotan-blk", map[string]any{"blocker": "lotan-blk"}, "tehomio/lotan|owner-decision|blocker-held|lotan-blk"},
 		{"supervisor", "cost-gate", "lotan-1", map[string]any{FactBead: "lotan-1", "suggested_action": OwnerDecisionAction}, "tehomio/lotan|owner-decision|cost-gate|lotan-1"},
 	} {
 		got := Subject(tc.flow, tc.kind, "tehomio/lotan", tc.target, tc.facts)
