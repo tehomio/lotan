@@ -30,8 +30,10 @@ type secWorld struct {
 	cfg       config.Supervisor
 	rules     []SecurityRotationRule
 	// owner is the target's release-owner state.
-	owner renovateOwnerState
-	now   time.Time
+	owner       renovateOwnerState
+	trainMode   string
+	releaseHold bool
+	now         time.Time
 }
 
 func newSecWorld(t *testing.T) *secWorld {
@@ -53,6 +55,7 @@ func newSecWorld(t *testing.T) *secWorld {
 			RepoRoot: secRepo, HubRepoID: "acme/app", Security: w.cfg.Security, Guardrails: config.DefaultGuardrails(),
 			Forge: w.forge, Store: w.store, Rules: w.rules,
 			ReleaseOwnerHeld: w.owner.held, ReleaseOwnerPRs: w.owner.prs, ReleaseOwnerHoldAll: w.owner.holdAll,
+			TrainMode: w.trainMode, ReleaseHold: w.releaseHold,
 		}}, nil
 	}
 	return w
@@ -683,5 +686,108 @@ func TestSecurityFlowRotationRuleMatchesByVocabularyOrRuleID(t *testing.T) {
 				t.Fatalf("rotated = %v, want %v (%+v)", got, tc.want, w.findings(security.KindSecretLeak))
 			}
 		})
+	}
+}
+
+func TestSecurityFlowRecoversStaleRunningRotationAndResumesSchedule(t *testing.T) {
+	w := newSecWorld(t)
+	rot := &FakeSecurityRotator{}
+	w.flow.Rotator = rot
+	w.rules = []SecurityRotationRule{{
+		Name: "db-pass", Backend: security.RotationBackendAdapter,
+		AutoRotate: true, Cooldown: time.Hour, RotateInterval: 24 * time.Hour,
+	}}
+	// Seed a running rotation left behind 10m ago (still fresh: must not be expired yet).
+	started := w.now.Add(-10 * time.Minute)
+	if _, err := w.store.UpsertSecurityRotation(context.Background(), hubstore.SecurityRotation{
+		RotationID: "rot-crashed", HubRepoID: "acme/app", RuleName: "db-pass",
+		TriggerKind: security.RotationTriggerScheduled, Backend: security.RotationBackendAdapter,
+		Status: security.RotationRunning, StartedAt: started,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	w.tick()
+	if len(rot.Requests()) != 0 {
+		t.Fatalf("fresh running rotation did not block schedule: %+v", rot.Requests())
+	}
+
+	// Advance past both staleRunningRotationAge (30m) and Cooldown (1h).
+	w.now = w.now.Add(2 * time.Hour)
+	w.tick()
+
+	stale, err := w.store.GetSecurityRotation(context.Background(), "acme/app", "rot-crashed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stale.Status != security.RotationFailed || stale.CompletedAt == nil || stale.ErrorMessage == "" {
+		t.Fatalf("stale running row = %+v, want failed with CompletedAt and ErrorMessage", stale)
+	}
+	if len(rot.Requests()) != 1 {
+		t.Fatalf("rotator requests after stale recovery = %d, want 1", len(rot.Requests()))
+	}
+}
+
+func TestSecurityFlowSurfacesReleaseHoldAsApprovalCard(t *testing.T) {
+	w := newSecWorld(t)
+	w.releaseHold = true
+	w.forge.DependabotAlerts = []supervisorforge.DependabotAlert{cveAlert(1, "high", "github.com/foo/bar", "1.2.1", "go.mod")}
+	pr := renovateFix(42, "sha-hold", "github.com/foo/bar", "1.2.1")
+	w.forge.PRs = []supervisorforge.PRSummary{pr}
+	w.forge.Files[42] = []string{"go.mod"}
+
+	wakes := w.tick()
+	if len(w.forge.Merges) != 0 {
+		t.Fatalf("fast-tracked PR under release hold: %+v", w.forge.Merges)
+	}
+	cardID := security.SecurityCVEMergeCardID(secRepo, 42, "sha-hold")
+	card, ok := w.approvals.Pending()[cardID]
+	if !ok {
+		t.Fatalf("missing release-train approval card %s; pending = %+v", cardID, w.approvals.Pending())
+	}
+	if !strings.Contains(card.Details, `"gate":"`+security.GateReleaseTrain+`"`) {
+		t.Fatalf("approval card details = %s, want gate %q", card.Details, security.GateReleaseTrain)
+	}
+	if !slices.ContainsFunc(wakes, func(wk WakeException) bool { return wk.Kind == SecurityWakeCVEApproval }) {
+		t.Fatalf("wakes = %+v, want %s", wakes, SecurityWakeCVEApproval)
+	}
+}
+
+func TestSecurityFlowDoesNotReAskAfterRejectedCVECard(t *testing.T) {
+	w := newSecWorld(t)
+	w.forge.DependabotAlerts = []supervisorforge.DependabotAlert{cveAlert(2, "high", "github.com/foo/bar", "2.0.0", "go.mod")}
+	pr := renovateFix(55, "sha-v1", "github.com/foo/bar", "2.0.0")
+	pr.Title = "chore(deps): update dependency github.com/foo/bar to v2.0.0 (major)"
+	w.forge.PRs = []supervisorforge.PRSummary{pr}
+	w.forge.Files[55] = []string{"go.mod"}
+
+	wakes := w.tick()
+	cardID := security.SecurityCVEMergeCardID(secRepo, 55, "sha-v1")
+	if _, ok := w.approvals.Pending()[cardID]; !ok {
+		t.Fatalf("tick 1 did not create card %s", cardID)
+	}
+	if !slices.ContainsFunc(wakes, func(wk WakeException) bool { return wk.Kind == SecurityWakeCVEApproval }) {
+		t.Fatalf("tick 1 wakes = %+v, want %s", wakes, SecurityWakeCVEApproval)
+	}
+
+	// Operator rejects the card: subsequent ticks on the same HeadSHA must not re-ask.
+	w.approvals.Reject(cardID)
+	wakes = w.tick()
+	if slices.ContainsFunc(wakes, func(wk WakeException) bool { return wk.Kind == SecurityWakeCVEApproval }) {
+		t.Fatalf("tick after rejection re-emitted approval wake: %+v", wakes)
+	}
+	if len(w.approvals.Pending()) != 0 {
+		t.Fatalf("tick after rejection reopened card: %+v", w.approvals.Pending())
+	}
+
+	// A new commit on the PR opens a fresh card and wakes again.
+	w.forge.PRs[0].HeadSHA = "sha-v2"
+	wakes = w.tick()
+	newCardID := security.SecurityCVEMergeCardID(secRepo, 55, "sha-v2")
+	if _, ok := w.approvals.Pending()[newCardID]; !ok {
+		t.Fatalf("new HeadSHA did not open fresh card %s", newCardID)
+	}
+	if !slices.ContainsFunc(wakes, func(wk WakeException) bool { return wk.Kind == SecurityWakeCVEApproval }) {
+		t.Fatalf("new HeadSHA wakes = %+v, want %s", wakes, SecurityWakeCVEApproval)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
+	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/security"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -71,6 +72,12 @@ const securityLifecyclePath = ".agents/lifecycle.toml"
 
 // maxAuditPathsListed bounds the matched paths an audit bead names.
 const maxAuditPathsListed = 50
+
+// staleRunningRotationAge is how long a running rotation row may sit without
+// completing before a subsequent tick marks it failed (e.g. after a hub
+// restart mid-rotation) so scheduled rotations resume. It exceeds the default
+// two-stage adapter timeout (2 * 10m).
+const staleRunningRotationAge = 30 * time.Minute
 
 // SecurityStore is the slice of hubstore.SecurityStore the flow uses. The Hub
 // passes its store; a standalone supervisor passes
@@ -275,6 +282,11 @@ type SecurityTarget struct {
 	// ReleaseOwnerHoldAll is true when the owner record could not be read:
 	// the flow fails closed and fast-tracks nothing for this repository.
 	ReleaseOwnerHoldAll bool
+	// TrainMode and ReleaseHold are the repository's release train, when the
+	// hub manages one. When TrainMode is empty and ReleaseHold is false, no
+	// release train is configured and merges are allowed.
+	TrainMode   string
+	ReleaseHold bool
 }
 
 // releaseOwnerBlocksMerge reports whether pr must not be fast-tracked while an
@@ -765,6 +777,9 @@ func (k *securityTick) triageCVE(ctx context.Context, row hubstore.SecurityFindi
 	case security.ActionApprovalCard:
 		id := security.SecurityCVEMergeCardID(k.t.RepoRoot, d.PRNumber, d.HeadSHA)
 		keep[id] = true
+		if k.cveCardStatus(ctx, id) == hubstore.ApprovalRejected {
+			return k.update(ctx, row, security.StatusPRLinked, "", d.PRNumber, "")
+		}
 		k.ensureCVECard(ctx, id, *d.Approval)
 		target := "#" + strconv.Itoa(d.PRNumber)
 		k.wake(SecurityWakeCVEApproval, WakeApproval, target,
@@ -843,16 +858,40 @@ func (k *securityTick) dependencyPRs(ctx context.Context) ([]security.PullReques
 		case "FAILURE":
 			ci = security.CIFailure
 		}
+		trainAllowed := !k.t.ReleaseHold
+		if trainAllowed && k.t.TrainMode != "" {
+			class := releasetrain.ClassifyPR(releasetrain.PRInput{
+				Title: pr.Title, HeadRef: pr.HeadRef, Labels: pr.Labels,
+			})
+			trainAllowed, _ = releasetrain.AllowsMerge(releasetrain.Mode(k.t.TrainMode), k.t.ReleaseHold, class)
+		}
 		out = append(out, security.PullRequest{
 			Number: pr.Number, HeadSHA: pr.HeadSHA, Title: pr.Title, Body: pr.Body, HeadRef: pr.HeadRef,
 			Author: pr.Author, URL: pr.URL, Draft: pr.Draft, CI: ci,
 			Mergeable:     pr.Mergeable == "MERGEABLE" && pr.MergeStateStatus == "CLEAN",
 			Conflicting:   pr.Mergeable == "CONFLICTING",
 			Major:         major,
-			GuardrailHits: hits, ReleaseTrainAllowed: true,
+			GuardrailHits: hits, ReleaseTrainAllowed: trainAllowed,
 		})
 	}
 	return out, nil
+}
+
+type securityApprovalStatusReader interface {
+	CardStatus(ctx context.Context, id string) (string, error)
+}
+
+func (k *securityTick) cveCardStatus(ctx context.Context, id string) string {
+	r, ok := k.flow.Approvals.(securityApprovalStatusReader)
+	if !ok {
+		return ""
+	}
+	status, err := r.CardStatus(ctx, id)
+	if err != nil {
+		logf(k.env, "security: reading approval card %s: %v", id, err)
+		return ""
+	}
+	return status
 }
 
 func (k *securityTick) ensureCVECard(ctx context.Context, id string, d security.SecurityCVEMergeApprovalDetails) {
@@ -1170,6 +1209,9 @@ func (k *securityTick) scheduledRotations(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("listing rotations of %s: %w", rule.Name, err))
 			continue
 		}
+		if err := k.expireStaleRunningRotations(ctx, rule.Name, history); err != nil {
+			errs = append(errs, err)
+		}
 		if slices.ContainsFunc(history, func(r hubstore.SecurityRotation) bool {
 			return r.Status == security.RotationPendingApproval || r.Status == security.RotationRunning
 		}) {
@@ -1196,6 +1238,36 @@ func (k *securityTick) scheduledRotations(ctx context.Context) error {
 		if _, _, err := k.rotate(ctx, rule, security.RotationTriggerScheduled, hubstore.SecurityFinding{}); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	return errors.Join(errs...)
+}
+
+// expireStaleRunningRotations marks any running rotation row older than
+// staleRunningRotationAge as failed (e.g. left behind by a hub restart
+// mid-rotation) and updates history in place so scheduledRotations can resume.
+func (k *securityTick) expireStaleRunningRotations(ctx context.Context, ruleName string, history []hubstore.SecurityRotation) error {
+	var errs []error
+	for i := range history {
+		if history[i].Status != security.RotationRunning {
+			continue
+		}
+		if history[i].StartedAt.IsZero() || k.env.Now.Sub(history[i].StartedAt) < staleRunningRotationAge {
+			continue
+		}
+		rec := history[i]
+		done := k.env.Now
+		rec.Status = security.RotationFailed
+		rec.CompletedAt = &done
+		if rec.ErrorMessage == "" {
+			rec.ErrorMessage = "rotation interrupted before completion (stale running state recovered)"
+		}
+		saved, err := k.t.Store.UpsertSecurityRotation(ctx, rec)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("recovering stale rotation %s of %s: %w", rec.RotationID, ruleName, err))
+			continue
+		}
+		history[i] = saved
+		logf(k.env, "security: marked stale running rotation %s for %s failed after %s", rec.RotationID, ruleName, k.env.Now.Sub(rec.StartedAt).Round(time.Second))
 	}
 	return errors.Join(errs...)
 }

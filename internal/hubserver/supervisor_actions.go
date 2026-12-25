@@ -3989,17 +3989,23 @@ func (s *Server) decideSecurityRotateApproval(w http.ResponseWriter, r *http.Req
 		s.failInternal(w, r, decideEv, err)
 		return
 	}
-	if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
+	// Once the approval is committed, execution and post-write bookkeeping
+	// run under detached bounded contexts so a client disconnect cannot skip
+	// verification or strand the rotation row in pending_approval.
+	dctx, dcancel := detachedRotationCtx(r, securityRotateFinalizeTimeout)
+	defer dcancel()
+	dr := r.WithContext(dctx)
+	if decided, gerr := st.GetApproval(dctx, a.ApprovalID); gerr == nil {
 		a = decided
 	}
 	decideEv.Outcome = AuditOK
-	s.auditBestEffort(r, decideEv)
+	s.auditBestEffort(dr, decideEv)
 	s.publish(ChangeApprovals, a.HubRepoID)
 
-	lastRun, err := lastRotationRun(r.Context(), st, a.HubRepoID, details.Rule)
+	lastRun, err := lastRotationRun(dctx, st, a.HubRepoID, details.Rule)
 	if err != nil {
-		s.approvalDecided(r.Context(), a)
-		s.fail(w, r, AuditEvent{Repo: a.HubRepoID, Action: actionSecurityRotate, Target: details.Rule},
+		s.approvalDecided(dctx, a)
+		s.fail(w, dr, AuditEvent{Repo: a.HubRepoID, Action: actionSecurityRotate, Target: details.Rule},
 			http.StatusInternalServerError, "internal", "failed to read rotation history")
 		return
 	}
@@ -4018,7 +4024,9 @@ func (s *Server) decideSecurityRotateApproval(w http.ResponseWriter, r *http.Req
 		},
 	}
 
-	res, rerr := s.opts.SecurityRotator.Execute(r.Context(), hubrotate.Request{
+	execCtx, execCancel := detachedRotationCtx(r, securityRotateExecTimeout)
+	defer execCancel()
+	res, rerr := s.opts.SecurityRotator.Execute(execCtx, hubrotate.Request{
 		Rule:      details.Rule,
 		HubRepoID: a.HubRepoID,
 		Trigger:   details.Trigger,
@@ -4026,6 +4034,9 @@ func (s *Server) decideSecurityRotateApproval(w http.ResponseWriter, r *http.Req
 		LastRun:   lastRun,
 		Approval:  hubrotate.ApprovalApproved,
 	})
+	finCtx, finCancel := detachedRotationCtx(r, securityRotateFinalizeTimeout)
+	defer finCancel()
+	fr := r.WithContext(finCtx)
 
 	backend := string(res.Backend)
 	if backend == "" {
@@ -4053,24 +4064,24 @@ func (s *Server) decideSecurityRotateApproval(w http.ResponseWriter, r *http.Req
 	if rerr != nil {
 		rec.ErrorMessage = security.ScrubText(rerr.Error(), security.MaxFieldBytes)
 	}
-	if _, uerr := st.UpsertSecurityRotation(r.Context(), rec); uerr != nil {
+	if _, uerr := st.UpsertSecurityRotation(finCtx, rec); uerr != nil {
 		s.log.Warn("persist approved security rotation failed", "repo", a.HubRepoID, "rotation_id", details.RotationID, "err", uerr)
 	}
 	s.publish(ChangeSecurity, a.HubRepoID)
-	s.approvalDecided(r.Context(), a)
+	s.approvalDecided(finCtx, a)
 
 	switch {
 	case errors.Is(rerr, hubrotate.ErrRotationCooldown):
-		s.deny(w, r, rotEv, http.StatusConflict, "rotation-cooldown", security.ScrubLine(rerr.Error(), 256))
+		s.deny(w, fr, rotEv, http.StatusConflict, "rotation-cooldown", security.ScrubLine(rerr.Error(), 256))
 		return
 	case errors.Is(rerr, hubrotate.ErrUnknownRule), errors.Is(rerr, hubrotate.ErrUnknownAdapter):
-		s.deny(w, r, rotEv, http.StatusNotFound, "unknown-rule", security.ScrubLine(rerr.Error(), 256))
+		s.deny(w, fr, rotEv, http.StatusNotFound, "unknown-rule", security.ScrubLine(rerr.Error(), 256))
 		return
 	case rerr != nil:
-		s.fail(w, r, rotEv, http.StatusBadGateway, "rotation-failed", security.ScrubLine(rerr.Error(), 256))
+		s.fail(w, fr, rotEv, http.StatusBadGateway, "rotation-failed", security.ScrubLine(rerr.Error(), 256))
 		return
 	}
-	s.succeed(w, r, rotEv, http.StatusOK, newApprovalView(a))
+	s.succeed(w, fr, rotEv, http.StatusOK, newApprovalView(a))
 }
 
 func (s *Server) markSecurityRotationRejected(ctx context.Context, st hubstore.Store, a hubstore.Approval, decidedBy string) {

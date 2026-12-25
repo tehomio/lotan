@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+
+	"github.com/tehomio/lotan/internal/hubstore"
 )
 
 // FakeSecurityBeads is an in-memory SecurityBeads for tests: filed beads stay
@@ -56,19 +58,20 @@ func (f *FakeSecurityBeads) FiledSpecs() []FixBeadSpec {
 
 var _ SecurityBeads = (*FakeSecurityBeads)(nil)
 
-// FakeSecurityApprovals is an in-memory SecurityApprovals. Withdrawn IDs are
-// tombstones, so EnsureCard never reopens one.
+// FakeSecurityApprovals is an in-memory SecurityApprovals. Withdrawn and
+// rejected IDs are tombstones, so EnsureCard never reopens one.
 type FakeSecurityApprovals struct {
 	mu        sync.Mutex
 	cards     map[string]SecurityApprovalCard
 	withdrawn map[string]bool
+	rejected  map[string]bool
 }
 
 // EnsureCard implements SecurityApprovals.
 func (f *FakeSecurityApprovals) EnsureCard(_ context.Context, card SecurityApprovalCard) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.withdrawn[card.ID] {
+	if f.withdrawn[card.ID] || f.rejected[card.ID] {
 		return nil
 	}
 	if f.cards == nil {
@@ -78,6 +81,33 @@ func (f *FakeSecurityApprovals) EnsureCard(_ context.Context, card SecurityAppro
 		f.cards[card.ID] = card
 	}
 	return nil
+}
+
+// Reject marks id as rejected by an operator, removing it from pending cards.
+func (f *FakeSecurityApprovals) Reject(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.cards, id)
+	if f.rejected == nil {
+		f.rejected = map[string]bool{}
+	}
+	f.rejected[id] = true
+}
+
+// CardStatus reports the current status of id, or "" when unknown.
+func (f *FakeSecurityApprovals) CardStatus(_ context.Context, id string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.rejected[id] {
+		return hubstore.ApprovalRejected, nil
+	}
+	if f.withdrawn[id] {
+		return hubstore.ApprovalWithdrawn, nil
+	}
+	if _, ok := f.cards[id]; ok {
+		return hubstore.ApprovalPending, nil
+	}
+	return "", nil
 }
 
 // WithdrawStale implements SecurityApprovals.

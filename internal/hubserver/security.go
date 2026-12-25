@@ -898,7 +898,9 @@ func (s *Server) handleSecurityRotate(w http.ResponseWriter, r *http.Request) {
 	rotID := "rot-" + hex.EncodeToString(sum[:8])
 	ev := newEvent(ruleRef, findingRef, map[string]any{"rotationId": rotID})
 
-	res, rerr := s.opts.SecurityRotator.Execute(r.Context(), hubrotate.Request{
+	execCtx, execCancel := detachedRotationCtx(r, securityRotateExecTimeout)
+	defer execCancel()
+	res, rerr := s.opts.SecurityRotator.Execute(execCtx, hubrotate.Request{
 		Rule:             body.Rule,
 		HubRepoID:        repo.HubRepoID,
 		Trigger:          security.RotationTriggerManual,
@@ -909,22 +911,25 @@ func (s *Server) handleSecurityRotate(w http.ResponseWriter, r *http.Request) {
 		Force:            body.Force,
 		Approval:         hubrotate.ApprovalApproved,
 	})
+	finCtx, finCancel := detachedRotationCtx(r, securityRotateFinalizeTimeout)
+	defer finCancel()
+	fr := r.WithContext(finCtx)
 	// A refusal quotes the rule it was given; mask the caller's text in it.
 	refusal := func() string {
 		return security.ScrubLine(strings.ReplaceAll(rerr.Error(), body.Rule, ruleRef), 256)
 	}
 	switch {
 	case errors.Is(rerr, hubrotate.ErrUnknownRule):
-		s.deny(w, r, ev, http.StatusNotFound, "unknown-rule", "unknown rotation rule "+ruleRef)
+		s.deny(w, fr, ev, http.StatusNotFound, "unknown-rule", "unknown rotation rule "+ruleRef)
 		return
 	case errors.Is(rerr, hubrotate.ErrUnknownAdapter):
-		s.deny(w, r, ev, http.StatusNotFound, "unknown-rule", refusal())
+		s.deny(w, fr, ev, http.StatusNotFound, "unknown-rule", refusal())
 		return
 	case errors.Is(rerr, hubrotate.ErrInvalidRequest):
-		s.deny(w, r, ev, http.StatusBadRequest, "bad-request", refusal())
+		s.deny(w, fr, ev, http.StatusBadRequest, "bad-request", refusal())
 		return
 	case errors.Is(rerr, hubrotate.ErrApprovalRequired):
-		s.deny(w, r, ev, http.StatusConflict, "approval-required", refusal())
+		s.deny(w, fr, ev, http.StatusConflict, "approval-required", refusal())
 		return
 	}
 	// Execute resolved the rule, so body.Rule is a configured name.
@@ -955,7 +960,7 @@ func (s *Server) handleSecurityRotate(w http.ResponseWriter, r *http.Request) {
 	if rerr != nil {
 		rec.ErrorMessage = security.ScrubText(rerr.Error(), security.MaxFieldBytes)
 	}
-	if saved, uerr := st.UpsertSecurityRotation(r.Context(), rec); uerr == nil {
+	if saved, uerr := st.UpsertSecurityRotation(finCtx, rec); uerr == nil {
 		rec = saved
 	} else {
 		s.log.Warn("persist manual security rotation failed", "repo", repo.HubRepoID, "rule", body.Rule, "err", uerr)
@@ -963,13 +968,13 @@ func (s *Server) handleSecurityRotate(w http.ResponseWriter, r *http.Request) {
 	s.publish(ChangeSecurity, repo.HubRepoID)
 
 	if errors.Is(rerr, hubrotate.ErrRotationCooldown) {
-		s.deny(w, r, ev, http.StatusConflict, "rotation-cooldown", security.ScrubLine(rerr.Error(), 256))
+		s.deny(w, fr, ev, http.StatusConflict, "rotation-cooldown", security.ScrubLine(rerr.Error(), 256))
 		return
 	}
 	if rerr != nil {
 		safeErr := security.ScrubLine(rerr.Error(), 256)
 		ev.Outcome, ev.Reason = AuditFailed, safeErr
-		s.auditBestEffort(r, ev)
+		s.auditBestEffort(fr, ev)
 		writeJSON(w, http.StatusBadGateway, struct {
 			Error    string               `json:"error"`
 			Message  string               `json:"message"`
@@ -977,7 +982,22 @@ func (s *Server) handleSecurityRotate(w http.ResponseWriter, r *http.Request) {
 		}{"rotation-failed", safeErr, newSecurityRotationView(rec)})
 		return
 	}
-	s.succeed(w, r, ev, http.StatusOK, newSecurityRotationView(rec))
+	s.succeed(w, fr, ev, http.StatusOK, newSecurityRotationView(rec))
+}
+
+const (
+	// securityRotateExecTimeout bounds a detached security rotation Execute
+	// call (up to two hubrotate.DefaultTimeout command stages plus margin).
+	securityRotateExecTimeout = 2*hubrotate.DefaultTimeout + time.Minute
+	// securityRotateFinalizeTimeout bounds the post-Execute rotation and audit
+	// persistence, which must outlive both the HTTP request and Execute.
+	securityRotateFinalizeTimeout = 30 * time.Second
+)
+
+// detachedRotationCtx returns a context carrying r's values (principal) but
+// not its cancellation, bounded by timeout.
+func detachedRotationCtx(r *http.Request, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(r.Context()), timeout)
 }
 
 func lastRotationRun(ctx context.Context, st hubstore.Store, hubRepoID, ruleName string) (time.Time, error) {
