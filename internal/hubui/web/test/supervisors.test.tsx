@@ -1423,13 +1423,15 @@ describe("Digest", () => {
             answerInformationOnly: false,
           }),
           escalation({
-            id: "esc-legacy",
+            id: "esc-no-role",
             severity: "sev2",
             disposition: "answered",
             needsYou: false,
-            summary: "Local CLI reply",
-            answer: "Handled locally",
+            summary: "Actor without role reply",
+            answer: "Noted",
             answeredAt: "2026-12-24T12:10:00Z",
+            answeredBy: "oidc:ada",
+            answerRole: "",
           }),
         ],
       }),
@@ -1450,9 +1452,10 @@ describe("Digest", () => {
     expect(adminCard.textContent).not.toContain("You said");
     expect(adminCard.textContent).not.toContain("information only");
 
-    const legacyCard = within(answered).getByRole("article", { name: "Local CLI reply" });
-    expect(legacyCard.textContent).toContain("You said: Handled locally");
-    expect(legacyCard.textContent).not.toContain("information only");
+    const noRoleCard = within(answered).getByRole("article", { name: "Actor without role reply" });
+    expect(noRoleCard.textContent).toContain("oidc:ada said:");
+    expect(noRoleCard.textContent).not.toContain("You said");
+    expect(noRoleCard.textContent).not.toContain("information only");
   });
 });
 
