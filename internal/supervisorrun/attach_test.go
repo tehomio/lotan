@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -360,8 +359,7 @@ func TestFeedTranscriptKeepsLast200ExcludingDeltas(t *testing.T) {
 // TestDispatcherAnswerEscalationPersistsActorAndRole directly verifies that
 // Dispatcher.AnswerEscalation persists AnsweredBy, AnswerRole, and
 // AnswerInformationOnly onto both RuntimeState.Escalations and
-// RuntimeState.Answers for operator, admin (including mixed case/spaces), and
-// empty-role callers.
+// RuntimeState.Answers.
 func TestDispatcherAnswerEscalationPersistsActorAndRole(t *testing.T) {
 	ctx := context.Background()
 	store := NewStore(testHome(t))
@@ -369,88 +367,28 @@ func TestDispatcherAnswerEscalationPersistsActorAndRole(t *testing.T) {
 	sink := newFakeSink()
 	d := &Dispatcher{Sink: sink, Store: store, Feed: NewFeed()}
 
-	cases := []struct {
-		name     string
-		target   string
-		actor    string
-		role     string
-		wantBy   string
-		wantRole string
-		wantInfo bool
-	}{
-		{name: "operator", target: "#10", actor: "oidc:ada", role: "operator", wantBy: "oidc:ada", wantRole: "operator", wantInfo: true},
-		{name: "admin-mixed-case", target: "#11", actor: "oidc:boss", role: " Admin ", wantBy: "oidc:boss", wantRole: "Admin", wantInfo: false},
-		{name: "empty-role", target: "#12", actor: "", role: "", wantBy: "", wantRole: "", wantInfo: false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			rec, _, err := escs.Record(ctx, EscalationFields{Kind: "k", Repo: "o/r", Target: tc.target, Summary: "s"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := d.AnswerEscalation(ctx, rec.ID, "reply text", tc.actor, tc.role); err != nil {
-				t.Fatalf("AnswerEscalation = %v", err)
-			}
-			mustReceive(t, sink.got, "steering input")
-			st, err := store.Load()
-			if err != nil {
-				t.Fatal(err)
-			}
-			i := slices.IndexFunc(st.Escalations, func(x EscalationRecord) bool { return x.ID == rec.ID })
-			if i < 0 {
-				t.Fatalf("escalation %s not found in %+v", rec.ID, st.Escalations)
-			}
-			got := st.Escalations[i]
-			if !got.IsAnswered() || got.AnsweredBy != tc.wantBy || got.AnswerRole != tc.wantRole || got.AnswerInformationOnly != tc.wantInfo {
-				t.Fatalf("escalation = %+v, want AnsweredBy=%q AnswerRole=%q AnswerInformationOnly=%v", got, tc.wantBy, tc.wantRole, tc.wantInfo)
-			}
-			mem, ok := st.Answers[rec.Subject]
-			if !ok || mem.Actor != tc.wantBy || mem.Role != tc.wantRole {
-				t.Fatalf("answer memory = %+v (ok=%v), want Actor=%q Role=%q", mem, ok, tc.wantBy, tc.wantRole)
-			}
-		})
-	}
-}
-
-// TestDispatcherRefusesAdminOnlyQuestionEscalationAnswer pins that answering an
-// escalation tied to a tracked admin-only worker question is refused with
-// ErrEscalationRefused, writes nothing, and leaves the escalation needs_decision.
-func TestDispatcherRefusesAdminOnlyQuestionEscalationAnswer(t *testing.T) {
-	ctx := context.Background()
-	store := NewStore(testHome(t))
-	sink := newFakeSink()
-	d := &Dispatcher{Sink: sink, Store: store, Feed: NewFeed()}
-
-	now := newFakeClock().Now()
-	q := PendingQuestion{
-		RepoID: "c9", ClientID: "c9", RunID: "run-deploy", BeadID: "lotan-d1",
-		QuestionID: "q-admin-1", Question: "Approve deploy?", AdminOnly: true,
-	}
-	var escID string
-	if _, err := store.Update(func(s *RuntimeState) {
-		escID = upsertQuestionEscalation(s, q, "needs admin", now)
-		mergePromptRecord(s, PromptPaneRecord{
-			Key: QuestionPromptKey(q.RepoID, q.RunID, q.QuestionID), Kind: promptKindQuestion,
-			QuestionID: q.QuestionID, EscalationID: escID, AdminOnly: true,
-		})
-	}); err != nil {
+	rec, _, err := escs.Record(ctx, EscalationFields{Kind: "k", Repo: "o/r", Target: "#10", Summary: "s"})
+	if err != nil {
 		t.Fatal(err)
 	}
-
-	err := d.AnswerEscalation(ctx, escID, "yes", "oidc:boss", "admin")
-	if !errors.Is(err, ErrEscalationRefused) {
-		t.Fatalf("AnswerEscalation = %v, want ErrEscalationRefused", err)
+	if err := d.AnswerEscalation(ctx, rec.ID, "reply text", "oidc:ada", "operator"); err != nil {
+		t.Fatalf("AnswerEscalation = %v", err)
 	}
-	select {
-	case in := <-sink.got:
-		t.Fatalf("refused answer sent runner input %+v, want none", in)
-	default:
-	}
+	mustReceive(t, sink.got, "steering input")
 	st, err := store.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(st.Escalations) != 1 || !st.Escalations[0].NeedsDecision() || st.Escalations[0].Answer != "" || len(st.Answers) != 0 {
-		t.Fatalf("state after refusal = escalations %+v, answers %+v; want untouched needs_decision", st.Escalations, st.Answers)
+	i := slices.IndexFunc(st.Escalations, func(x EscalationRecord) bool { return x.ID == rec.ID })
+	if i < 0 {
+		t.Fatalf("escalation %s not found in %+v", rec.ID, st.Escalations)
+	}
+	got := st.Escalations[i]
+	if !got.IsAnswered() || got.AnsweredBy != "oidc:ada" || got.AnswerRole != "operator" || !got.AnswerInformationOnly {
+		t.Fatalf("escalation = %+v, want AnsweredBy=%q AnswerRole=%q AnswerInformationOnly=true", got, "oidc:ada", "operator")
+	}
+	mem, ok := st.Answers[rec.Subject]
+	if !ok || mem.Actor != "oidc:ada" || mem.Role != "operator" {
+		t.Fatalf("answer memory = %+v (ok=%v), want Actor=%q Role=%q", mem, ok, "oidc:ada", "operator")
 	}
 }

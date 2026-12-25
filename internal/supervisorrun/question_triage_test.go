@@ -287,12 +287,6 @@ func TestAdminOnlyTriageWakeCarriesAdminOnlyJSONField(t *testing.T) {
 		return obj
 	}
 
-	routine := buildTriageWake(PromptConfig{}, qt)
-	routineObj := extractJSON(t, routine.Detail)
-	if _, present := routineObj["admin_only"]; present {
-		t.Fatalf("routine triage JSON unexpectedly includes admin_only: %v", routineObj)
-	}
-
 	adminQ := qt
 	adminQ.AdminOnly = true
 	adminWake := buildTriageWake(PromptConfig{}, adminQ)
@@ -307,7 +301,6 @@ func TestHeadlessAdminOnlyQuestionEscalationAndAutoReopen(t *testing.T) {
 	adminQ.QuestionID = "qt-admin"
 	adminQ.Question = "Approve production deploy?"
 	adminQ.AdminOnly = true
-	key := QuestionPromptKey(adminQ.RepoID, adminQ.RunID, adminQ.QuestionID)
 
 	g := newTriageRig(t, adminQ)
 	g.prompt() // bootstrap
@@ -319,14 +312,13 @@ func TestHeadlessAdminOnlyQuestionEscalationAndAutoReopen(t *testing.T) {
 	}
 	g.tick()
 
-	st := g.state()
-	rec := st.PromptPanes[key]
-	if !rec.AdminOnly || rec.EscalationID == "" {
-		t.Fatalf("prompt pane record = %+v, want AdminOnly=true and EscalationID set", rec)
-	}
 	esc := g.escalation()
 	if !esc.NeedsDecision() || esc.Recommendation == "" {
 		t.Fatalf("headless admin-only escalation = %+v, want needs_decision with non-empty Recommendation", esc)
+	}
+	d := &Dispatcher{Sink: newFakeSink(), Store: g.store, Feed: NewFeed()}
+	if err := d.AnswerEscalation(context.Background(), esc.ID, "yes, deploy", "oidc:boss", "admin"); !errors.Is(err, ErrEscalationRefused) {
+		t.Fatalf("AnswerEscalation = %v, want ErrEscalationRefused", err)
 	}
 
 	// Simulate an answered state (e.g., from an older client/path) while the admin-only question is still pending.

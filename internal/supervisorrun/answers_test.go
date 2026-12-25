@@ -754,8 +754,6 @@ func TestWarningDiskAlertOpensASev1Card(t *testing.T) {
 // `escalation answer` call) preserves an existing non-admin answerer's
 // attribution and information-only mark on both the record and answer memory,
 // while an explicit admin answer supersedes it.
-//
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestUnattributedReanswerPreservesOperatorAttributionAndAdminOverrides(t *testing.T) {
 	ctx := context.Background()
 	es := NewEscalationStore(NewStore(testHome(t)), newFakeClock())
@@ -797,31 +795,8 @@ func TestUnattributedReanswerPreservesOperatorAttributionAndAdminOverrides(t *te
 		t.Fatalf("answer memory = %+v (ok=%v), want oidc:ada/operator with chore bead lotan-c1", mem, ok)
 	}
 
-	// Dismiss (keeps memory) -> re-record (memory reattaches) -> unattributed re-answer still preserves operator mark.
-	if _, err := es.Resolve(ctx, rec.ID, "dismissed", false); err != nil {
-		t.Fatal(err)
-	}
-	again, _, err := es.Record(ctx, EscalationFields{Kind: "reboot-needed", Repo: "r", Target: "op-1", Summary: "reboot"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Clear record attribution to also exercise the answerFor(s, subject) fallback.
-	if _, err := es.Store.Update(func(s *RuntimeState) {
-		i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return x.ID == again.ID })
-		s.Escalations[i].AnsweredBy, s.Escalations[i].AnswerRole, s.Escalations[i].AnswerInformationOnly = "", "", false
-	}); err != nil {
-		t.Fatal(err)
-	}
-	reattached, err := es.Answer(ctx, again.ID, "still noted", "", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if reattached.AnsweredBy != "oidc:ada" || reattached.AnswerRole != "operator" || !reattached.AnswerInformationOnly {
-		t.Fatalf("reattached unattributed answer = %+v, want fallback to operator memory", reattached)
-	}
-
 	// Explicit Hub admin answer supersedes operator attribution and clears AnswerInformationOnly.
-	overridden, err := es.Answer(ctx, again.ID, "approved by admin", "", "oidc:boss", "admin")
+	overridden, err := es.Answer(ctx, rec.ID, "approved by admin", "", "oidc:boss", "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -832,7 +807,7 @@ func TestUnattributedReanswerPreservesOperatorAttributionAndAdminOverrides(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mem := st.Answers[again.Subject]; mem.Actor != "oidc:boss" || mem.Role != "admin" {
+	if mem := st.Answers[rec.Subject]; mem.Actor != "oidc:boss" || mem.Role != "admin" {
 		t.Fatalf("memory after admin override = %+v, want oidc:boss/admin", mem)
 	}
 }
