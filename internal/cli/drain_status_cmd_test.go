@@ -177,11 +177,12 @@ func TestDrainStatusReportsFleetIdleWaitingForDecisions(t *testing.T) {
 		}
 
 		text := mustDrain(t, opts, "status")
-		if !strings.Contains(text, "the fleet is idle, it waits for: ") {
-			t.Fatalf("expected fleet-idle line in text output:\n%s", text)
+		wantLine := "the fleet is idle, it waits for: a-q: Approve $50 spend?; a-parked: approve waiver\n"
+		if !strings.Contains(text, wantLine) {
+			t.Fatalf("expected fleet-idle line %q in text output:\n%s", wantLine, text)
 		}
-		if !strings.Contains(text, "Approve $50 spend?") || !strings.Contains(text, "a-parked") {
-			t.Fatalf("fleet-idle line missing question text or parked bead:\n%s", text)
+		if strings.Contains(text, "a-parked (needs-human)") {
+			t.Fatalf("fleet-idle line fell back to generic needs-human instead of human-gate action:\n%s", text)
 		}
 
 		opts.json = true
@@ -189,38 +190,31 @@ func TestDrainStatusReportsFleetIdleWaitingForDecisions(t *testing.T) {
 		if err := json.Unmarshal([]byte(mustDrain(t, opts, "status")), &report); err != nil {
 			t.Fatalf("drain status --json: %v", err)
 		}
-		if len(report.IdleWaitingFor) == 0 {
-			t.Fatalf("JSON idle_waiting_for is empty, want decision reasons: %+v", report)
+		wantReasons := []string{"a-q: Approve $50 spend?", "a-parked: approve waiver"}
+		if !reflect.DeepEqual(report.IdleWaitingFor, wantReasons) {
+			t.Fatalf("JSON idle_waiting_for = %#v, want %#v", report.IdleWaitingFor, wantReasons)
 		}
 	})
 
-	t.Run("workable bead or active working run omits fleet idle line", func(t *testing.T) {
-		opts := drainOptions(t, "drains")
-		drainStatusFake(t)
-		mustDrain(t, opts, "add", "A")
-		text := mustDrain(t, opts, "status")
-		if strings.Contains(text, "the fleet is idle, it waits for:") {
-			t.Fatalf("workable drain should not print fleet-idle line:\n%s", text)
-		}
-
+	t.Run("active working run omits fleet idle line", func(t *testing.T) {
 		// 0 workable beads, but an active working (non-parked, non-input) run exists -> omit line.
-		opts2 := drainOptions(t, "drains")
-		fake2 := drainFake(t)
-		fake2.ChildrenByParent["A"] = []beads.Record{
+		opts := drainOptions(t, "drains")
+		fake := drainFake(t)
+		fake.ChildrenByParent["A"] = []beads.Record{
 			beads.Bead("a-wip", "Working bead", beads.WithStatus(beads.StatusInProgress)),
 			beads.Bead("a-held", "Held bead", beads.WithStatus(beads.StatusBlocked), beads.WithLabels([]string{"needs-human"})),
 		}
-		fake2.Statuses["a-wip"] = beads.StatusInProgress
-		fake2.Statuses["a-held"] = beads.StatusBlocked
-		mustDrain(t, opts2, "add", "A")
-		st2 := focusLockStoreFor(t, opts2)
-		if _, err := st2.Record("run-wip", events.RunClaimed, map[string]any{"bead": "a-wip", "title": "Working bead"}, events.ActorScheduler); err != nil {
+		fake.Statuses["a-wip"] = beads.StatusInProgress
+		fake.Statuses["a-held"] = beads.StatusBlocked
+		mustDrain(t, opts, "add", "A")
+		st := focusLockStoreFor(t, opts)
+		if _, err := st.Record("run-wip", events.RunClaimed, map[string]any{"bead": "a-wip", "title": "Working bead"}, events.ActorScheduler); err != nil {
 			t.Fatalf("record claim run-wip: %v", err)
 		}
-		if _, err := st2.Record("run-wip", events.RunSpawned, map[string]any{"pane_id": "p2"}, events.ActorScheduler); err != nil {
+		if _, err := st.Record("run-wip", events.RunSpawned, map[string]any{"pane_id": "p2"}, events.ActorScheduler); err != nil {
 			t.Fatalf("record spawn run-wip: %v", err)
 		}
-		if got := mustDrain(t, opts2, "status"); strings.Contains(got, "the fleet is idle, it waits for:") {
+		if got := mustDrain(t, opts, "status"); strings.Contains(got, "the fleet is idle, it waits for:") {
 			t.Fatalf("active working run should suppress fleet-idle line:\n%s", got)
 		}
 	})

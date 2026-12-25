@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubclient"
@@ -329,33 +330,14 @@ func TestDrainStatusReportsFleetIdleWaitingForDecisionsHub(t *testing.T) {
 			},
 		}
 
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			mo := protojson.MarshalOptions{EmitUnpopulated: true}
-			var raw []byte
-			var err error
-			switch r.URL.Path {
-			case "/api/v1/repos/acme/app/drains", "/api/v1/repos/acme%2Fapp/drains":
-				raw, err = mo.Marshal(drainList)
-			case "/api/v1/clients":
-				raw, err = mo.Marshal(clients)
-			case "/api/v1/clients/worker-1/state":
-				raw, err = mo.Marshal(clientState)
-			case "/api/v1/supervisors":
-				raw, err = mo.Marshal(supervisors)
-			case "/api/v1/supervisors/sup-1/runtime":
-				raw, err = mo.Marshal(supRuntime)
-			default:
-				http.NotFound(w, r)
-				return
-			}
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			_, _ = w.Write(raw)
-		}))
-		t.Cleanup(srv.Close)
+		srv := startProtoHubRoutes(t, map[string]proto.Message{
+			"/api/v1/repos/acme/app/drains":     drainList,
+			"/api/v1/repos/acme%2Fapp/drains":   drainList,
+			"/api/v1/clients":                   clients,
+			"/api/v1/clients/worker-1/state":    clientState,
+			"/api/v1/supervisors":               supervisors,
+			"/api/v1/supervisors/sup-1/runtime": supRuntime,
+		})
 
 		var stdout, stderr bytes.Buffer
 		h := &hubDrains{base: srv.URL, repoID: "acme/app", client: srv.Client(), stdout: &stdout, stderr: &stderr}
@@ -422,48 +404,32 @@ func TestDrainStatusReportsFleetIdleWaitingForDecisionsHub(t *testing.T) {
 		}
 
 		// 0 workable, but a live worker has an active non-input run in progress -> omit line.
-		srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			mo := protojson.MarshalOptions{EmitUnpopulated: true}
-			var raw []byte
-			var err error
-			switch r.URL.Path {
-			case "/api/v1/repos/acme/app/drains", "/api/v1/repos/acme%2Fapp/drains":
-				raw, err = mo.Marshal(&hubpb.HubDrainList{
-					HubRepoId: "acme/app",
-					Drains: []*hubpb.HubDrainEntry{{
-						BeadId: "ep-1", Kind: "epic",
-						Progress: &hubpb.DrainView{
-							Id: "ep-1", Kind: "epic", Priority: 1, Total: 2, Closed: 0, Workable: 0,
-							NeedsHuman: []string{"ep-1.2"},
-						},
-					}},
-				})
-			case "/api/v1/clients":
-				raw, err = mo.Marshal(&hubpb.ClientList{
-					Clients: []*hubpb.ClientInfo{{
-						ClientId: "worker-1", HubRepoId: "acme/app", Status: hubpb.ClientStatus_CLIENT_STATUS_LIVE,
-					}},
-				})
-			case "/api/v1/clients/worker-1/state":
-				raw, err = mo.Marshal(&hubpb.RepoState{
-					Board: &hubpb.BoardView{
-						Fleet: &hubpb.FleetView{
-							InProgress: []*hubpb.RunView{{Run: "ep-1.1", Bead: "ep-1.1", NeedsInput: false}},
-						},
+		drains2 := &hubpb.HubDrainList{
+			HubRepoId: "acme/app",
+			Drains: []*hubpb.HubDrainEntry{{
+				BeadId: "ep-1", Kind: "epic",
+				Progress: &hubpb.DrainView{
+					Id: "ep-1", Kind: "epic", Priority: 1, Total: 2, Closed: 0, Workable: 0,
+					NeedsHuman: []string{"ep-1.2"},
+				},
+			}},
+		}
+		srv2 := startProtoHubRoutes(t, map[string]proto.Message{
+			"/api/v1/repos/acme/app/drains":   drains2,
+			"/api/v1/repos/acme%2Fapp/drains": drains2,
+			"/api/v1/clients": &hubpb.ClientList{
+				Clients: []*hubpb.ClientInfo{{
+					ClientId: "worker-1", HubRepoId: "acme/app", Status: hubpb.ClientStatus_CLIENT_STATUS_LIVE,
+				}},
+			},
+			"/api/v1/clients/worker-1/state": &hubpb.RepoState{
+				Board: &hubpb.BoardView{
+					Fleet: &hubpb.FleetView{
+						InProgress: []*hubpb.RunView{{Run: "ep-1.1", Bead: "ep-1.1", NeedsInput: false}},
 					},
-				})
-			default:
-				http.NotFound(w, r)
-				return
-			}
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			_, _ = w.Write(raw)
-		}))
-		t.Cleanup(srv2.Close)
+				},
+			},
+		})
 
 		stdout.Reset()
 		stderr.Reset()

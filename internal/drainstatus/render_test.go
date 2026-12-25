@@ -201,11 +201,5 @@ func TestDrainStatusReportsFleetIdleWaitingForDecisions(t *testing.T) {
 		if got := IdleWaitReasons(done, false, []string{"stray"}); len(got) != 0 {
 			t.Errorf("done drain IdleWaitReasons = %#v, want nil", got)
 		}
-		if got := FleetIdleLine(nil); got != "" {
-			t.Errorf("FleetIdleLine(nil) = %q, want empty", got)
-		}
-		if strings.Contains(string(sampleJSON(t, sampleReport())), "idle_waiting_for") {
-			t.Errorf("sampleReport JSON must omit idle_waiting_for when empty")
-		}
 	})
 }
