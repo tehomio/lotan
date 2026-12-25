@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -92,7 +93,29 @@ func CheckHostSetting(key, value string) error {
 		}
 		return nil
 	}
+	if _, ok := hostSettings[key]; !ok {
+		return refuseHostSetting(key, "the list a hub may set", HostSettingKeys())
+	}
 	return checkLifecycleHostSetting(key, value)
+}
+
+// refuseHostSetting is the error for a key outside the list it names: a key under a
+// credential, command, environment, server or sandbox table is refused by name first.
+func refuseHostSetting(key, list string, keys []string) error {
+	if section, never := neverHostSettingSection(key); never {
+		return fmt.Errorf("host setting %q is under [%s], which a hub may never set", key, section)
+	}
+	return fmt.Errorf("host setting %q is not on %s (%s)", key, list, strings.Join(keys, ", "))
+}
+
+// lifecycleHostSettingKeys is the sorted list of per-repository lifecycle keys alone.
+func lifecycleHostSettingKeys() []string {
+	return slices.Sorted(maps.Keys(hostSettings))
+}
+
+// hostConfigSettingKeys is the sorted host-config allowlist.
+func hostConfigSettingKeys() []string {
+	return slices.Sorted(maps.Keys(hostConfigSettings))
 }
 
 // checkLifecycleHostSetting is CheckHostSetting for the per-repository
@@ -100,10 +123,7 @@ func CheckHostSetting(key, value string) error {
 func checkLifecycleHostSetting(key, value string) error {
 	check, ok := hostSettings[key]
 	if !ok {
-		if section, never := neverHostSettingSection(key); never {
-			return fmt.Errorf("host setting %q is under [%s], which a hub may never set", key, section)
-		}
-		return fmt.Errorf("host setting %q is not on the list a hub may set (%s)", key, strings.Join(HostSettingKeys(), ", "))
+		return refuseHostSetting(key, "the list a hub may set in lifecycle.toml (per-repository lifecycle keys only; host-config keys go to config.toml)", lifecycleHostSettingKeys())
 	}
 	if err := check(value, key); err != nil {
 		return fmt.Errorf("host setting %w", err)

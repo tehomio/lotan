@@ -3,8 +3,12 @@ package lifecycleconfig
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
 // A hub host setting lands in the home-local layer, wins resolution, keeps the
@@ -191,5 +195,86 @@ func TestHostConfigSettingRefusesBadValueUnknownAndSecretKeys(t *testing.T) {
 	}
 	if err := CheckHostSetting("disk.gocache_max_gib", "20"); err != nil {
 		t.Errorf("CheckHostSetting rejects the allowlisted key: %v", err)
+	}
+}
+
+// config.toml takes only host-config keys: a per-repository lifecycle key is refused by write and
+// remove with an error naming the host-config allowlist, never silently accepted.
+func TestHostConfigSettingRefusesLifecycleKeys(t *testing.T) {
+	root, _ := privateHome(t)
+	v := &fakeHostConfigValidator{}
+	for name, err := range map[string]error{
+		"write":  WriteHostConfigSetting(root, "acceptance.mode", AcceptanceModeOff, v.validate),
+		"remove": RemoveHostConfigSetting(root, "acceptance.mode", v.validate),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "host-config allowlist") {
+			t.Errorf("%s of a lifecycle key = %v, want a host-config allowlist refusal", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "config.toml")); !os.IsNotExist(err) || len(v.seen) != 0 {
+		t.Errorf("a refused key touched config.toml (%v) or reached validation (%v)", err, v.seen)
+	}
+	if err := WriteHostSetting(root, "disk.gocache_max_gib", "20"); err == nil || strings.Contains(err.Error(), "disk.gocache_max_gib,") || strings.Contains(err.Error(), "(acceptance.mode, disk.") {
+		t.Errorf("lifecycle refusal of a host-config key lists it as settable: %v", err)
+	}
+}
+
+// Concurrent writers never see each other's staged candidate: every call succeeds and the last
+// writer's value leaves a valid 0600 file with no staging files behind.
+func TestHostConfigSettingConcurrentWritesAllSucceed(t *testing.T) {
+	root, _ := privateHome(t)
+	validate := func(path string) error {
+		_, err := os.ReadFile(path)
+		return err
+	}
+	const n = 32
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- WriteHostConfigSetting(root, "disk.gocache_max_gib", strconv.Itoa(i+1), validate)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("concurrent write: %v", err)
+		}
+	}
+	file := filepath.Join(root, "config.toml")
+	info, err := os.Stat(file)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("config.toml = %v, %v, want a 0600 file", info, err)
+	}
+	var doc struct {
+		Disk struct {
+			Gocache float64 `toml:"gocache_max_gib"`
+		} `toml:"disk"`
+	}
+	if _, err := toml.DecodeFile(file, &doc); err != nil || doc.Disk.Gocache < 1 || doc.Disk.Gocache > n {
+		t.Errorf("config.toml decodes to %+v, %v", doc, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(root, ".config.toml.*")); len(left) != 0 {
+		t.Errorf("staging files left behind: %v", left)
+	}
+}
+
+// Removing the only key of [disk] drops the table but keeps the comment documenting the next one.
+func TestHostConfigSettingRemoveKeepsNextTableComment(t *testing.T) {
+	root, _ := privateHome(t)
+	file := filepath.Join(root, "config.toml")
+	if err := os.WriteFile(file, []byte("[disk]\ngocache_max_gib = 10\n\n# update channel\n[update]\nchannel = \"stable\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v := &fakeHostConfigValidator{}
+	if err := RemoveHostConfigSetting(root, "disk.gocache_max_gib", v.validate); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(file)
+	if !strings.Contains(string(got), "# update channel\n[update]") || strings.Contains(string(got), "[disk]") {
+		t.Errorf("after remove:\n%s", got)
 	}
 }

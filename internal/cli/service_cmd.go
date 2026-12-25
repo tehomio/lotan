@@ -201,7 +201,9 @@ func runServiceRefresh(argv []string, opts options, stdout, stderr io.Writer) in
 	if code, ok := parseSubcommand(fs, argv, serviceUsage, stdout, stderr); !ok {
 		return code
 	}
-	if msg := daemonTargetConflict(opts, fs.Args(), all); msg != "" {
+	// Refresh only re-renders unit files keyed by repository, so a state directory override
+	// is irrelevant to it and never conflicts with --all, explicit or implicit.
+	if msg := daemonSelectionConflict(opts, fs.Args(), all); msg != "" {
 		return refuseUsage(stderr, msg, serviceUsage)
 	}
 	if len(fs.Args()) == 0 && opts.repo == "" {

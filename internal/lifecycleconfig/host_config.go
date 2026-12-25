@@ -2,6 +2,8 @@ package lifecycleconfig
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/BurntSushi/toml"
 
@@ -31,7 +34,7 @@ type HostConfigValidator func(path string) error
 // created 0600 when absent.
 func WriteHostConfigSetting(privateRoot, key, value string, validate HostConfigValidator) error {
 	if !IsHostConfigSetting(key) {
-		return checkLifecycleHostSetting(key, value)
+		return refuseHostConfigKey(key)
 	}
 	f, err := hostConfigSettings[key](value)
 	if err != nil {
@@ -47,17 +50,28 @@ func WriteHostConfigSetting(privateRoot, key, value string, validate HostConfigV
 // everything else and dropping a table it leaves empty. A missing file or key is not an error.
 func RemoveHostConfigSetting(privateRoot, key string, validate HostConfigValidator) error {
 	if !IsHostConfigSetting(key) {
-		return checkLifecycleHostSetting(key, "")
+		return refuseHostConfigKey(key)
 	}
 	return editHostConfig(privateRoot, key, validate, func(src []byte) ([]byte, bool, error) {
 		return removeTOMLKey(src, key)
 	})
 }
 
+// refuseHostConfigKey is the error for a key that is not a host-config key: config.toml takes
+// only the compiled host-config allowlist, never a per-repository lifecycle key or a secret.
+func refuseHostConfigKey(key string) error {
+	return refuseHostSetting(key, "the list a hub may set in config.toml, the host-config allowlist", hostConfigSettingKeys())
+}
+
+// hostConfigMu serializes read-modify-write edits of config.toml within the process.
+var hostConfigMu sync.Mutex
+
 func editHostConfig(privateRoot, key string, validate HostConfigValidator, edit func([]byte) ([]byte, bool, error)) error {
 	if privateRoot == "" || validate == nil {
 		return errors.New("host setting: no private root or validator for the host config")
 	}
+	hostConfigMu.Lock()
+	defer hostConfigMu.Unlock()
 	path := filepath.Join(privateRoot, hostConfigFile)
 	src, err := readPrivate(path)
 	missing := errors.Is(err, fs.ErrNotExist)
@@ -83,7 +97,11 @@ func editHostConfig(privateRoot, key string, validate HostConfigValidator, edit 
 		return fmt.Errorf("host setting: %w", err)
 	}
 	defer func() { _ = dir.Close() }()
-	stage := fmt.Sprintf(".%s.candidate-%d", hostConfigFile, os.Getpid())
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return fmt.Errorf("host setting: candidate name: %w", err)
+	}
+	stage := fmt.Sprintf(".%s.candidate-%d-%s", hostConfigFile, os.Getpid(), hex.EncodeToString(rnd[:]))
 	opts := fspath.WriteOptions{Perm: 0o600, Temp: fspath.TempName{Infix: ".tmp-"}}
 	if err := fspath.WriteFileAt(int(dir.Fd()), stage, out, opts); err != nil {
 		return fmt.Errorf("host setting: stage %s: %w", path, err)
@@ -253,6 +271,10 @@ func textRemoveKey(src []byte, key string) ([]byte, error) {
 		}
 	}
 	if empty {
+		// A comment block right before the next table header documents that table: keep it.
+		for end > header+1 && strings.HasPrefix(strings.TrimSpace(lines[end-1]), "#") {
+			end--
+		}
 		lines = append(lines[:header], lines[end:]...)
 	}
 	return joinLines(lines), nil

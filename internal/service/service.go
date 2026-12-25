@@ -186,6 +186,9 @@ func (m Manager) Refresh(u Unit) error {
 	if err := m.validate(u); err != nil {
 		return err
 	}
+	if m.GOOS != "linux" && m.GOOS != "darwin" {
+		return fmt.Errorf("%w: %q", ErrUnsupported, m.GOOS)
+	}
 	if !m.IsInstalled(u.Key) {
 		return fmt.Errorf("%w: %s", ErrNotInstalled, u.Key)
 	}
