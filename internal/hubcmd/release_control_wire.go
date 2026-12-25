@@ -273,8 +273,8 @@ type releaseItemRisk struct{ forge *hubforge.Client }
 
 var _ hubsupervisor.ReleaseItemRisk = releaseItemRisk{}
 
-// migrationsFile is the hubstore migration list the risk scoring reads.
-const migrationsFile = "internal/hubstore/migrations.go"
+// migrationsDir is the hubstore directory holding migration*.go files.
+const migrationsDir = "internal/hubstore"
 
 func (r releaseItemRisk) ItemRisks(ctx context.Context, repo hubstore.Repo, _ hubstore.ReleasePlan, c releasecontrol.Control) ([]releasecontrol.ItemRisk, error) {
 	var out []releasecontrol.ItemRisk
@@ -293,14 +293,14 @@ func (r releaseItemRisk) ItemRisks(ctx context.Context, repo hubstore.Repo, _ hu
 			return nil, fmt.Errorf("reading the files of #%d: %w", it.PR, err)
 		}
 		cand := releaseplan.Candidate{Title: pr.Title, HeadRef: pr.HeadRef, Labels: pr.Labels, ChangedFiles: files}
-		if slices.Contains(files, migrationsFile) {
+		if slices.ContainsFunc(files, releaseplan.IsMigrationFile) {
 			// The migration versions the pull request adds are part of the
 			// digest: a migration pushed after approval must change it.
-			head, err := r.forge.GetFile(ctx, repo, pr.HeadSHA, migrationsFile)
+			headFiles, err := r.migrationFiles(ctx, repo, pr.HeadSHA)
 			if err != nil {
 				return nil, fmt.Errorf("reading the migrations of #%d: %w", it.PR, err)
 			}
-			cand.MigrationsContent = head.Content
+			cand.MigrationFiles = headFiles
 			baseRef := cmp.Or(pr.BaseSHA, pr.BaseRef, repo.DefaultBranch, "main")
 			if _, ok := bases[baseRef]; !ok {
 				if bases[baseRef], err = r.baseMigrationVersions(ctx, repo, baseRef); err != nil {
@@ -315,19 +315,44 @@ func (r releaseItemRisk) ItemRisks(ctx context.Context, repo hubstore.Repo, _ hu
 	return out, nil
 }
 
-// baseMigrationVersions are the migration versions on ref. A base without the
-// file has none; any other failure to read it is an error, never "none".
-func (r releaseItemRisk) baseMigrationVersions(ctx context.Context, repo hubstore.Repo, ref string) ([]int, error) {
-	f, err := r.forge.GetFile(ctx, repo, ref, migrationsFile)
+// migrationFiles reads every internal/hubstore/migration*.go file on ref.
+// A ref without the directory has none; any other failure is an error.
+func (r releaseItemRisk) migrationFiles(ctx context.Context, repo hubstore.Repo, ref string) (map[string][]byte, error) {
+	paths, err := r.forge.ListDir(ctx, repo, ref, migrationsDir)
 	if apiErr := (*hubforge.APIError)(nil); errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading %s on %s: %w", migrationsFile, ref, err)
+		return nil, fmt.Errorf("listing %s on %s: %w", migrationsDir, ref, err)
 	}
-	versions, err := releaseplan.DetectMigrationVersions(f.Content)
+	out := map[string][]byte{}
+	for _, p := range paths {
+		if !releaseplan.IsMigrationFile(p) {
+			continue
+		}
+		f, err := r.forge.GetFile(ctx, repo, ref, p)
+		if err != nil {
+			return nil, fmt.Errorf("reading %s on %s: %w", p, ref, err)
+		}
+		out[p] = f.Content
+	}
+	return out, nil
+}
+
+// baseMigrationVersions are the migration versions on ref. A base without
+// migration files has none; any other failure to read them is an error, never
+// "none".
+func (r releaseItemRisk) baseMigrationVersions(ctx context.Context, repo hubstore.Repo, ref string) ([]int, error) {
+	files, err := r.migrationFiles(ctx, repo, ref)
 	if err != nil {
-		return nil, fmt.Errorf("reading %s on %s: %w", migrationsFile, ref, err)
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, nil
+	}
+	versions, err := releaseplan.DetectMigrationVersionsFromFiles(files)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s on %s: %w", migrationsDir, ref, err)
 	}
 	return versions, nil
 }

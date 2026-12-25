@@ -1839,6 +1839,36 @@ func (c *Client) GetFile(ctx context.Context, repo hubstore.Repo, ref, p string)
 	return &RepoFile{Path: p, Content: data, BlobSHA: out.SHA}, nil
 }
 
+// ListDir lists the file paths directly inside directory p on ref (a branch,
+// tag or commit) from the contents API. Subdirectories are omitted.
+func (c *Client) ListDir(ctx context.Context, repo hubstore.Repo, ref, p string) ([]string, error) {
+	if err := checkRepoPath(p); err != nil {
+		return nil, err
+	}
+	if err := checkBranch(ref); err != nil {
+		return nil, err
+	}
+	rr, err := c.resolve(repo)
+	if err != nil {
+		return nil, err
+	}
+	var entries []struct {
+		Type string `json:"type"`
+		Path string `json:"path"`
+	}
+	q := url.Values{"ref": {ref}}
+	if err := c.do(ctx, http.MethodGet, c.repoPath(rr, "/contents/"+escapeBranch(p)), q, nil, &entries); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.Type == "file" && e.Path != "" {
+			out = append(out, e.Path)
+		}
+	}
+	return out, nil
+}
+
 // CommitFile commits content as the whole of file p on branch with message
 // (PUT /contents/{path}) and returns the new commit's id. blobSHA is the blob
 // of the version being replaced (RepoFile.BlobSHA), so a file that changed

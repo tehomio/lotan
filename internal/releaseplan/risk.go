@@ -81,10 +81,13 @@ type Candidate struct {
 	TargetRepos   []string
 	CompanionRepo string
 	CompanionEpic string
-	// MigrationsContent is the candidate's internal/hubstore/migrations.go.
-	// With MainMigrationVersions it yields the versions the candidate adds and
-	// whether they collide with main.
+	// MigrationsContent is the candidate's internal/hubstore/migrations.go
+	// (single-file callers). When MigrationFiles is non-empty, ScoreCandidate
+	// scans all internal/hubstore/migration*.go files in MigrationFiles via
+	// DetectMigrationVersionsFromFiles instead. With MainMigrationVersions it
+	// yields the versions the candidate adds and whether they collide with main.
 	MigrationsContent     []byte
+	MigrationFiles        map[string][]byte
 	MainMigrationVersions []int
 	RiskPaths             RiskPaths
 }
@@ -141,17 +144,16 @@ func ScoreCandidate(c Candidate) RiskProfile {
 
 	migrationFiles := append(append([]string{}, defaultMigrationFiles...), c.RiskPaths.MigrationFiles...)
 	if hit := firstMatch(files, func(f string) bool {
-		return containsPath(migrationFiles, f) || hasDirSegment(f, "migrations")
+		return IsMigrationFile(f) || containsPath(migrationFiles, f) || hasDirSegment(f, "migrations")
 	}); hit != "" {
 		add(pointsMigration, "database migration: "+hit)
 		solo(TriggerMigration)
 	}
-	if len(c.MigrationsContent) > 0 {
-		versions, err := DetectMigrationVersions(c.MigrationsContent)
+	if versions, hasMigrations, err := detectCandidateMigrations(c); hasMigrations {
 		p.MigrationVersions = addedVersions(versions, c.MainMigrationVersions)
 		detail := ""
 		if err != nil {
-			// An unreadable or inconsistent migrations.go fails closed.
+			// An unreadable or inconsistent migration file fails closed.
 			detail = err.Error()
 		} else if cs := CheckMigrationCollisions(c.MainMigrationVersions, []MigrationCandidate{{Ref: "candidate", Versions: versions}}); len(cs) > 0 {
 			detail = cs[0].Detail
@@ -226,15 +228,28 @@ func IsRiskPath(rp RiskPaths, file string) bool {
 	}
 	f := files[0]
 	migrationFiles := append(append([]string{}, defaultMigrationFiles...), rp.MigrationFiles...)
-	return containsPath(migrationFiles, f) || hasDirSegment(f, "migrations") ||
+	return IsMigrationFile(f) || containsPath(migrationFiles, f) || hasDirSegment(f, "migrations") ||
 		containsPath(rp.ProtoFiles, f) || (strings.HasPrefix(f, "proto/") && strings.HasSuffix(f, ".proto")) ||
 		isSecuritySurface(f, rp)
 }
 
+func detectCandidateMigrations(c Candidate) ([]int, bool, error) {
+	if len(c.MigrationFiles) > 0 {
+		versions, err := DetectMigrationVersionsFromFiles(c.MigrationFiles)
+		return versions, true, err
+	}
+	if len(c.MigrationsContent) > 0 {
+		versions, err := DetectMigrationVersions(c.MigrationsContent)
+		return versions, true, err
+	}
+	return nil, false, nil
+}
+
 // isStagingSurface reports whether f forces a staging soak: a hub surface
-// prefix, or a Dockerfile anywhere in the tree (Dockerfile, Dockerfile.*).
+// prefix, a hubstore migration file, or a Dockerfile anywhere in the tree
+// (Dockerfile, Dockerfile.*).
 func isStagingSurface(f string) bool {
-	if hasAnyPrefix(f, stagingPrefixes) {
+	if IsMigrationFile(f) || hasAnyPrefix(f, stagingPrefixes) {
 		return true
 	}
 	base := path.Base(f)

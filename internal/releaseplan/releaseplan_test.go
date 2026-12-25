@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/releasetrain"
 )
 
@@ -48,6 +49,14 @@ func TestScoreCandidateTrainKinds(t *testing.T) {
 		{
 			name:         "migration forces solo and staging",
 			in:           Candidate{Title: "feat(hubstore): v7", ChangedFiles: []string{"internal/hubstore/migrations.go"}},
+			wantKind:     TrainSolo,
+			wantScore:    50,
+			wantTriggers: []string{TriggerMigration},
+			wantPlan:     true, wantPromote: true, wantStaging: true,
+		},
+		{
+			name:         "standalone YYYYMMDDNN migration forces solo and staging",
+			in:           Candidate{Title: "feat(hubstore): ops table", ChangedFiles: []string{"internal/hubstore/migration_2026122401_ops.go"}},
 			wantKind:     TrainSolo,
 			wantScore:    50,
 			wantTriggers: []string{TriggerMigration},
@@ -156,6 +165,65 @@ func TestDetectMigrationVersionsOnRealHubstore(t *testing.T) {
 	if err != nil || len(versions) == 0 || versions[0] != 1 {
 		t.Fatalf("DetectMigrationVersions(hubstore) = %v, %v", versions, err)
 	}
+	fsVersions, err := DetectMigrationVersionsFromFS(os.DirFS("../hubstore"), ".")
+	if err != nil || !reflect.DeepEqual(fsVersions, hubstore.SchemaVersions()) {
+		t.Fatalf("DetectMigrationVersionsFromFS(hubstore) = %v, %v; want %v", fsVersions, err, hubstore.SchemaVersions())
+	}
+}
+
+func TestDetectMigrationVersionsMultiFileAndRanges(t *testing.T) {
+	standalone := func(v string) []byte {
+		return []byte(fmt.Sprintf("package hubstore\nfunc init() { registerMigration(migration{version: %s, statements: []string{`SELECT 1`}}) }\n", v))
+	}
+
+	// Valid mix of legacy migrations.go + non-contiguous YYYYMMDDNN standalone files,
+	// ignoring *_test.go and unrelated files.
+	files := map[string][]byte{
+		"internal/hubstore/migrations.go":                      src("14"),
+		"internal/hubstore/migration_2026122401_alpha.go":      standalone("2026122401"),
+		"internal/hubstore/migration_2026123102_beta.go":       standalone("2026123102"),
+		"internal/hubstore/migration_2026122401_alpha_test.go": standalone("2026122401"),
+		"internal/hubstore/store.go":                           []byte("package hubstore\nvar x = 1\n"),
+	}
+	got, err := DetectMigrationVersionsFromFiles(files)
+	if err != nil || !reflect.DeepEqual(got, []int{1, 2, 14, 2026122401, 2026123102}) {
+		t.Fatalf("DetectMigrationVersionsFromFiles = %v, %v", got, err)
+	}
+
+	// Duplicate YYYYMMDDNN across two standalone files in the same PR.
+	dupFiles := map[string][]byte{
+		"internal/hubstore/migrations.go":                 src("14"),
+		"internal/hubstore/migration_2026122401_alpha.go": standalone("2026122401"),
+		"internal/hubstore/migration_2026122401_beta.go":  standalone("2026122401"),
+	}
+	if _, err := DetectMigrationVersionsFromFiles(dupFiles); !errors.Is(err, ErrMigrationSequence) {
+		t.Fatalf("duplicate across files err = %v, want ErrMigrationSequence", err)
+	}
+
+	// Boundary acceptance: legacy max, timestamp min, timestamp max (int32 max).
+	for _, valid := range []string{"99999999", "2000010100", "2147483647"} {
+		if _, err := DetectMigrationVersions(standalone(valid)); err != nil {
+			t.Errorf("valid version %s rejected: %v", valid, err)
+		}
+	}
+	// Out-of-range versions must be rejected.
+	for _, invalid := range []string{"0", "100000000", "2000010099", "2147483648"} {
+		if _, err := DetectMigrationVersions(standalone(invalid)); err == nil {
+			t.Errorf("invalid version %s accepted, want error", invalid)
+		}
+	}
+
+	// IsMigrationFile matching.
+	for _, p := range []string{"internal/hubstore/migrations.go", "internal/hubstore/migration_2026122401_ops.go"} {
+		if !IsMigrationFile(p) {
+			t.Errorf("IsMigrationFile(%q) = false, want true", p)
+		}
+	}
+	for _, p := range []string{"internal/hubstore/migrations_test.go", "internal/hubstore/migration_2026122401_ops_test.go", "internal/hubstore/store.go", "other/migrations.go"} {
+		if IsMigrationFile(p) {
+			t.Errorf("IsMigrationFile(%q) = true, want false", p)
+		}
+	}
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Deterministic release-plan risk scoring and migration collision gate
@@ -186,13 +254,45 @@ func TestCheckMigrationCollisions(t *testing.T) {
 			}
 		})
 	}
-	// main reserved 3 and went on to 4: a late 3 fills the gap; a second 4 collides.
+	// A new legacy sequential version <= max(legacyMainVersions) collides with main,
+	// even if that integer was skipped in main.
 	gappy := []int{1, 2, 4}
-	if got := CheckMigrationCollisions(gappy, []MigrationCandidate{{Ref: "late", BaseVersions: []int{1, 2}, Versions: []int{1, 2, 3}}}); len(got) != 0 {
-		t.Fatalf("late gap-fill collisions = %+v, want none", got)
+	if got := CheckMigrationCollisions(gappy, []MigrationCandidate{{Ref: "late", BaseVersions: []int{1, 2}, Versions: []int{1, 2, 3}}}); len(got) != 1 || got[0].Ref != "late" || got[0].Version != 3 || got[0].Conflict != "main" {
+		t.Fatalf("legacy <= maxLegacyMain collisions = %+v, want late:3 against main", got)
 	}
 	if got := CheckMigrationCollisions(gappy, []MigrationCandidate{{Ref: "dup", BaseVersions: []int{1, 2}, Versions: []int{1, 2, 4}}}); len(got) != 1 || got[0].Ref != "dup" || got[0].Version != 4 || got[0].Conflict != "main" {
 		t.Fatalf("already-on-main collisions = %+v, want dup:4 against main", got)
+	}
+
+	// Timestamped YYYYMMDDNN versions: non-contiguous dates across PRs (and dates
+	// earlier than another landed timestamp on main) do not collide; duplicate
+	// YYYYMMDDNN across PRs, against main, or within a PR do collide.
+	tsMain := []int{1, 2, 14, 2026122501}
+	tsClean := CheckMigrationCollisions(tsMain, []MigrationCandidate{
+		{Ref: "pr-a", BaseVersions: []int{1, 2, 14}, Versions: []int{1, 2, 14, 2026122401}},
+		{Ref: "pr-b", BaseVersions: []int{1, 2, 14}, Versions: []int{1, 2, 14, 2026122901}},
+	})
+	if len(tsClean) != 0 {
+		t.Fatalf("non-contiguous YYYYMMDDNN collisions = %+v, want none", tsClean)
+	}
+	tsDupPRs := CheckMigrationCollisions(tsMain, []MigrationCandidate{
+		{Ref: "pr-a", BaseVersions: []int{1, 2, 14}, Versions: []int{1, 2, 14, 2026122601}},
+		{Ref: "pr-b", BaseVersions: []int{1, 2, 14}, Versions: []int{1, 2, 14, 2026122601}},
+	})
+	if len(tsDupPRs) != 1 || tsDupPRs[0].Code != ReasonMigrationVersionCollision || tsDupPRs[0].Ref != "pr-b" || tsDupPRs[0].Conflict != "pr-a" || tsDupPRs[0].Version != 2026122601 {
+		t.Fatalf("duplicate YYYYMMDDNN across PRs = %+v, want pr-b:2026122601 vs pr-a", tsDupPRs)
+	}
+	tsDupMain := CheckMigrationCollisions(tsMain, []MigrationCandidate{
+		{Ref: "pr-c", BaseVersions: []int{1, 2, 14}, Versions: []int{1, 2, 14, 2026122501}},
+	})
+	if len(tsDupMain) != 1 || tsDupMain[0].Conflict != "main" || tsDupMain[0].Version != 2026122501 {
+		t.Fatalf("duplicate YYYYMMDDNN against main = %+v, want pr-c:2026122501 vs main", tsDupMain)
+	}
+	tsDupSelf := CheckMigrationCollisions(tsMain, []MigrationCandidate{
+		{Ref: "pr-self", BaseVersions: []int{1, 2, 14}, Versions: []int{1, 2, 14, 2026122701, 2026122701}},
+	})
+	if len(tsDupSelf) != 1 || tsDupSelf[0].Conflict != "pr-self" || tsDupSelf[0].Version != 2026122701 {
+		t.Fatalf("duplicate YYYYMMDDNN within PR = %+v, want pr-self:2026122701 vs pr-self", tsDupSelf)
 	}
 	order := MigrationRebaseOrder(main, []MigrationCandidate{
 		{Ref: "#519", Versions: []int{1, 2, 3, 4, 5}}, {Ref: "noop", Versions: main}, {Ref: "lgw5", Versions: []int{1, 2, 3, 4, 5}},

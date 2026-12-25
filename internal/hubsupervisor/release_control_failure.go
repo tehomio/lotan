@@ -953,7 +953,7 @@ func (r *rcRun) fixChange(n int) (releasecontrol.Change, error) {
 }
 
 func isMigrationFile(f string, rp releaseplan.RiskPaths) bool {
-	return f == "internal/hubstore/migrations.go" || slices.Contains(rp.MigrationFiles, f)
+	return releaseplan.IsMigrationFile(f) || slices.Contains(rp.MigrationFiles, f)
 }
 
 // mergedSince lists everything merged to the default branch since the

@@ -72,6 +72,14 @@ func migrationsSource(versions ...int) []byte {
 // holds headVersions, and a base commit baseStatus answers for.
 func riskForgeFixture(t *testing.T, headVersions []int, baseStatus int, baseVersions []int) *hubforge.Client {
 	t.Helper()
+	return riskForgeFixtureWithFiles(t, headVersions, nil, baseStatus, baseVersions)
+}
+
+// riskForgeFixtureWithFiles serves PR #7 with migrations.go holding
+// headVersions plus any extraHeadFiles (e.g. internal/hubstore/migration_YYYYMMDDNN_x.go)
+// included in both the PR file list and the head directory listing.
+func riskForgeFixtureWithFiles(t *testing.T, headVersions []int, extraHeadFiles map[string][]byte, baseStatus int, baseVersions []int) *hubforge.Client {
+	t.Helper()
 	const headSHA, baseSHA = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 	mux := http.NewServeMux()
 	reply := func(v any) http.HandlerFunc {
@@ -84,10 +92,36 @@ func riskForgeFixture(t *testing.T, headVersions []int, baseStatus int, baseVers
 	}))
 	mux.HandleFunc("GET /repos/org/app/actions/runs", reply(map[string]any{"workflow_runs": []any{}}))
 	mux.HandleFunc("GET /repos/org/app/commits/"+headSHA+"/status", reply(map[string]any{"state": "pending", "statuses": []any{}}))
-	mux.HandleFunc("GET /repos/org/app/pulls/7/files", reply([]any{map[string]any{"filename": migrationsFile}}))
+	const migrationsFile = "internal/hubstore/migrations.go"
+	prFiles := []any{map[string]any{"filename": migrationsFile}}
+	headListing := []map[string]any{{"type": "file", "path": migrationsFile}}
+	extraPaths := make([]string, 0, len(extraHeadFiles))
+	for p := range extraHeadFiles {
+		extraPaths = append(extraPaths, p)
+	}
+	slices.Sort(extraPaths)
+	for _, p := range extraPaths {
+		prFiles = append(prFiles, map[string]any{"filename": p})
+		headListing = append(headListing, map[string]any{"type": "file", "path": p})
+	}
+	mux.HandleFunc("GET /repos/org/app/pulls/7/files", reply(prFiles))
 	file := func(content []byte) map[string]any {
 		return map[string]any{"type": "file", "encoding": "base64", "sha": headSHA, "content": base64.StdEncoding.EncodeToString(content)}
 	}
+	mux.HandleFunc("GET /repos/org/app/contents/"+migrationsDir, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("ref") {
+		case headSHA:
+			_ = json.NewEncoder(w).Encode(headListing)
+		case baseSHA:
+			if baseStatus != http.StatusOK {
+				http.Error(w, `{"message":"nope"}`, baseStatus)
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"type": "file", "path": migrationsFile}})
+		default:
+			http.NotFound(w, r)
+		}
+	})
 	mux.HandleFunc("GET /repos/org/app/contents/"+migrationsFile, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("ref") {
 		case headSHA:
@@ -102,6 +136,16 @@ func riskForgeFixture(t *testing.T, headVersions []int, baseStatus int, baseVers
 			http.NotFound(w, r)
 		}
 	})
+	for _, p := range extraPaths {
+		content := extraHeadFiles[p]
+		mux.HandleFunc("GET /repos/org/app/contents/"+p, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("ref") != headSHA {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(file(content))
+		})
+	}
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	token := filepath.Join(t.TempDir(), "token")
@@ -131,6 +175,14 @@ func TestReleaseItemRiskReadsTheMigrationsTheChangeAddsToItsBase(t *testing.T) {
 	again, err := risks(riskForgeFixture(t, []int{1, 2, 3, 4}, http.StatusOK, []int{1, 2}))
 	if err != nil || len(again) != 1 || !slices.Equal(again[0].MigrationVersions, []int{3, 4}) {
 		t.Fatalf("ItemRisks after another migration = %+v, %v, want versions 3 and 4", again, err)
+	}
+	// A standalone timestamped migration_<YYYYMMDDNN>_<slug>.go file is read from the head directory listing.
+	extra := map[string][]byte{
+		"internal/hubstore/migration_2026122401_x.go": []byte("package hubstore\n\nfunc init() {\n\tregisterMigration(migration{version: 2026122401, statements: []string{`SELECT 2026122401`}})\n}\n"),
+	}
+	stamped, err := risks(riskForgeFixtureWithFiles(t, []int{1, 2, 3}, extra, http.StatusOK, []int{1, 2}))
+	if err != nil || len(stamped) != 1 || !slices.Equal(stamped[0].MigrationVersions, []int{3, 2026122401}) {
+		t.Fatalf("ItemRisks with timestamped migration file = %+v, %v, want versions 3 and 2026122401", stamped, err)
 	}
 	// A base without the file has no versions; any other failure reading
 	// it fails closed instead of guessing none.

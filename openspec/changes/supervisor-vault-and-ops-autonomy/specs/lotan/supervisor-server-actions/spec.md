@@ -15,6 +15,16 @@
 - **WHEN** `lotan-server` uses `auth_method = "kubernetes"` and Vault returns HTTP `400` (`max ttl`) or HTTP `403` on renewal or lease minting
 - **THEN** `lotan-server` re-reads `k8s_jwt_file`, logs in via `/v1/auth/<k8s_mount>/login`, retries the operation with the new in-memory token, emits zero `vault:reauth` wakes, and escalates `ErrReauth` only if login fails `max_reauth_failures` times in a row
 
+### Requirement: Deterministic release-plan risk scoring and migration collision gate
+
+`lotan-server` SHALL compute a deterministic risk profile for candidate pull requests and epics, classifying each release plan as `patch`, `batchable`, or `solo` in `hub_release_plans` (migration v9). It SHALL parse `internal/hubstore/migration*.go` via Go AST to detect duplicate migration versions (new legacy sequential versions `< 2000010100` at or below main's highest legacy version collide; timestamped `YYYYMMDDNN` versions never need to be contiguous; a version already on main or claimed by two candidates collides) and SHALL refuse colliding or incompatible capability merges with HTTP `409` while a `solo` plan or active RC is in flight, honoring `RoleAdmin` overrides.
+
+#### Scenario: Migration version collision and solo train block incompatible capability merges
+
+- **WHEN** a candidate capability PR adds a `hubstore` migration version that duplicates another open PR or while an active `solo` release plan is in flight
+- **THEN** `POST /api/v1/repos/{repoId}/release-plans` classifies the migration PR as `solo` and records `migration-version-collision`
+- **AND** `POST /api/v1/repos/{repoId}/prs/{number}/merge` refuses an incompatible capability PR with HTTP `409` (`release-plan-blocked` or `migration-version-collision`) and audits `AuditDenied`
+
 ## ADDED Requirements
 
 ### Requirement: Shared GitHub OIDC verifier and CI-brokered deploy job endpoints

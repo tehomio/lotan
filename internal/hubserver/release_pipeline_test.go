@@ -120,6 +120,44 @@ func TestReleasePlanCreateScoringCollisionsAndRBAC(t *testing.T) {
 		t.Fatalf("rebaseOrder = %v, want 2 entries", body["rebaseOrder"])
 	}
 
+	// Standalone YYYYMMDDNN migration files are scored as migrations and duplicate
+	// YYYYMMDDNN versions across two candidates are flagged through the wired gate.
+	standaloneDup := "package hubstore\nfunc init() { registerMigration(migration{version: 2026122401, statements: []string{`SELECT 1`}}) }\n"
+	standalonePayload := map[string]any{
+		"planId":                "plan-collide-ts",
+		"mainMigrationVersions": []int{1, 2, 3},
+		"candidates": []map[string]any{
+			{
+				"ref":          "#31",
+				"title":        "feat(store): standalone a",
+				"changedFiles": []string{"internal/hubstore/migration_2026122401_a.go"},
+				"migrationFiles": map[string]string{
+					"internal/hubstore/migrations.go":             sampleMigrationsV9,
+					"internal/hubstore/migration_2026122401_a.go": standaloneDup,
+				},
+			},
+			{
+				"ref":          "#32",
+				"title":        "feat(store): standalone b",
+				"changedFiles": []string{"internal/hubstore/migration_2026122401_b.go"},
+				"migrationFiles": map[string]string{
+					"internal/hubstore/migrations.go":             sampleMigrationsV9,
+					"internal/hubstore/migration_2026122401_b.go": standaloneDup,
+				},
+			},
+		},
+	}
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup, jsonOf(t, standalonePayload))
+	if code != http.StatusCreated {
+		t.Fatalf("POST standalone colliding plan = %d %v, want 201", code, body)
+	}
+	if body["trainKind"] != releaseplan.TrainSolo {
+		t.Fatalf("standalone colliding plan trainKind = %v, want solo", body["trainKind"])
+	}
+	if colErr, _ := body["collisionError"].(string); !strings.Contains(colErr, releaseplan.ReasonMigrationVersionCollision) || !strings.Contains(colErr, "2026122401") {
+		t.Fatalf("standalone collisionError = %q, want %s mentioning 2026122401", colErr, releaseplan.ReasonMigrationVersionCollision)
+	}
+
 	// GET list with state filter and GET single plan detail.
 	code, listBody := apiJSON(t, http.MethodGet, base+actionRepoURL+"/release-plans?state=active", sup, "")
 	if code != http.StatusOK {
