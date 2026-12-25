@@ -393,13 +393,18 @@ The Hub Web UI SHALL expose a read-only `Security` tab (`/repos/:client/security
 
 ### Requirement: Hub shows only sev1 as needs-you, digest separately
 
-The Hub Web UI SHALL count only `needs_you_escalations` (sev1 escalations the hub flags `needs_you`) in the Supervisors navigation badge and the Overview "Needs you" KPI; worker questions, approvals and every other escalation SHALL keep neutral counts. It SHALL show needs-you escalations first, on the Overview (fetched from `GET /api/v1/supervisors/{id}/runtime`, tolerating `404` and `409`) and on the supervisor workstation, each with what happened, what is at risk (impact and at-risk classes), the one thing to do and, when set, what changed. It SHALL list everything else in a separate, quiet Digest (not-urgent decisions, overdue chores, items in hand, answered items with the operator's answer, and recently closed items with their reason) that counts as nothing waiting. The escalation answer box SHALL post `{"text"}` to `POST /api/v1/supervisors/{id}/escalations/{escalationId}/answer`. These views SHALL meet WCAG 2.2 AA.
+The Hub Web UI SHALL count only `needs_you_escalations` — checked `sev1` alerts OR owner-only decisions (worker questions, parked runs needing a human, held blockers, `owner-decision` action) whatever their severity, flagged `needs_you` by the hub, shown once with the question's own text and removed when answered — in the Supervisors navigation badge and the Overview "Needs you" KPI; raw client questions, approvals and every other escalation SHALL keep neutral counts. Severity stays for alerts: non-sev1 owner decisions in Needs you SHALL carry a "Decision needed" badge rather than `sev1` and omit an empty "At risk" section unless impact or at-risk classes are stated. It SHALL show needs-you escalations first, on the Overview (fetched from `GET /api/v1/supervisors/{id}/runtime`, tolerating `404` and `409`) and on the supervisor workstation, each with what happened, what is at risk (when stated or `sev1`), the one thing to do and, when set, what changed. It SHALL list everything else in a separate, quiet Digest (not-urgent decisions, overdue chores, items in hand, answered items with the operator's answer, and recently closed items with their reason) that counts as nothing waiting. The escalation answer box SHALL post `{"text"}` to `POST /api/v1/supervisors/{id}/escalations/{escalationId}/answer`. These views SHALL meet WCAG 2.2 AA.
 
 #### Scenario: The 2026-12-24 escalations show one sev1 and a digest
 
 - **WHEN** a supervisor reports 1 needs-you escalation (a failing disk) and 9 digest escalations
 - **THEN** the Supervisors badge and the Overview "Needs you" KPI show 1, the failing-disk card renders first with its impact and "Do this" action, and the Digest lists the other 9 without adding to any count
 - **AND** an answer typed on an escalation posts to its answer route
+
+#### Scenario: Non-sev1 owner decisions render in Needs you with a Decision needed badge
+
+- **WHEN** a supervisor reports a checked non-sev1 owner-only decision (worker question, parked run needing a human, held blocker, or `owner-decision` action) flagged `needs_you` alongside a `sev1` alert
+- **THEN** both render in Needs you on the Overview and supervisor workstation, the owner decision carries a "Decision needed" badge (not `sev1`) with the question's own text and no empty "At risk" section, and it is removed from Needs you once answered
 
 ### Requirement: Hub UI surfaces and manages repo-level blanket deploy authorization
 
