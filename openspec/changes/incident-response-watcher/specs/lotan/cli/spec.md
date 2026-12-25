@@ -7,7 +7,7 @@ The `lotan` CLI SHALL provide a `watcher` command group supporting both no-serve
 #### Scenario: Standalone lotan watcher run executes built-in and external plugins over local SQLite without lotan-server
 
 - **WHEN** an operator invokes `lotan watcher run --config <path> --db <sqlite-path> --once --json` with built-in and external (`external-http` and `external-exec`) plugins configured
-- **THEN** `lotan` executes one full patrol cycle against the local SQLite v15 schema without contacting a hub, enforces zero-shell env scrubbing and 64 KiB caps on `external-exec`, opens local incidents and pending approval cards as configured, and emits a valid `lotan.watcher.run/v1` JSON report
+- **THEN** `lotan` executes one full patrol cycle against the local SQLite v15 schema without contacting a hub or seeding `hub_repos`, enforces zero-shell env scrubbing and 64 KiB caps on `external-exec`, tracks pending Tier 1 approvals in `hub_incident_actions` (`status = "pending_approval"`), and emits a valid `lotan.watcher.run/v1` JSON report
 
 #### Scenario: Dedicated lotan watcher runner connects to lotan-server over gRPC and executes dispatched WatchJobs
 

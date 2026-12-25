@@ -248,7 +248,8 @@ CREATE INDEX idx_hub_notification_log_repo ON hub_notification_log (hub_repo_id,
 - **Unified ingest (`internal/hubsupervisor/host.go`, `defects_host.go`):** Remove the `h.defectsManaged()` hijack in `Host.IngestAlertWebhook`. `AlertsFlow` always persists the canonical `hub_incidents` row, appends `hub_incident_events`, evaluates silences/remediations/notifications, and invokes registered `IncidentSubscriber` hooks. `HubDefectsAdapter` subscribes to `IncidentSubscriber` to drive `DefectsFlow.IngestEvent` and `AdoptAlertBead` without duplicating beads or bypassing incident tracking.
 - **Idempotency across restarts:**
   - `UpsertIncident` keys on `UNIQUE (hub_repo_id, fingerprint)` — reopening a `resolved` incident increments `occurrence_count`, resets `status = 'open'`, and logs a `'reopened'` event.
-  - Pending Tier 1 approval cards use deterministic `hub_approvals.target_ref = "<incident_id>:<playbook>:<attempt>"`, checked before insert so restarts never open duplicate approval cards.
+  - Pending Tier 1 approval cards on `lotan-server` use deterministic `hub_approvals.target_ref = "<incident_id>:<playbook>:<attempt>"`, checked before insert so restarts never open duplicate approval cards.
+  - **Standalone no-server approval storage (`lotan watcher run`):** Because `hub_approvals` enforces a foreign key to `hub_repos` under `PRAGMA foreign_keys = 1`, `StandaloneEngine` tracks local pending approvals solely via `hub_incident_actions` (`status = 'pending_approval'`, zero FK to `hub_repos`), and `lotan watcher approve|reject --local <db>` decides those action rows directly without seeding `hub_repos`.
   - Any `hub_incident_actions` row left `dispatched` past `deadline_at` on startup reconciles to `aborted` without blind retry.
   - `held_quiet` notification rows survive restart and flush automatically once `now >= hold_until`.
 - **Daily pruning (`Store.PruneIncidents`):** Resolved/suppressed incidents after `90d`, check runs after `14d` (keeping latest row per `(hub_repo_id, check_name)` so failure streaks survive), and terminal notifications after `30d`.
@@ -289,7 +290,7 @@ CREATE INDEX idx_hub_notification_log_repo ON hub_notification_log (hub_repo_id,
 
 ## 5. Configuration Schema (`--supervisor-config` TOML)
 
-All watcher and notifier tables are strictly server/operator-local (`--supervisor-config` or standalone `lotan watcher run --config`); `internal/config/enterprise.go` `committableKeys` MUST NOT include `watcher` or `notifiers`. Startup validation fails closed (`exit 2`) on unknown keys, invalid durations/timezones/regexes, conflicting `*_file`/`*_env`, or `external-exec`/`external-mcp` configured on `lotan-server`.
+All watcher and notifier tables are strictly server/operator-local (`--supervisor-config` or standalone `lotan watcher run --config`); `internal/config/enterprise.go` `committableKeys` MUST NOT include `watcher` or `notifiers`. `validateAlertsFlow` (`internal/hubcmd/supervisor_config.go`) is updated so `[flows.alerts] enabled = true` is satisfied when `[watcher] enabled = true` even if zero `[alerts.sources.*]`/`[alerts.webhooks.*]` are configured. Startup validation fails closed (`exit 2`) on unknown keys, invalid durations/timezones/regexes, conflicting `*_file`/`*_env`, or `external-exec`/`external-mcp` configured on `lotan-server`.
 
 ```toml
 [flows.alerts]
@@ -298,7 +299,7 @@ enabled = true
 [notifiers.discord_ops]
 enabled = true
 plugin = "discord"                              # discord | slack | webhook | external-http
-webhook_url_file = "/run/lotan/notifiers/discord-ops-url"
+webhook_url_file = "/var/run/lotan-notifiers/discord-ops-url"
 events = ["incident_opened", "incident_escalated", "incident_resolved", "approval_pending", "escalation_needs_decision", "digest"]
 min_severity = "sev3"
 repos = ["tehomio/tevel", "tehomio/lotan"]
@@ -464,12 +465,15 @@ pattern = "^[A-Fa-f0-9]{16,64}$"
 ## 6. Security, Blast-Radius & Rollback Analysis
 
 ### Least-Privilege Security Matrix (`tehomio/tevel`)
-- **`lotan-server` (unchanged):** Distroless non-root `65532:65532`, `automountServiceAccountToken: false`, **zero K8s RBAC**, **zero new internal egress** in `lotan-server/chart/templates/networkpolicy-egress.yaml`. Gains only read-only VSO secret for public Discord notifier URL (`kv/data/lotan-server/notifiers`) and, in Phase 3, narrow ingress on `:7420` from `observability/grafana` for webhook push.
-- **`lotan-watcher-runner` (new in-cluster pod in `infra`):** Distroless static Go image (`65532:65532`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`, `seccompProfile: RuntimeDefault`), dedicated ServiceAccount bound to a **read-only** `ClusterRole` mirroring `agent-probe-read` (`tevel/infra/layers/40-cluster/agent-probe/agent-probe.yaml`: zero `secrets` read, zero `impersonate`, zero writes).
+- **`lotan-server` (unchanged):** Distroless non-root `65532:65532`, `automountServiceAccountToken: false`, **zero K8s RBAC**, **zero new internal egress** in `lotan-server/chart/templates/networkpolicy-egress.yaml`. Gains only read-only VSO secret mounted at `/var/run/lotan-notifiers/` (matching `/var/run/lotan-github` for in-place symlink rotation without overlapping `/run/lotan` `emptyDir`) and, in Phase 3, narrow ingress on `:7420` from `observability/grafana` for webhook push.
+- **`lotan-watcher-runner` (new in-cluster pod in `infra`):** Distroless static Go image (`65532:65532`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`, `seccompProfile: RuntimeDefault`), dedicated ServiceAccount bound to a **read-only** `ClusterRole` mirroring `agent-probe-read` (`tevel/infra/layers/40-cluster/agent-probe/agent-probe.yaml`: zero `secrets` read, zero `impersonate`, zero writes) **plus** `get,list` on `vaultdynamicsecrets` under `secrets.hashicorp.com`.
 - **NetworkPolicies (both egress on runner AND companion ingress on targets):**
   - `lotan-watcher-runner` egress: `kube-dns:53`, `lotan-server.infra:7420`, K8s API (`:6443` read-only), `observability` (`mimir:9009`, `loki:3100`, `grafana:3000`), `media` (`prowlarr:9696`, `sonarr:8989`, `radarr:7878`, `bazarr:6767`), `asherah` (`prod-zaphon:8080`). **Zero** egress to Postgres, Dolt, Vault, Proxmox, SSH, or internet.
   - Companion target ingress rules in `tevel`: add `infra/lotan-watcher-runner` to `observability/network-policies`, `media` (`prowlarr`/`sonarr`/`radarr` `networkPolicy.clients`), and `asherah/network-policies` (`prod-zaphon:8080`).
-- **Vault / VSO separation:** New `vso-infra-lotan-watcher-runner` role reads **only** `kv/data/lotan-watcher-runner/*` (repo-scoped `RoleWorker` hub token, `*arr` API keys, dedicated **read-only** Grafana service-account token — never the admin TF token in `kv/grafana/service-account`). `lotan-server` never reads target app API keys; `lotan-watcher-runner` never reads hub DB, Dolt, GitHub forge, admin token, or Vault broker credentials.
+- **Vault / VSO declared secret registry (`tevel` `secret-registry/`):** All VSO roles and reader policies follow `tevel`'s CI-enforced secret registry (`infra/layers/50-platform/terraform/vault/prod/secret-registry.tf`, gated by `mise run vault:registry:check`):
+  - Declare new issuer paths in `secret-registry/paths/*.yaml`: `lotan-watcher-runner/hub-token`, `grafana/watcher-ro-token` (dedicated **read-only** Grafana service-account token, never the admin TF token), `lotan-server/notifiers` (or existing `discord/webhooks/*` path), and Phase 3 `lotan-server/grafana-webhook`.
+  - Add `secret-registry/readers/vault-registry/lotan-watcher-runner.yaml` (generating `vso-infra-lotan-watcher-runner`) reading its hub token, read-only Grafana SA token, and the **existing canonical `*arr` issuer paths** (`prowlarr/api-key`, `sonarr/api-key`, `radarr/api-key`, `bazarr/api-key` — zero secret duplication).
+  - Update `secret-registry/readers/vault-registry/lotan-server.yaml`, `infra/catalog/services/lotan-server.yaml`, and `docs/secrets.md`. `lotan-server` never reads target app API keys; `lotan-watcher-runner` never reads hub DB, Dolt, GitHub forge, admin token, or Vault broker credentials.
 - **Injection & privilege defenses:** Dual-side `ParamSchema` validation (rejecting shell metacharacters), zero shell execution, 64 KiB/512 B scrubbed evidence bounds framed in `<untrusted-flow-data>`, `RoleAdmin` + OIDC step-up required to approve `incident-remediate` cards (`RoleWorker`/`RoleSupervisor` refused `403`), and server-side SSRF `DialContext` guard on `NotifierPlugin`.
 
 ### Rollback Plan
@@ -481,10 +485,10 @@ pattern = "^[A-Fa-f0-9]{16,64}$"
 ## 7. Hub HTTP/SSE APIs, Observability, Hub UI & Self-Hosted DevEx
 
 - **HTTP routes & RBAC (`internal/hubserver/`):**
-  - Read (`viewerRoutes` + `supervisorRoute` + `scopedAdminAdmitted`): `GET /api/v1/repos/{repoId}/incidents`, `GET /api/v1/repos/{repoId}/incidents/{incidentId}`, `GET /api/v1/repos/{repoId}/watcher/checks`, `GET /api/v1/watcher/runners`.
+  - Read (`viewerRoutes` + `supervisorRoute` + `scopedAdminAdmitted`): `GET /api/v1/repos/{repoId}/incidents`, `GET /api/v1/repos/{repoId}/incidents/{incidentId}`, `GET /api/v1/repos/{repoId}/watcher/checks`, `GET /api/v1/watcher/runners` (collection route explicitly allowed in `supervisorRoute`/`supervisorAdmitted`/`scopedAdminAdmitted` and filtered per-row via `allowsRepo(r, ...)`).
   - Operator actions (`operatorRoutes` + `supervisorRoute`, audited): `POST /api/v1/repos/{repoId}/incidents/{incidentId}/resolve`, `POST /api/v1/repos/{repoId}/incidents/{incidentId}/suppress`, `POST /api/v1/repos/{repoId}/watcher/run-check`.
   - Admin-only (`stepUpRoutes` + `humanOnlyRoute`, audited): `POST /api/v1/repos/{repoId}/incidents/{incidentId}/remediate`, plus existing `POST /api/v1/approvals/{approvalId}/decide` for `kind = "incident-remediate"` (admin + OIDC step-up for `approve`, operator permitted for `reject`).
-  - SSE: new `ChangeIncidents = "incidents"` event.
+  - SSE: new `ChangeIncidents = "incidents"` event emitted via `NotifyStore` (`internal/hubserver/notify.go`).
 - **Bounded-cardinality OTel metrics (`internal/telemetry/incidents.go`):** 6 instruments (`lotan.incident.checks`, `lotan.incident.check.duration`, `lotan.incident.open`, `lotan.incident.remediations`, `lotan.incident.notifications`, `lotan.incident.runners.connected`), capped at 32 checks/playbooks per repo and 16 notifiers overflowing to `"other"`, zero high-cardinality IDs.
 - **Hub UI (`internal/hubui/web/`):** New `Incidents` tab on `RepoPage` (`Incidents.tsx`) with check health strip, incident list/timeline drawer, resolve/suppress/run-check actions, live SSE updates, and `incident-remediate` decision cards rendered alongside pending PRs and deploy approvals (WCAG 2.2 AA, dark+light, desktop+mobile via `mise run hubui:verify`).
 - **CLI & Self-Hosted DevEx:**
