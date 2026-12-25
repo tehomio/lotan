@@ -40,6 +40,11 @@ const (
 // mount that is not a KV v2 secrets engine (for example KV v1).
 var ErrUnsupportedKVVersion = errors.New("hubvault: vault mount is not a KV v2 secrets engine")
 
+// errMountLookupForbidden is returned by requireKVv2Mount when Vault answers
+// 403 on /v1/sys/internal/ui/mounts/<mount>/<subpath>. Probe maps this to a
+// policy-denied/probe-token verdict while Seed remains fail-closed.
+var errMountLookupForbidden = errors.New("hubvault: vault sys/internal/ui/mounts: HTTP 403")
+
 // ValidateVaultMount checks that mount is a valid Vault secrets or auth engine
 // mount path: non-empty, <= 128 bytes, no leading/trailing '/', no '..' or
 // empty segments, with each segment matching ^[A-Za-z0-9][A-Za-z0-9._-]*$.
@@ -314,48 +319,55 @@ func (c *Client) Probe(ctx context.Context, req ProbeRequest) (ProbeResult, erro
 	}
 
 	revokeWarn, err := c.withOpToken(ctx, req.OpPolicy, "probe", req.OpTTL, func(token string) error {
-		if err := c.requireKVv2Mount(ctx, mount, "metadata/"+req.Path, token); err != nil {
-			return err
-		}
 		probeTokenDenied := false
-
-		// 1. KV-v2 metadata (always).
-		metaURL := "/v1/" + escapeVaultPath(mount) + "/metadata/" + escapeVaultPath(req.Path)
-		status, body, err := c.doLarge(ctx, http.MethodGet, metaURL, nil, token)
-		if err != nil {
-			return err
-		}
-		switch status {
-		case http.StatusOK:
-			var meta struct {
-				Data *struct {
-					CurrentVersion int `json:"current_version"`
-					Versions       map[string]struct {
-						Destroyed    bool   `json:"destroyed"`
-						DeletionTime string `json:"deletion_time"`
-					} `json:"versions"`
-				} `json:"data"`
+		if err := c.requireKVv2Mount(ctx, mount, "metadata/"+req.Path, token); err != nil {
+			if !errors.Is(err, errMountLookupForbidden) {
+				return err
 			}
-			if json.Unmarshal(body, &meta) != nil || meta.Data == nil {
-				return errors.New("hubvault: vault kv metadata: malformed response")
-			}
-			res.CurrentVersion = meta.Data.CurrentVersion
-			if meta.Data.CurrentVersion > 0 {
-				v := meta.Data.Versions[strconv.Itoa(meta.Data.CurrentVersion)]
-				deleted, err := isVersionDeleted(v.Destroyed, v.DeletionTime, c.now())
-				if err != nil {
-					return err
-				}
-				res.SecretExists = !deleted
-			}
-		case http.StatusNotFound:
-			res.SecretExists = false
-		case http.StatusForbidden:
 			probeTokenDenied = true
 			res.DeniedActor = "probe-token"
-			res.Detail = "probe token denied metadata read"
-		default:
-			return statusError("kv/metadata", status)
+			res.Detail = "probe token denied mount lookup"
+		}
+
+		// 1. KV-v2 metadata (always, unless probe token was already denied).
+		if !probeTokenDenied {
+			metaURL := "/v1/" + escapeVaultPath(mount) + "/metadata/" + escapeVaultPath(req.Path)
+			status, body, err := c.doLarge(ctx, http.MethodGet, metaURL, nil, token)
+			if err != nil {
+				return err
+			}
+			switch status {
+			case http.StatusOK:
+				var meta struct {
+					Data *struct {
+						CurrentVersion int `json:"current_version"`
+						Versions       map[string]struct {
+							Destroyed    bool   `json:"destroyed"`
+							DeletionTime string `json:"deletion_time"`
+						} `json:"versions"`
+					} `json:"data"`
+				}
+				if json.Unmarshal(body, &meta) != nil || meta.Data == nil {
+					return errors.New("hubvault: vault kv metadata: malformed response")
+				}
+				res.CurrentVersion = meta.Data.CurrentVersion
+				if meta.Data.CurrentVersion > 0 {
+					v := meta.Data.Versions[strconv.Itoa(meta.Data.CurrentVersion)]
+					deleted, err := isVersionDeleted(v.Destroyed, v.DeletionTime, c.now())
+					if err != nil {
+						return err
+					}
+					res.SecretExists = !deleted
+				}
+			case http.StatusNotFound:
+				res.SecretExists = false
+			case http.StatusForbidden:
+				probeTokenDenied = true
+				res.DeniedActor = "probe-token"
+				res.Detail = "probe token denied metadata read"
+			default:
+				return statusError("kv/metadata", status)
+			}
 		}
 
 		// 2. Optional server-side key-name projection (never retaining values).
@@ -604,14 +616,19 @@ func isVersionDeleted(destroyed bool, deletionTime string, now time.Time) (bool,
 }
 
 // requireKVv2Mount verifies via Vault's /v1/sys/internal/ui/mounts/<mount>/<subpath>
-// endpoint that mount is a KV v2 secrets engine. Any non-200 status fails closed
-// with statusError; a 200 whose type != "kv", options["version"] != "2", or
+// endpoint that mount is a KV v2 secrets engine. HTTP 403 returns
+// errMountLookupForbidden (which Probe maps to policy-denied/probe-token while
+// other callers remain fail-closed); other non-200 statuses fail closed with
+// statusError; a 200 whose type != "kv", options["version"] != "2", or
 // mismatched data.path returns ErrUnsupportedKVVersion.
 func (c *Client) requireKVv2Mount(ctx context.Context, mount, subpath, token string) error {
 	mountURL := "/v1/sys/internal/ui/mounts/" + escapeVaultPath(mount) + "/" + escapeVaultPath(subpath)
 	status, body, err := c.do(ctx, http.MethodGet, mountURL, nil, token)
 	if err != nil {
 		return err
+	}
+	if status == http.StatusForbidden {
+		return errMountLookupForbidden
 	}
 	if status != http.StatusOK {
 		return statusError("sys/internal/ui/mounts", status)
