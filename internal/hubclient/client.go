@@ -74,6 +74,9 @@ type Options struct {
 
 	// backoffMin and backoffMax are test seams; zero means the defaults.
 	backoffMin, backoffMax time.Duration
+	// vaultProbeScanInterval and vaultProbeTimeout are test seams; zero means
+	// the defaults (100ms scan ticker, 15s probe timeout).
+	vaultProbeScanInterval, vaultProbeTimeout time.Duration
 }
 
 // client is one Run's shared state.
@@ -246,8 +249,10 @@ type session struct {
 
 	sendMu sync.Mutex
 
-	mu       sync.Mutex
-	attaches map[string]*hcrpc.Attachment
+	mu                sync.Mutex
+	attaches          map[string]*hcrpc.Attachment
+	vaultProbes       map[string]chan *hubpb.VaultProbeResponse
+	vaultProbesClosed bool
 }
 
 func (s *session) send(m *hubpb.ConnectRequest) error {
@@ -269,8 +274,15 @@ func (c *client) session(ctx context.Context, reg *hubpb.RegisterResponse) error
 	if err != nil {
 		return err
 	}
-	s := &session{c: c, stream: stream, cancel: cancel, attaches: map[string]*hcrpc.Attachment{}}
+	s := &session{
+		c:           c,
+		stream:      stream,
+		cancel:      cancel,
+		attaches:    map[string]*hcrpc.Attachment{},
+		vaultProbes: map[string]chan *hubpb.VaultProbeResponse{},
+	}
 	defer s.closeAttaches()
+	defer s.closeVaultProbes()
 	if err := s.send(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_Hello{Hello: &hubpb.Hello{
 		ClientId: reg.GetClientId(), SessionId: reg.GetSessionId(),
 	}}}); err != nil {
@@ -325,6 +337,8 @@ func (c *client) session(ctx context.Context, reg *hubpb.RegisterResponse) error
 			if err := SaveDeployAuthMirror(c.o.Identity.GetStateDir(), body.DeployAuthState, reg.GetStaleAfter(), time.Now().UTC()); err != nil {
 				c.warnOnce(fmt.Sprintf("could not mirror hub deploy authorization state: %v", err))
 			}
+		case *hubpb.ConnectResponse_VaultProbeResult:
+			s.deliverVaultProbe(body.VaultProbeResult)
 		}
 	}
 }
@@ -400,6 +414,53 @@ func (s *session) closeAttaches() {
 	s.mu.Unlock()
 	for _, a := range all {
 		_ = a.Close()
+	}
+}
+
+func (s *session) registerVaultProbe(requestID string) (chan *hubpb.VaultProbeResponse, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.vaultProbesClosed {
+		return nil, false
+	}
+	if _, dup := s.vaultProbes[requestID]; dup {
+		return nil, false
+	}
+	ch := make(chan *hubpb.VaultProbeResponse, 1)
+	s.vaultProbes[requestID] = ch
+	return ch, true
+}
+
+func (s *session) unregisterVaultProbe(requestID string) {
+	s.mu.Lock()
+	delete(s.vaultProbes, requestID)
+	s.mu.Unlock()
+}
+
+func (s *session) deliverVaultProbe(resp *hubpb.VaultProbeResponse) {
+	if resp == nil || resp.GetRequestId() == "" {
+		return
+	}
+	s.mu.Lock()
+	ch, ok := s.vaultProbes[resp.GetRequestId()]
+	if ok {
+		delete(s.vaultProbes, resp.GetRequestId())
+	}
+	s.mu.Unlock()
+	if ok {
+		ch <- resp
+		close(ch)
+	}
+}
+
+func (s *session) closeVaultProbes() {
+	s.mu.Lock()
+	s.vaultProbesClosed = true
+	all := s.vaultProbes
+	s.vaultProbes = map[string]chan *hubpb.VaultProbeResponse{}
+	s.mu.Unlock()
+	for _, ch := range all {
+		close(ch)
 	}
 }
 

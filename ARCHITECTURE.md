@@ -199,18 +199,21 @@ which journals the agent's lifetime and forwards signals.
   fencing token and a secret by registry id or KV mount and path, and
   `ConnectResponse.vault_probe_result` (`VaultProbeResponse`) answers with a
   verdict (`present`, `missing`, `policy-denied` or `reader-missing`), key
-  names and booleans. Neither message carries a secret value. The hub handler
-  and the host relay for these messages are not yet wired.
+  names and booleans. Neither message carries a secret value. The host relay in
+  `internal/hubclient` forwards these messages over `Connect`; the hub handler
+  is not yet wired.
 - **Sandboxed pane to host.** A sandboxed pane has no route to the hub, so
   `internal/worker/vault_probe.go` defines a file IPC in the pane's run
   directory: the pane's `RequestVaultProbe` writes a
   `vault-probe-req-<id>.json` file (schema
   `lotan.worker.vault-probe-req/v1`) and polls for the matching
-  `vault-probe-resp-<id>.json`. The host side claims requests with
-  `ClaimVaultProbeRequests` (rename to `.inflight`), answers with
-  `WriteVaultProbeResponse`, and clears leftovers with
-  `RemoveVaultProbeFiles` so none reaches the run archive. No caller uses
-  these functions yet.
+  `vault-probe-resp-<id>.json`. `internal/hubclient` (`workerLoop`) scans
+  `HubWorker.HeldLeaseDirs()` on a 100 ms ticker and claims requests with
+  `ClaimVaultProbeRequestsN` (rename to `.inflight`). It refuses a mismatched
+  `lease_id`, stamps the held lease's fencing token, relays over `Connect` for
+  up to 15 seconds, and answers with `WriteVaultProbeResponse`.
+  `scheduler.RemoveRunVaultFiles` calls `RemoveVaultProbeFiles` so no probe
+  file reaches the run archive. `RequestVaultProbe` has no caller yet.
 - **Fleet version target.** `RegisterResponse`, the `Connect` stream and the
   `SupervisorConnect` stream can carry a `FleetTarget`: a release version
   only, plus direction (up or rollback), a per-host-group generation, an
@@ -471,9 +474,10 @@ which journals the agent's lifetime and forwards signals.
   or the run directory's archive. `internal/worker` removes the file when the
   agent exits. `internal/scheduler` removes it when the lease ends or aborts or
   the start fails. A Vault probe request file from the pane carries no
-  fencing token: the host is meant to stamp `VaultProbeRequest.fencing_token`
-  from its own `worker.HeldLeaseDir` record of the lease, never from the
-  sandbox. Workers use only gRPC
+  fencing token. `internal/hubclient` refuses any request whose `lease_id`
+  differs from the held lease and stamps `VaultProbeRequest.fencing_token` from
+  `HubWorker.HeldLeaseDirs()` (`worker.HeldLeaseDir`), never from the sandbox.
+  Workers use only gRPC
   `Register` and `Connect`, plus one HTTP read: `GET
   /api/v1/repos/{repoId}/deploy-auth` for a repository in the token's scope.
   Any other HTTP route, or an unknown or out-of-scope repository, gets
@@ -1821,12 +1825,17 @@ unavailable instead of running the agent unsandboxed.
   `ErrSecretEchoBlocked` and persists nothing.
 - The Vault probe run-dir IPC (`internal/worker/vault_probe.go`) treats every
   file as untrusted. It accepts only a 16-character lower-hex request id, so a
-  name taken from the directory cannot leave the run directory. It reads only
-  regular files, refusing symlinks and other special files, and never more
-  than 16 KiB (`VaultProbeMaxBytes`, `ErrVaultProbeTooLarge`). It writes each
-  file mode 0600 through an fsynced tmp file and a rename, so a reader never
-  sees a partial file. A claimed request that fails these checks keeps its
-  request id so the host can still answer it with an error.
+  name taken from the directory cannot leave the run directory.
+  `readVaultProbeFile` opens each file once with `O_NOFOLLOW|O_NONBLOCK` and
+  checks `fstat` for a regular file, refusing symlinks and FIFOs without
+  blocking. It reads at most 16 KiB (`VaultProbeMaxBytes`,
+  `ErrVaultProbeTooLarge`). It writes each file mode 0600 through an fsynced
+  tmp file and a rename, so a reader never sees a partial file. A claimed
+  request that fails these checks keeps its request id so the host can still
+  answer it with an error. `internal/hubclient` bounds probe claims per scan
+  (`VaultProbeMaxClaimsPerScan`, 16), per lease (4), and globally (16). It
+  answers `refused` on a `lease_id` mismatch and `unavailable` on a 15-second
+  timeout or `Connect` disconnect, and deletes every `.inflight` file when done.
 - `internal/hubclient` rewrites `<StateDir>/hub-state/deploy-auth.json` with
   `connected=false` and `effective=false` on startup, failed `Register`, and
   `Connect` stream disconnect, so sandboxed workers fail closed when offline.

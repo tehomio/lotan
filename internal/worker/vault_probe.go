@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -32,6 +33,9 @@ const (
 	VaultProbeRespPrefix = "vault-probe-resp-"
 	// VaultProbeMaxBytes is the largest request or response file accepted.
 	VaultProbeMaxBytes = 16 << 10
+	// VaultProbeMaxClaimsPerScan caps how many request files one scan claims,
+	// bounding host I/O if a pane floods its run directory.
+	VaultProbeMaxClaimsPerScan = 16
 
 	vaultProbeHiddenPrefix = "."
 	vaultProbeFileSuffix   = ".json"
@@ -177,18 +181,12 @@ func writeVaultProbeFile(tmp, final string, data []byte) error {
 	return nil
 }
 
-// readVaultProbeFile reads a regular file of at most VaultProbeMaxBytes,
-// refusing a symlink or any other special file and never reading more than
-// the cap.
+// readVaultProbeFile reads a regular file of at most VaultProbeMaxBytes. It
+// opens once with O_NOFOLLOW|O_NONBLOCK and requires the descriptor to be a
+// regular file, so a symlink cannot redirect the read, a FIFO cannot hang the
+// caller, and there is no Lstat/Open race.
 func readVaultProbeFile(path string) ([]byte, error) {
-	li, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !li.Mode().IsRegular() {
-		return nil, fmt.Errorf("vault probe file %s is not a regular file", filepath.Base(path))
-	}
-	f, err := os.Open(path) //nolint:gosec // run-dir path built from a validated id
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // run-dir path built from a validated id
 	if err != nil {
 		return nil, err
 	}
@@ -197,8 +195,8 @@ func readVaultProbeFile(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !os.SameFile(li, fi) {
-		return nil, fmt.Errorf("vault probe file %s changed while opening", filepath.Base(path))
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("vault probe file %s is not a regular file", filepath.Base(path))
 	}
 	data, err := io.ReadAll(io.LimitReader(f, VaultProbeMaxBytes+1))
 	if err != nil {
@@ -267,17 +265,30 @@ func RequestVaultProbe(ctx context.Context, runDir string, req VaultProbeIPCRequ
 	}
 }
 
-// ClaimVaultProbeRequests is the host's half: it takes every request file in
-// runDir by renaming it to <name>.inflight, so a second scan never sees it,
-// and parses each. A request that cannot be used comes back with Err set. The
-// returned error is only for an unreadable runDir.
+// ClaimVaultProbeRequests is the host's half: it takes up to
+// VaultProbeMaxClaimsPerScan request files in runDir by renaming each to
+// <name>.inflight, so a second scan never sees it, and parses each. A request
+// that cannot be used comes back with Err set. The returned error is only for
+// an unreadable runDir.
 func ClaimVaultProbeRequests(runDir string) ([]ClaimedVaultProbe, error) {
+	return ClaimVaultProbeRequestsN(runDir, VaultProbeMaxClaimsPerScan)
+}
+
+// ClaimVaultProbeRequestsN is ClaimVaultProbeRequests bounded to at most
+// maxClaims files per call (VaultProbeMaxClaimsPerScan when maxClaims <= 0).
+func ClaimVaultProbeRequestsN(runDir string, maxClaims int) ([]ClaimedVaultProbe, error) {
+	if maxClaims <= 0 {
+		maxClaims = VaultProbeMaxClaimsPerScan
+	}
 	entries, err := os.ReadDir(runDir)
 	if err != nil {
 		return nil, err
 	}
 	var claimed []ClaimedVaultProbe
 	for _, e := range entries {
+		if len(claimed) >= maxClaims {
+			break
+		}
 		name := e.Name()
 		if e.IsDir() || !strings.HasPrefix(name, VaultProbeReqPrefix) || !strings.HasSuffix(name, vaultProbeFileSuffix) {
 			continue
