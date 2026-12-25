@@ -218,16 +218,13 @@ type fakePullRequests struct {
 	blockers []string
 
 	// ReleasePRContentForge fields for base-commit qualification verification.
-	branchHeads     map[string]string
-	branchErr       error
-	prFiles         map[int][]string
-	prFilesErr      error
-	repoFiles       map[string][]byte // keyed by "<lowercase-ref>:<path>"
-	repoFileErr     error
-	branchHeadCalls int
-	prFilesCalls    int
-	readFileCalls   int
-	readFileRefs    []string
+	branchHeads  map[string]string
+	branchErr    error
+	prFiles      map[int][]string
+	prFilesErr   error
+	repoFiles    map[string][]byte // keyed by "<lowercase-ref>:<path>"
+	repoFileErr  error
+	readFileRefs []string
 }
 
 var _ ReleasePRContentForge = (*fakePullRequests)(nil)
@@ -235,7 +232,6 @@ var _ ReleasePRContentForge = (*fakePullRequests)(nil)
 func (f *fakePullRequests) BranchHeadSHA(_ context.Context, _ hubstore.Repo, branch string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.branchHeadCalls++
 	if f.branchErr != nil {
 		return "", f.branchErr
 	}
@@ -245,7 +241,6 @@ func (f *fakePullRequests) BranchHeadSHA(_ context.Context, _ hubstore.Repo, bra
 func (f *fakePullRequests) PRFiles(_ context.Context, _ hubstore.Repo, number int) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.prFilesCalls++
 	if f.prFilesErr != nil {
 		return nil, f.prFilesErr
 	}
@@ -255,7 +250,6 @@ func (f *fakePullRequests) PRFiles(_ context.Context, _ hubstore.Repo, number in
 func (f *fakePullRequests) ReadRepoFile(_ context.Context, _ hubstore.Repo, ref, path string) ([]byte, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.readFileCalls++
 	f.readFileRefs = append(f.readFileRefs, ref)
 	if f.repoFileErr != nil {
 		return nil, false, f.repoFileErr
