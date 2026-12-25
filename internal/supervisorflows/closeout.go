@@ -656,7 +656,16 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 			return nil, nil
 		}
 	}
+	if isRenovateBranch(pr.HeadRef) {
+		// Renovate branches are merged exclusively by the Renovate flow under
+		// its own approval and rollout rules, never by epic closeout.
+		return nil, nil
+	}
 	return nil, forge.MergePR(ctx, r.e.Repo, pr.Number, pr.HeadSHA, supervisorforge.MergeSquash)
+}
+
+func isRenovateBranch(headRef string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(headRef)), "renovate/")
 }
 
 // planAuthorizes reports whether the approved release plan authorizes

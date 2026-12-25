@@ -833,3 +833,20 @@ func TestStuckReleaseWakesAreSev1(t *testing.T) {
 		}
 	}
 }
+
+func TestCloseoutNeverMergesRenovateBranch(t *testing.T) {
+	h := newCoHarness(CloseoutEpic{
+		Repo: coRepo, Epic: "fix-1", Stage: model.CloseoutPROpen,
+		Branch: "renovate/postgres-19.x", PRNumber: 42, TerminalGate: gateMergedPR,
+	})
+	h.forge.PRs = []supervisorforge.PRSummary{{
+		Number: 42, HeadRef: "renovate/postgres-19.x", BaseRef: "main", HeadSHA: coHead,
+		Title: "chore(deps): update postgres to 19", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+	}}
+	h.gh.CI[coHead] = model.CiSuccess
+
+	wantKinds(t, h.tick(t))
+	if len(h.forge.Merges) != 0 {
+		t.Fatalf("closeout merged renovate PR: %+v, want no merge", h.forge.Merges)
+	}
+}

@@ -1960,6 +1960,31 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, ev, status, code, err.Error())
 		return
 	}
+	if !body.Override && slices.Contains(req.BeadLabels, supervisorflows.RenovateFixLabel) {
+		s.deny(w, r, ev, http.StatusConflict, "renovate-fix-no-merge",
+			"renovate-fix beads end with green checks and never merge; the Renovate flow merges under its own rules")
+		return
+	}
+	if isRenovatePR(pr, s.depMatcher()) {
+		if !isAdmin(r) {
+			if major, _ := supervisorflows.ClassifyMajorRenovatePR(pr); major {
+				if statefulOrLive, liveReason := supervisorflows.ClassifyStatefulOrLiveMajor(pr, nil, s.repoDeploysOnMerge(repo)); statefulOrLive {
+					s.deny(w, r, ev, http.StatusConflict, "major-approval-required",
+						fmt.Sprintf("#%d is a major update of a stateful or live target (%s) and requires a human renovate-merge approval", pr.Number, liveReason))
+					return
+				}
+			}
+		}
+		held, reason, herr := s.checkRenovateRolloutHold(r.Context(), st, repo, rt)
+		if herr != nil {
+			s.failInternal(w, r, ev, herr)
+			return
+		}
+		if held {
+			s.deny(w, r, ev, http.StatusConflict, "rollout-in-progress", reason)
+			return
+		}
+	}
 	// The epic acceptance gate applies to this direct merge only: the
 	// closeout route must still archive and sync an epic PR before its
 	// acceptance runs.
@@ -3339,6 +3364,71 @@ type prMergeApprovalSpec struct {
 	// CheckReleaseOwner applies release ownership (checkReleaseOwner) to the
 	// merge, as the release-pr-merge approval does.
 	CheckReleaseOwner bool
+	// CheckRolloutHold refuses the merge while a deploy hold, deploy soak, or
+	// release rollout/soak is active for the repository (leaving the approval
+	// card pending and retryable).
+	CheckRolloutHold bool
+}
+
+func (s *Server) repoDeploysOnMerge(repo hubstore.Repo) bool {
+	return s.opts.DeploysOnMerge != nil && s.opts.DeploysOnMerge(repo)
+}
+
+func isRenovatePR(pr supervisorforge.PRSummary, deps releasetrain.DepMatcher) bool {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(pr.HeadRef)), "renovate/") {
+		return true
+	}
+	return deps.Matches(pr.Author, pr.Labels)
+}
+
+func hubRepoMatchesRef(ref string, repo hubstore.Repo) bool {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return false
+	}
+	return strings.EqualFold(ref, repo.HubRepoID) || (repo.RepoName != "" && strings.EqualFold(ref, repo.RepoName))
+}
+
+// checkRenovateRolloutHold reports whether a Renovate merge in repo must be
+// held because a deploy hold, active deploy soak, or active rolling_out/soaking
+// release run (for repo or targeting repo as its rollout repository) is
+// present. Unreadable state returns an error so callers fail closed.
+func (s *Server) checkRenovateRolloutHold(ctx context.Context, st hubstore.Store, repo hubstore.Repo, rt hubstore.ReleaseTrain) (bool, string, error) {
+	if rt.DeployHold {
+		msg := "cannot merge Renovate PR while deploy_hold is active"
+		if r := strings.TrimSpace(rt.HoldReason); r != "" {
+			msg += " (" + r + ")"
+		}
+		return true, msg, nil
+	}
+	soak, active, err := st.ActiveDeploySoak(ctx, repo.HubRepoID)
+	if err != nil {
+		return false, "", fmt.Errorf("checking active deploy soak for %s: %w", repo.HubRepoID, err)
+	}
+	if active {
+		return true, fmt.Sprintf("cannot merge Renovate PR while deploy soak %s is %s", soak.SoakID, soak.Status), nil
+	}
+	runs, err := st.ListReleaseRuns(ctx, hubstore.ReleaseRunFilter{
+		States: []string{hubstore.ReleaseRunRollingOut, hubstore.ReleaseRunSoaking},
+	})
+	if err != nil {
+		return false, "", fmt.Errorf("checking active release runs for %s: %w", repo.HubRepoID, err)
+	}
+	for _, run := range runs {
+		if hubRepoMatchesRef(run.HubRepoID, repo) || (s.opts.RolloutRepoFor != nil && hubRepoMatchesRef(s.opts.RolloutRepoFor(run.HubRepoID), repo)) {
+			return true, fmt.Sprintf("cannot merge Renovate PR while release run %s (%s) is %s", run.RunID, run.HubRepoID, run.State), nil
+		}
+		steps, err := st.ListReleaseSteps(ctx, run.RunID, run.Attempt)
+		if err != nil {
+			return false, "", fmt.Errorf("checking release steps for run %s: %w", run.RunID, err)
+		}
+		for _, step := range steps {
+			if hubRepoMatchesRef(step.TargetRepo, repo) {
+				return true, fmt.Sprintf("cannot merge Renovate PR while release run %s (%s) is %s in %s", run.RunID, run.HubRepoID, run.State, repo.HubRepoID), nil
+			}
+		}
+	}
+	return false, "", nil
 }
 
 // decideRenovateMergeApproval executes an operator approval of a renovate-merge
@@ -3361,11 +3451,12 @@ func (s *Server) decideRenovateMergeApproval(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.executePRMergeApproval(w, r, st, a, prMergeApprovalSpec{
-		Repo:        details.Repo,
-		PRNumber:    details.PRNumber,
-		HeadSHA:     details.HeadSHA,
-		MergeMethod: details.MergeMethod,
-		Gate:        details.Gate,
+		Repo:             details.Repo,
+		PRNumber:         details.PRNumber,
+		HeadSHA:          details.HeadSHA,
+		MergeMethod:      details.MergeMethod,
+		Gate:             details.Gate,
+		CheckRolloutHold: true,
 	}, note, decideEv)
 }
 
@@ -3501,6 +3592,17 @@ func (s *Server) executePRMergeApproval(w http.ResponseWriter, r *http.Request, 
 	if err := hubcloseout.CheckMerge(req); err != nil {
 		s.gateRefusal(w, r, mergeEv, err)
 		return
+	}
+	if spec.CheckRolloutHold {
+		held, reason, herr := s.checkRenovateRolloutHold(r.Context(), st, repo, rt)
+		if herr != nil {
+			s.failInternal(w, r, mergeEv, herr)
+			return
+		}
+		if held {
+			s.deny(w, r, mergeEv, http.StatusConflict, "rollout-in-progress", reason)
+			return
+		}
 	}
 
 	err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{

@@ -1421,12 +1421,25 @@ is audited as `denied`.
   `*.sops.*`, `*.sops`, `*.pem`, `*.key`, shared with `DeployFlow`) or a green
   PR on `renovate-major-approval`, it opens a deterministic `renovate-merge`
   card pinned to repo, PR number, `head_sha`, and `merge_method`, and withdraws
-  pending cards whose PR closed, merged, or moved to a new head SHA. Approving
+  pending cards whose PR closed, merged, or moved to a new head SHA. Major
+  updates of stateful or live targets (any repository whose merges deploy —
+  `continuous-gitops`, `staged-monorepo`, a configured deploy adapter, or a
+  `release_control.rollout_repo` target — plus stateful datastore/observability
+  components and live cluster/GitOps paths) always require a `renovate-merge`
+  approval card even when `auto_merge_majors = true`, and non-admin direct
+  merges of those PRs are refused with `409 major-approval-required`.
+  `renovate-fix` beads are filed with `gate:ready-pr` and explicit no-merge
+  instructions so workers stop once checks are green; direct merges naming a
+  `renovate-fix` bead are refused with `409 renovate-fix-no-merge`. Approving
   a `renovate-merge` card checks forge availability, card payload match,
-  matching `head_sha`, merge readiness, and `release_hold` before resolving the
-  card (leaving it `pending` and retryable on `409`), then resolves the card,
-  merges the PR server-side pinned to `head_sha` and `merge_method`, and audits
-  both `approval.decide` and `pr.merge`; rejecting skips merge execution. A
+  matching `head_sha`, merge readiness, `release_hold`, `deploy_hold`, active
+  deploy soaks, and active `rolling_out`/`soaking` release runs (including
+  upstream runs targeting this repository as their rollout repository, failing
+  closed when state is unreadable) before resolving the card (leaving it
+  `pending` and retryable on `409`, including `409 rollout-in-progress`), then
+  resolves the card, merges the PR server-side pinned to `head_sha` and
+  `merge_method`, and audits both `approval.decide` and `pr.merge`; rejecting
+  skips merge execution. A
   decision also wakes the connected supervisors that may see the repository
   with an `actionable` `SupervisorWake{kind: "approval-decided"}`, which opens
   no escalation and closes the ones about that card, its target or its bead.

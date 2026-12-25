@@ -542,6 +542,47 @@ func (c SupervisorConfig) renovateOverride(repo hubstore.Repo) *hubsupervisor.Re
 	return nil
 }
 
+// DeploysOnMerge reports whether merges to repo's default branch deploy live:
+// a continuous-gitops or staged-monorepo release pipeline, a repository with a
+// configured deploy adapter or deploy flow enabled, or a repository named as
+// another repository's release_control.rollout_repo.
+func (c SupervisorConfig) DeploysOnMerge(repo hubstore.Repo) bool {
+	if ov, ok := c.repoOverride(repo); ok {
+		if ov.ReleasePipeline.Archetype == hubstore.ReleaseArchetypeContinuousGitOps ||
+			ov.ReleasePipeline.Archetype == hubstore.ReleaseArchetypeStagedMonorepo {
+			return true
+		}
+		if ov.Deploy.Adapter != "" || (ov.Deploy.Enabled != nil && *ov.Deploy.Enabled) {
+			return true
+		}
+	}
+	id := strings.ToLower(strings.TrimSpace(repo.HubRepoID))
+	name := strings.ToLower(strings.TrimSpace(repo.RepoName))
+	for _, ov := range c.Repos {
+		if !ov.ReleaseControl.Enabled {
+			continue
+		}
+		rr := strings.ToLower(strings.TrimSpace(ov.ReleaseControl.RolloutRepo))
+		if rr != "" && (rr == id || (name != "" && rr == name)) {
+			return true
+		}
+	}
+	return false
+}
+
+// RolloutRepoFor returns the configured release_control.rollout_repo for a
+// release run's repository identifier, or "" when none is configured.
+func (c SupervisorConfig) RolloutRepoFor(hubRepoID string) string {
+	norm := strings.ToLower(strings.TrimSpace(hubRepoID))
+	if norm == "" {
+		return ""
+	}
+	if ov, ok := c.Repos[norm]; ok && ov.ReleaseControl.Enabled {
+		return strings.TrimSpace(ov.ReleaseControl.RolloutRepo)
+	}
+	return ""
+}
+
 func (c SupervisorConfig) deployPolicy(repo hubstore.Repo) hubsupervisor.DeployRepoPolicy {
 	ov, _ := c.repoOverride(repo)
 	adapterName := ov.Deploy.Adapter
@@ -760,12 +801,15 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 	}
 	if c.RenovateFlow {
 		targets := &hubsupervisor.ServerRenovateTargets{
-			Repos:      deps.Store,
-			Forge:      serverForge,
-			Config:     sup.Renovate,
-			Guardrails: c.Guardrails,
-			Override:   c.renovateOverride,
-			Owners:     deps.Store,
+			Repos:          deps.Store,
+			Forge:          serverForge,
+			Config:         sup.Renovate,
+			Guardrails:     c.Guardrails,
+			Override:       c.renovateOverride,
+			Owners:         deps.Store,
+			DeploysOnMerge: c.DeploysOnMerge,
+			RolloutRepoFor: c.RolloutRepoFor,
+			Rollout:        deps.Store,
 		}
 		flows = append(flows, &supervisorflows.RenovateFlow{
 			StateStore: &hubsupervisor.HubRenovateStateStore{Store: deps.Store},

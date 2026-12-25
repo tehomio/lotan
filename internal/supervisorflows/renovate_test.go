@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/defects"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -686,5 +687,165 @@ func TestRenovateApprovalCardFailureFallsBackToEscalationWake(t *testing.T) {
 	// No card covers the PR, so the operator would never hear of it; wake.
 	if w := tickRenovate(t, f, fc, cfg, nil); len(w) != 1 || w[0].Kind != RenovateWakeMajorApproval {
 		t.Fatalf("wakes without a card = %+v, want one renovate-major-approval", w)
+	}
+}
+
+func TestRenovateFixBeadCarriesReadyPRGateAndNoMergeInstruction(t *testing.T) {
+	f, _ := newRenovate(t)
+	beads := &fakeFixBeads{}
+	f.Beads = beads
+	fc := supervisorforge.NewFakeClient()
+	pr := greenMinor("red1234")
+	pr.ChecksState = "FAILURE"
+	fc.PRs = []supervisorforge.PRSummary{pr}
+
+	if w := tickRenovate(t, f, fc, renovateConfig(false, 2), &fakeRelay{}); len(w) != 0 {
+		t.Fatalf("red tick wakes = %+v, want none", w)
+	}
+	if len(beads.filed) != 1 {
+		t.Fatalf("filed beads = %d, want 1", len(beads.filed))
+	}
+	spec := beads.filed[0]
+	if !slices.Contains(spec.Labels, defects.LabelGateReadyPR) || !slices.Contains(spec.Labels, RenovateFixLabel) || !slices.Contains(spec.Labels, "no-spec") {
+		t.Fatalf("fix bead labels = %v, want no-spec, renovate-fix, and %s", spec.Labels, defects.LabelGateReadyPR)
+	}
+	if !strings.Contains(strings.ToLower(spec.Description), "do not merge") {
+		t.Fatalf("fix bead description = %q, want explicit do-not-merge instruction", spec.Description)
+	}
+}
+
+func TestRenovateStatefulOrLiveMajorRequiresApprovalEvenWithAutoMergeMajors(t *testing.T) {
+	cases := []struct {
+		name           string
+		pr             supervisorforge.PRSummary
+		files          []string
+		deploysOnMerge bool
+		wantMerged     bool
+	}{
+		{
+			name: "deploy-on-merge repo forces approval for any major",
+			pr: supervisorforge.PRSummary{
+				Number: 21, HeadRef: "renovate/left-pad-2.x", HeadSHA: "sha-live", Author: "renovate[bot]",
+				Title: "chore(deps): update dependency left-pad to 2.0.0", Body: "| left-pad | `1.0.0` -> `2.0.0` | major |",
+				Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+			},
+			deploysOnMerge: true,
+			wantMerged:     false,
+		},
+		{
+			name: "stateful postgres major forces approval even without deploysOnMerge",
+			pr: supervisorforge.PRSummary{
+				Number: 22, HeadRef: "renovate/postgres-19.x", HeadSHA: "sha-pg", Author: "renovate[bot]",
+				Title: "chore(deps): update postgres Docker tag to v19", Body: "| postgres | `16` -> `19` | major |",
+				Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+			},
+			wantMerged: false,
+		},
+		{
+			name: "stateful redis major forces approval",
+			pr: supervisorforge.PRSummary{
+				Number: 23, HeadRef: "renovate/redis-8.x", HeadSHA: "sha-redis", Author: "renovate[bot]",
+				Title: "chore(deps): update redis to 8.12.0", Body: "| redis | `7.4.0` -> `8.12.0` | major |",
+				Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+			},
+			wantMerged: false,
+		},
+		{
+			name: "grouped observability major (grafana/mimir/tempo/pyroscope) forces approval",
+			pr: supervisorforge.PRSummary{
+				Number: 24, HeadRef: "renovate/monitoring-major", HeadSHA: "sha-obs", Author: "renovate[bot]",
+				Title: "chore(deps): update monitoring stack (major)", Body: "| grafana | `11.0.0` -> `13.0.0` | major |\n| mimir | `2.0.0` -> `3.0.0` | major |",
+				Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+			},
+			wantMerged: false,
+		},
+		{
+			name: "live helmrelease path forces approval",
+			pr: supervisorforge.PRSummary{
+				Number: 25, HeadRef: "renovate/some-chart-2.x", HeadSHA: "sha-helm", Author: "renovate[bot]",
+				Title: "chore(deps): update some-chart to 2.0.0", Body: "| some-chart | `1.0.0` -> `2.0.0` | major |",
+				Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+			},
+			files:      []string{"apps/demo/helmrelease.yaml"},
+			wantMerged: false,
+		},
+		{
+			name: "stateless library major auto-merges when auto_merge_majors is true and repo does not deploy on merge",
+			pr: supervisorforge.PRSummary{
+				Number: 26, HeadRef: "renovate/left-pad-2.x", HeadSHA: "aabbcc1", Author: "renovate[bot]",
+				Title: "chore(deps): update dependency left-pad to 2.0.0", Body: "| left-pad | `1.0.0` -> `2.0.0` | major |",
+				Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+			},
+			files:      []string{"package.json"},
+			wantMerged: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newRenovate(t)
+			approvals := &FakeRenovateApprovals{}
+			f.Approvals = approvals
+			fc := supervisorforge.NewFakeClient()
+			fc.PRs = []supervisorforge.PRSummary{tc.pr}
+			if len(tc.files) > 0 {
+				fc.Files[tc.pr.Number] = tc.files
+			}
+			cfg := renovateConfig(true, 2)
+			f.Targets = func(context.Context) ([]RenovateTarget, error) {
+				return []RenovateTarget{{
+					RepoRoot: renovateRoot, Renovate: cfg.Renovate, Guardrails: config.DefaultGuardrails(),
+					Forge: fc, DeploysOnMerge: tc.deploysOnMerge,
+				}}, nil
+			}
+			wakes, err := f.Tick(context.Background(), Env{Config: cfg, Now: testNow, Trigger: TriggerPeriodic})
+			if err != nil {
+				t.Fatalf("Tick() = %v", err)
+			}
+			if len(wakes) != 0 {
+				t.Fatalf("wakes = %+v, want none (card handles gated majors)", wakes)
+			}
+			if tc.wantMerged {
+				if len(fc.Merges) != 1 || len(approvals.Pending()) != 0 {
+					t.Fatalf("merges=%+v cards=%+v, want 1 merge and 0 cards", fc.Merges, approvals.Pending())
+				}
+				return
+			}
+			cardID := RenovateMergeCardID(renovateRoot, tc.pr.Number, tc.pr.HeadSHA)
+			if len(fc.Merges) != 0 {
+				t.Fatalf("merges = %+v, want 0 (stateful/live major must not auto-merge)", fc.Merges)
+			}
+			if _, ok := approvals.Pending()[cardID]; !ok {
+				t.Fatalf("pending cards = %+v, want %s", approvals.Pending(), cardID)
+			}
+		})
+	}
+}
+
+func TestRenovateSkipsMergeWhileRolloutHoldIsActive(t *testing.T) {
+	f, _ := newRenovate(t)
+	fc := supervisorforge.NewFakeClient()
+	fc.PRs = []supervisorforge.PRSummary{greenMinor("deadbeef")}
+	cfg := renovateConfig(false, 2)
+
+	held := true
+	f.Targets = func(context.Context) ([]RenovateTarget, error) {
+		return []RenovateTarget{{
+			RepoRoot: renovateRoot, Renovate: cfg.Renovate, Guardrails: config.DefaultGuardrails(),
+			Forge: fc, DeploysOnMerge: true, RolloutHold: held, RolloutHoldReason: "release run r-1 is soaking",
+		}}, nil
+	}
+	if wakes, err := f.Tick(context.Background(), Env{Config: cfg, Now: testNow, Trigger: TriggerPeriodic}); err != nil || len(wakes) != 0 {
+		t.Fatalf("held tick = wakes %+v err %v, want quiet skip", wakes, err)
+	}
+	if len(fc.Merges) != 0 {
+		t.Fatalf("merges while rollout held = %+v, want none", fc.Merges)
+	}
+
+	held = false
+	if wakes, err := f.Tick(context.Background(), Env{Config: cfg, Now: testNow, Trigger: TriggerPeriodic}); err != nil || len(wakes) != 0 {
+		t.Fatalf("unheld tick = wakes %+v err %v, want quiet merge", wakes, err)
+	}
+	if len(fc.Merges) != 1 || fc.Merges[0].HeadSHA != "deadbeef" {
+		t.Fatalf("merges after rollout cleared = %+v, want 1 merge", fc.Merges)
 	}
 }

@@ -1156,6 +1156,14 @@ archetype = "continuous-gitops"
 [repos."tehomio/tevel".release_control]
 enabled = true
 require_probes = false
+
+[repos."tehomio/lotan".release_pipeline]
+archetype = "versioned-artifact"
+[repos."tehomio/lotan".release_control]
+enabled = true
+rollout_repo = "tehomio/gitops"
+rollout_file = "apps/lotan/helmrelease.yaml"
+rollout_marker = "version"
 `)
 		if err != nil {
 			t.Fatal(err)
@@ -1165,6 +1173,19 @@ require_probes = false
 		}
 		if tp := cfg.ReleaseControlPolicy(hubstore.Repo{HubRepoID: "tehomio/tevel"}); tp.RequireProbes == nil || *tp.RequireProbes || tp.ProbesRequired(releasecontrol.ArchetypeContinuousGitOps) {
 			t.Fatalf("tevel policy = %+v, want explicit RequireProbes=false opt-out", tp)
+		}
+		if !cfg.DeploysOnMerge(hubstore.Repo{HubRepoID: "tehomio/tevel"}) ||
+			!cfg.DeploysOnMerge(hubstore.Repo{HubRepoID: "tehomio/zaphon"}) ||
+			!cfg.DeploysOnMerge(hubstore.Repo{HubRepoID: "tehomio/gitops"}) ||
+			cfg.DeploysOnMerge(hubstore.Repo{HubRepoID: "tehomio/lotan"}) {
+			t.Fatalf("DeploysOnMerge mismatch: tevel=%v zaphon=%v gitops=%v lotan=%v",
+				cfg.DeploysOnMerge(hubstore.Repo{HubRepoID: "tehomio/tevel"}),
+				cfg.DeploysOnMerge(hubstore.Repo{HubRepoID: "tehomio/zaphon"}),
+				cfg.DeploysOnMerge(hubstore.Repo{HubRepoID: "tehomio/gitops"}),
+				cfg.DeploysOnMerge(hubstore.Repo{HubRepoID: "tehomio/lotan"}))
+		}
+		if got := cfg.RolloutRepoFor("tehomio/lotan"); got != "tehomio/gitops" {
+			t.Fatalf("RolloutRepoFor(tehomio/lotan) = %q, want tehomio/gitops", got)
 		}
 	})
 }

@@ -152,6 +152,16 @@ type RenovateRepoOverride struct {
 	Guardrails      config.Guardrails
 }
 
+// RenovateRolloutReader is the hubstore subset ServerRenovateTargets reads to
+// hold Renovate merges while a release train hold, deploy soak, or release
+// rollout/soak is active. *hubstore.Store implements it.
+type RenovateRolloutReader interface {
+	GetReleaseTrain(ctx context.Context, hubRepoID string) (hubstore.ReleaseTrain, error)
+	ActiveDeploySoak(ctx context.Context, hubRepoID string) (hubstore.DeploySoak, bool, error)
+	ListReleaseRuns(ctx context.Context, f hubstore.ReleaseRunFilter) ([]hubstore.ReleaseRun, error)
+	ListReleaseSteps(ctx context.Context, runID string, attempt int) ([]hubstore.ReleaseStep, error)
+}
+
 // ServerRenovateTargets builds RenovateFlow.Targets from hubstore.ListRepos
 // merged with optional per-repo overrides, bound to Forge (normally
 // ServerForge) and ClientID = "hub:<hub_repo_id>".
@@ -164,6 +174,20 @@ type ServerRenovateTargets struct {
 	// Owners reads each repository's release owner record so the flow does not
 	// merge owner-held pull requests. Nil means no repository is held.
 	Owners ReleaseOwnerReader
+	// DeploysOnMerge reports whether merges to repo's default branch deploy
+	// live (continuous-gitops, staged-monorepo, deploy adapter, or named as
+	// another repo's release_control.rollout_repo). Nil treats no repository
+	// as explicitly deploy-on-merge (stateful/live PR heuristics and rollout
+	// holds still apply).
+	DeploysOnMerge func(repo hubstore.Repo) bool
+	// RolloutRepoFor returns the configured release_control.rollout_repo for a
+	// release run's hubRepoID ("" when none), so a rollout/soak in one
+	// repository holds Renovate merges in its rollout repository.
+	RolloutRepoFor func(hubRepoID string) string
+	// Rollout reads release train holds, deploy soaks, and active release runs
+	// so RenovateFlow holds merges while a rollout, soak, or hold is active,
+	// failing closed when unreadable. Nil skips rollout/soak checks.
+	Rollout RenovateRolloutReader
 }
 
 // Targets lists all hub repositories as RenovateTargets.
@@ -177,6 +201,15 @@ func (t *ServerRenovateTargets) Targets(ctx context.Context) ([]supervisorflows.
 	repos, err := t.Repos.ListRepos(ctx)
 	if err != nil {
 		return nil, err
+	}
+	var (
+		activeRuns    []hubstore.ReleaseRun
+		activeRunsErr error
+	)
+	if t.Rollout != nil {
+		activeRuns, activeRunsErr = t.Rollout.ListReleaseRuns(ctx, hubstore.ReleaseRunFilter{
+			States: []string{hubstore.ReleaseRunRollingOut, hubstore.ReleaseRunSoaking},
+		})
 	}
 	out := make([]supervisorflows.RenovateTarget, 0, len(repos))
 	for _, repo := range repos {
@@ -214,16 +247,88 @@ func (t *ServerRenovateTargets) Targets(ctx context.Context) ([]supervisorflows.
 			}
 		}
 		target := supervisorflows.RenovateTarget{
-			RepoRoot:   repo.HubRepoID,
-			Renovate:   cfg,
-			Guardrails: guard,
-			Forge:      t.Forge,
-			ClientID:   hubClientPrefix + repo.HubRepoID,
+			RepoRoot:       repo.HubRepoID,
+			Renovate:       cfg,
+			Guardrails:     guard,
+			Forge:          t.Forge,
+			ClientID:       hubClientPrefix + repo.HubRepoID,
+			DeploysOnMerge: t.DeploysOnMerge != nil && t.DeploysOnMerge(repo),
 		}
 		t.applyReleaseOwner(ctx, repo.HubRepoID, &target)
+		t.applyRolloutHold(ctx, repo, activeRuns, activeRunsErr, &target)
 		out = append(out, target)
 	}
 	return out, nil
+}
+
+// applyRolloutHold holds Renovate merges for repo while a release hold,
+// deploy hold, active deploy soak, or active rolling_out/soaking release run
+// (for repo or targeting repo as its rollout repository) is present. Any
+// unreadable state fails closed by holding merges.
+func (t *ServerRenovateTargets) applyRolloutHold(ctx context.Context, repo hubstore.Repo, activeRuns []hubstore.ReleaseRun, activeRunsErr error, target *supervisorflows.RenovateTarget) {
+	if t.Rollout == nil {
+		return
+	}
+	rt, err := t.Rollout.GetReleaseTrain(ctx, repo.HubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+	case err != nil:
+		target.RolloutHold = true
+		target.RolloutHoldReason = "release train state unreadable (failing closed)"
+		return
+	case rt.ReleaseHold:
+		target.RolloutHold = true
+		target.RolloutHoldReason = "release hold is active"
+		return
+	case rt.DeployHold:
+		target.RolloutHold = true
+		target.RolloutHoldReason = "deploy hold is active"
+		return
+	}
+	soak, active, err := t.Rollout.ActiveDeploySoak(ctx, repo.HubRepoID)
+	if err != nil {
+		target.RolloutHold = true
+		target.RolloutHoldReason = "deploy soak state unreadable (failing closed)"
+		return
+	}
+	if active {
+		target.RolloutHold = true
+		target.RolloutHoldReason = fmt.Sprintf("deploy soak %s is %s", soak.SoakID, soak.Status)
+		return
+	}
+	if activeRunsErr != nil {
+		target.RolloutHold = true
+		target.RolloutHoldReason = "release run state unreadable (failing closed)"
+		return
+	}
+	for _, run := range activeRuns {
+		if renovateRepoMatches(run.HubRepoID, repo) || (t.RolloutRepoFor != nil && renovateRepoMatches(t.RolloutRepoFor(run.HubRepoID), repo)) {
+			target.RolloutHold = true
+			target.RolloutHoldReason = fmt.Sprintf("release run %s (%s) is %s", run.RunID, run.HubRepoID, run.State)
+			return
+		}
+		steps, err := t.Rollout.ListReleaseSteps(ctx, run.RunID, run.Attempt)
+		if err != nil {
+			target.RolloutHold = true
+			target.RolloutHoldReason = "release run steps unreadable (failing closed)"
+			return
+		}
+		for _, step := range steps {
+			if renovateRepoMatches(step.TargetRepo, repo) {
+				target.RolloutHold = true
+				target.RolloutHoldReason = fmt.Sprintf("release run %s (%s) is %s in %s", run.RunID, run.HubRepoID, run.State, repo.HubRepoID)
+				return
+			}
+		}
+	}
+}
+
+func renovateRepoMatches(ref string, repo hubstore.Repo) bool {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return false
+	}
+	return strings.EqualFold(ref, repo.HubRepoID) || (repo.RepoName != "" && strings.EqualFold(ref, repo.RepoName))
 }
 
 // applyReleaseOwner records the repository's release owner state on target:

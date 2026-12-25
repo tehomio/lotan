@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/defects"
 	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -43,8 +44,10 @@ const (
 	RenovateWakeCIRed = "renovate-ci-red"
 )
 
-// renovateFixLabel marks the fix beads this flow files.
-const renovateFixLabel = "renovate-fix"
+// RenovateFixLabel marks the fix beads this flow files.
+const RenovateFixLabel = "renovate-fix"
+
+const renovateFixLabel = RenovateFixLabel
 
 const (
 	rebaseUnchecked = "- [ ] <!-- rebase-check -->"
@@ -224,6 +227,28 @@ type RenovateTarget struct {
 	// ReleaseOwnerHoldAll is true when the owner record could not be read: the
 	// flow fails closed and merges nothing for this repository.
 	ReleaseOwnerHoldAll bool
+	// DeploysOnMerge is true when merging to the repository's default branch
+	// deploys live (continuous-gitops, staged-monorepo, configured deploy
+	// adapter, or named as another repository's release_control.rollout_repo).
+	// When true, major updates always require a renovate-merge approval card
+	// even if auto_merge_majors is true.
+	DeploysOnMerge bool
+	// RolloutHold is true when a rollout, soak, deploy hold, or release hold
+	// is active for this repository (or when that state could not be read,
+	// failing closed). While true, RenovateFlow merges nothing for this
+	// repository.
+	RolloutHold bool
+	// RolloutHoldReason explains why RolloutHold is active (for logs).
+	RolloutHoldReason string
+}
+
+// renovateMergePolicy carries a target's release-owner, deploy-on-merge, and
+// rollout/soak hold state into tickTarget and handlePR.
+type renovateMergePolicy struct {
+	owner             renovateOwnerState
+	deploysOnMerge    bool
+	rolloutHold       bool
+	rolloutHoldReason string
 }
 
 // renovateOwnerState is a target's release-owner state, passed explicitly into
@@ -301,8 +326,13 @@ func (r *RenovateFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 		if clientID == "" {
 			clientID = r.ClientID
 		}
-		owner := renovateOwnerState{held: t.ReleaseOwnerHeld, prs: t.ReleaseOwnerPRs, holdAll: t.ReleaseOwnerHoldAll}
-		w, err := r.tickTarget(ctx, targetEnv(env, t), clientID, owner, st)
+		policy := renovateMergePolicy{
+			owner:             renovateOwnerState{held: t.ReleaseOwnerHeld, prs: t.ReleaseOwnerPRs, holdAll: t.ReleaseOwnerHoldAll},
+			deploysOnMerge:    t.DeploysOnMerge,
+			rolloutHold:       t.RolloutHold,
+			rolloutHoldReason: t.RolloutHoldReason,
+		}
+		w, err := r.tickTarget(ctx, targetEnv(env, t), clientID, policy, st)
 		wakes = append(wakes, w...)
 		if err != nil {
 			logf(env, "renovate: %s: %v", t.RepoRoot, err)
@@ -367,7 +397,7 @@ func targetEnv(env Env, t RenovateTarget) Env {
 
 // tickTarget watches one repository: the open Renovate PRs, each run through
 // the rules. env is already narrowed to the repository.
-func (r *RenovateFlow) tickTarget(ctx context.Context, env Env, clientID string, owner renovateOwnerState, st *renovateState) ([]WakeException, error) {
+func (r *RenovateFlow) tickTarget(ctx context.Context, env Env, clientID string, policy renovateMergePolicy, st *renovateState) ([]WakeException, error) {
 	cfg := env.Config.Renovate
 	prs, err := env.Forge.ListOpenPRs(ctx, env.RepoRoot, cfg.Authors, cfg.Labels)
 	if err != nil {
@@ -399,7 +429,7 @@ func (r *RenovateFlow) tickTarget(ctx context.Context, env Env, clientID string,
 			repo.PRs[key] = ps
 		}
 		ps.HeadSHA = pr.HeadSHA
-		w, err := r.handlePR(ctx, env, clientID, owner, pr, ps)
+		w, err := r.handlePR(ctx, env, clientID, policy, pr, ps)
 		if err != nil {
 			logf(env, "renovate: PR #%d: %v", pr.Number, err)
 		}
@@ -421,7 +451,7 @@ func (r *RenovateFlow) tickTarget(ctx context.Context, env Env, clientID string,
 // handlePR runs one pull request through the rules in order: guardrails,
 // rebase, red checks, then green. Each step returns after acting, so a PR
 // does one thing per tick.
-func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, owner renovateOwnerState, pr supervisorforge.PRSummary, ps *renovatePRState) ([]WakeException, error) {
+func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, policy renovateMergePolicy, pr supervisorforge.PRSummary, ps *renovatePRState) ([]WakeException, error) {
 	sha := pr.HeadSHA
 	files, err := env.Forge.PRFiles(ctx, env.RepoRoot, pr.Number)
 	if err != nil {
@@ -457,19 +487,34 @@ func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, o
 	if !green {
 		return nil, nil
 	}
-	if major && !env.Config.Renovate.AutoMergeMajors {
-		if r.ensureApprovalCard(ctx, env, pr, RenovateWakeMajorApproval, why, nil) {
-			return nil, nil
+	if major {
+		statefulOrLive, liveReason := ClassifyStatefulOrLiveMajor(pr, files, policy.deploysOnMerge)
+		if !env.Config.Renovate.AutoMergeMajors || statefulOrLive {
+			reason := why
+			if statefulOrLive {
+				reason = why + "; " + liveReason
+			}
+			if r.ensureApprovalCard(ctx, env, pr, RenovateWakeMajorApproval, reason, nil) {
+				return nil, nil
+			}
+			if ps.NotifiedMajorSHA == sha {
+				return nil, nil
+			}
+			ps.NotifiedMajorSHA = sha
+			return []WakeException{renovateWake(env, pr, RenovateWakeMajorApproval, WakeApproval,
+				fmt.Sprintf("Green major Renovate PR #%d awaits your merge approval", pr.Number),
+				map[string]any{"major_reason": reason})}, nil
 		}
-		if ps.NotifiedMajorSHA == sha {
-			return nil, nil
-		}
-		ps.NotifiedMajorSHA = sha
-		return []WakeException{renovateWake(env, pr, RenovateWakeMajorApproval, WakeApproval,
-			fmt.Sprintf("Green major Renovate PR #%d awaits your merge approval", pr.Number),
-			map[string]any{"major_reason": why})}, nil
 	}
-	if owner.blocksMerge(pr) {
+	if policy.rolloutHold {
+		reason := strings.TrimSpace(policy.rolloutHoldReason)
+		if reason == "" {
+			reason = "a rollout, soak, or deploy/release hold is active"
+		}
+		logf(env, "renovate: not merging PR #%d: %s", pr.Number, reason)
+		return nil, nil
+	}
+	if policy.owner.blocksMerge(pr) {
 		logf(env, "renovate: not merging PR #%d: an admin owns the release", pr.Number)
 		return nil, nil
 	}
@@ -628,8 +673,9 @@ func fixBeadSpec(env Env, pr supervisorforge.PRSummary) FixBeadSpec {
 			"Title: " + Scrub(pr.Title, maxWakeFieldBytes),
 			"Push fixes directly onto the Renovate branch " + Scrub(pr.HeadRef, maxWakeFieldBytes) +
 				"; never open a competing PR.",
+			"Do not merge this PR: stop once checks are green. The Renovate flow merges after green checks under its own rules (including the renovate-merge approval card for majors and guardrails).",
 		}, "\n"),
-		Labels:   []string{"no-spec", renovateFixLabel},
+		Labels:   []string{"no-spec", renovateFixLabel, defects.LabelGateReadyPR},
 		Type:     "bug",
 		Priority: 2,
 	}
@@ -761,7 +807,54 @@ var (
 	patchish   = regexp.MustCompile(`(?i)digest|\bpin|lock ?file`)
 	// arrowRe counts version arrows; "-->" in an HTML comment is not one.
 	arrowRe = regexp.MustCompile(`(?:^|[^-])->|→`)
+	// statefulMajorTokenRe matches stateful datastores, databases, caches,
+	// queues, storage systems, secret stores, and stateful observability
+	// backends whose major upgrades must always require human approval.
+	statefulMajorTokenRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(postgres(?:ql)?|cloudnative-pg|cnpg|redis|valkey|mysql|mariadb|mongo(?:db)?|sqlite|dolt|cockroach(?:db)?|cassandra|clickhouse|elasticsearch|opensearch|etcd|kafka|redpanda|rabbitmq|nats|minio|ceph|rook|longhorn|openebs|vault|consul|grafana|mimir|loki|tempo|pyroscope|prometheus|thanos|victoria-?metrics|influxdb|alertmanager)(?:$|[^a-z0-9])`)
 )
+
+// ClassifyMajorRenovatePR reports whether pr is a major-version update (fail-safe:
+// true unless every bump is provably minor or patch) and the first reason found.
+func ClassifyMajorRenovatePR(pr supervisorforge.PRSummary) (bool, string) {
+	return classifyMajor(pr)
+}
+
+// ClassifyStatefulOrLiveMajor reports whether a major Renovate PR touches a
+// live or stateful target that must always require a human renovate-merge
+// approval card, even when auto_merge_majors is true.
+func ClassifyStatefulOrLiveMajor(pr supervisorforge.PRSummary, files []string, deploysOnMerge bool) (bool, string) {
+	if deploysOnMerge {
+		return true, "repository deploys on merge"
+	}
+	for _, f := range files {
+		if isLiveInfraPath(f) {
+			return true, "live/infra path " + f
+		}
+	}
+	text := strings.Join([]string{pr.Title, pr.HeadRef, strings.Join(pr.Labels, " "), pr.Body}, "\n")
+	if m := statefulMajorTokenRe.FindStringSubmatch(text); len(m) > 1 {
+		return true, "stateful/live component " + strings.ToLower(m[1])
+	}
+	return false, ""
+}
+
+func isLiveInfraPath(p string) bool {
+	lower := strings.ToLower(strings.TrimSpace(p))
+	if lower == "" {
+		return false
+	}
+	base := path.Base(lower)
+	if strings.Contains(base, "helmrelease") || strings.Contains(base, "kustomization") {
+		return true
+	}
+	for _, seg := range strings.Split(lower, "/") {
+		switch seg {
+		case "helm", "charts", "k8s", "kube", "kubernetes", "manifests", "flux", "argocd", "infra", "deploy", "clusters", "migrations":
+			return true
+		}
+	}
+	return false
+}
 
 // classifyMajor is fail-safe: a PR is major unless every bump is provably
 // minor or patch. It returns the first reason it found.

@@ -1133,6 +1133,16 @@ A green major PR, or one that hits a guardrail, whose hub approval card exists
 raises no escalation wake: the card is the one place the operator sees it. Only
 when no card could be ensured (no approvals surface, or the hub refused) does the
 flow fall back to the `renovate-major-approval` or `renovate-guardrail` wake.
+Failing Renovate PRs file `no-spec` + `renovate-fix` + `gate:ready-pr` beads so
+workers stop at green checks and never merge; the Renovate flow handles merging
+under its own rules. Major updates of stateful components (datastores, caches,
+queues, observability storage) or live targets (repositories whose merges
+deploy, or live GitOps/cluster/migration paths) always require a human
+`renovate-merge` approval even when `auto_merge_majors = true`. On the hub,
+Renovate merges (automatic and approved `renovate-merge` cards) are also held
+whenever `release_hold`, `deploy_hold`, an active deploy soak, or a
+`rolling_out`/`soaking` release run affecting the repository is active, failing
+closed when that state cannot be read.
 
 ### Supervisor chores
 

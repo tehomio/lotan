@@ -21,6 +21,7 @@ import (
 	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -192,15 +193,39 @@ func renovateTargets(targets targetResolver) func(context.Context) ([]supervisor
 				continue
 			}
 			out = append(out, supervisorflows.RenovateTarget{
-				RepoRoot:   t.RepoRoot,
-				Renovate:   t.Config.Supervisor.Renovate,
-				Guardrails: t.Config.Guardrails,
-				Forge:      supervisorforge.NewGH(t.Config.Forge, nil),
-				ClientID:   unblockClientID(t),
+				RepoRoot:       t.RepoRoot,
+				Renovate:       t.Config.Supervisor.Renovate,
+				Guardrails:     t.Config.Guardrails,
+				Forge:          supervisorforge.NewGH(t.Config.Forge, nil),
+				ClientID:       unblockClientID(t),
+				DeploysOnMerge: localDeploysOnMerge(t),
 			})
 		}
 		return out, nil
 	}
+}
+
+// localDeploysOnMerge reports whether a local repository's merges deploy live
+// based on its supervisor deploy config or lifecycle release pipeline /
+// deploy_adapter declarations.
+func localDeploysOnMerge(t supervisorTarget) bool {
+	if t.Config.Supervisor.Deploy.Enabled {
+		return true
+	}
+	opts, err := config.LifecycleOptions(t.RepoRoot)
+	if err != nil {
+		return false
+	}
+	if rp, err := lifecycleconfig.ResolveReleasePipelineLayered(opts); err == nil {
+		if rp.Archetype.Value == hubstore.ReleaseArchetypeContinuousGitOps ||
+			rp.Archetype.Value == hubstore.ReleaseArchetypeStagedMonorepo {
+			return true
+		}
+	}
+	if eff, err := lifecycleconfig.ResolveLayered(opts); err == nil && eff.DeployAdapter.Value != nil {
+		return true
+	}
+	return false
 }
 
 // securityTargets lists, each tick, the local repositories whose layered

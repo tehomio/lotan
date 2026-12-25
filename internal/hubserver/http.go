@@ -257,6 +257,15 @@ type Options struct {
 	// FleetGroup maps a host to its fleet host group; nil places every host
 	// in DefaultFleetGroup.
 	FleetGroup FleetGroupFunc
+	// DeploysOnMerge reports whether merges to repo's default branch deploy
+	// live (continuous-gitops, staged-monorepo, configured deploy adapter, or
+	// named as another repository's release_control.rollout_repo). Nil means
+	// false.
+	DeploysOnMerge func(repo hubstore.Repo) bool
+	// RolloutRepoFor returns the configured release_control.rollout_repo for a
+	// release run's hubRepoID ("" when none), so an active rollout or soak in
+	// one repository holds Renovate merges in its rollout repository.
+	RolloutRepoFor func(hubRepoID string) string
 }
 
 // Server is the one-port hub: gRPC and HTTP on a single listener.

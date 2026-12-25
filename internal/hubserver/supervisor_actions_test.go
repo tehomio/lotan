@@ -2824,3 +2824,150 @@ func TestApprovalRoutesFollowAdminTokenRepoScope(t *testing.T) {
 		}
 	}
 }
+
+func TestRenovateMergeRefusedDuringRolloutSoakDeployHoldAndForFixOrMajorBypass(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	now := time.Now().UTC()
+
+	const upstreamRepo = "tehomio/lotan"
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: upstreamRepo, RepoName: upstreamRepo}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-up", HubRepoID: upstreamRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindPatch, State: hubstore.ReleasePlanActive, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{
+			Number: 51, Title: "chore(deps): update postgres Docker tag to v19",
+			Body: "| postgres | `16` -> `19` | major |", HeadRef: "renovate/postgres-19.x",
+			HeadSHA: "sha51", Author: "renovate[bot]",
+			ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+		},
+		{
+			Number: 52, Title: "fix(deps): update left-pad to 1.2.4",
+			Body: "| left-pad | `1.2.3` -> `1.2.4` | patch |", HeadRef: "renovate/left-pad-1.x",
+			HeadSHA: "sha52", Author: "renovate[bot]",
+			ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+		},
+	}}
+	bw := newFakeBeadWriter()
+	bw.records["b-rfix"] = beads.Record{
+		ID: "b-rfix", Title: "fix(deps): repair failing checks on Renovate PR #51",
+		Status: beads.StatusInProgress, IssueType: "bug",
+		Labels: []string{"no-spec", supervisorflows.RenovateFixLabel, "gate:ready-pr"},
+	}
+
+	supTok := mint(t, st, "sup-ren", RoleSupervisor, actionRepo)
+	_, base := startServer(t, Options{
+		AuthToken:      testToken,
+		Store:          st,
+		PullRequests:   prs,
+		BeadWriters:    func(hubstore.Repo) (BeadWriter, error) { return bw, nil },
+		DeploysOnMerge: func(r hubstore.Repo) bool { return r.HubRepoID == actionRepo },
+		RolloutRepoFor: func(id string) string {
+			if id == upstreamRepo {
+				return actionRepo
+			}
+			return ""
+		},
+	})
+	// Open capability mode so only our new guards decide.
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
+		HubRepoID: actionRepo, Mode: hubstore.ModeAcceptingCapabilities, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Merging on behalf of a renovate-fix bead is refused.
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/52/merge", supTok,
+		`{"headSha":"sha52","beadId":"b-rfix"}`); code != http.StatusConflict || body["error"] != "renovate-fix-no-merge" {
+		t.Fatalf("merge with renovate-fix bead = %d %v, want 409 renovate-fix-no-merge", code, body)
+	}
+
+	// 2. Non-admin direct merge of a stateful/live major Renovate PR is refused.
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/51/merge", supTok,
+		`{"headSha":"sha51"}`); code != http.StatusConflict || body["error"] != "major-approval-required" {
+		t.Fatalf("supervisor merge of stateful/live major = %d %v, want 409 major-approval-required", code, body)
+	}
+
+	// Put a pending renovate-merge approval card for #51.
+	detailsRaw, _ := json.Marshal(supervisorflows.RenovateApprovalDetails{
+		Repo: actionRepo, PRNumber: 51, HeadSHA: "sha51", MergeMethod: "squash",
+		Gate: supervisorflows.RenovateWakeMajorApproval, Reason: "major",
+	})
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "ren-51", HubRepoID: actionRepo, Kind: supervisorflows.RenovateMergeApprovalKind,
+		TargetRef: "#51", Summary: "Merge major PR #51", DetailsJSON: string(detailsRaw), CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3a. deploy_hold refuses renovate-merge approval and keeps card pending.
+	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"deployHold":true,"reason":"maint"}`); code != http.StatusOK {
+		t.Fatalf("set deployHold = %d, want 200", code)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-51/decide", testToken, `{"decision":"approve"}`); code != http.StatusConflict || body["error"] != "rollout-in-progress" {
+		t.Fatalf("approve under deploy_hold = %d %v, want 409 rollout-in-progress", code, body)
+	}
+	if a, _ := st.GetApproval(ctx, "ren-51"); a.Status != hubstore.ApprovalPending {
+		t.Fatalf("card after deploy_hold = %s, want pending", a.Status)
+	}
+	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"deployHold":false}`); code != http.StatusOK {
+		t.Fatalf("clear deployHold = %d, want 200", code)
+	}
+
+	// 3b. Active deploy soak refuses renovate-merge approval and keeps card pending.
+	if err := st.UpsertDeploySoak(ctx, hubstore.DeploySoak{
+		SoakID: "soak-51", HubRepoID: actionRepo, Adapter: "k8s", Status: "soaking",
+		StartedAt: now, SoakEndsAt: now.Add(15 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-51/decide", testToken, `{"decision":"approve"}`); code != http.StatusConflict || body["error"] != "rollout-in-progress" {
+		t.Fatalf("approve under deploy soak = %d %v, want 409 rollout-in-progress", code, body)
+	}
+	done := now.Add(time.Minute)
+	if err := st.UpsertDeploySoak(ctx, hubstore.DeploySoak{
+		SoakID: "soak-51", HubRepoID: actionRepo, Adapter: "k8s", Status: "healthy",
+		StartedAt: now, SoakEndsAt: now.Add(15 * time.Minute), CompletedAt: &done,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3c. Upstream release run in rolling_out targeting actionRepo refuses both
+	// renovate-merge card approval and direct Renovate PR merge.
+	run, err := st.CreateReleaseRun(ctx, hubstore.ReleaseRun{
+		RunID: "run-up-1", PlanID: "plan-up", HubRepoID: upstreamRepo, State: hubstore.ReleaseRunRollingOut,
+		CreatedAt: now, UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-51/decide", testToken, `{"decision":"approve"}`); code != http.StatusConflict || body["error"] != "rollout-in-progress" {
+		t.Fatalf("approve during upstream rollout = %d %v, want 409 rollout-in-progress", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/52/merge", supTok, `{"headSha":"sha52"}`); code != http.StatusConflict || body["error"] != "rollout-in-progress" {
+		t.Fatalf("direct renovate merge during upstream rollout = %d %v, want 409 rollout-in-progress", code, body)
+	}
+	if len(prs.merges()) != 0 {
+		t.Fatalf("merges while held = %+v, want none", prs.merges())
+	}
+
+	// Once the upstream run finishes, approving the pending card succeeds and merges.
+	run.State, run.UpdatedAt = hubstore.ReleaseRunReleased, now.Add(2*time.Minute)
+	if err := st.UpdateReleaseRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-51/decide", testToken, `{"decision":"approve"}`); code != http.StatusOK || body["status"] != hubstore.ApprovalApproved {
+		t.Fatalf("approve after rollout finished = %d %v, want 200 approved", code, body)
+	}
+	if len(prs.merges()) != 1 || prs.merges()[0].Number != 51 {
+		t.Fatalf("merges after approval = %+v, want PR #51", prs.merges())
+	}
+}
