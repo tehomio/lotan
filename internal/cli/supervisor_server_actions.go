@@ -38,6 +38,7 @@ const (
 	supervisorReposVerb        = "repos"
 	supervisorDrainsVerb       = "drains"
 	supervisorLeasesVerb       = "leases"
+	supervisorLocksVerb        = "locks"
 	supervisorDrainVerb        = "drain"
 	supervisorLeaseVerb        = "lease"
 	supervisorClearExhausted   = "clear-exhausted"
@@ -52,18 +53,19 @@ const (
 
 // isSupervisorServerAction reports whether `supervisor <argv...>` is one of the
 // server-backed action verbs. `deploy` is also the name of a built-in plugin
-// whose bare form prints its configuration, so only `deploy run` is an action.
+// whose bare form prints its configuration, so only `deploy run` and `deploy
+// status` are actions.
 func isSupervisorServerAction(argv []string) bool {
 	switch argv[0] {
 	case supervisorRunVerb:
 		// Only `run pane|logs` is an action; a bare `run` is the runtime.
 		return len(argv) > 1 && (argv[1] == "pane" || argv[1] == "logs")
 	case supervisorBeadVerb, supervisorPRVerb, supervisorReleaseTrainVerb, supervisorBranchVerb,
-		supervisorFleetVerb, supervisorReposVerb, supervisorDrainsVerb, supervisorLeasesVerb,
+		supervisorFleetVerb, supervisorReposVerb, supervisorDrainsVerb, supervisorLeasesVerb, supervisorLocksVerb,
 		supervisorDrainVerb, supervisorLeaseVerb, supervisorClearExhausted, supervisorKillPaneVerb, supervisorAuditVerb:
 		return true
 	case supervisorDeployVerb:
-		return len(argv) > 1 && argv[1] == "run"
+		return len(argv) > 1 && (argv[1] == "run" || argv[1] == "status")
 	}
 	return false
 }
@@ -83,6 +85,7 @@ var supervisorServerActionUsage = []string{
 	"pr closeout --hub-repo R [--head-sha SHA] [--json] NUMBER",
 	"epic waive (--hub-repo R | --local) --head-sha SHA --reason TEXT [--json] EPIC_ID",
 	"deploy run --hub-repo R --adapter A [--bead ID] [--deploy-sha SHA] [--changed-file PATH] [--approval ID] [--json]",
+	"deploy status --hub-repo R [--json] JOB_ID",
 	"release-train status|open|hold --hub-repo R [--note N | --deploy-hold[=false] --release-hold[=false] --patch-only --reason TEXT] [--json]",
 	"branch reset --client CLIENT_ID --branch B [--base-ref REF] --reason TEXT [--override] [--json]",
 	"audit [--hub-repo R] [--action A] [--since RFC3339] [--limit N] [--json]",
@@ -90,6 +93,7 @@ var supervisorServerActionUsage = []string{
 	"repos [--json]",
 	"drains --hub-repo R [--json]",
 	"leases [--hub-repo R] [--state S] [--json]",
+	"locks [--hub-repo R] [--json]",
 	"run pane --client CLIENT_ID [--lines N] [--json] RUN_ID",
 	"run logs --client CLIENT_ID [--limit N] [--json] RUN_ID",
 	"drain add (--hub-repo R [--note N] [--max-priority N] [--if-absent] | --client CLIENT_ID --reason TEXT) [--json] BEAD_ID",
@@ -144,6 +148,7 @@ func (e *hubActionError) hint() string {
 		Limit          int    `json:"limit"`
 		WindowHours    int    `json:"windowHours"`
 		ExistingBeadID string `json:"existingBeadId"`
+		ApprovalID     string `json:"approvalId"`
 	}
 	_ = json.Unmarshal(e.body, &doc)
 	switch {
@@ -158,6 +163,13 @@ func (e *hubActionError) hint() string {
 		return fmt.Sprintf("bead %s is already open for this fix; depend on it (bead update --dep) instead of filing another", doc.ExistingBeadID)
 	case e.status == http.StatusConflict && e.code == "release-owned-by-other":
 		return "another actor owns the release for this repository; report to the operator and stop, do not retry"
+	case e.status == http.StatusNotFound && e.code == "deploy-job-not-found":
+		return "the hub has no deploy job with that id for this --hub-repo; use the jobId from the `deploy run` reply (a job of another repository reads as unknown)"
+	case e.status == http.StatusConflict && e.code == "lock-held":
+		return "another lease or deploy job holds this lock; inspect the live holders with `lotan supervisor locks`, and retry once it releases or expires"
+	case e.status == http.StatusConflict && e.code == "approval-required" && (strings.Contains(e.message, "never_blanket") || strings.Contains(e.message, "never_unattended")):
+		return fmt.Sprintf("this deploy needs a per-run RoleAdmin approval that blanket deploy authorization cannot waive; ask an admin to approve %s, then retry with --approval %s",
+			firstNonEmpty(doc.ApprovalID, "its pending approval card"), firstNonEmpty(doc.ApprovalID, "ID"))
 	case e.status == http.StatusConflict && e.code == "commit-not-on-default-branch":
 		return "deploys run only from commits already on the default branch; merge the branch first or defer to a post-merge bead"
 	}
@@ -265,6 +277,7 @@ var supervisorActionBuilders = map[string]actionBuilder{
 	"pr update-branch":     buildPRUpdateBranch,
 	"pr closeout":          buildPRCloseout,
 	"deploy run":           buildDeployRun,
+	"deploy status":        buildDeployStatus,
 	"release-train status": buildReleaseTrainStatus,
 	"release-train open":   buildReleaseTrainOpen,
 	"release-train hold":   buildReleaseTrainHold,
@@ -274,6 +287,7 @@ var supervisorActionBuilders = map[string]actionBuilder{
 	"repos":                buildRepos,
 	"drains":               buildDrains,
 	"leases":               buildLeases,
+	"locks":                buildLocks,
 	"run pane":             buildRunPane,
 	"run logs":             buildRunLogs,
 	"drain add":            buildDrainAdd,
@@ -286,7 +300,7 @@ var supervisorActionBuilders = map[string]actionBuilder{
 // whole key.
 var supervisorBareVerbs = map[string]bool{
 	supervisorAuditVerb: true, supervisorFleetVerb: true, supervisorReposVerb: true, supervisorDrainsVerb: true,
-	supervisorLeasesVerb: true, supervisorClearExhausted: true, supervisorKillPaneVerb: true,
+	supervisorLeasesVerb: true, supervisorLocksVerb: true, supervisorClearExhausted: true, supervisorKillPaneVerb: true,
 }
 
 // runSupervisorServerAction implements the server-backed action verbs:
@@ -881,11 +895,144 @@ func buildDeployRun(fs *pflag.FlagSet) func() (serverAction, error) {
 		}
 		return serverAction{method: http.MethodPost, path: repoPath(*hubRepo, "deploy"), body: body, render: func(raw []byte) string {
 			d := decodeInto[struct {
-				Adapter    string `json:"adapter"`
-				ExitCode   int    `json:"exitCode"`
-				DurationMs int64  `json:"durationMs"`
+				JobID        string `json:"jobId"`
+				Status       string `json:"status"`
+				Adapter      string `json:"adapter"`
+				WorkflowRepo string `json:"workflowRepo"`
+				WorkflowFile string `json:"workflowFile"`
+				WorkflowRef  string `json:"workflowRef"`
+				Target       string `json:"target"`
+				LockKey      string `json:"lockKey"`
+				ExitCode     int    `json:"exitCode"`
+				DurationMs   int64  `json:"durationMs"`
 			}](raw)
+			if d.JobID != "" {
+				return fmt.Sprintf("dispatched deploy job %s (%s) with adapter %s: target %s, workflow %s/%s@%s, lock %s",
+					d.JobID, firstNonEmpty(d.Status, "dispatched"), d.Adapter, d.Target, d.WorkflowRepo, d.WorkflowFile, d.WorkflowRef, d.LockKey)
+			}
 			return fmt.Sprintf("deployed with adapter %s: exit %d in %s", d.Adapter, d.ExitCode, (time.Duration(d.DurationMs) * time.Millisecond).Round(time.Second))
+		}}, nil
+	}
+}
+
+// deployJobDoc is the hub's read-only view of one CI deploy job.
+type deployJobDoc struct {
+	JobID         string `json:"jobId"`
+	Adapter       string `json:"adapter"`
+	HubRepoID     string `json:"hubRepoId"`
+	Bead          string `json:"bead"`
+	DeploySHA     string `json:"deploySha"`
+	Status        string `json:"status"`
+	WorkflowRepo  string `json:"workflowRepo"`
+	WorkflowFile  string `json:"workflowFile"`
+	WorkflowRef   string `json:"workflowRef"`
+	Target        string `json:"target"`
+	LockKey       string `json:"lockKey"`
+	DispatchedAt  string `json:"dispatchedAt"`
+	ClaimDeadline string `json:"claimDeadline"`
+	UpdatedAt     string `json:"updatedAt"`
+	Claim         *struct {
+		RunID     string `json:"runId"`
+		Actor     string `json:"actor"`
+		ClaimedAt string `json:"claimedAt"`
+	} `json:"claim"`
+	Result *struct {
+		Status     string `json:"status"`
+		Summary    string `json:"summary"`
+		ReportedAt string `json:"reportedAt"`
+		Plan       *struct {
+			Add       int      `json:"add"`
+			Change    int      `json:"change"`
+			Destroy   int      `json:"destroy"`
+			Addresses []string `json:"addresses"`
+		} `json:"plan"`
+	} `json:"result"`
+}
+
+func renderDeployJob(raw []byte) string {
+	j := decodeInto[deployJobDoc](raw)
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s: %s (adapter %s, target %s)", j.JobID, j.Status, j.Adapter, j.Target)
+	if j.Bead != "" {
+		fmt.Fprintf(&b, "\nbead %s", j.Bead)
+	}
+	if j.DeploySHA != "" {
+		fmt.Fprintf(&b, "\ndeploy sha %s", j.DeploySHA)
+	}
+	fmt.Fprintf(&b, "\nworkflow %s %s @ %s", j.WorkflowRepo, j.WorkflowFile, j.WorkflowRef)
+	if j.LockKey != "" {
+		fmt.Fprintf(&b, "\nlock %s", j.LockKey)
+	}
+	fmt.Fprintf(&b, "\ndispatched %s, claim deadline %s, updated %s", j.DispatchedAt, j.ClaimDeadline, j.UpdatedAt)
+	if c := j.Claim; c != nil {
+		fmt.Fprintf(&b, "\nclaimed by run %s", c.RunID)
+		if c.Actor != "" {
+			fmt.Fprintf(&b, " (%s)", c.Actor)
+		}
+		fmt.Fprintf(&b, " at %s", c.ClaimedAt)
+	}
+	if r := j.Result; r != nil {
+		fmt.Fprintf(&b, "\nresult %s at %s", r.Status, r.ReportedAt)
+		if r.Summary != "" {
+			fmt.Fprintf(&b, ": %s", r.Summary)
+		}
+		if p := r.Plan; p != nil {
+			fmt.Fprintf(&b, "\nplan +%d ~%d -%d", p.Add, p.Change, p.Destroy)
+			if len(p.Addresses) > 0 {
+				fmt.Fprintf(&b, " (%s)", strings.Join(p.Addresses, ", "))
+			}
+		}
+	}
+	return b.String()
+}
+
+// buildDeployStatus is `deploy status JOB_ID`: the read-only state of one
+// CI-brokered deploy job of a hub repository.
+func buildDeployStatus(fs *pflag.FlagSet) func() (serverAction, error) {
+	hubRepo := hubRepoFlag(fs)
+	return func() (serverAction, error) {
+		if err := requireFlags("hub-repo", *hubRepo); err != nil {
+			return serverAction{}, err
+		}
+		id, err := oneArg(fs, "JOB_ID")
+		if err != nil {
+			return serverAction{}, err
+		}
+		return serverAction{method: http.MethodGet, path: repoPath(*hubRepo, "deploy-jobs", id), render: renderDeployJob}, nil
+	}
+}
+
+// buildLocks is `locks [--hub-repo R]`: the live hub_locks held by leases and
+// deploy jobs.
+func buildLocks(fs *pflag.FlagSet) func() (serverAction, error) {
+	hubRepo := fs.String("hub-repo", "", "only this hub repository's locks")
+	return func() (serverAction, error) {
+		if fs.NArg() != 0 {
+			return serverAction{}, errors.New("takes no positional arguments")
+		}
+		q := url.Values{}
+		if *hubRepo != "" {
+			q.Set("hub_repo_id", *hubRepo)
+		}
+		return serverAction{method: http.MethodGet, path: withQuery("/api/v1/locks", q), render: func(raw []byte) string {
+			doc := decodeInto[struct {
+				Locks []struct {
+					LockKey    string `json:"lockKey"`
+					OwnerKind  string `json:"ownerKind"`
+					OwnerID    string `json:"ownerId"`
+					HubRepoID  string `json:"hubRepoId"`
+					AcquiredAt string `json:"acquiredAt"`
+					ExpiresAt  string `json:"expiresAt"`
+				} `json:"locks"`
+			}](raw)
+			if len(doc.Locks) == 0 {
+				return "no locks held"
+			}
+			var b strings.Builder
+			for _, l := range doc.Locks {
+				fmt.Fprintf(&b, "%s owner=%s:%s repo=%s acquired=%s expires=%s\n", l.LockKey, l.OwnerKind, l.OwnerID, l.HubRepoID, l.AcquiredAt, l.ExpiresAt)
+			}
+			return b.String()
 		}}, nil
 	}
 }
@@ -1214,12 +1361,14 @@ func buildDrains(fs *pflag.FlagSet) func() (serverAction, error) {
 		return serverAction{method: http.MethodGet, path: repoPath(*hubRepo, "drains"), render: func(raw []byte) string {
 			doc := decodeInto[struct {
 				Drains []struct {
-					BeadID   string `json:"beadId"`
-					Kind     string `json:"kind"`
-					Rank     int    `json:"rank"`
-					Note     string `json:"note"`
-					SetBy    string `json:"setBy"`
-					Progress struct {
+					BeadID       string `json:"beadId"`
+					Kind         string `json:"kind"`
+					Rank         int    `json:"rank"`
+					Note         string `json:"note"`
+					SetBy        string `json:"setBy"`
+					HoldCloseout bool   `json:"holdCloseout"`
+					HoldReason   string `json:"holdReason"`
+					Progress     struct {
 						Title  string `json:"title"`
 						Status string `json:"status"`
 						Total  int    `json:"total"`
@@ -1241,6 +1390,9 @@ func buildDrains(fs *pflag.FlagSet) func() (serverAction, error) {
 				}
 				if d.Note != "" {
 					fmt.Fprintf(&b, " note: %s", d.Note)
+				}
+				if d.HoldCloseout {
+					fmt.Fprintf(&b, " [closeout held%s]", holdReasonSuffix(d.HoldReason))
 				}
 				b.WriteByte('\n')
 			}

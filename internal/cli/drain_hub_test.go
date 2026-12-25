@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -268,6 +269,192 @@ func TestHubDrainsSendsDeclaredActorHeader(t *testing.T) {
 			}
 			if tc.wantFound && (len(values) != 1 || values[0] != tc.wantValue) {
 				t.Fatalf("header %s = %v, want [%q]", hubserver.HeaderLotanActor, values, tc.wantValue)
+			}
+		})
+	}
+}
+
+// holdHubRun runs the CLI against the fake hub's worker-mode repository.
+func holdHubRun(t *testing.T, hub *fakeDeployAuthHub, args ...string) (int, string, string) {
+	t.Helper()
+	return runCapture(t, append([]string{"--repo", hub.root}, args...)...)
+}
+
+// lastHubRequest is the newest request the fake hub recorded.
+func lastHubRequest(t *testing.T, hub *fakeDeployAuthHub) fakeHubRequest {
+	t.Helper()
+	reqs := hub.requests()
+	if len(reqs) == 0 {
+		t.Fatal("the hub saw no request")
+	}
+	return reqs[len(reqs)-1]
+}
+
+func TestHubDrainAddHoldSendsTheHoldAndReportsIt(t *testing.T) {
+	deployAuthEnv(t, deployAuthT0)
+	hub := startFakeDeployAuthHub(t)
+	const reply = `{"hubRepoId":"acme/app","beadId":"ep-1","kind":"epic","holdCloseout":true,"holdReason":"manual-only","heldBy":"admin"}`
+	hub.drainStatus, hub.drainReply = http.StatusCreated, reply
+
+	text := mustRun(t, "--repo", hub.root, "drain", "add", "ep-1", "--hold", "--hold-reason", "manual-only")
+	if want := "added hub drain ep-1 on acme/app (closeout held: manual-only)\n"; text != want {
+		t.Fatalf("stdout = %q, want %q", text, want)
+	}
+	req := lastHubRequest(t, hub)
+	if req.method != http.MethodPost || req.uri != "/api/v1/repos/acme%2Fapp/drains" || !jsonEqual(t, req.body, `{"beadId":"ep-1","holdCloseout":true,"holdReason":"manual-only"}`) {
+		t.Fatalf("request = %+v, want POST of the hold and its reason", req)
+	}
+
+	// Without --hold the request carries no hold and the text says nothing of one.
+	hub.drainReply = `{"beadId":"ep-2"}`
+	text = mustRun(t, "--repo", hub.root, "drain", "add", "ep-2")
+	if want := "added hub drain ep-2 on acme/app\n"; text != want {
+		t.Fatalf("plain add stdout = %q, want %q", text, want)
+	}
+	if req := lastHubRequest(t, hub); strings.Contains(req.body, "hold") {
+		t.Fatalf("plain add body = %s, want no hold fields", req.body)
+	}
+
+	// --json prints the hub's entry with the hold state.
+	hub.drainReply = reply
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(mustRun(t, "--repo", hub.root, "--json", "drain", "add", "ep-1", "--hold", "--hold-reason", "manual-only")), &doc); err != nil ||
+		doc["holdCloseout"] != true || doc["holdReason"] != "manual-only" || doc["heldBy"] != "admin" {
+		t.Fatalf("add --hold --json = %v (%v), want the held entry", doc, err)
+	}
+}
+
+func TestHubDrainHoldAndUnholdPutTheHoldAndReportIt(t *testing.T) {
+	deployAuthEnv(t, deployAuthT0)
+	hub := startFakeDeployAuthHub(t)
+	const holdPath = "/api/v1/repos/acme%2Fapp/drains/ep-1/hold"
+
+	hub.drainReply = `{"beadId":"ep-1","holdCloseout":true,"holdReason":"until cutover","heldBy":"admin"}`
+	text := mustRun(t, "--repo", hub.root, "drain", "hold", "ep-1", "--reason", "until cutover")
+	if want := "held closeout of hub drain ep-1 on acme/app: until cutover\n"; text != want {
+		t.Fatalf("hold stdout = %q, want %q", text, want)
+	}
+	if req := lastHubRequest(t, hub); req.method != http.MethodPut || req.uri != holdPath || !jsonEqual(t, req.body, `{"holdCloseout":true,"reason":"until cutover"}`) {
+		t.Fatalf("hold request = %+v", req)
+	}
+
+	hub.drainReply = `{"beadId":"ep-1"}`
+	text = mustRun(t, "--repo", hub.root, "drain", "unhold", "ep-1")
+	if want := "released closeout hold of hub drain ep-1 on acme/app\n"; text != want {
+		t.Fatalf("unhold stdout = %q, want %q", text, want)
+	}
+	if req := lastHubRequest(t, hub); req.method != http.MethodPut || req.uri != holdPath || strings.Contains(req.body, `"holdCloseout":true`) {
+		t.Fatalf("unhold request = %+v, want PUT with the hold cleared", req)
+	}
+
+	hub.drainReply = `{"beadId":"ep-1","holdCloseout":true,"holdReason":"r","heldBy":"admin"}`
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(mustRun(t, "--repo", hub.root, "--json", "drain", "hold", "ep-1", "--reason", "r")), &doc); err != nil || doc["holdCloseout"] != true || doc["heldBy"] != "admin" {
+		t.Fatalf("hold --json = %v (%v), want the held entry", doc, err)
+	}
+}
+
+func TestHubDrainHoldRefusalsCarryHints(t *testing.T) {
+	const notDrained = `{"error":"not-drained","message":"ep-9 is not an active drain of acme/app"}`
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		status  int
+		reply   string
+		want    []string
+		notWant string
+	}{
+		{"hold of a non-drain", []string{"drain", "hold", "ep-9"}, http.StatusNotFound, notDrained,
+			[]string{"HTTP 404", "ep-9 is not an active drain", "drain list", "drain add ID --hold"}, ""},
+		{"unhold of a non-drain", []string{"drain", "unhold", "ep-9"}, http.StatusNotFound, notDrained,
+			[]string{"HTTP 404", "ep-9 is not an active drain", "drain list"}, "drain add ID --hold"},
+		{"supervisor token", []string{"drain", "hold", "ep-9"}, http.StatusForbidden, `{"error":"forbidden","message":"only an admin may hold or release a drain"}`,
+			[]string{"HTTP 403", "admin token", "--hub-token-file"}, ""},
+		{"bad credentials", []string{"drain", "hold", "ep-9"}, http.StatusUnauthorized, `{"error":"unauthorized"}`,
+			[]string{"HTTP 401", "--hub-token-file"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deployAuthEnv(t, deployAuthT0)
+			hub := startFakeDeployAuthHub(t)
+			hub.drainStatus, hub.drainReply = tc.status, tc.reply
+			code, out, errOut := holdHubRun(t, hub, tc.args...)
+			if code != exitError || out != "" {
+				t.Fatalf("exit = %d stdout = %q, want exit %d and no stdout", code, out, exitError)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(errOut, w) {
+					t.Errorf("stderr = %q, want it to contain %q", errOut, w)
+				}
+			}
+			if tc.notWant != "" && strings.Contains(errOut, tc.notWant) {
+				t.Errorf("stderr = %q, want no %q", errOut, tc.notWant)
+			}
+		})
+	}
+}
+
+func TestHubDrainsStatusShowsActiveHolds(t *testing.T) {
+	deployAuthEnv(t, deployAuthT0)
+	hub := startFakeDeployAuthHub(t)
+	hub.drains = &hubpb.HubDrainList{
+		HubRepoId: "acme/app",
+		Drains: []*hubpb.HubDrainEntry{
+			{BeadId: "ep-1", Kind: "epic", HoldCloseout: true, HoldReason: "manual-only\x1b", HeldBy: "admin",
+				Progress: &hubpb.DrainView{Id: "ep-1", Kind: "epic", Priority: 1, Total: 2, Closed: 1}},
+			{BeadId: "ep-2", Kind: "epic", Progress: &hubpb.DrainView{Id: "ep-2", Kind: "epic", Priority: 1, Total: 2, Closed: 1, HoldCloseout: true}},
+			{BeadId: "ep-3", Kind: "epic", Progress: &hubpb.DrainView{Id: "ep-3", Kind: "epic", Priority: 1, Total: 2, Closed: 1}},
+		},
+	}
+	want := strings.Join([]string{
+		"ep-1 [epic] P1 1/2 closed, 0 workable, 0 blocked, 0 need a person",
+		"  hold: closeout held by admin: manual-only",
+		"ep-2 [epic] P1 1/2 closed, 0 workable, 0 blocked, 0 need a person",
+		"  hold: closeout held",
+		"ep-3 [epic] P1 1/2 closed, 0 workable, 0 blocked, 0 need a person",
+	}, "\n") + "\n"
+	if got := mustRun(t, "--repo", hub.root, "drain", "status"); got != want {
+		t.Fatalf("status output:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+
+	// --json carries the hold state of the entry.
+	var got struct {
+		Drains []struct {
+			BeadID       string `json:"beadId"`
+			HoldCloseout bool   `json:"holdCloseout"`
+			HoldReason   string `json:"holdReason"`
+			HeldBy       string `json:"heldBy"`
+		} `json:"drains"`
+	}
+	out := mustRun(t, "--repo", hub.root, "--json", "drain", "status", "ep-1")
+	if err := json.Unmarshal([]byte(out), &got); err != nil || len(got.Drains) != 1 || !got.Drains[0].HoldCloseout || got.Drains[0].HeldBy != "admin" || !strings.HasPrefix(got.Drains[0].HoldReason, "manual-only") {
+		t.Fatalf("status --json = %q (%v), want the held entry", out, err)
+	}
+}
+
+func TestDrainHoldFlagsAreValidatedBeforeAnyHubCall(t *testing.T) {
+	long := strings.Repeat("x", maxDrainHoldReasonBytes+1)
+	for _, tc := range []struct {
+		name string
+		argv []string
+		want string
+	}{
+		{"hold-reason without hold", []string{"add", "ep-1", "--hold-reason", "why"}, "--hold-reason: needs --hold"},
+		{"hold-reason too long", []string{"add", "ep-1", "--hold", "--hold-reason", long}, "over 256 bytes"},
+		{"hold without id", []string{"hold"}, "usage:"},
+		{"hold reason too long", []string{"hold", "ep-1", "--reason", long}, "over 256 bytes"},
+		{"hold extra args", []string{"hold", "ep-1", "ep-2"}, "usage:"},
+		{"unhold without id", []string{"unhold"}, "usage:"},
+		{"unhold takes no reason", []string{"unhold", "ep-1", "--reason", "x"}, "unrecognized arguments: --reason"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deployAuthEnv(t, deployAuthT0)
+			hub := startFakeDeployAuthHub(t)
+			code, out, errOut := holdHubRun(t, hub, append([]string{"drain"}, tc.argv...)...)
+			if code != exitUsage || out != "" || !strings.Contains(errOut, tc.want) {
+				t.Fatalf("exit %d stdout %q stderr %q, want exit %d naming %q", code, out, errOut, exitUsage, tc.want)
+			}
+			if reqs := hub.requests(); len(reqs) != 0 {
+				t.Fatalf("a refused command reached the hub: %+v", reqs)
 			}
 		})
 	}

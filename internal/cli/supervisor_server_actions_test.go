@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -57,6 +58,7 @@ func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) 
 		wantMethod string
 		wantURI    string
 		wantBody   string // JSON; "" means no body
+		status     int    // the hub's reply status; 0 means 200
 		reply      string
 		wantText   string
 	}{
@@ -105,6 +107,13 @@ func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) 
 			args:     []string{"deploy", "run", "--hub-repo", "r1", "--adapter", "prod", "--bead", "b-7", "--deploy-sha", "abcdef1", "--changed-file", "a.go", "--changed-file", "b.go", "--approval", "ap-1"},
 			wantBody: `{"adapter":"prod","beadId":"b-7","deploySha":"abcdef1","changedFiles":["a.go","b.go"],"approvalId":"ap-1"}`,
 			reply:    `{"adapter":"prod","exitCode":0,"durationMs":2000}`, wantText: "deployed with adapter prod: exit 0 in 2s",
+		},
+		{
+			name: "deploy run dispatched to CI", wantMethod: "POST", wantURI: "/api/v1/repos/r1/deploy",
+			args:     []string{"deploy", "run", "--hub-repo", "r1", "--adapter", "tf"},
+			wantBody: `{"adapter":"tf"}`, status: http.StatusAccepted,
+			reply:    `{"jobId":"job-1","status":"dispatched","adapter":"tf","workflowRepo":"acme/infra","workflowFile":"deploy.yml","workflowRef":"main","target":"homelab","lockKey":"tf-homelab"}`,
+			wantText: "dispatched deploy job job-1 (dispatched) with adapter tf: target homelab, workflow acme/infra/deploy.yml@main, lock tf-homelab",
 		},
 		{
 			name: "release-train status", wantMethod: "GET", wantURI: "/api/v1/repos/r1/release-train",
@@ -241,13 +250,38 @@ func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) 
 			reply:    `{"leaseId":"l-1","state":"aborted"}`, wantText: "aborted lease l-1 (aborted)",
 		},
 		{
+			name: "deploy status", wantMethod: "GET", wantURI: "/api/v1/repos/hub%2F1/deploy-jobs/job-1",
+			args: []string{"deploy", "status", "--hub-repo", "hub/1", "job-1"},
+			reply: `{"jobId":"job-1","adapter":"tf","hubRepoId":"hub/1","bead":"b-7","deploySha":"abcdef1","status":"succeeded","workflowRepo":"acme/infra","workflowFile":"deploy.yml","workflowRef":"refs/heads/main","target":"prod","lockKey":"tf-homelab","dispatchedAt":"2026-01-02T03:00:00Z","claimDeadline":"2026-01-02T03:15:00Z","updatedAt":"2026-01-02T03:05:00Z",` +
+				`"claim":{"runId":"run-9","actor":"ci","claimedAt":"2026-01-02T03:01:00Z"},"result":{"status":"succeeded","summary":"applied","reportedAt":"2026-01-02T03:05:00Z","plan":{"add":1,"change":2,"destroy":0,"addresses":["aws_x.y"]}}}`,
+			wantText: "job-1: succeeded (adapter tf, target prod)\nbead b-7\ndeploy sha abcdef1\nworkflow acme/infra deploy.yml @ refs/heads/main\nlock tf-homelab\n" +
+				"dispatched 2026-01-02T03:00:00Z, claim deadline 2026-01-02T03:15:00Z, updated 2026-01-02T03:05:00Z\nclaimed by run run-9 (ci) at 2026-01-02T03:01:00Z\n" +
+				"result succeeded at 2026-01-02T03:05:00Z: applied\nplan +1 ~2 -0 (aws_x.y)",
+		},
+		{
+			name: "locks all", wantMethod: "GET", wantURI: "/api/v1/locks",
+			args:     []string{"locks"},
+			reply:    `{"locks":[{"lockKey":"tf-homelab","ownerKind":"deploy-job","ownerId":"job-1","hubRepoId":"hub/1","acquiredAt":"2026-01-02T03:00:00Z","expiresAt":"2026-01-02T04:00:00Z"}]}`,
+			wantText: "tf-homelab owner=deploy-job:job-1 repo=hub/1 acquired=2026-01-02T03:00:00Z expires=2026-01-02T04:00:00Z",
+		},
+		{
+			name: "locks one repo", wantMethod: "GET", wantURI: "/api/v1/locks?hub_repo_id=hub%2F1",
+			args: []string{"locks", "--hub-repo", "hub/1"}, reply: `{"locks":[]}`, wantText: "no locks held",
+		},
+		{
+			name: "drains with a held closeout", wantMethod: "GET", wantURI: "/api/v1/repos/r1/drains",
+			args:     []string{"drains", "--hub-repo", "r1"},
+			reply:    `{"drains":[{"beadId":"ep-1","kind":"epic","rank":0,"holdCloseout":true,"holdReason":"until cutover","progress":{"title":"E"}}]}`,
+			wantText: "#0 ep-1 [epic] E [closeout held: until cutover]",
+		},
+		{
 			name: "audit", wantMethod: "GET", wantURI: "/api/v1/audit?action=deploy&hub_repo_id=r1&limit=5&since=2026-01-02T03%3A04%3A05Z",
 			args:  []string{"audit", "--hub-repo", "r1", "--action", "deploy", "--since", "2026-01-02T03:04:05Z", "--limit", "5"},
 			reply: `{"entries":[{"at":"2026-01-02T03:04:06Z","actorName":"sup","action":"deploy","target":"b-7","outcome":"denied","reason":"hold"}]}`, wantText: "2026-01-02T03:04:06Z sup deploy b-7 denied: hold",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			hub := startActionHub(t, http.StatusOK, tc.reply)
+			hub := startActionHub(t, cmp.Or(tc.status, http.StatusOK), tc.reply)
 
 			code, out, errOut := runCapture(t, append([]string{"supervisor"}, tc.args...)...)
 			if code != exitOK || errOut != "" {
@@ -362,6 +396,11 @@ func TestSupervisorServerActionsRefuseMalformedCommandsBeforeCallingTheHub(t *te
 		{"bead", "show", "--hub-repo", "r1"},                                            // no bead
 		{"fleet", "extra"},                                                              // stray positional
 		{"drains"},                                                                      // no --hub-repo
+		{"deploy", "status", "job-1"},                                                   // no --hub-repo
+		{"deploy", "status", "--hub-repo", "r1"},                                        // no job id
+		{"deploy", "status", "--hub-repo", "r1", "j-1", "j-2"},                          // two job ids
+		{"locks", "extra"},                                                              // stray positional
+		{"locks", "--bogus"},                                                            // unknown flag
 		{"run", "pane", "--client", "c"},                                                // no run id
 		{"run", "pane", "--lines", "5", "run-1"},                                        // no client
 		{"run", "pane", "--client", "c", "--lines", "501", "run-1"},                     // lines out of range
@@ -454,6 +493,24 @@ func TestSupervisorGovernedVerbsHintOnTheRefusalsASupervisorCanActOn(t *testing.
 			reply:    `{"error":"unsupported","message":"worker too old"}`,
 			args:     []string{"run", "pane", "--client", "c", "run-1"},
 			wantHint: []string{"HTTP 501", "hint:", "does not support this relay"},
+		},
+		{
+			name: "deploy job not found", status: http.StatusNotFound,
+			reply:    `{"error":"deploy-job-not-found","message":"no such deploy job: job-9"}`,
+			args:     []string{"deploy", "status", "--hub-repo", "r1", "job-9"},
+			wantHint: []string{"HTTP 404", "deploy-job-not-found", "hint:", "no deploy job with that id for this --hub-repo", "`deploy run` reply"},
+		},
+		{
+			name: "lock held", status: http.StatusConflict,
+			reply:    `{"error":"lock-held","message":"lock tf-homelab is held by deploy-job:job-1"}`,
+			args:     []string{"deploy", "run", "--hub-repo", "r1", "--adapter", "tf"},
+			wantHint: []string{"lock-held", "hint:", "lotan supervisor locks"},
+		},
+		{
+			name: "never blanket needs a per-run approval", status: http.StatusConflict,
+			reply:    `{"error":"approval-required","message":"deploy requires approval (never_blanket: requires per-run RoleAdmin approval; approval is \"pending\")","approvalId":"ap-9","approval":"pending"}`,
+			args:     []string{"deploy", "run", "--hub-repo", "r1", "--adapter", "prod"},
+			wantHint: []string{"approval-required", "hint:", "blanket deploy authorization cannot waive", "approve ap-9", "--approval ap-9"},
 		},
 		{
 			name: "commit not on default branch", status: http.StatusConflict,
