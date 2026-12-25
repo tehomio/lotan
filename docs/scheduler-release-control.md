@@ -46,6 +46,15 @@ An unknown key, a value out of range, a missing forge or a repository without
 The full key list is in
 [`scheduler-web.md`](./scheduler-web.md#--supervisor-config).
 
+**Upgrade and rollback (`lotan-server >= 0.26.0`).** The full
+`[repos."<id>".release_control]` table — including `require_probes`,
+`[repos."<id>".release_control.probes."<name>"]` (`url`, `workflow`, `repo`,
+`ref`), and `[repos."<id>".release_control.operator_targets."<name>"]` — is
+only understood by `lotan-server >= 0.26.0`. Add these keys to
+`--supervisor-config` only after `0.26.0` is settled (deployed and soaked), and
+remove them before rolling back to a version `< 0.26.0`, because unknown keys
+stop `lotan-server` with exit code `2` on older versions.
+
 Hosts opt in to the fleet version with the local-only `[update] follow =
 "hub"`. It cannot be combined with `auto_update = true`; configuration loading
 refuses the pair, naming both keys.
@@ -234,6 +243,35 @@ invalid-release-run-state`) until an admin cancels it.
   configured and at run time from the plan's archetype — unless `require_probes
   = false` is set explicitly; missing, unreadable, in-progress, or empty probe
   results block rollout verification and soak completion (never a silent pass).
+  Rollout and rollback deploy workflows are matched by head commit SHA alone
+  (and adopted merges record the forge's `merged_at` timestamp when available)
+  so merges or reverts discovered late still find their runs. Rollout
+  verification reads all configured deploy workflows and probes before deciding
+  so a hanging or missing workflow never hides a definite workflow or probe
+  failure: a failed deploy workflow triggers diagnosis/rollback immediately, a
+  definite probe failure past the 20-minute verification limit (measured from
+  when verification begins) fails the step for diagnosis/rollback, and only
+  when there is no definite failure does timing out on missing data (e.g. a
+  hanging deploy workflow or a scheduled workflow probe that has not run yet)
+  stop the run for a person (`needs_human`) without rolling back, naming all
+  missing items; on the rollback path any verification timeout escalates to
+  `needs_human`.
+  URL probes refuse userinfo and query strings in config, do not follow
+  redirects, and omit the URL from error details; workflow probes require a run
+  created at or after the completion time of the last deploy workflow run
+  (persisted on the rollout step so rollout verification and soak share the
+  same cut-off, preventing pre-deploy probes on old code from counting), or at
+  or after the rollout merge (on a `continuous-gitops` retry, the start of the
+  retry's `main_ci` step) when no deploy workflow is configured; and configured
+  probes require two consecutive failures during
+  soak before failing the run (matching `/healthz`; for single-run workflow
+  probes, a failing run remains failing across samples until superseded by a
+  newer passing run). After any probe or `/healthz` failure, that signal must
+  record at least two consecutive passing samples (matching its failure
+  threshold) before end-of-soak can pass; until then the soak stays `soaking`
+  instead of passing healthy. If a signal is still failing or recovering when
+  the soak reaches twice its planned length (`MaxEndAt`), the soak escalates to
+  `needs_human` rather than passing or extending forever.
   The supervisor may extend a soak (up to twice its planned length) or fail it,
   never shorten or pass it; under release control
   `POST .../release-promotions/{promoId}/soak-result` answers
@@ -250,11 +288,16 @@ invalid-release-run-state`) until an admin cancels it.
   run back in `rolling_back` and starts the rollback again with the same
   revert PR, never the failed forward step before it.
   If the hub itself goes down after its rollout and cannot roll itself back,
-  the supervisor watches its lost `SupervisorConnect` stream against the
-  locally cached release run state (`runtime-state.json`); after 10 minutes
-  unreachable while a known run is `rolling_out` or `soaking`, the supervisor
-  raises a local `sev1` escalation (`hub-lost-during-rollout`) once per outage
-  with the rollout `git revert` command, resetting on reconnect. Supervisors
+  the supervisor watches its `SupervisorConnect` stream (with gRPC keepalive)
+  against the locally cached release run state (`runtime-state.json`); after 10
+  minutes of gRPC `Unavailable` errors or an unacknowledged silent stream while
+  a known run is `rolling_out` or `soaking`, the supervisor raises a local
+  `sev1` escalation
+  (`hub-lost-during-rollout`, worded as unreachable from this host) once per
+  outage with the rollout `git revert` command, sends it as a local wake to the
+  supervisor, and resolves it automatically as soon as the hub answers
+  (including with an error, proving reachability) or on reconnect once the
+  stream stays healthy. Supervisors
   older than this change treat the `release-run-state` wake as an ordinary wake
   (an extra supervisor turn per state change), so the supervisor fleet should
   be on this version before release control is switched on (`lotan-cxpa7.15`).

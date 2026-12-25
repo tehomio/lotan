@@ -207,6 +207,12 @@ func parseReleaseProbes(prefix, id string, raw map[string]releaseProbeTable) (ma
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 				return nil, fmt.Errorf("%s.url must be an http or https URL with a host", key)
 			}
+			if u.User != nil {
+				return nil, fmt.Errorf("%s.url must not contain userinfo", key)
+			}
+			if u.RawQuery != "" || u.ForceQuery {
+				return nil, fmt.Errorf("%s.url must not contain a query string", key)
+			}
 			out[name] = hubsupervisor.ReleaseProbe{URL: t.URL}
 			continue
 		}

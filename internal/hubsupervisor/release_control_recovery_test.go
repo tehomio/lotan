@@ -422,6 +422,57 @@ func TestReleaseControlRollbackResumeSurvivesLockAndStoreError(t *testing.T) {
 		g.rt.set("0.15.0", "boot-3", g.clk.now())
 		g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
 	})
+	t.Run("resumed rollback gets a fresh verify window and needs a person after a second failure", func(t *testing.T) {
+		ctx := context.Background()
+		g := newRCRig(t, lotanControl)
+		g.pol.Fleet = false
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		soakFailed(t, g, run.RunID)
+		g.f.onMerge = nil
+
+		// Let the revert PR merge, while runtime stays stuck on 0.16.0 so rollback
+		// verification times out and stops for a person.
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 30)
+		rbFailed := g.steps(t, run.RunID, 1)["rollback"]
+		if rbFailed.Status != hubstore.ReleaseStepFailed {
+			t.Fatalf("rollback step = %s, want failed after verify timeout", rbFailed.Status)
+		}
+
+		// Resume: verification must get a fresh window instead of immediately timing out.
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+			t.Fatal(err)
+		}
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+
+		rbResumed := g.steps(t, run.RunID, 1)["rollback"]
+		if rbResumed.Status != hubstore.ReleaseStepRunning {
+			t.Fatalf("rollback step after resume = %s (%s), want running with fresh verify window", rbResumed.Status, rbResumed.DetailJSON)
+		}
+
+		// Stay within the fresh verify window: still running.
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout - 2*time.Minute)
+		g.tick(t)
+		if st := g.steps(t, run.RunID, 1)["rollback"]; st.Status != hubstore.ReleaseStepRunning {
+			t.Fatalf("rollback step inside fresh verify window = %s (%s), want running", st.Status, st.DetailJSON)
+		}
+
+		// Let the fresh verify window expire: fails again and must NOT auto-restart
+		// without another person calling Resume.
+		g.clk.t = g.clk.t.Add(5 * time.Minute)
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
+		for range 3 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+		}
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunNeedsHuman {
+			t.Fatalf("run = %s after second failure without person resume, want needs_human", got.State)
+		}
+		if st := g.steps(t, run.RunID, 1)["rollback"]; st.Status != hubstore.ReleaseStepFailed {
+			t.Fatalf("rollback step = %s after second failure without person resume, want failed", st.Status)
+		}
+	})
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts

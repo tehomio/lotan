@@ -208,7 +208,7 @@ max_lease_abort_per_24h = 1  # 0..20
 #                                   rc_qualify_workflow, staging_adapter, prod_soak_adapter (must name declared [deploy.adapters.*]),
 #                                   freeze_on_soak_failure (true), auto_file_fix_bead (true),
 #                                   require_attestation_for_release_pr, max_rc_cycles (1..2)
-# [repos."owner/repo".release_control]
+# [repos."owner/repo".release_control]   # lotan-server >= 0.26.0 only; add after 0.26.0 is settled, remove before rollback < 0.26.0 (exit 2 on unknown keys)
 #                                   enabled (off by default; needs [release_pipeline] for the repo and a server forge),
 #                                   max_attempts (1..3, default 3), soak_minutes (15..1440, default 60),
 #                                   soak_minutes_high_risk (default 120, not below soak_minutes), gate_paths (globs),
@@ -248,6 +248,15 @@ installation_id = 7890123
 private_key_file = "/etc/lotan/forge/private-key.pem"
 repositories = ["lotan", "tevel"]   # bare names or owner/repo; scopes the App token
 ```
+
+**Release-control config compatibility (`lotan-server >= 0.26.0`).** The
+`[repos."<id>".release_control]` table — including `require_probes`,
+`[repos."<id>".release_control.probes."<name>"]` (`url`, `workflow`, `repo`,
+`ref`), and `[repos."<id>".release_control.operator_targets."<name>"]` — is
+only understood in full by `lotan-server >= 0.26.0`. Add these keys to
+`--supervisor-config` only after `0.26.0` is settled (deployed and soaked), and
+remove them before rolling back to a version `< 0.26.0`, because unknown keys
+stop `lotan-server` with exit code `2` on older versions.
 
 #### Server forge
 

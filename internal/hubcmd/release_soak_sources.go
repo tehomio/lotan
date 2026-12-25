@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/netutil"
 	"github.com/tehomio/lotan/internal/releasesoak"
 )
 
@@ -201,6 +203,9 @@ func (s *soakReaders) sources(repo hubstore.Repo, pol hubsupervisor.ReleaseContr
 		Alerts:    alertReader{store: s.store, hubRepoID: repo.HubRepoID},
 	}
 	if len(pol.Probes) > 0 || (pol.RequireProbes != nil && *pol.RequireProbes) {
+		if s.httpClient == nil {
+			s.httpClient = netutil.NewHTTPClient(soakProbeTimeout, true)
+		}
 		src.Probes = &probeReader{
 			repo:   repo,
 			probes: maps.Clone(pol.Probes),
@@ -421,26 +426,33 @@ func (p *probeReader) RunProbes(ctx context.Context) ([]releasesoak.ProbeReading
 	}
 	names := slices.Sorted(maps.Keys(p.probes))
 	out := make([]releasesoak.ProbeReading, 0, len(names))
+	var errs []error
 	for _, name := range names {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
 		cfg := p.probes[name]
 		switch {
 		case cfg.URL != "":
 			reading, err := p.runURLProbe(ctx, name, cfg.URL)
 			if err != nil {
-				return nil, err
+				errs = append(errs, err)
+				continue
 			}
 			out = append(out, reading)
 		case cfg.Workflow != "":
 			reading, err := p.runWorkflowProbe(ctx, name, cfg)
 			if err != nil {
-				return nil, err
+				errs = append(errs, err)
+				continue
 			}
 			out = append(out, reading)
 		default:
-			return nil, fmt.Errorf("probe %s has neither url nor workflow configured", name)
+			errs = append(errs, fmt.Errorf("probe %s has neither url nor workflow configured", name))
 		}
 	}
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 func (p *probeReader) runURLProbe(ctx context.Context, name, rawURL string) (releasesoak.ProbeReading, error) {
@@ -448,24 +460,40 @@ func (p *probeReader) runURLProbe(ctx context.Context, name, rawURL string) (rel
 	defer cancel()
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return releasesoak.ProbeReading{}, fmt.Errorf("probe %s: %w", name, err)
+		return releasesoak.ProbeReading{}, fmt.Errorf("probe %s: invalid request URL", name)
 	}
 	client := p.client
 	if client == nil {
-		client = &http.Client{Timeout: soakProbeTimeout}
+		client = netutil.NewHTTPClient(soakProbeTimeout, true)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return releasesoak.ProbeReading{}, ctx.Err()
 		}
-		return releasesoak.ProbeReading{Name: name, OK: false, Detail: err.Error()}, nil
+		return releasesoak.ProbeReading{Name: name, OK: false, Detail: urlProbeErrorDetail(err)}, nil
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return releasesoak.ProbeReading{Name: name, OK: false, Detail: fmt.Sprintf("HTTP %d", resp.StatusCode)}, nil
 	}
 	return releasesoak.ProbeReading{Name: name, OK: true, Detail: fmt.Sprintf("HTTP %d", resp.StatusCode)}, nil
+}
+
+// urlProbeErrorDetail strips *url.Error wrappers so probe errors never include
+// the configured URL (or any query string or userinfo it might carry).
+func urlProbeErrorDetail(err error) string {
+	for {
+		var ue *url.Error
+		if !errors.As(err, &ue) || ue.Err == nil {
+			break
+		}
+		err = ue.Err
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "request timed out"
+	}
+	return err.Error()
 }
 
 func (p *probeReader) runWorkflowProbe(ctx context.Context, name string, cfg hubsupervisor.ReleaseProbe) (releasesoak.ProbeReading, error) {
@@ -482,13 +510,31 @@ func (p *probeReader) runWorkflowProbe(ctx context.Context, name string, cfg hub
 			DefaultBranch: branch,
 		}
 	}
+	query := hubforge.WorkflowRunQuery{Branch: branch}
+	minCreatedAt, hasMin := releasesoak.ProbeMinCreatedAt(ctx)
+	if hasMin {
+		query.Since = minCreatedAt
+	}
 	probeCtx, cancel := context.WithTimeout(ctx, soakProbeTimeout)
 	defer cancel()
-	runs, err := p.forge.ListWorkflowFileRuns(probeCtx, targetRepo, cfg.Workflow, hubforge.WorkflowRunQuery{Branch: branch})
+	runs, err := p.forge.ListWorkflowFileRuns(probeCtx, targetRepo, cfg.Workflow, query)
 	if err != nil {
 		return releasesoak.ProbeReading{}, fmt.Errorf("probe %s (%s): %w", name, cfg.Workflow, err)
 	}
+	if hasMin {
+		cutoff := minCreatedAt.UTC().Truncate(time.Second)
+		filtered := runs[:0]
+		for _, r := range runs {
+			if !r.CreatedAt.IsZero() && !r.CreatedAt.Before(cutoff) {
+				filtered = append(filtered, r)
+			}
+		}
+		runs = filtered
+	}
 	if len(runs) == 0 {
+		if hasMin {
+			return releasesoak.ProbeReading{}, fmt.Errorf("probe %s: no workflow runs found for %s on %s created since %s", name, cfg.Workflow, branch, minCreatedAt.UTC().Format(time.RFC3339))
+		}
 		return releasesoak.ProbeReading{}, fmt.Errorf("probe %s: no workflow runs found for %s on %s", name, cfg.Workflow, branch)
 	}
 	latest := runs[0]

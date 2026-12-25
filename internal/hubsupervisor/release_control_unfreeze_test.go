@@ -484,6 +484,36 @@ func TestReleaseControlFrozenPlanWaitSamplesAllowsFailAndEscalates(t *testing.T)
 		}
 	})
 
+	// A trigger=end soak wake tells the supervisor the soak is over (HubBridge
+	// drops the run from its rollout outage watch), so it must not be sent
+	// while the run keeps soaking on a held plan, and must be sent once when
+	// the soak finishes after the unfreeze.
+	t.Run("soak end wake is held while the plan is frozen and sent once after unfreeze", func(t *testing.T) {
+		endWakes := func(g *rcRig) int {
+			n := 0
+			for _, w := range g.woke(hubsupervisor.WakeReleaseSoakCheck) {
+				if w.Facts["trigger"] == releasesoak.WakeEnd {
+					n++
+				}
+			}
+			return n
+		}
+		g, run := startFrozenAtSoakEnd(t)
+		g.clk.t = g.clk.t.Add(10 * time.Minute)
+		g.ticks(t, 2)
+		if n := endWakes(g); n != 0 {
+			t.Fatalf("trigger=end soak wakes while plan frozen = %d, want 0", n)
+		}
+		g.editPlan(t, func(p *hubstore.ReleasePlan) {
+			p.State = hubstore.ReleasePlanSoaking
+			p.FreezeReason = ""
+		})
+		g.until(t, run.RunID, hubstore.ReleaseRunReleased, 10)
+		if n := endWakes(g); n != 1 {
+			t.Fatalf("trigger=end soak wakes after unfreeze = %d, want 1", n)
+		}
+	})
+
 	t.Run("extending soak while frozen resumes soaking wait and unfreeze restores sample interval", func(t *testing.T) {
 		g := newRCRig(t, lotanControl)
 		g.pol.Fleet = false

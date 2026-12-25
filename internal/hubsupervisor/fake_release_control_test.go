@@ -220,16 +220,15 @@ func (f *fakeRCForge) ListWorkflowFileRuns(_ context.Context, repo hubstore.Repo
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	runs := f.wfRuns[repo.HubRepoID+"/"+workflow]
-	if q.Since.IsZero() {
-		return slices.Clone(runs), nil
-	}
 	var out []github.WorkflowRun
-	for _, r := range runs {
-		if !r.CreatedAt.IsZero() && r.CreatedAt.Before(q.Since) {
+	for _, w := range f.wfRuns[repo.HubRepoID+"/"+workflow] {
+		if q.HeadSHA != "" && !strings.EqualFold(w.HeadSHA, q.HeadSHA) {
 			continue
 		}
-		out = append(out, r)
+		if !q.Since.IsZero() && !w.CreatedAt.IsZero() && w.CreatedAt.Before(q.Since) {
+			continue
+		}
+		out = append(out, w)
 	}
 	return out, nil
 }
@@ -434,6 +433,26 @@ func (quietSignals) ReadStuckWork(context.Context) (releasesoak.StuckWorkReading
 func (quietSignals) ReadAlerts(context.Context) ([]releasesoak.AlertReading, error) { return nil, nil }
 func (quietSignals) RunProbes(context.Context) ([]releasesoak.ProbeReading, error) {
 	return []releasesoak.ProbeReading{{Name: "smoke", OK: true}}, nil
+}
+
+type recordingProbeReader struct {
+	mu      sync.Mutex
+	ok      bool
+	detail  string
+	err     error
+	minSeen []time.Time
+}
+
+func (f *recordingProbeReader) RunProbes(ctx context.Context) ([]releasesoak.ProbeReading, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if t, ok := releasesoak.ProbeMinCreatedAt(ctx); ok {
+		f.minSeen = append(f.minSeen, t)
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	return []releasesoak.ProbeReading{{Name: "asherah", OK: f.ok, Detail: f.detail}}, nil
 }
 
 // fakeSides answers the combined-change review rule's "what did each side

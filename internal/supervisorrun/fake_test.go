@@ -69,6 +69,32 @@ func (c *fakeClock) waitFor(d time.Duration) {
 	}
 }
 
+// createdCount returns how many timers of duration d have been created so far.
+func (c *fakeClock) createdCount(d time.Duration) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.createdCountLocked(d)
+}
+
+// waitForCount blocks until at least n timers of duration d have been created.
+func (c *fakeClock) waitForCount(d time.Duration, n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for c.createdCountLocked(d) < n {
+		c.cond.Wait()
+	}
+}
+
+func (c *fakeClock) createdCountLocked(d time.Duration) int {
+	n := 0
+	for _, t := range c.timers {
+		if t.d == d {
+			n++
+		}
+	}
+	return n
+}
+
 // waitForTimerExcept blocks until a live timer or ticker whose duration is
 // not excluded exists.
 func (c *fakeClock) waitForTimerExcept(excluded time.Duration) {

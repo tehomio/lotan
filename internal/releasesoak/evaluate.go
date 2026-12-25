@@ -31,6 +31,9 @@ func (e *Evaluator) now() time.Time {
 // evaluates it against baseline and state.
 func (e *Evaluator) Evaluate(ctx context.Context, state State, baseline Baseline, sources Sources) (State, Decision) {
 	cfg := e.Config.normalized(sources.Probes != nil)
+	if _, ok := ProbeMinCreatedAt(ctx); !ok && !state.StartedAt.IsZero() {
+		ctx = WithProbeMinCreatedAt(ctx, state.StartedAt)
+	}
 	sample := ReadSample(ctx, sources, cfg.SampleInterval, cfg.EnabledSignals)
 	return e.EvaluateSample(state, baseline, sample, e.now(), sources.Probes != nil)
 }
@@ -117,6 +120,13 @@ func (e *Evaluator) EvaluateSample(state State, baseline Baseline, sample Sample
 	for _, sig := range cfg.EnabledSignals {
 		ss := next.signalState(sig)
 		if err := sample.Errors[sig]; err != nil {
+			if sig == SignalProbes && len(sample.Probes) > 0 {
+				if failed, _ := updateProbeFailures(&next, sample.Probes, cfg.ProbeConsecutiveFailure); len(failed) > 0 {
+					slices.Sort(failed)
+					recordFail(sig, "configured probe failed: "+strings.Join(failed, ", "))
+					continue
+				}
+			}
 			recordMissing(sig, err.Error())
 			continue
 		}
@@ -141,9 +151,13 @@ func (e *Evaluator) EvaluateSample(state State, baseline Baseline, sample Sample
 		case SignalServiceHealth:
 			if sample.Health.Healthy {
 				next.ConsecutiveHealthFailures = 0
+				if next.HealthRecoveryPassesNeeded > 0 {
+					next.HealthRecoveryPassesNeeded--
+				}
 				recordOK(sig, sample.Health.Detail)
 			} else {
 				next.ConsecutiveHealthFailures++
+				next.HealthRecoveryPassesNeeded = cfg.HealthConsecutiveFailure
 				detail := strings.TrimSpace(sample.Health.Detail)
 				if detail == "" {
 					detail = "health probe failed"
@@ -295,23 +309,15 @@ func (e *Evaluator) EvaluateSample(state State, baseline Baseline, sample Sample
 			}
 
 		case SignalProbes:
-			var failedProbes []string
-			for _, p := range sample.Probes {
-				if !p.OK {
-					label := strings.TrimSpace(p.Name)
-					if label == "" {
-						label = "unnamed-probe"
-					}
-					if d := strings.TrimSpace(p.Detail); d != "" {
-						label += " (" + d + ")"
-					}
-					failedProbes = append(failedProbes, label)
-				}
-			}
-			if len(failedProbes) > 0 {
+			failedProbes, borderlineProbes := updateProbeFailures(&next, sample.Probes, cfg.ProbeConsecutiveFailure)
+			switch {
+			case len(failedProbes) > 0:
 				slices.Sort(failedProbes)
 				recordFail(sig, "configured probe failed: "+strings.Join(failedProbes, ", "))
-			} else {
+			case len(borderlineProbes) > 0:
+				slices.Sort(borderlineProbes)
+				recordBorderline(sig, "configured probe failed: "+strings.Join(borderlineProbes, ", "))
+			default:
 				recordOK(sig, "all configured probes passed")
 			}
 		}
@@ -418,8 +424,29 @@ func (e *Evaluator) EvaluateSample(state State, baseline Baseline, sample Sample
 		}
 	}
 
-	// 4. End-of-soak evaluation when all enabled signals are readable.
-	if !now.Before(next.EndAt) && !hasMissingData {
+	pendingFailures := pendingFailureSignals(next, cfg.EnabledSignals)
+	hasPendingFailures := len(pendingFailures) > 0
+
+	// After twice the planned length with a pending consecutive failure, escalate
+	// (never pass healthy and never extend past MaxEndAt).
+	if !now.Before(next.MaxEndAt) && hasPendingFailures {
+		reason := fmt.Sprintf("soak reached twice its planned length (%s) with failing signal(s): %s",
+			2*next.PlannedDuration(), strings.Join(pendingFailures, ", "))
+		next.Outcome = OutcomeEscalate
+		next.Reason = reason
+		return next, Decision{
+			Outcome:    OutcomeEscalate,
+			Reason:     reason,
+			Wakes:      wakes,
+			ExtendedBy: extendedBy,
+			EndAt:      next.EndAt,
+			MaxEndAt:   next.MaxEndAt,
+		}
+	}
+
+	// 4. End-of-soak evaluation when all enabled signals are readable and no
+	// signal has an unresolved consecutive failure.
+	if !now.Before(next.EndAt) && !hasMissingData && !hasPendingFailures {
 		if slices.Contains(cfg.EnabledSignals, SignalDrains) {
 			if stalledRepos := stalledDrainRepos(next.Drains); len(stalledRepos) > 0 {
 				reason := "no bead closed or lease completed during soak in repository with workable beads: " + strings.Join(stalledRepos, ", ")
@@ -484,6 +511,8 @@ func (e *Evaluator) EvaluateSample(state State, baseline Baseline, sample Sample
 			missing = neverReadSignals
 		}
 		reason = "soaking (waiting on unreadable signal(s): " + joinSignalKinds(missing) + ")"
+	} else if hasPendingFailures && !now.Before(next.EndAt) {
+		reason = "soaking (confirming failing signal(s): " + strings.Join(pendingFailures, ", ") + ")"
 	}
 	return next, Decision{
 		Outcome:    OutcomeSoaking,
@@ -535,4 +564,82 @@ func joinSignalKinds(sigs []SignalKind) string {
 	}
 	slices.Sort(parts)
 	return strings.Join(parts, ", ")
+}
+
+// pendingFailureSignals lists enabled signals that have a consecutive failure
+// in progress or have not yet recorded enough consecutive passing samples
+// (matching their failure threshold) after a failure. While non-empty,
+// end-of-soak defers completion to take more samples, escalating if MaxEndAt
+// is reached.
+func pendingFailureSignals(state State, enabled []SignalKind) []string {
+	var out []string
+	if slices.Contains(enabled, SignalServiceHealth) && (state.ConsecutiveHealthFailures > 0 || state.HealthRecoveryPassesNeeded > 0) {
+		out = append(out, string(SignalServiceHealth))
+	}
+	if slices.Contains(enabled, SignalProbes) {
+		seen := make(map[string]struct{})
+		for name, count := range state.ConsecutiveProbeFailures {
+			if count > 0 {
+				seen[name] = struct{}{}
+			}
+		}
+		for name, needed := range state.ProbeRecoveryPassesNeeded {
+			if needed > 0 {
+				seen[name] = struct{}{}
+			}
+		}
+		if len(seen) > 0 {
+			failingProbes := make([]string, 0, len(seen))
+			for name := range seen {
+				failingProbes = append(failingProbes, name)
+			}
+			slices.Sort(failingProbes)
+			out = append(out, fmt.Sprintf("%s (%s)", SignalProbes, strings.Join(failingProbes, ", ")))
+		}
+	}
+	return out
+}
+
+// updateProbeFailures updates per-probe consecutive failure counts and
+// post-failure recovery requirements. For workflow probes that report the
+// latest completed run, a failing run stays failing across samples until a
+// newer passing run supersedes it, so a single failed workflow run is decisive.
+func updateProbeFailures(state *State, readings []ProbeReading, threshold int) (failed, borderline []string) {
+	if threshold <= 0 {
+		threshold = DefaultProbeConsecutiveFailures
+	}
+	for _, p := range readings {
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			name = "unnamed-probe"
+		}
+		if p.OK {
+			delete(state.ConsecutiveProbeFailures, name)
+			if rem := state.ProbeRecoveryPassesNeeded[name]; rem > 1 {
+				state.ProbeRecoveryPassesNeeded[name] = rem - 1
+			} else if rem > 0 {
+				delete(state.ProbeRecoveryPassesNeeded, name)
+			}
+			continue
+		}
+		if state.ConsecutiveProbeFailures == nil {
+			state.ConsecutiveProbeFailures = make(map[string]int)
+		}
+		if state.ProbeRecoveryPassesNeeded == nil {
+			state.ProbeRecoveryPassesNeeded = make(map[string]int)
+		}
+		state.ConsecutiveProbeFailures[name]++
+		state.ProbeRecoveryPassesNeeded[name] = threshold
+		count := state.ConsecutiveProbeFailures[name]
+		label := name
+		if d := strings.TrimSpace(p.Detail); d != "" {
+			label += " (" + d + ")"
+		}
+		if count >= threshold {
+			failed = append(failed, fmt.Sprintf("%s (%d in a row)", label, count))
+		} else {
+			borderline = append(borderline, fmt.Sprintf("%s (%d/%d)", label, count, threshold))
+		}
+	}
+	return failed, borderline
 }

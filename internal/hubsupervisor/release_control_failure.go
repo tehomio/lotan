@@ -620,12 +620,12 @@ func (r *rcRun) rollingBack() {
 func (r *rcRun) restartRollback(rb *rcStep) bool {
 	next := *rb
 	d := &next.detail
-	if d.RolloutMergeSHA != "" && (r.archetype() == releasecontrol.ArchetypeVersionedArtifact || d.MergedAt == nil) {
-		// The hub's version check times out from MergedAt; workflow runs are
-		// still looked up from the revert's merge.
+	if d.RolloutMergeSHA != "" && d.MergedAt == nil {
+		// Keep MergedAt set for workflow/probe lookups; verification timeouts
+		// are measured from VerifySince, which is cleared below.
 		d.MergedAt = new(r.now)
 	}
-	d.Failure, d.NeedsHuman, d.Stops, d.Waiting, d.MergeSince, d.MergeHead, d.HandledAt, d.ResumedAt = "", false, nil, "", nil, "", nil, nil
+	d.Failure, d.NeedsHuman, d.Stops, d.Waiting, d.MergeSince, d.MergeHead, d.HandledAt, d.ResumedAt, d.VerifySince, d.ProbeSince = "", false, nil, "", nil, "", nil, nil, nil, nil
 	next.row.Status = hubstore.ReleaseStepRunning
 	if !r.putStep(&next) {
 		return false
@@ -700,7 +700,11 @@ func (r *rcRun) mergeRevert(steps []rcStep, ro, rb *rcStep, repo hubstore.Repo) 
 		return false
 	}
 	if merged {
-		rb.detail.RolloutMergeSHA, rb.detail.MergedAt = cmp.Or(mergeSHA, "adopted"), new(r.now)
+		mergedAt := r.now.Add(-time.Minute)
+		if !pr.MergedAt.IsZero() {
+			mergedAt = pr.MergedAt.UTC()
+		}
+		rb.detail.RolloutMergeSHA, rb.detail.MergedAt = cmp.Or(mergeSHA, "adopted"), new(mergedAt)
 		return r.putStep(rb)
 	}
 	if !open {
@@ -797,14 +801,20 @@ func (r *rcRun) verifyRollback(steps []rcStep, ro, rb *rcStep, repo hubstore.Rep
 			r.failRollback(steps, rb, "no runtime reader is configured to verify the rollback")
 			return
 		}
+		if rb.detail.VerifySince == nil {
+			rb.detail.VerifySince = new(r.now)
+			if !r.putStep(rb) {
+				return
+			}
+		}
 		rt, err := r.c.o.Runtime.ReadRuntime(r.ctx)
 		if err == nil && rt.Healthy && strings.TrimPrefix(rt.Version, "v") == strings.TrimPrefix(ro.detail.PreviousVersion, "v") {
 			r.succeed(rb)
 			r.afterRollback(steps, true, "")
 			return
 		}
-		if rb.detail.MergedAt != nil && r.now.Sub(*rb.detail.MergedAt) >= ReleaseRolloutVerifyTimeout {
-			r.failRollback(steps, rb, fmt.Sprintf("the hub does not run %s again %s after the rollback merged", ro.detail.PreviousVersion, ReleaseRolloutVerifyTimeout))
+		if rb.detail.VerifySince != nil && r.now.Sub(*rb.detail.VerifySince) >= ReleaseRolloutVerifyTimeout {
+			r.failRollback(steps, rb, fmt.Sprintf("the hub does not run %s again %s after verification began", ro.detail.PreviousVersion, ReleaseRolloutVerifyTimeout))
 			return
 		}
 		r.wait(rb, "waiting for the hub to run "+ro.detail.PreviousVersion+" again")

@@ -1250,6 +1250,8 @@ type rcDetail struct {
 	SupersededMergeSHA string     `json:"superseded_merge_sha,omitempty"`
 	RolloutMergeMethod string     `json:"rollout_merge_method,omitempty"`
 	MergedAt           *time.Time `json:"merged_at,omitempty"`
+	VerifySince        *time.Time `json:"verify_since,omitempty"`
+	ProbeSince         *time.Time `json:"probe_since,omitempty"`
 	PreviousVersion    string     `json:"previous_version,omitempty"`
 	FluxClosed         []int      `json:"flux_closed,omitempty"`
 	VerifiedBoot       string     `json:"verified_boot,omitempty"`

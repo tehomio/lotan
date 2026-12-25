@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 
@@ -32,7 +33,22 @@ const (
 	// hubHealthyAfter is how long a stream must stay up before the backoff
 	// and the logged failure reason start over.
 	hubHealthyAfter = 30 * time.Second
+	// hubKeepaliveTime is how long a SupervisorConnect stream may stay quiet
+	// before gRPC sends an HTTP/2 keepalive ping, so a dead node is detected
+	// in seconds instead of waiting for the OS TCP timeout.
+	hubKeepaliveTime = 30 * time.Second
+	// hubKeepaliveTimeout is how long to wait for a keepalive ping reply
+	// before tearing down the transport as unavailable.
+	hubKeepaliveTimeout = 10 * time.Second
 )
+
+func hubKeepaliveParams() keepalive.ClientParameters {
+	return keepalive.ClientParameters{
+		Time:                hubKeepaliveTime,
+		Timeout:             hubKeepaliveTimeout,
+		PermitWithoutStream: false,
+	}
+}
 
 // ErrHubUnsupported marks a Hub that does not implement SupervisorConnect.
 var ErrHubUnsupported = errors.New("hub does not implement SupervisorConnect")
@@ -85,6 +101,7 @@ type HubBridge struct {
 	disconnectedSince time.Time
 	escalatedOutage   bool
 	outageCount       int
+	outageRank        int
 }
 
 // NewHubBridge returns an unstarted HubBridge.
@@ -178,6 +195,7 @@ func (b *HubBridge) Run(ctx context.Context) error {
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithPerRPCCredentials(bearerCreds{token: b.cfg.Token}),
+		grpc.WithKeepaliveParams(hubKeepaliveParams()),
 		grpc.WithConnectParams(grpc.ConnectParams{
 			Backoff:           backoff.Config{BaseDelay: b.cfg.BackoffMin, Multiplier: 1.6, Jitter: 0.2, MaxDelay: b.cfg.BackoffMax},
 			MinConnectTimeout: 5 * time.Second,
@@ -197,21 +215,25 @@ func (b *HubBridge) Run(ctx context.Context) error {
 	wait := b.cfg.BackoffMin
 	lastNote := ""
 	for ctx.Err() == nil {
-		started := b.clock.Now()
-		err := b.session(ctx, client)
+		wasHealthy, err := b.session(ctx, client)
 		if ctx.Err() != nil {
 			return nil
 		}
-		if b.clock.Now().Sub(started) >= hubHealthyAfter {
+		if wasHealthy {
 			wait, lastNote = b.cfg.BackoffMin, ""
-			b.onConnected()
 		}
 		note := b.describe(err)
 		if note != lastNote {
 			b.logf("%s", note)
 			lastNote = note
 		}
-		b.onDisconnected(ctx)
+		if status.Code(err) == codes.Unavailable {
+			b.onDisconnected(ctx)
+		} else if !errors.Is(err, errFeedLagged) {
+			// The hub answered (e.g. refused credentials, superseded stream,
+			// or unimplemented), so it is reachable from this host.
+			b.clearOutage("hub answered")
+		}
 		if errors.Is(err, ErrHubUnsupported) {
 			wait = b.cfg.BackoffMax // an upgraded Hub is picked up, without hammering an old one
 		}
@@ -265,24 +287,25 @@ func (b *HubBridge) describe(err error) string {
 
 var errFeedLagged = errors.New("the bridge fell behind the event feed")
 
-// session runs one SupervisorConnect stream until it fails.
-func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) error {
+// session runs one SupervisorConnect stream until it fails. It reports
+// whether the hub answered and stayed healthy for hubHealthyAfter.
+func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) (bool, error) {
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	raw, err := client.SupervisorConnect(sctx)
 	if err != nil {
-		return b.classify(err)
+		return false, b.classify(err)
 	}
 	stream := &hubStream{s: raw}
 	hello := &hubpb.SupervisorHello{SupervisorId: b.cfg.SupervisorID, Host: b.cfg.Host}
 	if err := stream.send(&hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_Hello{Hello: hello}}); err != nil {
-		return b.classify(b.recvErrAfterSend(raw, err))
+		return false, b.classify(b.recvErrAfterSend(raw, err))
 	}
 	sub, _, state, active := b.cfg.Feed.SubscribeWithHistory()
 	defer sub.Cancel()
 	if state != nil {
 		if err := stream.send(stateMsg(*state, active)); err != nil {
-			return b.classify(err)
+			return false, b.classify(b.recvErrAfterSend(raw, err))
 		}
 	}
 	b.mu.Lock()
@@ -296,8 +319,34 @@ func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) 
 		b.mu.Unlock()
 	}()
 
-	healthy := b.clock.NewTimer(hubHealthyAfter)
-	defer healthy.Stop()
+	// Do not arm the healthy timer until the hub actually answers with
+	// response headers or a message (for older hubs that do not flush headers
+	// on Hello); a stream that opens over TCP but never gets a reply must
+	// never count as healthy, and must still drive lost-rollout escalation.
+	acked := make(chan struct{})
+	var ackOnce sync.Once
+	markAcked := func() { ackOnce.Do(func() { close(acked) }) }
+	go func() {
+		if md, err := raw.Header(); err == nil && md != nil {
+			markAcked()
+		}
+	}()
+	silentTimer := b.clock.NewTimer(hubHealthyAfter)
+	silentC := silentTimer.C()
+	var outageTimer Timer
+	var outageC <-chan time.Time
+	var healthy Timer
+	var healthyC <-chan time.Time
+	defer func() {
+		silentTimer.Stop()
+		if outageTimer != nil {
+			outageTimer.Stop()
+		}
+		if healthy != nil {
+			healthy.Stop()
+		}
+	}()
+	wasHealthy := false
 
 	recvErr := make(chan error, 1)
 	go func() {
@@ -307,12 +356,14 @@ func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) 
 				recvErr <- err
 				return
 			}
+			markAcked()
 			if ft := msg.GetFleetTarget(); ft != nil && b.cfg.OnFleetTarget != nil {
 				b.cfg.OnFleetTarget(ft)
 			}
 			if cmd := msg.GetCommand(); cmd != nil {
 				if err := stream.send(b.answer(sctx, cmd)); err != nil {
-					recvErr <- err
+					// This goroutine owns Recv, so it reads the real status.
+					recvErr <- b.recvErrAfterSend(raw, err)
 					return
 				}
 			}
@@ -320,32 +371,79 @@ func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) 
 	}()
 	for {
 		select {
-		case <-healthy.C():
+		case <-acked:
+			acked = nil
+			silentTimer.Stop()
+			silentC = nil
+			if outageTimer != nil {
+				outageTimer.Stop()
+				outageTimer = nil
+			}
+			outageC = nil
+			healthy = b.clock.NewTimer(hubHealthyAfter)
+			healthyC = healthy.C()
+		case <-silentC:
+			silentC = nil
+			b.markDisconnected()
+			if rem, ok := b.nextLostRolloutWait(); ok {
+				if rem == 0 {
+					b.checkLostRollout(ctx)
+				} else {
+					outageTimer = b.clock.NewTimer(rem)
+					outageC = outageTimer.C()
+				}
+			}
+		case <-outageC:
+			outageC = nil
+			b.checkLostRollout(ctx)
+		case <-healthyC:
+			healthyC = nil
+			wasHealthy = true
 			b.onConnected()
 		case ev, ok := <-sub.C:
 			if !ok {
-				return errFeedLagged
+				return wasHealthy, errFeedLagged
 			}
 			if m := eventMsg(ev); m != nil {
 				if err := stream.send(m); err != nil {
-					return b.classify(err)
+					return wasHealthy, b.classify(streamErrAfterSend(ctx, err, recvErr))
 				}
 			}
 		case err := <-recvErr:
-			return b.classify(err)
+			return wasHealthy, b.classify(err)
 		case <-ctx.Done():
-			return nil
+			return wasHealthy, nil
 		}
 	}
 }
 
 // recvErrAfterSend returns the stream's real failure after a failed Send,
-// which only reports io.EOF.
+// which only reports io.EOF. It must run only where nothing else is calling
+// Recv; messages the hub sent before ending the stream are dropped.
 func (b *HubBridge) recvErrAfterSend(raw grpc.BidiStreamingClient[hubpb.SupervisorConnectRequest, hubpb.SupervisorConnectResponse], sendErr error) error {
-	if _, err := raw.Recv(); err != nil {
-		return err
+	if !errors.Is(sendErr, io.EOF) {
+		return sendErr
 	}
-	return sendErr
+	for {
+		if _, err := raw.Recv(); err != nil {
+			return err
+		}
+	}
+}
+
+// streamErrAfterSend returns the stream's real failure after a failed Send
+// once the receive goroutine owns Recv: a bare io.EOF must never be read as
+// the hub answering, so it waits for the status that goroutine reports.
+func streamErrAfterSend(ctx context.Context, sendErr error, recvErr <-chan error) error {
+	if !errors.Is(sendErr, io.EOF) {
+		return sendErr
+	}
+	select {
+	case err := <-recvErr:
+		return err
+	case <-ctx.Done():
+		return sendErr
+	}
 }
 
 func (b *HubBridge) classify(err error) error {
