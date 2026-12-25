@@ -45,6 +45,7 @@ type fakeVault struct {
 	allowOpTokens    bool
 	seenOpTokens     []string
 	denyPaths        map[string]bool
+	denyMetadataOnly map[string]bool
 	kv               map[string]*fakeKVv2Entry
 	aclPolicies      map[string]string
 	authRoles        map[string]map[string]any
@@ -61,15 +62,16 @@ type mintedToken struct{ token, accessor string }
 func newFakeVault(t *testing.T) *fakeVault {
 	t.Helper()
 	v := &fakeVault{
-		renewable:    true,
-		revoked:      map[string]bool{},
-		denyPaths:    map[string]bool{},
-		kv:           map[string]*fakeKVv2Entry{},
-		aclPolicies:  map[string]string{},
-		authRoles:    map[string]map[string]any{},
-		mountInfo:    map[string]map[string]any{},
-		mountsStatus: map[string]int{},
-		rawHandlers:  map[string]http.HandlerFunc{},
+		renewable:        true,
+		revoked:          map[string]bool{},
+		denyPaths:        map[string]bool{},
+		denyMetadataOnly: map[string]bool{},
+		kv:               map[string]*fakeKVv2Entry{},
+		aclPolicies:      map[string]string{},
+		authRoles:        map[string]map[string]any{},
+		mountInfo:        map[string]map[string]any{},
+		mountsStatus:     map[string]int{},
+		rawHandlers:      map[string]http.HandlerFunc{},
 	}
 	v.Server = httptest.NewServer(http.HandlerFunc(v.serve))
 	t.Cleanup(v.Close)
@@ -255,6 +257,11 @@ func (v *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
 	// KV-v2 metadata & data: /v1/<mount>/metadata/<path> and /v1/<mount>/data/<path>
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/"); ok {
 		if mount, secretPath, ok := strings.Cut(rest, "/metadata/"); ok && r.Method == http.MethodGet {
+			if v.denyMetadataOnly[r.URL.Path] {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"errors":["permission denied"]}`))
+				return
+			}
 			v.serveKVMetadataLocked(w, mount+"/"+secretPath)
 			return
 		}

@@ -176,6 +176,19 @@ func TestClientProbeVerdictPrecedenceAndEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("probe-token metadata 403 after ui/mounts 200", func(t *testing.T) {
+		v := newFakeVault(t)
+		v.denyMetadataOnly["/v1/kv/metadata/app/sec"] = true
+		c := newClient(t, v)
+		res, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: "app/sec", ReaderPolicy: "missing-pol"})
+		if err != nil {
+			t.Fatalf("Probe: %v", err)
+		}
+		if res.Verdict != VerdictPolicyDenied || res.DeniedActor != "probe-token" || res.Detail != "probe token denied metadata read" {
+			t.Fatalf("got (%s, %s, %q), want (policy-denied, probe-token, %q)", res.Verdict, res.DeniedActor, res.Detail, "probe token denied metadata read")
+		}
+	})
+
 	t.Run("reader-missing beats missing secret", func(t *testing.T) {
 		v := newFakeVault(t)
 		c := newClient(t, v)
