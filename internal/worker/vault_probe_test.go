@@ -14,10 +14,16 @@ import (
 )
 
 // serveVaultProbes plays the host loop: it claims requests and answers each
-// with a verdict naming the request's own secret, until ctx is done.
-func serveVaultProbes(ctx context.Context, t *testing.T, runDir string) {
+// with a verdict naming the request's own secret, until ctx is done or the
+// returned stop func runs. stop cancels the loop and waits for it to exit, so
+// no claim or response is in flight once it returns; it is also registered
+// with t.Cleanup and is safe to call more than once.
+func serveVaultProbes(ctx context.Context, t *testing.T, runDir string) (stop func()) {
 	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		ticker := time.NewTicker(time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -37,13 +43,22 @@ func serveVaultProbes(ctx context.Context, t *testing.T, runDir string) {
 				} else {
 					resp.Result = worker.VaultProbeIPCResult{Verdict: "present", Path: c.Request.Path, SecretExists: true}
 				}
+				c.Remove()
 				if err := worker.WriteVaultProbeResponse(runDir, c.RequestID, resp); err != nil {
 					t.Errorf("WriteVaultProbeResponse: %v", err)
 				}
-				c.Remove()
 			}
 		}
 	}()
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			cancel()
+			<-done
+		})
+	}
+	t.Cleanup(stop)
+	return stop
 }
 
 func dirNames(t *testing.T, dir string) []string {
@@ -63,7 +78,7 @@ func TestRequestVaultProbeRoundTripLeavesNoFiles(t *testing.T) {
 	runDir := t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	serveVaultProbes(ctx, t, runDir)
+	stop := serveVaultProbes(ctx, t, runDir)
 
 	resp, err := worker.RequestVaultProbe(ctx, runDir, worker.VaultProbeIPCRequest{LeaseID: "lease-1", Path: "jellyfin/api"}, time.Millisecond)
 	if err != nil {
@@ -72,6 +87,7 @@ func TestRequestVaultProbeRoundTripLeavesNoFiles(t *testing.T) {
 	if resp.Result.Verdict != "present" || resp.Result.Path != "jellyfin/api" || resp.Schema != worker.VaultProbeRespSchema {
 		t.Fatalf("response = %+v", resp)
 	}
+	stop()
 	if left := dirNames(t, runDir); len(left) != 0 {
 		t.Fatalf("files left after round trip: %v", left)
 	}
@@ -125,11 +141,14 @@ func TestClaimVaultProbeRequestsRejectsOversizedRequest(t *testing.T) {
 
 func TestClaimVaultProbeRequestsRefusesSymlinkedRequest(t *testing.T) {
 	runDir := t.TempDir()
+	const id = "fedcba9876543210"
+	// The target is an otherwise valid request, so only the regular-file
+	// guard stands between the symlink and a successfully parsed claim.
 	secret := filepath.Join(t.TempDir(), "host-secret")
-	if err := os.WriteFile(secret, []byte(`{"schema":"`+worker.VaultProbeReqSchema+`"}`), 0o600); err != nil {
+	valid := `{"schema":"` + worker.VaultProbeReqSchema + `","request_id":"` + id + `","lease_id":"lease-1","path":"host/secret"}`
+	if err := os.WriteFile(secret, []byte(valid), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const id = "fedcba9876543210"
 	if err := os.Symlink(secret, filepath.Join(runDir, worker.VaultProbeReqPrefix+id+".json")); err != nil {
 		t.Fatal(err)
 	}
@@ -137,8 +156,11 @@ func TestClaimVaultProbeRequestsRefusesSymlinkedRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(claims) != 1 || claims[0].Err == nil {
-		t.Fatalf("claims = %+v, want the symlinked request rejected", claims)
+	if len(claims) != 1 || claims[0].RequestID != id {
+		t.Fatalf("claims = %+v, want exactly the symlinked request %s", claims, id)
+	}
+	if claims[0].Err == nil || claims[0].Request.Path != "" {
+		t.Fatalf("symlinked request was parsed: err=%v request=%+v", claims[0].Err, claims[0].Request)
 	}
 }
 
@@ -157,9 +179,28 @@ func TestRequestVaultProbeTimeoutRemovesItsFiles(t *testing.T) {
 }
 
 func TestWriteVaultProbeResponseIsPrivateAndRefusesBadID(t *testing.T) {
-	runDir := t.TempDir()
-	if err := worker.WriteVaultProbeResponse(runDir, "../escape", worker.VaultProbeIPCResponse{}); err == nil {
-		t.Fatal("a request id with path separators was accepted")
+	base := t.TempDir()
+	runDir := filepath.Join(base, "run")
+	// "a/../../escape" resolves out of runDir once the "a" directories below
+	// exist, so without the id check the response lands at base/escape.json.
+	for _, d := range []string{".vault-probe-resp-a", "vault-probe-resp-a"} {
+		if err := os.MkdirAll(filepath.Join(runDir, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bad := range []string{"a/../../escape", "not-hex", "0011223344556677/", "0011223344556G77"} {
+		err := worker.WriteVaultProbeResponse(runDir, bad, worker.VaultProbeIPCResponse{})
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("id %q: err = %v, want a refusal of the id itself", bad, err)
+		}
+	}
+	if got := dirNames(t, base); len(got) != 1 || got[0] != "run" {
+		t.Fatalf("a refused id wrote outside runDir: %v", got)
+	}
+	for _, n := range dirNames(t, runDir) {
+		if n != ".vault-probe-resp-a" && n != "vault-probe-resp-a" {
+			t.Fatalf("a refused id left %s in runDir", n)
+		}
 	}
 	const id = "0011223344556677"
 	if err := worker.WriteVaultProbeResponse(runDir, id, worker.VaultProbeIPCResponse{}); err != nil {
