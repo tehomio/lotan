@@ -13,6 +13,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releasecontrol"
 	"github.com/tehomio/lotan/internal/releaseplan"
+	"github.com/tehomio/lotan/internal/releasesoak"
 )
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
@@ -432,4 +433,101 @@ func TestReleaseControlAdminUnfreezeSurfacesFreezeStateReadError(t *testing.T) {
 	if p := g.plan(t, rcPlan); p.State != hubstore.ReleasePlanFrozen {
 		t.Fatalf("plan = %s after freeze state read error, want still frozen (must not fall back to needs_human)", p.State)
 	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
+// R5: Waiting on a frozen plan after the soak end is bounded and wakes a person,
+// keeps sampling so a hub restart is detected, and lets a supervisor fail the soak.
+func TestReleaseControlFrozenPlanWaitSamplesAllowsFailAndEscalates(t *testing.T) {
+	ctx := context.Background()
+	startFrozenAtSoakEnd := func(t *testing.T) (*rcRig, hubstore.ReleaseRun) {
+		t.Helper()
+		g := newRCRig(t, lotanControl)
+		g.pol.Fleet = false
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 40)
+		g.editPlan(t, func(p *hubstore.ReleasePlan) {
+			p.State = hubstore.ReleasePlanFrozen
+			p.FreezeReason = "supervisor: hold before release"
+		})
+		// Reach the soak's planned end while the plan is frozen.
+		g.clk.t = g.clk.t.Add(20 * time.Minute)
+		g.ticks(t, 2)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunSoaking {
+			t.Fatalf("run while plan frozen = %s, want soaking", got.State)
+		}
+		return g, run
+	}
+
+	t.Run("supervisor can fail soak while waiting on frozen plan", func(t *testing.T) {
+		g, run := startFrozenAtSoakEnd(t)
+		if _, err := g.c.FailSoak(ctx, run.RunID, "errors detected during freeze", supActor); err != nil {
+			t.Fatalf("FailSoak while waiting on frozen plan = %v, want nil", err)
+		}
+		g.until(t, run.RunID, hubstore.ReleaseRunRollingBack, 5)
+	})
+
+	t.Run("hub restart during frozen plan wait is detected and rolls back", func(t *testing.T) {
+		g, run := startFrozenAtSoakEnd(t)
+		g.rt.set("0.16.0", "boot-3", g.clk.now())
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.until(t, run.RunID, hubstore.ReleaseRunRollingBack, 5)
+	})
+
+	t.Run("frozen plan wait is bounded and wakes a person", func(t *testing.T) {
+		g, run := startFrozenAtSoakEnd(t)
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseFrozenWaitTimeout + time.Minute)
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 5)
+		if len(g.woke(hubsupervisor.WakeReleaseNeedsHuman)) == 0 {
+			t.Fatalf("want %s wake after frozen plan wait limit", hubsupervisor.WakeReleaseNeedsHuman)
+		}
+	})
+
+	t.Run("extending soak while frozen resumes soaking wait and unfreeze restores sample interval", func(t *testing.T) {
+		g := newRCRig(t, lotanControl)
+		g.pol.Fleet = false
+		g.pol.SoakMinutes = 180
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 40)
+		g.editPlan(t, func(p *hubstore.ReleasePlan) {
+			p.State = hubstore.ReleasePlanFrozen
+			p.FreezeReason = "supervisor: hold before release"
+		})
+		g.clk.t = g.clk.t.Add(185 * time.Minute)
+		g.ticks(t, 2)
+		if _, err := g.c.ExtendSoak(ctx, run.RunID, 3*time.Hour, "watching error rate", supActor); err != nil {
+			t.Fatalf("ExtendSoak = %v", err)
+		}
+		// Advancing past ReleaseFrozenWaitTimeout while the extended soak is
+		// still running must NOT fire plan-frozen or claim the soak is healthy.
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseFrozenWaitTimeout + time.Minute)
+		g.ticks(t, 2)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunSoaking {
+			t.Fatalf("run = %s while extended soak is running, want soaking", got.State)
+		}
+		if w, _ := stepDetail(t, g.steps(t, run.RunID, 1)["soak"])["waiting"].(string); !strings.Contains(w, "soaking until") {
+			t.Fatalf("soak waiting = %q, want normal soaking wait while extended", w)
+		}
+
+		// Unfreeze while still soaking: one forced sample runs, then a sub-interval
+		// tick does not sample again.
+		g.editPlan(t, func(p *hubstore.ReleasePlan) {
+			p.State = hubstore.ReleasePlanSoaking
+			p.FreezeReason = ""
+		})
+		g.clk.t = g.clk.t.Add(time.Second)
+		g.tick(t)
+		st1, err := releasesoak.UnmarshalState(g.run(t, run.RunID).SoakJSON)
+		if err != nil || st1.LastSampleAt == nil {
+			t.Fatalf("soak after unfreeze = %+v, %v", st1, err)
+		}
+		g.clk.t = g.clk.t.Add(time.Second)
+		g.tick(t)
+		st2, err := releasesoak.UnmarshalState(g.run(t, run.RunID).SoakJSON)
+		if err != nil || st2.LastSampleAt == nil || !st2.LastSampleAt.Equal(*st1.LastSampleAt) {
+			t.Fatalf("sub-interval tick sampled again: before=%v after=%v", st1.LastSampleAt, st2.LastSampleAt)
+		}
+	})
 }

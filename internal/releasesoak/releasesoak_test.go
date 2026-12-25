@@ -559,3 +559,66 @@ func TestSupervisorExtendAndFailRules(t *testing.T) {
 		t.Fatalf("second fail err = %v, want ErrSoakFinished", err)
 	}
 }
+
+func TestMaxEndFirstUnreadableSampleGetsSecondLook(t *testing.T) {
+	t.Parallel()
+
+	setupMaxExtended := func(t *testing.T) (time.Time, *fakeSources, releasesoak.Baseline, releasesoak.State, *releasesoak.Evaluator) {
+		t.Helper()
+		t0 := baseTime()
+		src := newHealthyFakeSources(t0)
+		base := standardBaseline(t0)
+		state := releasesoak.NewState(t0, 60, src.proc)
+		var err error
+		state, _, err = releasesoak.ApplyExtend(state, 60*time.Minute, "watch traffic", "sup-1", t0.Add(time.Minute))
+		if err != nil {
+			t.Fatalf("ApplyExtend: %v", err)
+		}
+		ev := &releasesoak.Evaluator{Now: func() time.Time { return t0 }}
+		// Take one healthy sample earlier in the soak so every signal has EverRead=true.
+		ev.Now = func() time.Time { return t0.Add(30 * time.Minute) }
+		state, dec := ev.Evaluate(context.Background(), state, base, src.Sources())
+		if dec.Outcome != releasesoak.OutcomeSoaking {
+			t.Fatalf("mid-soak outcome = %s, want soaking", dec.Outcome)
+		}
+		return t0, src, base, state, ev
+	}
+
+	t.Run("recovers on second look and passes healthy", func(t *testing.T) {
+		t.Parallel()
+		t0, src, base, state, ev := setupMaxExtended(t)
+		// First unreadable sample right at MaxEndAt (120m): must get a second look.
+		src.logRateErr = errors.New("transient loki timeout")
+		ev.Now = func() time.Time { return t0.Add(120 * time.Minute) }
+		var dec releasesoak.Decision
+		state, dec = ev.Evaluate(context.Background(), state, base, src.Sources())
+		if dec.Outcome != releasesoak.OutcomeSoaking {
+			t.Fatalf("at MaxEndAt first unreadable sample: outcome=%s (%s), want soaking for second look", dec.Outcome, dec.Reason)
+		}
+		// Next sample recovers: soak passes healthy.
+		src.logRateErr = nil
+		ev.Now = func() time.Time { return t0.Add(121 * time.Minute) }
+		_, dec = ev.Evaluate(context.Background(), state, base, src.Sources())
+		if dec.Outcome != releasesoak.OutcomeHealthy {
+			t.Fatalf("after recovery on second look: outcome=%s (%s), want healthy", dec.Outcome, dec.Reason)
+		}
+	})
+
+	t.Run("escalates when second look also fails", func(t *testing.T) {
+		t.Parallel()
+		t0, src, base, state, ev := setupMaxExtended(t)
+		src.logRateErr = errors.New("loki down")
+		ev.Now = func() time.Time { return t0.Add(120 * time.Minute) }
+		var dec releasesoak.Decision
+		state, dec = ev.Evaluate(context.Background(), state, base, src.Sources())
+		if dec.Outcome != releasesoak.OutcomeSoaking {
+			t.Fatalf("at MaxEndAt first unreadable sample: outcome=%s, want soaking for second look", dec.Outcome)
+		}
+		// Still unreadable on second look: escalates.
+		ev.Now = func() time.Time { return t0.Add(121 * time.Minute) }
+		_, dec = ev.Evaluate(context.Background(), state, base, src.Sources())
+		if dec.Outcome != releasesoak.OutcomeEscalate {
+			t.Fatalf("after failed second look: outcome=%s (%s), want escalate", dec.Outcome, dec.Reason)
+		}
+	})
+}

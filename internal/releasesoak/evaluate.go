@@ -386,7 +386,20 @@ func (e *Evaluator) EvaluateSample(state State, baseline Baseline, sample Sample
 	hasMissingData := len(unreadableSignals) > 0 || len(neverReadSignals) > 0
 
 	// After twice the planned length with missing data, escalate (never pass).
+	// A signal that was readable earlier and fails to read for the first time
+	// on the final sample gets one confirmation sample before escalating.
 	if !now.Before(next.MaxEndAt) && hasMissingData {
+		if !next.MaxEndConfirmUsed && len(neverReadSignals) == 0 && maxUnreadable == 0 {
+			next.MaxEndConfirmUsed = true
+			return next, Decision{
+				Outcome:    OutcomeSoaking,
+				Reason:     "soaking (confirming unreadable signal(s) at soak end: " + joinSignalKinds(unreadableSignals) + ")",
+				Wakes:      wakes,
+				ExtendedBy: extendedBy,
+				EndAt:      next.EndAt,
+				MaxEndAt:   next.MaxEndAt,
+			}
+		}
 		missing := unreadableSignals
 		if len(missing) == 0 {
 			missing = neverReadSignals

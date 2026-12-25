@@ -233,6 +233,7 @@ type State struct {
 
 	MissingExtendActive bool      `json:"missingExtendActive,omitempty"`
 	MissingExtendLastAt time.Time `json:"missingExtendLastAt,omitempty"`
+	MaxEndConfirmUsed   bool      `json:"maxEndConfirmUsed,omitempty"`
 
 	StartWakeSent   bool `json:"startWakeSent,omitempty"`
 	HalfwayWakeSent bool `json:"halfwayWakeSent,omitempty"`

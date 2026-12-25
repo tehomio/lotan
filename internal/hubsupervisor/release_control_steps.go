@@ -1555,7 +1555,7 @@ func (r *rcRun) rolloutInstancePin(steps []rcStep, s *rcStep) {
 			}
 			prefix := cmp.Or(r.pol.InstancePinPrefix, "release-pin/")
 			for _, pr := range open {
-				if strings.HasPrefix(pr.HeadRef, prefix) && version != "" && (strings.Contains(pr.Title, version) || strings.Contains(pr.HeadRef, version)) {
+				if isPinPR(pr, prefix, version) {
 					n = pr.Number
 					break
 				}
@@ -1582,6 +1582,31 @@ func (r *rcRun) rolloutInstancePin(steps []rcStep, s *rcStep) {
 		}
 	}
 	r.verifyWorkflows(repo, s, s.detail.RolloutMergeSHA, *s.detail.MergedAt)
+}
+
+func isPinPR(pr supervisorforge.PRSummary, prefix, version string) bool {
+	return strings.HasPrefix(pr.HeadRef, prefix) && version != "" &&
+		(strings.Contains(pr.Title, version) || strings.Contains(pr.HeadRef, version))
+}
+
+// newerOpenPinPR looks for an open staged-monorepo instance pin pull request
+// of the same version with a higher PR number than s.detail.RolloutPR.
+func (r *rcRun) newerOpenPinPR(steps []rcStep, s *rcStep) (int, hubstore.Repo, bool) {
+	version, _ := releasedVersion(steps)
+	repo := r.repoFor(cmp.Or(s.detail.RolloutRepo, r.pol.RolloutRepo, r.repo.HubRepoID))
+	open, err := r.c.o.Forge.ListOpenPRs(r.ctx, repo, nil, nil)
+	if err != nil {
+		r.fail("run %s: listing pin pull requests on resume: %w", r.run.RunID, err)
+		return 0, repo, false
+	}
+	prefix := cmp.Or(r.pol.InstancePinPrefix, "release-pin/")
+	newest := 0
+	for _, pr := range open {
+		if pr.Number > s.detail.RolloutPR && pr.Number > newest && isPinPR(pr, prefix, version) {
+			newest = pr.Number
+		}
+	}
+	return newest, repo, true
 }
 
 // rolloutGitOps follows a continuous-gitops repository's own apply: the
@@ -1931,19 +1956,70 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 	}
 	if state.StartedAt.IsZero() {
 		var verified releasesoak.ProcessReading
+		reverified := false
 		if ro := findStep(steps, releasecontrol.StepRollout); ro != nil && ro.detail.VerifiedStart != nil {
-			verified = releasesoak.ProcessReading{BootID: ro.detail.VerifiedBoot, StartedAt: *ro.detail.VerifiedStart}
+			if s.detail.ReverifyRuntime && r.c.o.Runtime != nil {
+				version, _ := releasedVersion(steps)
+				rt, err := r.c.o.Runtime.ReadRuntime(r.ctx)
+				if err != nil {
+					if s.detail.ReverifySince == nil {
+						s.detail.ReverifySince = new(r.now)
+						r.putStep(s)
+					} else if r.now.Sub(*s.detail.ReverifySince) >= ReleaseRolloutVerifyTimeout {
+						r.failStep(s, fmt.Sprintf("cannot resume soak: reading the running version failed for %s: %s", ReleaseRolloutVerifyTimeout, scrubError(err)), true,
+							releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: "runtime unreadable on soak resume"})
+						return
+					}
+					r.wait(s, "reading the running version after resume: "+scrubError(err))
+					return
+				}
+				if strings.TrimPrefix(rt.Version, "v") != version {
+					r.failStep(s, fmt.Sprintf("cannot resume soak: the hub runs %s instead of %s", cmp.Or(rt.Version, "unknown"), version), true,
+						releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: "hub version does not match released version"})
+					return
+				}
+				if !rt.Healthy {
+					r.failStep(s, "cannot resume soak: the hub is not healthy", true,
+						releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: "hub is not healthy on soak resume"})
+					return
+				}
+				verified = releasesoak.ProcessReading{BootID: rt.BootID, StartedAt: rt.StartedAt}
+				reverified = true
+			} else {
+				verified = releasesoak.ProcessReading{BootID: ro.detail.VerifiedBoot, StartedAt: *ro.detail.VerifiedStart}
+			}
 		}
 		minutes := releasecontrol.EffectiveSoakMinutes(r.control, r.pol.SoakMinutes, r.pol.SoakMinutesHighRisk, r.plan.TrainKind == hubstore.ReleaseTrainKindSolo)
 		state = releasesoak.NewState(r.now, minutes, verified)
 		if !r.saveSoak(state) {
 			return
 		}
+		if reverified {
+			s.detail.ReverifyRuntime = false
+			s.detail.ReverifySince = nil
+			if !r.putStep(s) {
+				return
+			}
+		}
 	}
 	// Retried every tick until published (it returns at once after).
 	r.publishEarly(steps, s)
+	// Re-read the plan before sampling so a frozen or cancelled plan keeps the
+	// soak non-terminal (continuing to sample and allowing supervisor actions)
+	// rather than locking OutcomeHealthy while waiting.
+	p, err := r.c.o.Store.GetReleasePlan(r.ctx, r.plan.PlanID)
+	if err != nil {
+		r.fail("run %s: reading plan %s: %w", r.run.RunID, r.plan.PlanID, err)
+		return
+	}
+	r.plan = p
+	planHeld := r.plan.State == hubstore.ReleasePlanFrozen || r.plan.State == hubstore.ReleasePlanCancelled
+	if state.Outcome == releasesoak.OutcomeHealthy && planHeld {
+		state.Outcome = releasesoak.OutcomeSoaking
+	}
 	interval := cmp.Or(r.pol.SoakConfig.SampleInterval, releasesoak.DefaultSampleInterval)
-	if !state.Outcome.Terminal() && (state.LastSampleAt == nil || r.now.Sub(*state.LastSampleAt) >= interval) {
+	unfrozenAfterWait := !planHeld && s.detail.FrozenWaitSince != nil
+	if !state.Outcome.Terminal() && (state.LastSampleAt == nil || r.now.Sub(*state.LastSampleAt) >= interval || unfrozenAfterWait) {
 		soakCfg := r.pol.SoakConfig
 		if (r.pol.ProbesRequired(r.archetype()) || len(r.pol.Probes) > 0) && r.pol.Soak.Probes == nil {
 			// Probes are required or configured without a reader: enable
@@ -1957,6 +2033,14 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 		}
 		ev := &releasesoak.Evaluator{Config: soakCfg, Now: func() time.Time { return r.now }}
 		next, dec := ev.Evaluate(r.ctx, state, r.baseline(), r.pol.Soak)
+		waitingOnHeldPlan := next.Outcome == releasesoak.OutcomeHealthy && planHeld
+		if waitingOnHeldPlan {
+			// Keep the soak non-terminal while waiting on a frozen or cancelled
+			// plan so later ticks still sample (catching restarts) and a
+			// supervisor can still fail the soak.
+			next.Outcome = releasesoak.OutcomeSoaking
+			next.Reason = "soak is healthy; waiting while release plan " + r.plan.PlanID + " is " + r.plan.State
+		}
 		if !r.saveSoak(next) {
 			return
 		}
@@ -1990,22 +2074,31 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 				fmt.Sprintf("%d:%s:%s", r.run.Attempt, w.Trigger, strings.Join(soakSignalNames(w.Signals), ",")),
 				facts)
 		}
+		if unfrozenAfterWait {
+			s.detail.FrozenWaitSince = nil
+			if !r.putStep(s) {
+				return
+			}
+		}
+		if waitingOnHeldPlan {
+			r.waitOnHeldPlan(s)
+			return
+		}
+	}
+	if state.Outcome == releasesoak.OutcomeSoaking && planHeld && s.detail.FrozenWaitSince != nil && !state.EndAt.IsZero() && !r.now.Before(state.EndAt) {
+		r.waitOnHeldPlan(s)
+		return
 	}
 	switch state.Outcome {
 	case releasesoak.OutcomeHealthy:
 		// Do not finish the soak while the plan is frozen or cancelled:
 		// soakHealthy cannot release a frozen plan, so finishing now would
 		// end the run released while leaving the plan open.
-		p, err := r.c.o.Store.GetReleasePlan(r.ctx, r.plan.PlanID)
-		if err != nil {
-			r.fail("run %s: reading plan %s: %w", r.run.RunID, r.plan.PlanID, err)
+		if planHeld {
+			r.waitOnHeldPlan(s)
 			return
 		}
-		r.plan = p
-		if r.plan.State == hubstore.ReleasePlanFrozen || r.plan.State == hubstore.ReleasePlanCancelled {
-			r.wait(s, "soak is healthy; waiting while release plan "+r.plan.PlanID+" is "+r.plan.State)
-			return
-		}
+		s.detail.FrozenWaitSince = nil
 		// Only the controller records healthy.
 		if r.c.o.Pipeline != nil {
 			if err := r.c.o.Pipeline.recordControlledSoak(r.ctx, r.repo, r.plan.PlanID, true, ""); err != nil {
@@ -2023,6 +2116,20 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 	default:
 		r.wait(s, fmt.Sprintf("soaking until %s", state.EndAt.UTC().Format(time.RFC3339)))
 	}
+}
+
+// waitOnHeldPlan bounds how long a healthy soak waits while its release plan
+// stays frozen or cancelled, escalating to a person after ReleaseFrozenWaitTimeout.
+func (r *rcRun) waitOnHeldPlan(s *rcStep) {
+	if s.detail.FrozenWaitSince == nil {
+		s.detail.FrozenWaitSince = new(r.now)
+		r.putStep(s)
+	} else if r.now.Sub(*s.detail.FrozenWaitSince) >= ReleaseFrozenWaitTimeout {
+		why := fmt.Sprintf("soak is healthy, but release plan %s stayed %s for %s", r.plan.PlanID, r.plan.State, ReleaseFrozenWaitTimeout)
+		r.failStep(s, why, true, releasecontrol.Stop{Code: stopPlanFrozen, Detail: fmt.Sprintf("release plan %s stayed %s", r.plan.PlanID, r.plan.State)})
+		return
+	}
+	r.wait(s, "soak is healthy; waiting while release plan "+r.plan.PlanID+" is "+r.plan.State)
 }
 
 // recordSoakFailed records the failed soak on the plan's Ring 1 promotion,
