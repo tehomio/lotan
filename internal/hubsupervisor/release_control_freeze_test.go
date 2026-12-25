@@ -30,6 +30,8 @@ type faultyStore struct {
 	failFixStep bool
 	// failStepTransition fails the next TransitionReleaseStepStatus call.
 	failStepTransition bool
+	// failSoakSave fails the next UpdateReleaseRunIfState call with a non-empty SoakJSON.
+	failSoakSave bool
 	// beforeRunUpdate runs once, before the next UpdateReleaseRunIfState call.
 	beforeRunUpdate func()
 	// failPlan fails every read of this plan.
@@ -95,6 +97,11 @@ func (s *faultyStore) TransitionReleaseStepStatus(ctx context.Context, stepID, f
 
 func (s *faultyStore) UpdateReleaseRunIfState(ctx context.Context, run hubstore.ReleaseRun, expectedState string, expectedUpdatedAt time.Time) error {
 	s.mu.Lock()
+	if s.failSoakSave && run.SoakJSON != "" && run.SoakJSON != "{}" {
+		s.failSoakSave = false
+		s.mu.Unlock()
+		return errors.New("transient soak save error")
+	}
 	hook := s.beforeRunUpdate
 	s.beforeRunUpdate = nil
 	s.mu.Unlock()

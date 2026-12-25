@@ -1956,11 +1956,20 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 	}
 	if state.StartedAt.IsZero() {
 		var verified releasesoak.ProcessReading
+		reverified := false
 		if ro := findStep(steps, releasecontrol.StepRollout); ro != nil && ro.detail.VerifiedStart != nil {
 			if s.detail.ReverifyRuntime && r.c.o.Runtime != nil {
 				version, _ := releasedVersion(steps)
 				rt, err := r.c.o.Runtime.ReadRuntime(r.ctx)
 				if err != nil {
+					if s.detail.ReverifySince == nil {
+						s.detail.ReverifySince = new(r.now)
+						r.putStep(s)
+					} else if r.now.Sub(*s.detail.ReverifySince) >= ReleaseRolloutVerifyTimeout {
+						r.failStep(s, fmt.Sprintf("cannot resume soak: reading the running version failed for %s: %s", ReleaseRolloutVerifyTimeout, scrubError(err)), true,
+							releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: "runtime unreadable on soak resume"})
+						return
+					}
 					r.wait(s, "reading the running version after resume: "+scrubError(err))
 					return
 				}
@@ -1975,10 +1984,7 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 					return
 				}
 				verified = releasesoak.ProcessReading{BootID: rt.BootID, StartedAt: rt.StartedAt}
-				s.detail.ReverifyRuntime = false
-				if !r.putStep(s) {
-					return
-				}
+				reverified = true
 			} else {
 				verified = releasesoak.ProcessReading{BootID: ro.detail.VerifiedBoot, StartedAt: *ro.detail.VerifiedStart}
 			}
@@ -1987,6 +1993,13 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 		state = releasesoak.NewState(r.now, minutes, verified)
 		if !r.saveSoak(state) {
 			return
+		}
+		if reverified {
+			s.detail.ReverifyRuntime = false
+			s.detail.ReverifySince = nil
+			if !r.putStep(s) {
+				return
+			}
 		}
 	}
 	// Retried every tick until published (it returns at once after).
@@ -2061,12 +2074,18 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 				fmt.Sprintf("%d:%s:%s", r.run.Attempt, w.Trigger, strings.Join(soakSignalNames(w.Signals), ",")),
 				facts)
 		}
+		if unfrozenAfterWait {
+			s.detail.FrozenWaitSince = nil
+			if !r.putStep(s) {
+				return
+			}
+		}
 		if waitingOnHeldPlan {
 			r.waitOnHeldPlan(s)
 			return
 		}
 	}
-	if state.Outcome == releasesoak.OutcomeSoaking && planHeld && s.detail.FrozenWaitSince != nil {
+	if state.Outcome == releasesoak.OutcomeSoaking && planHeld && s.detail.FrozenWaitSince != nil && !state.EndAt.IsZero() && !r.now.Before(state.EndAt) {
 		r.waitOnHeldPlan(s)
 		return
 	}

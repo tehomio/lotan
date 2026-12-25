@@ -67,7 +67,7 @@ func (r *rcRun) addStep(steps []rcStep, kind, target string, d rcDetail) (*rcSte
 // version may be live and is rolled back.
 func rolloutMerged(steps []rcStep) bool {
 	s := findStep(steps, releasecontrol.StepRollout)
-	return s != nil && s.detail.RolloutMergeSHA != ""
+	return s != nil && (s.detail.RolloutMergeSHA != "" || s.detail.SupersededMergeSHA != "")
 }
 
 // operatorRan reports whether an operator step of the attempt was claimed,
@@ -109,8 +109,9 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 			Target: s.detail.Target, Reviews: s.detail.Reviews, Requests: s.detail.Requests, Merged: s.detail.Merged,
 			ItemPRs: s.detail.ItemPRs, LastMerge: s.detail.LastMerge,
 			RolloutRepo:     s.detail.RolloutRepo,
-			RolloutMergeSHA: s.detail.RolloutMergeSHA, RolloutMergeMethod: s.detail.RolloutMergeMethod,
-			MergedAt: s.detail.MergedAt, PreviousVersion: s.detail.PreviousVersion, FluxClosed: s.detail.FluxClosed,
+			RolloutMergeSHA: s.detail.RolloutMergeSHA, SupersededMergeSHA: s.detail.SupersededMergeSHA,
+			RolloutMergeMethod: s.detail.RolloutMergeMethod,
+			MergedAt:           s.detail.MergedAt, PreviousVersion: s.detail.PreviousVersion, FluxClosed: s.detail.FluxClosed,
 			EarlyGeneration: s.detail.EarlyGeneration,
 			Note:            s.detail.Note,
 		}
@@ -133,6 +134,7 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 			if newer > 0 {
 				note := fmt.Sprintf("replaced rollout pin pull request %s#%d with newer open pin %s#%d on resume",
 					pinRepo.HubRepoID, s.detail.RolloutPR, pinRepo.HubRepoID, newer)
+				keep.SupersededMergeSHA = s.detail.RolloutMergeSHA
 				keep.RolloutPR = newer
 				keep.RolloutMergeSHA, keep.RolloutMergeMethod, keep.MergedAt = "", "", nil
 				keep.Note = note

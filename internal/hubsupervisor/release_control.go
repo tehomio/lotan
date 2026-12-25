@@ -1247,6 +1247,7 @@ type rcDetail struct {
 	RolloutPR          int        `json:"rollout_pr,omitempty"`
 	RolloutHead        string     `json:"rollout_head,omitempty"`
 	RolloutMergeSHA    string     `json:"rollout_merge_sha,omitempty"`
+	SupersededMergeSHA string     `json:"superseded_merge_sha,omitempty"`
 	RolloutMergeMethod string     `json:"rollout_merge_method,omitempty"`
 	MergedAt           *time.Time `json:"merged_at,omitempty"`
 	PreviousVersion    string     `json:"previous_version,omitempty"`
@@ -1278,6 +1279,7 @@ type rcDetail struct {
 	PublishedAt     *time.Time `json:"published_at,omitempty"`
 	Offline         []string   `json:"offline,omitempty"`
 	ReverifyRuntime bool       `json:"reverify_runtime,omitempty"`
+	ReverifySince   *time.Time `json:"reverify_since,omitempty"`
 	FrozenWaitSince *time.Time `json:"frozen_wait_since,omitempty"`
 
 	// Raised are the escalations the step raised (raise), kept so the
