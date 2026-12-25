@@ -3,10 +3,12 @@ package worker_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -161,6 +163,57 @@ func TestClaimVaultProbeRequestsRefusesSymlinkedRequest(t *testing.T) {
 	}
 	if claims[0].Err == nil || claims[0].Request.Path != "" {
 		t.Fatalf("symlinked request was parsed: err=%v request=%+v", claims[0].Err, claims[0].Request)
+	}
+}
+
+func TestClaimVaultProbeRequestsRefusesFIFOWithoutBlocking(t *testing.T) {
+	runDir := t.TempDir()
+	const id = "1122334455667788"
+	fifoPath := filepath.Join(runDir, worker.VaultProbeReqPrefix+id+".json")
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan []worker.ClaimedVaultProbe, 1)
+	go func() {
+		claims, err := worker.ClaimVaultProbeRequests(runDir)
+		if err != nil {
+			t.Errorf("ClaimVaultProbeRequests: %v", err)
+			return
+		}
+		done <- claims
+	}()
+	select {
+	case claims := <-done:
+		if len(claims) != 1 || claims[0].RequestID != id || claims[0].Err == nil {
+			t.Fatalf("claims = %+v, want one FIFO request rejected with error", claims)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ClaimVaultProbeRequests blocked on a FIFO request file")
+	}
+}
+
+func TestClaimVaultProbeRequestsNBoundsClaimsPerScan(t *testing.T) {
+	runDir := t.TempDir()
+	for i := range 5 {
+		id := fmt.Sprintf("%016x", i+1)
+		body := `{"schema":"` + worker.VaultProbeReqSchema + `","request_id":"` + id + `","lease_id":"lease-1","path":"p"}`
+		if err := os.WriteFile(filepath.Join(runDir, worker.VaultProbeReqPrefix+id+".json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := worker.ClaimVaultProbeRequestsN(runDir, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 2 {
+		t.Fatalf("first scan claimed %d, want 2", len(first))
+	}
+	rest, err := worker.ClaimVaultProbeRequestsN(runDir, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rest) != 3 {
+		t.Fatalf("second scan claimed %d, want 3", len(rest))
 	}
 }
 

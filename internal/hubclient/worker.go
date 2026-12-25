@@ -7,12 +7,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 // ModeWorker is RegisterRequest.mode of a hub-worker loop ([server] mode =
@@ -26,6 +29,16 @@ const dispatchModeHub = "hub"
 // defaultLeaseRenew is the renewal period when neither the operator nor the
 // hub names one.
 const defaultLeaseRenew = time.Minute
+
+// Vault probe IPC relay defaults and bounds.
+const (
+	defaultVaultProbeScanInterval = 100 * time.Millisecond
+	defaultVaultProbeTimeout      = 15 * time.Second
+	vaultProbeMaxConcurrent       = 16
+	vaultProbeMaxPerLease         = 4
+	vaultProbeMaxClaimsPerScan    = 16
+	vaultProbeMaxErrorBytes       = 256
+)
 
 // hubRepoIDFile is the file, under the loop's state directory, holding the
 // canonical hub_repo_id the hub last resolved for this repository.
@@ -46,6 +59,9 @@ type Worker interface {
 	Capacity() *hubpb.WorkerCapacity
 	// RenewIDs is the lease ids to renew now.
 	RenewIDs() []string
+	// HeldLeaseDirs is the run directory and authoritative fencing token of
+	// each currently held lease, used to bridge worker Vault probe IPC.
+	HeldLeaseDirs() []worker.HeldLeaseDir
 	// TakeOutbox removes and returns the messages to send, oldest first.
 	TakeOutbox() []*hubpb.ConnectRequest
 	// Requeue puts back, at the head, messages a send failed on.
@@ -150,6 +166,7 @@ func (s *session) workerLoop(ctx context.Context, interval time.Duration) {
 	if !publish() {
 		return
 	}
+	go s.vaultProbeLoop(ctx)
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -174,4 +191,221 @@ func (s *session) workerLoop(ctx context.Context, interval time.Duration) {
 			}
 		}
 	}
+}
+
+// vaultProbeLoop scans every held lease's run directory on a ticker for worker
+// Vault probe IPC requests and dispatches each onto a semaphore-bounded
+// goroutine so a slow probe never stalls concurrent panes or the Connect loop.
+func (s *session) vaultProbeLoop(ctx context.Context) {
+	w := s.c.o.Worker
+	scanInterval := s.c.o.vaultProbeScanInterval
+	if scanInterval <= 0 {
+		scanInterval = defaultVaultProbeScanInterval
+	}
+	probeTimeout := s.c.o.vaultProbeTimeout
+	if probeTimeout <= 0 {
+		probeTimeout = defaultVaultProbeTimeout
+	}
+
+	sem := make(chan struct{}, vaultProbeMaxConcurrent)
+	var mu sync.Mutex
+	inFlight := map[string]int{}
+
+	ticker := time.NewTicker(scanInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		for _, lease := range w.HeldLeaseDirs() {
+			if lease.LeaseID == "" || lease.RunDir == "" {
+				continue
+			}
+			mu.Lock()
+			active := inFlight[lease.LeaseID]
+			mu.Unlock()
+			perLeaseAvail := vaultProbeMaxPerLease - active
+			if perLeaseAvail <= 0 {
+				continue
+			}
+			globalAvail := cap(sem) - len(sem)
+			if globalAvail <= 0 {
+				break
+			}
+			limit := min(vaultProbeMaxClaimsPerScan, perLeaseAvail, globalAvail)
+			claims, err := worker.ClaimVaultProbeRequestsN(lease.RunDir, limit)
+			if err != nil {
+				continue
+			}
+			for _, claim := range claims {
+				if claim.Err != nil {
+					msg := "invalid vault probe request"
+					if errors.Is(claim.Err, worker.ErrVaultProbeTooLarge) {
+						msg = "vault probe request exceeds size cap"
+					}
+					_ = worker.WriteVaultProbeResponse(lease.RunDir, claim.RequestID, worker.VaultProbeIPCResponse{
+						ErrorCode:    vaultProbeErrorCode(hubpb.ErrorCode_ERROR_CODE_INVALID),
+						ErrorMessage: msg,
+					})
+					claim.Remove()
+					continue
+				}
+				if claim.Request.LeaseID != lease.LeaseID {
+					_ = worker.WriteVaultProbeResponse(lease.RunDir, claim.RequestID, worker.VaultProbeIPCResponse{
+						ErrorCode:    vaultProbeErrorCode(hubpb.ErrorCode_ERROR_CODE_REFUSED),
+						ErrorMessage: "lease_id does not match held lease",
+					})
+					claim.Remove()
+					continue
+				}
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					_ = worker.WriteVaultProbeResponse(lease.RunDir, claim.RequestID, worker.VaultProbeIPCResponse{
+						ErrorCode:    vaultProbeErrorCode(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE),
+						ErrorMessage: "hub session ended before vault probe started",
+					})
+					claim.Remove()
+					return
+				}
+				mu.Lock()
+				inFlight[lease.LeaseID]++
+				mu.Unlock()
+				go func(lease worker.HeldLeaseDir, claim worker.ClaimedVaultProbe) {
+					defer func() {
+						mu.Lock()
+						inFlight[lease.LeaseID]--
+						if inFlight[lease.LeaseID] <= 0 {
+							delete(inFlight, lease.LeaseID)
+						}
+						mu.Unlock()
+						<-sem
+					}()
+					s.relayVaultProbe(ctx, lease, claim, probeTimeout)
+				}(lease, claim)
+			}
+		}
+	}
+}
+
+// relayVaultProbe forwards one verified worker Vault probe request over the
+// Connect stream, stamping the host's authoritative LeaseID and FencingToken,
+// and writes the hub's response (or a disconnect/timeout error) back to the
+// run directory.
+func (s *session) relayVaultProbe(ctx context.Context, lease worker.HeldLeaseDir, claim worker.ClaimedVaultProbe, timeout time.Duration) {
+	defer claim.Remove()
+	writeErr := func(code hubpb.ErrorCode, msg string) {
+		_ = worker.WriteVaultProbeResponse(lease.RunDir, claim.RequestID, worker.VaultProbeIPCResponse{
+			ErrorCode:    vaultProbeErrorCode(code),
+			ErrorMessage: msg,
+		})
+	}
+
+	ch, ok := s.registerVaultProbe(claim.RequestID)
+	if !ok {
+		writeErr(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "hub session unavailable for vault probe")
+		return
+	}
+	defer s.unregisterVaultProbe(claim.RequestID)
+
+	req := &hubpb.VaultProbeRequest{
+		RequestId:       claim.RequestID,
+		LeaseId:         lease.LeaseID,
+		FencingToken:    lease.FencingToken,
+		SecretId:        claim.Request.SecretID,
+		Mount:           claim.Request.Mount,
+		Path:            claim.Request.Path,
+		CheckKeys:       claim.Request.CheckKeys,
+		RequiredKeys:    slices.Clone(claim.Request.RequiredKeys),
+		ReaderPolicy:    claim.Request.ReaderPolicy,
+		ReaderAuthRole:  claim.Request.ReaderAuthRole,
+		ReaderAuthMount: claim.Request.ReaderAuthMount,
+	}
+	if err := s.send(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_VaultProbe{VaultProbe: req}}); err != nil {
+		writeErr(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "hub connection failed while sending vault probe")
+		return
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case resp, ok := <-ch:
+		if !ok || resp == nil {
+			writeErr(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "hub connection closed before vault probe completed")
+			return
+		}
+		_ = worker.WriteVaultProbeResponse(lease.RunDir, claim.RequestID, vaultProbeIPCResponseFromProto(resp))
+	case <-timer.C:
+		writeErr(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "vault probe timed out waiting for hub")
+	case <-ctx.Done():
+		writeErr(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "hub session ended before vault probe completed")
+	}
+}
+
+func vaultProbeIPCResponseFromProto(resp *hubpb.VaultProbeResponse) worker.VaultProbeIPCResponse {
+	if resp.GetErrorCode() != hubpb.ErrorCode_ERROR_CODE_UNSPECIFIED {
+		return worker.VaultProbeIPCResponse{
+			ErrorCode:    vaultProbeErrorCode(resp.GetErrorCode()),
+			ErrorMessage: sanitizeVaultProbeError(resp.GetErrorMessage()),
+		}
+	}
+	return worker.VaultProbeIPCResponse{
+		Result: worker.VaultProbeIPCResult{
+			Verdict:           resp.GetVerdict(),
+			Mount:             resp.GetMount(),
+			Path:              resp.GetPath(),
+			SecretExists:      resp.GetSecretExists(),
+			CurrentVersion:    resp.GetCurrentVersion(),
+			KeysChecked:       resp.GetKeysChecked(),
+			Keys:              slices.Clone(resp.GetKeys()),
+			MissingKeys:       slices.Clone(resp.GetMissingKeys()),
+			ReaderChecked:     resp.GetReaderChecked(),
+			ReaderExists:      resp.GetReaderExists(),
+			ReaderAllowed:     resp.GetReaderAllowed(),
+			EvaluatedPolicies: slices.Clone(resp.GetEvaluatedPolicies()),
+			MissingPolicies:   slices.Clone(resp.GetMissingPolicies()),
+			EvalError:         sanitizeVaultProbeError(resp.GetEvalError()),
+			Detail:            sanitizeVaultProbeError(resp.GetDetail()),
+			Source:            resp.GetSource(),
+		},
+	}
+}
+
+func vaultProbeErrorCode(code hubpb.ErrorCode) string {
+	switch code {
+	case hubpb.ErrorCode_ERROR_CODE_UNSPECIFIED:
+		return ""
+	case hubpb.ErrorCode_ERROR_CODE_REFUSED:
+		return "refused"
+	case hubpb.ErrorCode_ERROR_CODE_NOT_FOUND:
+		return "not_found"
+	case hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE:
+		return "unavailable"
+	case hubpb.ErrorCode_ERROR_CODE_INVALID:
+		return "invalid"
+	case hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED:
+		return "unsupported"
+	case hubpb.ErrorCode_ERROR_CODE_INTERNAL:
+		return "internal"
+	default:
+		return strings.ToLower(strings.TrimPrefix(code.String(), "ERROR_CODE_"))
+	}
+}
+
+// sanitizeVaultProbeError strips control characters and bounds length so
+// error/detail strings relayed to a pane stay single-line and bounded.
+func sanitizeVaultProbeError(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, strings.TrimSpace(s))
+	if len(s) > vaultProbeMaxErrorBytes {
+		return s[:vaultProbeMaxErrorBytes]
+	}
+	return s
 }
