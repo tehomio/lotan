@@ -1680,6 +1680,8 @@ func foldInputRequested(state RunState, record events.Event, data map[string]any
 		Actor:   actor,
 		Options: elemStringList(data["options"]),
 		AskedAt: record.TS,
+		// Only a JSON true marks the question admin-only.
+		AdminOnly: data[events.InputRequestedAdminOnlyKey] == true,
 	})
 	return state
 }
@@ -1702,6 +1704,9 @@ func foldInputAnswered(state RunState, record events.Event, data map[string]any,
 	answer := stringField(data, "answer", "")
 	existing.Answer = &answer
 	existing.AnsweredAt = record.TS
+	// A missing or non-string value reads as "" (no hub attribution).
+	existing.AnsweredBy, _ = data[events.InputAnsweredByKey].(string)
+	existing.AnsweredRole, _ = data[events.InputAnsweredRoleKey].(string)
 	fold.questions[i] = existing
 	return state
 }

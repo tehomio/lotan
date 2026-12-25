@@ -206,7 +206,7 @@ func (e *EscalationStore) Record(ctx context.Context, f EscalationFields) (rec E
 		if i < 0 {
 			f.apply(&cand)
 			if mem, ok := answerFor(s, cand.Subject); ok {
-				cand.Answer, cand.AnsweredAt = mem.Text, mem.AnsweredAt
+				applyAnswerMemory(&cand, mem)
 				if worse, what := supervisorflows.Worse(mem.Snapshot, cand.snapshot()); worse {
 					cand.WhatChanged = what
 				} else {
@@ -595,7 +595,8 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 			mem.Snapshot.Severity, mem.Snapshot.AtRisk, mem.Snapshot.AlertSeverity, mem.Snapshot.ConditionRank, mem.Snapshot.Blocking, ""
 		takeState(&prev, cand)
 		cand = prev
-		cand.Answer, cand.AnsweredAt, cand.WhatChanged = mem.Text, mem.AnsweredAt, what
+		applyAnswerMemory(&cand, mem)
+		cand.WhatChanged = what
 		s.Escalations = append(s.Escalations, cand)
 		return seedResult{ID: cand.ID, WhatChanged: what}
 	}

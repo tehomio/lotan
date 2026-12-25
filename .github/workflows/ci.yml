@@ -213,12 +213,13 @@ jobs:
       # suite, and a slower runner scales the elapsed time down by
       # probe_ms / ref_ms (never up, capped at 2x). The parallel run catches a
       # runner whose single thread is fast but whose vCPUs slow down when all
-      # are busy, as the suite keeps them (lotan-drz2g). The step after the
-      # record step warns above the 60s budget (raw), fails above the 75s ceiling
-      # (normalized) and fails above the 150s hard stop (raw), so an all-green
-      # run never fails only because the shared runner is slow, while a real
-      # slowdown and a hang still fail the job. `lotan devops check` has no
-      # runner-speed input, so it only warns; the timing lands in
+      # are busy, as the suite keeps them (lotan-drz2g). Because a pure-CPU
+      # probe still cannot see transient I/O or noisy-neighbor jitter, a green
+      # run whose normalized time exceeds the 75s ceiling (but is within the
+      # 150s hard stop) is repeated once; the gate judges the faster of the two
+      # green attempts and fails only if both exceed 75s (or either exceeds the
+      # 150s hard stop). Failing tests are never retried. `lotan devops check`
+      # has no runner-speed input, so it only warns; the timing lands in
       # $RUNNER_TEMP/itest-timing.env for the gate step.
       - name: Run the Tier-1 integration suite (60s budget)
         run: |
@@ -248,25 +249,70 @@ jobs:
               sys.exit("a probe process failed")
           print(int((time.perf_counter() - t) * 1000))' "$1"
           }
+          run_once() {
+            local out_jsonl="$1"
+            local single_before probe_before start probe_after single_after
+            # The one-copy time is printed only to show how much the runner
+            # slows down when every vCPU is busy; the parallel time decides.
+            single_before=$(probe_ms 1)
+            probe_before=$(probe_ms "$workers")
+            start=$SECONDS
+            set +e
+            GO_TEST_FLAGS="-json -timeout ${hard_stop}s" mise run -q --skip-deps go:test:it > "$out_jsonl"
+            run_status=$?
+            set -e
+            run_elapsed=$((SECONDS - start))
+            probe_after=$(probe_ms "$workers")
+            single_after=$(probe_ms 1)
+            run_probe=$(((probe_before + probe_after) / 2))
+            run_single=$(((single_before + single_after) / 2))
+            run_scale=$((run_probe * 100 / ref_ms))
+            if [ "$run_scale" -lt 100 ]; then run_scale=100; fi
+            if [ "$run_scale" -gt 200 ]; then run_scale=200; fi
+            run_normalized=$((run_elapsed * 100 / run_scale))
+          }
           jsonl="$RUNNER_TEMP/itest.jsonl"
-          # The one-copy time is printed only to show how much the runner
-          # slows down when every vCPU is busy; the parallel time decides.
-          single_before=$(probe_ms 1)
-          probe_before=$(probe_ms "$workers")
-          start=$SECONDS
-          set +e
-          GO_TEST_FLAGS="-json -timeout ${hard_stop}s" mise run -q --skip-deps go:test:it > "$jsonl"
-          status=$?
-          set -e
-          elapsed=$((SECONDS - start))
-          probe_after=$(probe_ms "$workers")
-          single_after=$(probe_ms 1)
-          probe=$(((probe_before + probe_after) / 2))
-          single=$(((single_before + single_after) / 2))
-          scale=$((probe * 100 / ref_ms))
-          if [ "$scale" -lt 100 ]; then scale=100; fi
-          if [ "$scale" -gt 200 ]; then scale=200; fi
-          normalized=$((elapsed * 100 / scale))
+          attempt1_jsonl="$RUNNER_TEMP/itest-attempt1.jsonl"
+          run_once "$attempt1_jsonl"
+          status=$run_status
+          elapsed=$run_elapsed
+          probe=$run_probe
+          single=$run_single
+          scale=$run_scale
+          normalized=$run_normalized
+          attempts=1
+          attempt1_elapsed=$run_elapsed
+          attempt1_normalized=$run_normalized
+          attempt2_elapsed=0
+          attempt2_normalized=0
+          cp "$attempt1_jsonl" "$jsonl"
+          # Retry once only when every test passed and the normalized wall-clock
+          # exceeded the ceiling without hitting the hard stop. Never retry a
+          # test failure.
+          if [ "$status" -eq 0 ] && [ "$elapsed" -le "$hard_stop" ] && [ "$normalized" -gt "$limit" ]; then
+            echo "::warning::Tier-1 attempt 1 passed all tests in ${elapsed}s (${normalized}s normalized, probe ${probe}ms), over the ${limit}s ceiling; retrying once to filter runner jitter"
+            attempt2_jsonl="$RUNNER_TEMP/itest-attempt2.jsonl"
+            run_once "$attempt2_jsonl"
+            attempts=2
+            attempt2_elapsed=$run_elapsed
+            attempt2_normalized=$run_normalized
+            if [ "$run_status" -ne 0 ]; then
+              status=$run_status
+              elapsed=$run_elapsed
+              probe=$run_probe
+              single=$run_single
+              scale=$run_scale
+              normalized=$run_normalized
+              cp "$attempt2_jsonl" "$jsonl"
+            elif [ "$run_normalized" -lt "$normalized" ]; then
+              elapsed=$run_elapsed
+              probe=$run_probe
+              single=$run_single
+              scale=$run_scale
+              normalized=$run_normalized
+              cp "$attempt2_jsonl" "$jsonl"
+            fi
+          fi
           {
             echo "budget=$budget"
             echo "limit=$limit"
@@ -278,6 +324,11 @@ jobs:
             echo "scale=$scale"
             echo "elapsed=$elapsed"
             echo "normalized=$normalized"
+            echo "attempts=$attempts"
+            echo "attempt1_elapsed=$attempt1_elapsed"
+            echo "attempt1_normalized=$attempt1_normalized"
+            echo "attempt2_elapsed=$attempt2_elapsed"
+            echo "attempt2_normalized=$attempt2_normalized"
           } > "$RUNNER_TEMP/itest-timing.env"
           # Not every line is JSON (for example a toolchain download notice).
           events="$RUNNER_TEMP/itest-events.jsonl"
@@ -330,13 +381,18 @@ jobs:
         run: |
           # shellcheck disable=SC1091
           . "$RUNNER_TEMP/itest-timing.env"
-          echo "Tier-1 wall-clock: ${elapsed}s; runner probe ${probe}ms with ${workers} parallel copies (one copy ${single}ms) vs ${ref_ms}ms reference (slowness x$((scale / 100)).$((scale % 100 / 10))$((scale % 10))); normalized ${normalized}s (budget ${budget}s, fail threshold ${limit}s, hard stop ${hard_stop}s)"
+          echo "Tier-1 wall-clock: ${elapsed}s; runner probe ${probe}ms with ${workers} parallel copies (one copy ${single}ms) vs ${ref_ms}ms reference (slowness x$((scale / 100)).$((scale % 100 / 10))$((scale % 10))); normalized ${normalized}s (budget ${budget}s, fail threshold ${limit}s, hard stop ${hard_stop}s, attempts ${attempts})"
+          if [ "$attempts" -gt 1 ]; then
+            echo "Tier-1 attempts: #1 ${attempt1_elapsed}s (${attempt1_normalized}s normalized), #2 ${attempt2_elapsed}s (${attempt2_normalized}s normalized)"
+          fi
           if [ "$elapsed" -gt "$hard_stop" ]; then
             echo "::error::the Tier-1 integration suite took ${elapsed}s, over the ${hard_stop}s hard stop"
             exit 1
           elif [ "$normalized" -gt "$limit" ]; then
-            echo "::error::the Tier-1 integration suite took ${elapsed}s (${normalized}s normalized for runner speed), over its ${limit}s ceiling (${budget}s budget + $((limit - budget))s margin)"
+            echo "::error::the Tier-1 integration suite took ${elapsed}s (${normalized}s normalized for runner speed) across ${attempts} attempt(s), over its ${limit}s ceiling (${budget}s budget + $((limit - budget))s margin)"
             exit 1
+          elif [ "$attempts" -gt 1 ]; then
+            echo "::warning::the Tier-1 integration suite exceeded ${limit}s normalized on attempt 1 (${attempt1_elapsed}s / ${attempt1_normalized}s normalized) but passed on retry (${attempt2_elapsed}s / ${attempt2_normalized}s normalized)"
           elif [ "$elapsed" -gt "$budget" ]; then
             echo "::warning::the Tier-1 integration suite took ${elapsed}s (${normalized}s normalized for runner speed), over its ${budget}s budget; not failing: normalized time is within the ${limit}s ceiling"
           fi

@@ -324,6 +324,7 @@ func (f *fakeRCForge) ViewRelease(_ context.Context, _ hubstore.Repo, tag string
 type fakeRuntime struct {
 	mu      sync.Mutex
 	reading hubsupervisor.ReleaseRuntimeReading
+	err     error
 }
 
 func (r *fakeRuntime) set(version, boot string, started time.Time) {
@@ -332,9 +333,18 @@ func (r *fakeRuntime) set(version, boot string, started time.Time) {
 	r.reading = hubsupervisor.ReleaseRuntimeReading{Version: version, Healthy: true, BootID: boot, StartedAt: started}
 }
 
+func (r *fakeRuntime) setErr(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.err = err
+}
+
 func (r *fakeRuntime) ReadRuntime(context.Context) (hubsupervisor.ReleaseRuntimeReading, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.err != nil {
+		return hubsupervisor.ReleaseRuntimeReading{}, r.err
+	}
 	return r.reading, nil
 }
 

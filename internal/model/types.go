@@ -49,6 +49,15 @@ type Question struct {
 	// difference is load-bearing — see Pending.
 	Answer     *string
 	AnsweredAt string
+	// AnsweredBy and AnsweredRole name who answered through the hub (actor
+	// name and role: admin, operator or viewer). Both are "" for a local
+	// answer or a line written before they existed, which reads as admin.
+	AnsweredBy   string
+	AnsweredRole string
+	// AdminOnly marks a question only an admin may answer (`lotan ask
+	// --admin-only`), folded from events.InputRequestedAdminOnlyKey; a
+	// missing or non-true value is false.
+	AdminOnly bool
 }
 
 // Pending reports whether this question is still waiting for an answer.

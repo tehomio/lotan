@@ -216,7 +216,10 @@ which journals the agent's lifetime and forwards signals.
   (`internal/update/hub_follow.go`).
 - **Browser to hub.** HTTP JSON, a server-sent event stream, and a WebSocket
   for terminal attach. The hub relays each browser action over the client's
-  `Connect` stream. The unauthenticated `GET /api/v1/auth/methods`
+  `Connect` stream. It stamps a relayed `AnswerQuestion` (the answer to a
+  worker's `lotan ask` question) with the authenticated caller's `actor` and
+  `role`, overwriting any sent in the body, and the client journals them as
+  the `answered_by` and `role` keys of `input.answered`. The unauthenticated `GET /api/v1/auth/methods`
   (`AuthMethods` in `proto/lotan/hub/v1/http.proto`) tells a signed-out
   client the server version, the sign-in methods (`token`, `oidc`, or
   `none`) and capabilities. With `--oidc-config` the hub also serves
@@ -298,7 +301,9 @@ which journals the agent's lifetime and forwards signals.
   and role, and marked as information that authorizes no privileged action.
   An answer marks the
   escalation `answered` and is remembered by subject
-  (`internal/supervisorrun/answers.go`). A later wake on that subject stays
+  (`internal/supervisorrun/answers.go`); the record and the memory keep the
+  answerer and role, and any role but admin sets `answer_information_only`,
+  which survives a reopen. A later wake on that subject stays
   quiet unless `supervisorflows.Worse` says it got worse, which reopens it
   with `what_changed`; a parked escalation that gets worse reopens the same
   way. Getting worse never makes an escalation better in another way: it
@@ -552,7 +557,7 @@ which journals the agent's lifetime and forwards signals.
   supervisor-held approvals, supervisor messages and control, release-owner
   take and return, bead create, update and close, release-run resume,
   operator-step confirm and release-plan unfreeze), an admin's
-  escalation answer, and
+  question or escalation answer, and
   approving any approval card whose kind is not in the (empty)
   `operatorApprovableKinds` allowlist (`dangerousApprovalAdmitted`, admin
   only: deploy, release train, Renovate and release-PR merges, release-plan
@@ -563,7 +568,14 @@ which journals the agent's lifetime and forwards signals.
   recent, and a re-authentication asks the provider for `prompt=login` and
   `max_age=0`; otherwise `403 step-up-required` points at
   `/api/v1/auth/oidc/login?reauth=1`. Admin tokens are never asked to step
-  up. `auditHumanChange` writes an `api.request` row for every
+  up. Only an admin's answer approves a deploy: `internal/hubclient` refuses
+  a non-admin answer to an admin-only question (`lotan ask --admin-only`,
+  which `lotan-deploy`'s "Approve this deploy?" gate uses on any bead or
+  none) and to any question from a run that works a `deploy` bead; the
+  worker's `FindAnswer` skips a non-admin answer to an admin-only question;
+  and the deploy pane's `askApproved` (`internal/cli/supervisor_deploy_adapter.go`)
+  counts only a `yes` whose role is admin or empty (a local answer or an
+  older hub). `auditHumanChange` writes an `api.request` row for every
   state-changing OIDC request whose handler audited nothing itself.
   An audit row's repository and target carry only values the server
   resolved against its own records or configuration, or caller text passed
@@ -1802,11 +1814,18 @@ unavailable instead of running the agent unsandboxed.
 - `internal/hubclient` rewrites `<StateDir>/hub-state/deploy-auth.json` with
   `connected=false` and `effective=false` on startup, failed `Register`, and
   `Connect` stream disconnect, so sandboxed workers fail closed when offline.
+- `hubclient.Actions.Answer` refuses a non-admin answer to an admin-only
+  question with `REFUSED` whatever the bead, and to a run working a `deploy`
+  bead with `REFUSED`, or `UNAVAILABLE` when the tracker cannot say whether
+  the bead is a deploy bead; a refusal journals nothing. `worker.FindAnswer`
+  and `WaitForAnswer` skip a non-admin answer to an admin-only question.
 - `lotan-server serve` refuses to start on an `--oidc-config` that names an
   unknown key, holds an invalid value, or points at a missing or empty client
   secret file; the error names the key, never the secret. Loading never
   contacts the provider. `oidcrp.Client` discovers the provider on first use,
-  under a 10-second timeout, and returns `ErrUnavailable` while it is
+  under a 10-second timeout that ignores the caller's cancellation, so a
+  closed tab neither fails discovery nor leaves its error cached for other
+  sign-ins. It returns `ErrUnavailable` while the provider is
   unreachable, retrying on the next call, so the hub starts and keeps serving
   without it. A sign-in fails closed with a distinct error for an unknown
   public URL, an unknown, used, expired or foreign-browser state, a provider
@@ -1823,8 +1842,12 @@ unavailable instead of running the agent unsandboxed.
   discovery is remembered for 5 seconds, during which sign-ins fail at once
   without contacting the provider. At most 8 code exchanges run at once; a
   callback over that bound answers `503 idp-unavailable` at once and leaves
-  its state unspent. An OIDC sign-in whose audit row cannot be written is
-  undone (the new session is revoked) and answers `503 audit-failed`. An
+  its state unspent. A callback refused with `idp-unavailable` keeps the
+  browser's binding cookie so it can retry; every other callback outcome
+  clears it. A sign-in's audit write runs under a 3-second timeout that
+  ignores the request's cancellation. An OIDC sign-in whose audit row cannot
+  be written is undone (the new session is revoked, also within 3 seconds,
+  and a failed revocation is logged) and answers `503 audit-failed`. An
   admin-token sign-in is the fallback when everything else is down, so a
   failed audit write is logged and the sign-in proceeds.
 - `requireAuth` answers `503 unavailable` when the session store cannot be
