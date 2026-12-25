@@ -67,8 +67,10 @@ type Entry struct {
 	// Closeout is the epic's closeout in flight; nil (and omitted from JSON)
 	// when none, so a drain without one renders exactly as before.
 	Closeout *Closeout `json:"closeout,omitempty"`
-	// PostMerge names unfinished scope beads in selection.PostMergeSet; omitted
-	// when empty so drains without post-merge work render unchanged.
+	// PostMerge names unfinished scope beads withheld until integration: the
+	// union of selection.PostMergeBlockingSet and selection.PostMergeChoreSet
+	// (selection.PostMergeSet); omitted when empty so drains without
+	// post-merge work render unchanged.
 	PostMerge []string `json:"post_merge,omitempty"`
 	// Wedged reports an unfinished epic drain with zero non-withheld workable
 	// beads, zero in_progress scope beads, and no actively progressing closeout.
@@ -332,8 +334,9 @@ func measureEpic(entry *Entry, root beads.Record, tree []beads.Record, client be
 	})
 
 	scope, unfinishedBeads := classifyScope(entry, all)
-	postMerge := selection.PostMergeSet(entry.ID, all)
-	inProgress := tallyScope(entry, scope, postMerge, gated, statusOf)
+	postMerge := selection.PostMergeBlockingSet(entry.ID, all)
+	postMergeChore := selection.PostMergeChoreSet(entry.ID, all)
+	inProgress := tallyScope(entry, scope, postMerge, postMergeChore, gated, statusOf)
 	entry.Blocked = sortedIDs(entry.Blocked)
 	entry.NeedsHuman = sortedIDs(entry.NeedsHuman)
 	entry.NoAuto = sortedIDs(entry.NoAuto)
@@ -432,11 +435,12 @@ func classifyScope(entry *Entry, all []beads.Record) ([]beads.Record, map[string
 }
 
 // tallyScope counts each scope bead into entry's totals and its blocked,
-// needs-human, no-auto and post-merge lists, and returns the count of
-// in_progress scope beads. Unfinished PostMergeSet beads are withheld from
-// Workable until the epic enters CloseoutPostMerge, and gated beads (see
-// selection.GatedByAncestor) are never workable.
-func tallyScope(entry *Entry, scope []beads.Record, postMerge, gated map[string]struct{}, statusOf func(string) string) int {
+// needs-human, no-auto and post-merge lists (chores share the post-merge list),
+// and returns the count of in_progress scope beads. Unfinished blocking
+// post-merge and post-merge-chore beads are withheld from Workable until the epic enters
+// CloseoutPostMerge, and gated beads (see selection.GatedByAncestor) are never
+// workable.
+func tallyScope(entry *Entry, scope []beads.Record, postMerge, postMergeChore, gated map[string]struct{}, statusOf func(string) string) int {
 	integrated := entry.Closeout != nil && entry.Closeout.Stage == string(model.CloseoutPostMerge)
 	inProgress := 0
 	for _, rec := range scope {
@@ -446,10 +450,11 @@ func tallyScope(entry *Entry, scope []beads.Record, postMerge, gated map[string]
 			continue
 		}
 		_, isPostMerge := postMerge[rec.ID]
-		if isPostMerge {
+		_, isChore := postMergeChore[rec.ID]
+		if isPostMerge || isChore {
 			entry.PostMerge = append(entry.PostMerge, rec.ID)
 		}
-		withheld := isPostMerge && !integrated
+		withheld := (isPostMerge || isChore) && !integrated
 		_, isGated := gated[rec.ID]
 		if rec.Status == beads.StatusOpen && blockersClosed(rec, statusOf) && !withheld && !isGated {
 			entry.Workable++

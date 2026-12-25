@@ -175,10 +175,20 @@ case-insensitive). An epic's **post-merge set** is every unfinished bead in its
 subtree that carries the label, every unfinished descendant of a labelled
 sub-epic, and, to a fixed point, every unfinished bead in the subtree blocked
 (`blocks`) by a bead already in the set, read from both the `bd list` and the
-`bd show` dependency shapes.
+`bd show` dependency shapes. This is the epic's **blocking** post-merge set.
 
-The epic's drain withholds its post-merge set with the reason `waiting for epic
-integration merge before post-merge work` until the epic's closeout reaches the
+A bead labelled `post-merge-chore` (or `phase:post-merge-chore`,
+case-insensitive) is a non-blocking **post-merge chore**, for example a diagram
+sync. Its closed set (descendants and `blocks` dependents, minus the blocking
+set) is the epic's post-merge chore set. Chores are withheld exactly like the
+blocking set until the epic integrates, but once only chores remain unfinished
+the epic is classed closable (`selection.PostMergeFinishedEpics`), whereas a
+blocking post-merge bead still holds it open in stage `post-merge`. A bead
+carrying both labels is blocking. The drain report's `post-merge:` line lists
+chores along with the blocking set.
+
+The epic's drain withholds its post-merge set (blocking and chore) with the
+reason `waiting for epic integration merge before post-merge work` until the epic's closeout reaches the
 durable stage `post-merge`. The withheld beads do not hold back integration:
 once every other bead in the subtree is closed (an unlabelled sub-epic left
 with only post-merge descendants counts as done, though it stays open), the

@@ -86,3 +86,40 @@ func TestPostMergeSetTerminatesOnParentAndBlockingCycles(t *testing.T) {
 		t.Fatalf("PostMergeSet = %v, want %v", got, want)
 	}
 }
+
+func TestPostMergeChoreClassification(t *testing.T) {
+	for _, label := range []string{"post-merge-chore", "Phase:Post-Merge-Chore"} {
+		if !IsPostMergeChore(Candidate{Labels: []string{label}}) {
+			t.Errorf("IsPostMergeChore(%q) = false, want true", label)
+		}
+		if IsPostMerge(Candidate{Labels: []string{label}}) {
+			t.Errorf("IsPostMerge(%q) = true, want false", label)
+		}
+	}
+	if IsPostMergeChore(Candidate{Labels: []string{"post-merge", "chore"}}) {
+		t.Error("IsPostMergeChore matched a label without the post-merge-chore token")
+	}
+
+	unfinished := []beads.Record{
+		epicBead("E", ""),
+		taskBead("E.pre", "E", withNullLabels()),
+		taskBead("E.pm", "E", withLabels("post-merge")),
+		taskBead("E.chore", "E", withLabels("post-merge-chore")),
+		taskBead("E.both", "E", withLabels("post-merge-chore", "post-merge")),
+		withListDeps(taskBead("E.afterchore", "E", withNullLabels()), "E.chore"),
+		withListDeps(taskBead("E.chorebehindpm", "E", withLabels("phase:post-merge-chore")), "E.pm"),
+		taskBead("OTHER.chore", "OTHER", withLabels("post-merge-chore")),
+	}
+	blocking := sortedKeys(PostMergeBlockingSet("E", unfinished))
+	if want := []string{"E.both", "E.chorebehindpm", "E.pm"}; !slices.Equal(blocking, want) {
+		t.Errorf("PostMergeBlockingSet = %v, want %v", blocking, want)
+	}
+	chores := sortedKeys(PostMergeChoreSet("E", unfinished))
+	if want := []string{"E.afterchore", "E.chore"}; !slices.Equal(chores, want) {
+		t.Errorf("PostMergeChoreSet = %v, want %v", chores, want)
+	}
+	all := sortedKeys(PostMergeSet("E", unfinished))
+	if want := []string{"E.afterchore", "E.both", "E.chore", "E.chorebehindpm", "E.pm"}; !slices.Equal(all, want) {
+		t.Errorf("PostMergeSet = %v, want %v", all, want)
+	}
+}

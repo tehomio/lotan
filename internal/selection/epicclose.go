@@ -108,6 +108,16 @@ func PreMergeFinishedEpics(root string, unfinished []beads.Record, records map[s
 	return walkFinishedEpics(root, unfinished, records, hold, PostMergeSet(root, unfinished))
 }
 
+// PostMergeFinishedEpics classifies root's subtree for closure once root's
+// integration has landed, treating unfinished non-epic nodes in
+// PostMergeChoreSet(root, unfinished) as finished: only blocking post-merge
+// work (PostMergeBlockingSet) and ordinary unfinished beads still hold root
+// open, so a remainder of post-merge-chore beads alone leaves RootFinished true.
+// The caller owns detaching those chores before it closes root.
+func PostMergeFinishedEpics(root string, unfinished []beads.Record, records map[string]beads.Record, hold HoldFunc) EpicClosePlan {
+	return walkFinishedEpics(root, unfinished, records, hold, PostMergeChoreSet(root, unfinished))
+}
+
 func walkFinishedEpics(
 	root string, unfinished []beads.Record, records map[string]beads.Record, hold HoldFunc, postMerge map[string]struct{},
 ) EpicClosePlan {

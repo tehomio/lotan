@@ -428,3 +428,55 @@ func TestPreMergeFinishedEpics(t *testing.T) {
 		})
 	}
 }
+
+func TestPostMergeFinishedEpicsChoreOnlyRemainderClosesRoot(t *testing.T) {
+	cases := []struct {
+		name       string
+		unfinished []beads.Record
+		want       EpicClosePlan
+	}{
+		{
+			name: "chore-only remainder lets the root close while FinishedEpics keeps it open",
+			unfinished: []beads.Record{
+				epicBead("R", ""),
+				taskBead("R.chore", "R", withLabels("post-merge-chore")),
+				withListDeps(taskBead("R.dep", "R", withNullLabels()), "R.chore"),
+			},
+			want: EpicClosePlan{Close: []string{"R"}, RootFinished: true},
+		},
+		{
+			name: "blocking post-merge deploy still holds the root in stage post-merge",
+			unfinished: []beads.Record{
+				epicBead("R", ""),
+				taskBead("R.deploy", "R", withLabels("post-merge")),
+				taskBead("R.chore", "R", withLabels("post-merge-chore")),
+			},
+			want: EpicClosePlan{},
+		},
+		{
+			name: "bead labelled both post-merge and post-merge-chore is blocking",
+			unfinished: []beads.Record{
+				epicBead("R", ""),
+				taskBead("R.both", "R", withLabels("post-merge", "post-merge-chore")),
+			},
+			want: EpicClosePlan{},
+		},
+		{
+			name: "unlabelled pre-merge work still holds the root",
+			unfinished: []beads.Record{
+				epicBead("R", ""),
+				taskBead("R.pre", "R", withNullLabels()),
+				taskBead("R.chore", "R", withLabels("phase:post-merge-chore")),
+			},
+			want: EpicClosePlan{},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertPlan(t, PostMergeFinishedEpics("R", tc.unfinished, nil, nil), tc.want)
+			if plain := FinishedEpics("R", tc.unfinished, nil, nil); plain.RootFinished {
+				t.Errorf("FinishedEpics = %+v, want root unfinished while chores/post-merge remain", plain)
+			}
+		})
+	}
+}

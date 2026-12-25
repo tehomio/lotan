@@ -16,6 +16,14 @@ import (
 // as phase:post-merge, case-insensitive).
 const PostMergeLabel = "post-merge"
 
+// PostMergeChoreLabel marks a non-blocking post-merge chore (for example a
+// diagram sync): like PostMergeLabel it is withheld until the parent epic's
+// integration branch merges, but it never holds the parent epic open once that
+// merge lands. Matched via LabelTokens (bare post-merge-chore or
+// dimension:post-merge-chore, case-insensitive). A bead carrying both labels is
+// a blocking post-merge bead.
+const PostMergeChoreLabel = "post-merge-chore"
+
 // IsPostMerge reports whether c carries the post-merge label — bare, or either
 // half of a dimension:value label (LabelTokens), case-insensitive.
 func IsPostMerge(c Candidate) bool {
@@ -27,16 +35,67 @@ func IsPostMerge(c Candidate) bool {
 	return false
 }
 
-// PostMergeSet computes the closed set of unfinished non-epic and sub-epic IDs
-// in root's subtree that belong to the post-merge phase:
-//   - directly labelled post-merge / phase:post-merge (case-insensitive),
+// IsPostMergeChore reports whether c carries the post-merge-chore label — bare,
+// or either half of a dimension:value label (LabelTokens), case-insensitive.
+// It says nothing about the blocking post-merge label: use PostMergeChoreSet
+// to apply the precedence of a bead carrying both.
+func IsPostMergeChore(c Candidate) bool {
+	for _, label := range c.Labels {
+		if _, ok := LabelTokens(label)[PostMergeChoreLabel]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// PostMergeSet is every unfinished bead in root's subtree withheld until root's
+// integration branch merges: PostMergeBlockingSet united with PostMergeChoreSet.
+// Withholding callers use it; callers deciding whether the epic may close use
+// the two sets separately.
+func PostMergeSet(root string, unfinished []beads.Record) map[string]struct{} {
+	pm := PostMergeBlockingSet(root, unfinished)
+	for id := range PostMergeChoreSet(root, unfinished) {
+		pm[id] = struct{}{}
+	}
+	return pm
+}
+
+// PostMergeBlockingSet computes the closed set of unfinished non-epic and
+// sub-epic IDs in root's subtree that belong to the blocking post-merge phase:
+//   - directly labelled post-merge / phase:post-merge (case-insensitive), even
+//     when also labelled post-merge-chore,
 //   - unfinished descendants of any post-merge sub-epic (or parent in the set),
 //   - unfinished subtree beads transitively blocked (blocks) by any bead in the
 //     set, reading both bd list (beads.BlockingEdges) and bd show
 //     (beads.BlockersOf) dependency shapes.
 //
 // Pure, deterministic, cycle-safe, and O(V + E) in the subtree size.
-func PostMergeSet(root string, unfinished []beads.Record) map[string]struct{} {
+func PostMergeBlockingSet(root string, unfinished []beads.Record) map[string]struct{} {
+	return postMergeClosure(root, unfinished, func(c Candidate) bool { return IsPostMerge(c) })
+}
+
+// PostMergeChoreSet computes the closed set of unfinished subtree IDs under
+// root that are non-blocking post-merge chores: labelled post-merge-chore
+// (without a blocking post-merge label), their unfinished descendants, and the
+// subtree beads transitively blocked by them — minus every member of
+// PostMergeBlockingSet, which takes precedence. These are withheld until root's
+// integration branch merges but never hold root open afterwards.
+func PostMergeChoreSet(root string, unfinished []beads.Record) map[string]struct{} {
+	chores := postMergeClosure(root, unfinished, func(c Candidate) bool {
+		return IsPostMergeChore(c) && !IsPostMerge(c)
+	})
+	if len(chores) == 0 {
+		return chores
+	}
+	for id := range PostMergeBlockingSet(root, unfinished) {
+		delete(chores, id)
+	}
+	return chores
+}
+
+// postMergeClosure returns the closure of the subtree beads for which seed
+// holds under containment (descendants) and blocks (dependents) edges.
+func postMergeClosure(root string, unfinished []beads.Record, seed func(Candidate) bool) map[string]struct{} {
 	pm := map[string]struct{}{}
 	if root == "" || len(unfinished) == 0 {
 		return pm
@@ -60,7 +119,7 @@ func PostMergeSet(root string, unfinished []beads.Record) map[string]struct{} {
 	queue := make([]string, 0)
 	for _, rec := range subtree {
 		inSubtree[rec.ID] = struct{}{}
-		if IsPostMerge(ParseBead(rec)) {
+		if seed(ParseBead(rec)) {
 			pm[rec.ID] = struct{}{}
 			queue = append(queue, rec.ID)
 		}
