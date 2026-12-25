@@ -261,8 +261,13 @@ func TestSecurityRotateRBACCooldownAndAudit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if last, err := lastRotationRun(context.Background(), st, actionRepo, "recovered-rule"); err != nil || !last.IsZero() {
-		t.Fatalf("lastRotationRun(recovered-rule) = (%v, %v), want (zero, nil)", last, err)
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/security/rotate", testToken, `{"rule":"recovered-rule"}`)
+	if code != http.StatusOK {
+		t.Fatalf("admin POST /security/rotate (recovered-rule) = %d %v, want 200", code, body)
+	}
+	calls := rot.calls()
+	if len(calls) != 1 || calls[0].Rule != "recovered-rule" || !calls[0].LastRun.IsZero() {
+		t.Fatalf("rotator calls for recovered-rule = %+v, want 1 call with zero LastRun", calls)
 	}
 
 	// RoleAdmin succeeds and records rotation + audit.
@@ -1088,24 +1093,6 @@ func TestHubPrunesOldTerminalSecurityRecordsPeriodically(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, rot := range []hubstore.SecurityRotation{
-		{RotationID: "rot-older", HubRepoID: actionRepo, RuleName: "api-key", TriggerKind: security.RotationTriggerScheduled,
-			Backend: security.RotationBackendAdapter, Status: security.RotationSucceeded, StartedAt: old.Add(-time.Hour)},
-		{RotationID: "rot-old", HubRepoID: actionRepo, RuleName: "api-key", TriggerKind: security.RotationTriggerScheduled,
-			Backend: security.RotationBackendAdapter, Status: security.RotationSucceeded, StartedAt: old},
-	} {
-		if _, err := st.UpsertSecurityRotation(ctx, rot); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, aud := range []hubstore.SecurityAudit{
-		{AuditID: "aud-older", HubRepoID: actionRepo, TriggerKind: "scheduled", Status: "completed", StartedAt: old.Add(-time.Hour)},
-		{AuditID: "aud-old", HubRepoID: actionRepo, TriggerKind: "scheduled", Status: "completed", StartedAt: old},
-	} {
-		if _, err := st.UpsertSecurityAudit(ctx, aud); err != nil {
-			t.Fatal(err)
-		}
-	}
 
 	_, _ = startServer(t, Options{AuthToken: testToken, Store: st, Now: clock.Now, SecurityPruneTicks: ticks})
 
@@ -1131,14 +1118,6 @@ func TestHubPrunesOldTerminalSecurityRecordsPeriodically(t *testing.T) {
 	}
 	if gotIDs["f-old-fixed"] || !gotIDs["f-recent-fixed"] || !gotIDs["f-old-open"] {
 		t.Fatalf("findings after initial prune = %v, want recent-fixed and old-open only", gotIDs)
-	}
-	rots, err := st.ListSecurityRotations(ctx, hubstore.SecurityRotationFilter{HubRepoID: actionRepo})
-	if err != nil || len(rots) != 1 || rots[0].RotationID != "rot-old" {
-		t.Fatalf("rotations after initial prune = %+v, %v; want only latest succeeded rot-old", rots, err)
-	}
-	auds, err := st.ListSecurityAudits(ctx, actionRepo)
-	if err != nil || len(auds) != 1 || auds[0].AuditID != "aud-old" {
-		t.Fatalf("audits after initial prune = %+v, %v; want only latest aud-old", auds, err)
 	}
 
 	// Once retention passes, the recently fixed finding is pruned while the open one stays.

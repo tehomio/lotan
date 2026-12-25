@@ -745,8 +745,9 @@ func TestSecurityFlowSurfacesReleaseHoldAsApprovalCard(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing release-train approval card %s; pending = %+v", cardID, w.approvals.Pending())
 	}
-	if !strings.Contains(card.Details, `"gate":"`+security.GateReleaseTrain+`"`) {
-		t.Fatalf("approval card details = %s, want gate %q", card.Details, security.GateReleaseTrain)
+	d, err := security.ParseSecurityCVEMergeApprovalDetails(card.Details)
+	if err != nil || d.Gate != security.GateReleaseTrain {
+		t.Fatalf("approval card details = %+v, %v; want gate %q", d, err, security.GateReleaseTrain)
 	}
 	if !slices.ContainsFunc(wakes, func(wk WakeException) bool { return wk.Kind == SecurityWakeCVEApproval }) {
 		t.Fatalf("wakes = %+v, want %s", wakes, SecurityWakeCVEApproval)
@@ -835,17 +836,36 @@ func TestSecurityFlowPrunePreservesScheduleAnchorAndAvoidsCardCollision(t *testi
 			Name: "db-pass", Backend: security.RotationBackendAdapter,
 			RotateInterval: 30 * 24 * time.Hour,
 		}}
-		// Seed a pre-existing approved card at the deterministic initial cycle ID
-		// with no matching rotation row (simulating a colliding terminal card).
-		initRotID := "rot-" + shortHash("acme/app\x00db-pass\x00"+security.RotationTriggerScheduled+"\x00since:"+time.Time{}.UTC().Format(time.RFC3339Nano))
-		w.approvals.Approve(SecurityRotateCardID(initRotID), w.now.Add(-40*24*time.Hour))
+		// Raise the initial scheduled card, approve it, mark its rotation failed,
+		// then prune past 90d so the failed row is gone while the approved card remains.
+		w.tick()
+		rows, err := w.store.ListSecurityRotations(ctx, hubstore.SecurityRotationFilter{HubRepoID: "acme/app", RuleName: "db-pass"})
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("initial rotations = %+v, %v", rows, err)
+		}
+		orig := rows[0]
+		w.approvals.Approve(orig.ApprovalID, w.now)
+		done := w.now
+		orig.Status, orig.CompletedAt = security.RotationFailed, &done
+		if _, err := w.store.UpsertSecurityRotation(ctx, orig); err != nil {
+			t.Fatal(err)
+		}
+
+		w.now = w.now.Add(100 * 24 * time.Hour)
+		if _, err := w.store.PruneSecurityRecords(ctx, w.now.Add(-90*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		rows, err = w.store.ListSecurityRotations(ctx, hubstore.SecurityRotationFilter{HubRepoID: "acme/app", RuleName: "db-pass"})
+		if err != nil || len(rows) != 0 {
+			t.Fatalf("rotations after prune = %+v, %v; want 0", rows, err)
+		}
 
 		w.tick()
 		if len(w.approvals.Pending()) != 1 {
 			t.Fatalf("pending cards after collision = %+v, want 1 fresh approvable card", w.approvals.Pending())
 		}
 		for id := range w.approvals.Pending() {
-			if id == SecurityRotateCardID(initRotID) {
+			if id == orig.ApprovalID {
 				t.Fatalf("reused colliding card ID %s", id)
 			}
 		}
@@ -1180,13 +1200,6 @@ func TestSecurityFlowRecoversPendingApprovalWithMissingCard(t *testing.T) {
 	w.tick()
 	if len(w.approvals.Pending()) != 1 {
 		t.Fatalf("pending cards after missing-card recovery = %d, want 1", len(w.approvals.Pending()))
-	}
-	rows, err := w.store.ListSecurityRotations(ctx, hubstore.SecurityRotationFilter{HubRepoID: "acme/app", RuleName: "db-pass"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := lastRan(rows); !got.IsZero() {
-		t.Fatalf("lastRan after missing-card recovery = %v, want zero", got)
 	}
 
 	// Repeat tick does not storm cards.

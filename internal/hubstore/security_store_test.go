@@ -375,10 +375,20 @@ func testSecurityPrune(t *testing.T, s Store) {
 		Status: "completed", StartedAt: cutoff}); err != nil {
 		t.Fatal(err)
 	}
+	// A repo whose audits all predate cutoff keeps its latest audit and prunes older ones.
+	mustRepo(t, s, "o/old-aud")
+	if _, err := s.UpsertSecurityAudit(ctx, SecurityAudit{AuditID: "aud-older", HubRepoID: "o/old-aud", TriggerKind: "scheduled",
+		Status: "completed", StartedAt: t0.Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertSecurityAudit(ctx, SecurityAudit{AuditID: "aud-old", HubRepoID: "o/old-aud", TriggerKind: "scheduled",
+		Status: "completed", StartedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
 
 	n, err := s.PruneSecurityRecords(ctx, cutoff)
-	if err != nil || n != 3 {
-		t.Fatalf("prune = %d, %v; want 3", n, err)
+	if err != nil || n != 4 {
+		t.Fatalf("prune = %d, %v; want 4", n, err)
 	}
 	fs, _ := s.ListSecurityFindings(ctx, SecurityFindingFilter{HubRepoID: "o/r"})
 	if len(fs) != 3 {
@@ -401,6 +411,10 @@ func testSecurityPrune(t *testing.T, s Store) {
 	as, _ := s.ListSecurityAudits(ctx, "o/r")
 	if len(as) != 1 || as[0].AuditID != "recent-au" {
 		t.Fatalf("audits after prune = %+v, want only recent-au", as)
+	}
+	oldAs, _ := s.ListSecurityAudits(ctx, "o/old-aud")
+	if len(oldAs) != 1 || oldAs[0].AuditID != "aud-old" {
+		t.Fatalf("old-aud audits after prune = %+v, want only latest aud-old", oldAs)
 	}
 }
 
