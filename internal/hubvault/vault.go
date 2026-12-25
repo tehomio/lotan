@@ -53,6 +53,11 @@ const (
 // renewable: only an operator can fix it, retrying will not help.
 var ErrReauth = errors.New("hubvault: vault token needs re-authentication")
 
+// ErrOpTokenDenied means Vault returned 403 Forbidden while minting an
+// ephemeral single-operation child token (e.g. probe_policy or seed_policy).
+// Errors returned for mint 403 wrap both ErrOpTokenDenied and ErrReauth.
+var ErrOpTokenDenied = errors.New("hubvault: vault denied ephemeral op token mint")
+
 // ErrResponseTooLarge means a Vault HTTP response exceeded the configured read
 // size cap and was rejected fail-closed rather than parsed truncated.
 var ErrResponseTooLarge = errors.New("hubvault: vault response body too large")
@@ -445,7 +450,7 @@ func (c *Client) withOpToken(ctx context.Context, policy, op string, ttl time.Du
 	switch status {
 	case http.StatusOK:
 	case http.StatusForbidden:
-		return "", ErrReauth
+		return "", fmt.Errorf("%w (%s): %w", ErrOpTokenDenied, op, ErrReauth)
 	default:
 		return "", statusError("create", status)
 	}

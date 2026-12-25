@@ -1,11 +1,11 @@
 package hubvault
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"sort"
 	"time"
@@ -154,7 +154,18 @@ func (c *Client) seedAddMissingKeys(ctx context.Context, dataURL, mount, secretP
 	}
 	switch status {
 	case http.StatusNotFound:
-		return c.seedCreateOnly(ctx, dataURL, mount, secretPath, mode, spec, 0, ErrCASConflict, token)
+		cas := 0
+		var kv404 struct {
+			Data *struct {
+				Metadata struct {
+					Version int `json:"version"`
+				} `json:"metadata"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(body, &kv404) == nil && kv404.Data != nil && kv404.Data.Metadata.Version > 0 {
+			cas = kv404.Data.Metadata.Version
+		}
+		return c.seedCreateOnly(ctx, dataURL, mount, secretPath, mode, spec, cas, ErrCASConflict, token)
 	case http.StatusOK:
 	default:
 		return SeedResult{}, statusError("kv/data", status)
@@ -162,7 +173,7 @@ func (c *Client) seedAddMissingKeys(ctx context.Context, dataURL, mount, secretP
 
 	var kv struct {
 		Data *struct {
-			Data     map[string]any `json:"data"`
+			Data     map[string]json.RawMessage `json:"data"`
 			Metadata struct {
 				Version      int    `json:"version"`
 				Destroyed    bool   `json:"destroyed"`
@@ -173,7 +184,12 @@ func (c *Client) seedAddMissingKeys(ctx context.Context, dataURL, mount, secretP
 	if json.Unmarshal(body, &kv) != nil || kv.Data == nil {
 		return SeedResult{}, errors.New("hubvault: vault kv data: malformed response")
 	}
-	defer clear(kv.Data.Data)
+	defer func() {
+		for _, raw := range kv.Data.Data {
+			clear(raw)
+		}
+		clear(kv.Data.Data)
+	}()
 
 	currentVersion := kv.Data.Metadata.Version
 	if kv.Data.Metadata.Destroyed || kv.Data.Metadata.DeletionTime != "" || kv.Data.Data == nil {
@@ -182,8 +198,8 @@ func (c *Client) seedAddMissingKeys(ctx context.Context, dataURL, mount, secretP
 
 	existing := kv.Data.Data
 	existingKeys := make([]string, 0, len(existing))
-	for k, v := range existing {
-		if isNonEmptySecretValue(v) {
+	for k, raw := range existing {
+		if isNonEmptyRawSecretValue(raw) {
 			existingKeys = append(existingKeys, k)
 		}
 	}
@@ -211,7 +227,9 @@ func (c *Client) seedAddMissingKeys(ctx context.Context, dataURL, mount, secretP
 	defer clear(gen.Values)
 
 	merged := make(map[string]any, len(existing)+len(gen.Values))
-	maps.Copy(merged, existing)
+	for k, raw := range existing {
+		merged[k] = raw
+	}
 	for k, v := range gen.Values {
 		merged[k] = v
 	}
@@ -234,13 +252,30 @@ func (c *Client) seedAddMissingKeys(ctx context.Context, dataURL, mount, secretP
 	}, nil
 }
 
+// isNonEmptyRawSecretValue reports whether a raw JSON value from KV-v2 is
+// present and non-empty (neither absent, JSON null, nor empty JSON string).
+func isNonEmptyRawSecretValue(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return false
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if json.Unmarshal(trimmed, &s) != nil {
+			return false
+		}
+		return s != ""
+	}
+	return true
+}
+
 // missingGeneratorSpec determines which subset of spec must be generated given
 // existing KV-v2 values, refusing partial pairs for ssh-ed25519 and password-hash.
-func missingGeneratorSpec(spec SecretGeneratorSpec, existing map[string]any) (SecretGeneratorSpec, bool, error) {
+func missingGeneratorSpec(spec SecretGeneratorSpec, existing map[string]json.RawMessage) (SecretGeneratorSpec, bool, error) {
 	if len(spec.Keys) > 0 {
 		missing := make(map[string]KeyGeneratorSpec)
 		for k, ks := range spec.Keys {
-			if !isNonEmptySecretValue(existing[k]) {
+			if !isNonEmptyRawSecretValue(existing[k]) {
 				missing[k] = ks
 			}
 		}
@@ -254,8 +289,8 @@ func missingGeneratorSpec(spec SecretGeneratorSpec, existing map[string]any) (Se
 	case GeneratorSSHEd25519:
 		privField := defaultIfEmpty(spec.PrivateKeyField, defaultSSHPrivateKeyField)
 		pubField := defaultIfEmpty(spec.PublicKeyField, defaultSSHPublicKeyField)
-		hasPriv := isNonEmptySecretValue(existing[privField])
-		hasPub := isNonEmptySecretValue(existing[pubField])
+		hasPriv := isNonEmptyRawSecretValue(existing[privField])
+		hasPub := isNonEmptyRawSecretValue(existing[pubField])
 		if hasPriv && hasPub {
 			return SecretGeneratorSpec{}, true, nil
 		}
@@ -267,8 +302,8 @@ func missingGeneratorSpec(spec SecretGeneratorSpec, existing map[string]any) (Se
 	case GeneratorPasswordHash:
 		pwField := defaultIfEmpty(spec.PasswordField, defaultPasswordField)
 		hashField := defaultIfEmpty(spec.HashField, defaultHashField)
-		hasPw := isNonEmptySecretValue(existing[pwField])
-		hasHash := isNonEmptySecretValue(existing[hashField])
+		hasPw := isNonEmptyRawSecretValue(existing[pwField])
+		hasHash := isNonEmptyRawSecretValue(existing[hashField])
 		if hasPw && hasHash {
 			return SecretGeneratorSpec{}, true, nil
 		}
@@ -279,7 +314,7 @@ func missingGeneratorSpec(spec SecretGeneratorSpec, existing map[string]any) (Se
 
 	case GeneratorRandom, GeneratorUUID:
 		valField := defaultIfEmpty(spec.ValueField, defaultValueField)
-		if isNonEmptySecretValue(existing[valField]) {
+		if isNonEmptyRawSecretValue(existing[valField]) {
 			return SecretGeneratorSpec{}, true, nil
 		}
 		return spec, false, nil

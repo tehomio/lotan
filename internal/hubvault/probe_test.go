@@ -141,8 +141,8 @@ func TestClientProbeEphemeralTokenLifecycleAndFailClosed(t *testing.T) {
 	// Fail-closed when child token minting returns 403 (must NOT fall back to server token).
 	v.seenOpTokens = nil
 	v.mintErrStatus = http.StatusForbidden
-	if _, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: "jellyfin/rffmpeg-ssh", OpPolicy: "lotan-vault-probe"}); !errors.Is(err, ErrReauth) {
-		t.Fatalf("mint 403 err = %v, want ErrReauth", err)
+	if _, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: "jellyfin/rffmpeg-ssh", OpPolicy: "lotan-vault-probe"}); !errors.Is(err, ErrOpTokenDenied) || !errors.Is(err, ErrReauth) {
+		t.Fatalf("mint 403 err = %v, want ErrOpTokenDenied wrapping ErrReauth", err)
 	}
 	if len(v.seenOpTokens) != 0 {
 		t.Fatalf("mint failure fell back to calling Vault endpoints: %v", v.seenOpTokens)
@@ -208,6 +208,15 @@ func TestClientProbeVerdictPrecedenceAndEdgeCases(t *testing.T) {
 		}
 		if res2.Verdict != VerdictPolicyDenied || res2.DeniedActor != "reader" || res2.EvalError != "unsupported_auth_method" {
 			t.Fatalf("unsupported auth = %+v", res2)
+		}
+
+		v.authRoles["kubernetes/badpol"] = map[string]any{"token_policies": []string{"../escape"}}
+		res3, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: "app/x", ReaderAuthRole: "badpol"})
+		if err != nil {
+			t.Fatalf("Probe(invalid role policy): %v", err)
+		}
+		if res3.Verdict != VerdictPolicyDenied || res3.DeniedActor != "reader" || res3.EvalError != "invalid_policy_name" || res3.ReaderAllowed {
+			t.Fatalf("invalid role policy = %+v", res3)
 		}
 	})
 

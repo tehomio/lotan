@@ -476,6 +476,12 @@ func (c *Client) Probe(ctx context.Context, req ProbeRequest) (ProbeResult, erro
 						res.EvaluatedPolicies = append(res.EvaluatedPolicies, "root")
 						continue
 					}
+					if err := validateSecretPath(polName); err != nil {
+						res.EvalError = "invalid_policy_name"
+						res.ReaderAllowed = false
+						res.Detail = "auth role returned invalid policy name"
+						break
+					}
 					polURL := "/v1/sys/policies/acl/" + escapeVaultPath(polName)
 					pStatus, pBody, pErr := c.doLarge(ctx, http.MethodGet, polURL, nil, token)
 					if pErr != nil {

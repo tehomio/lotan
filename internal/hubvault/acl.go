@@ -470,12 +470,11 @@ func (p *hclParser) consume(ch byte) bool {
 // ---- Vault ACL path matching & evaluation ----
 
 type ruleSpecificity struct {
+	rulePath         string
 	isWildcard       bool
 	firstWildcardPos int
 	hasGlob          bool
-	numSegments      int
 	plusCount        int
-	prefixLen        int
 }
 
 func matchRule(rulePath, target string) (ruleSpecificity, bool) {
@@ -508,7 +507,7 @@ func matchRule(rulePath, target string) (ruleSpecificity, bool) {
 		if rulePath != target {
 			return ruleSpecificity{}, false
 		}
-		return ruleSpecificity{isWildcard: false}, true
+		return ruleSpecificity{rulePath: rulePath, isWildcard: false}, true
 	}
 
 	if hasGlob {
@@ -564,16 +563,22 @@ func matchRule(rulePath, target string) (ruleSpecificity, bool) {
 	}
 
 	return ruleSpecificity{
+		rulePath:         rulePath,
 		isWildcard:       true,
 		firstWildcardPos: firstWild,
 		hasGlob:          hasGlob,
-		numSegments:      len(rSegs),
 		plusCount:        plusCount,
-		prefixLen:        len(prefix),
 	}, true
 }
 
-// compareSpecificity returns >0 if a is more specific than b, <0 if less, 0 if tied.
+// compareSpecificity returns >0 if a is more specific than b, <0 if less, 0 if
+// tied, matching HashiCorp Vault's ACL path precedence:
+// exact match beats all wildcards; among non-exact rules:
+// (1) first wildcard ('+' or '*') occurs later;
+// (2) not ending in '*' beats ending in '*';
+// (3) fewer '+' segments;
+// (4) longer path;
+// (5) lexicographically greater.
 func compareSpecificity(a, b ruleSpecificity) int {
 	if a.isWildcard != b.isWildcard {
 		if !a.isWildcard {
@@ -596,23 +601,20 @@ func compareSpecificity(a, b ruleSpecificity) int {
 		}
 		return -1
 	}
-	if !a.hasGlob {
-		if a.numSegments != b.numSegments {
-			if a.numSegments > b.numSegments {
-				return 1
-			}
-			return -1
+	if a.plusCount != b.plusCount {
+		if a.plusCount < b.plusCount {
+			return 1
 		}
-		if a.plusCount != b.plusCount {
-			if a.plusCount < b.plusCount {
-				return 1
-			}
-			return -1
-		}
-		return 0
+		return -1
 	}
-	if a.prefixLen != b.prefixLen {
-		if a.prefixLen > b.prefixLen {
+	if len(a.rulePath) != len(b.rulePath) {
+		if len(a.rulePath) > len(b.rulePath) {
+			return 1
+		}
+		return -1
+	}
+	if a.rulePath != b.rulePath {
+		if a.rulePath > b.rulePath {
 			return 1
 		}
 		return -1
@@ -621,53 +623,60 @@ func compareSpecificity(a, b ruleSpecificity) int {
 }
 
 // EvaluatePolicies evaluates targetPath against one or more Vault ACL policies
-// using Vault's exact path-matching precedence, multi-policy capability union,
-// "deny" override, and "root" allow. "sudo" alone does not imply "read".
+// using Vault's NewACL/pathRules semantics: rules from all policies are merged
+// by exact normalized rule path (unioning capabilities per pattern with "deny"
+// winning on that pattern), then one most-specific winning rule is selected.
+// "root" allows read; "sudo" alone does not imply "read"; "deny" yields no
+// read capability.
 func EvaluatePolicies(policies []*ACLPolicy, targetPath string) (capabilities []string, allowedRead bool) {
 	target := strings.TrimPrefix(targetPath, "/")
-	capSet := map[string]bool{}
+	merged := make(map[string]map[string]bool)
 
 	for _, pol := range policies {
 		if pol == nil {
 			continue
 		}
-		var (
-			matched  bool
-			bestSpec ruleSpecificity
-			bestCaps []string
-		)
 		for _, rule := range pol.Rules {
-			spec, ok := matchRule(rule.Path, target)
+			p := strings.TrimPrefix(rule.Path, "/")
+			caps, ok := merged[p]
 			if !ok {
-				continue
+				caps = make(map[string]bool, len(rule.Capabilities))
+				merged[p] = caps
 			}
-			if !matched {
-				matched = true
-				bestSpec = spec
-				bestCaps = append(bestCaps[:0], rule.Capabilities...)
-				continue
+			for _, c := range rule.Capabilities {
+				caps[c] = true
 			}
-			cmp := compareSpecificity(spec, bestSpec)
-			if cmp > 0 {
-				bestSpec = spec
-				bestCaps = append(bestCaps[:0], rule.Capabilities...)
-			} else if cmp == 0 {
-				bestCaps = append(bestCaps, rule.Capabilities...)
-			}
-		}
-		for _, c := range bestCaps {
-			capSet[c] = true
 		}
 	}
 
-	if capSet["deny"] {
-		return []string{"deny"}, false
+	var (
+		matched  bool
+		bestSpec ruleSpecificity
+		bestCaps map[string]bool
+	)
+	for rulePath, caps := range merged {
+		spec, ok := matchRule(rulePath, target)
+		if !ok {
+			continue
+		}
+		if !matched || compareSpecificity(spec, bestSpec) > 0 {
+			matched = true
+			bestSpec = spec
+			bestCaps = caps
+		}
 	}
-	if len(capSet) == 0 {
+
+	if !matched {
 		return nil, false
 	}
-	caps := make([]string, 0, len(capSet))
-	for c := range capSet {
+	if bestCaps["deny"] {
+		return []string{"deny"}, false
+	}
+	if len(bestCaps) == 0 {
+		return nil, false
+	}
+	caps := make([]string, 0, len(bestCaps))
+	for c := range bestCaps {
 		caps = append(caps, c)
 	}
 	sort.Strings(caps)

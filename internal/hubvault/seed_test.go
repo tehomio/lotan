@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -71,8 +72,8 @@ func TestClientSeedCreateOnlyAndZeroSecretEcho(t *testing.T) {
 		Path:     "jellyfin/never-created",
 		Spec:     SecretGeneratorSpec{Generator: GeneratorUUID},
 		OpPolicy: "lotan-vault-seed",
-	}); !errors.Is(err, ErrReauth) {
-		t.Fatalf("mint 403 err = %v, want ErrReauth", err)
+	}); !errors.Is(err, ErrOpTokenDenied) || !errors.Is(err, ErrReauth) {
+		t.Fatalf("mint 403 err = %v, want ErrOpTokenDenied wrapping ErrReauth", err)
 	}
 	if _, exists := v.kv["kv/jellyfin/never-created"]; exists {
 		t.Fatal("mint failure still wrote secret to Vault")
@@ -165,5 +166,64 @@ func TestClientSeedAddMissingKeysPreservesExistingAndGuardsPairs(t *testing.T) {
 		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
 	}); !errors.Is(err, ErrCASConflict) {
 		t.Fatalf("CAS conflict err = %v, want ErrCASConflict", err)
+	}
+
+	// Byte-identical preservation of existing JSON values (e.g. >53-bit integer).
+	var postedBody string
+	v.rawHandlers["/v1/kv/data/app/rawjson"] = func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"data":{"data":{"big_id":9007199254740993},"metadata":{"version":5}}}`))
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		postedBody = string(b)
+		_, _ = w.Write([]byte(`{"data":{"version":6}}`))
+	}
+	rawRes, err := c.Seed(ctx, SeedRequest{
+		Mount: "kv",
+		Path:  "app/rawjson",
+		Mode:  SeedModeAddMissingKeys,
+		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID, ValueField: "added"},
+	})
+	if err != nil {
+		t.Fatalf("Seed(rawjson): %v", err)
+	}
+	if rawRes.Version != 6 || !strings.Contains(postedBody, `"big_id":9007199254740993`) {
+		t.Fatalf("existing JSON value was not preserved byte-identically: ver=%d body=%s", rawRes.Version, postedBody)
+	}
+
+	// Soft-deleted/destroyed latest version returning 404 with metadata.version uses that version as CAS.
+	var deletedCAS int
+	v.rawHandlers["/v1/kv/data/app/softdeleted"] = func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"data":{"data":null,"metadata":{"version":3,"deletion_time":"2026-12-20T00:00:00Z"}}}`))
+			return
+		}
+		var body struct {
+			Options struct {
+				CAS int `json:"cas"`
+			} `json:"options"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		deletedCAS = body.Options.CAS
+		if deletedCAS != 3 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"errors":["check-and-set parameter did not match the current version"]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"version":4}}`))
+	}
+	delRes, err := c.Seed(ctx, SeedRequest{
+		Mount: "kv",
+		Path:  "app/softdeleted",
+		Mode:  SeedModeAddMissingKeys,
+		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
+	})
+	if err != nil {
+		t.Fatalf("Seed(softdeleted): %v", err)
+	}
+	if delRes.Version != 4 || deletedCAS != 3 {
+		t.Fatalf("softdeleted seed = (ver=%d, cas=%d), want (4, 3)", delRes.Version, deletedCAS)
 	}
 }

@@ -105,7 +105,7 @@ func TestParseACLPolicyRejectsInvalidSyntax(t *testing.T) {
 }
 
 func TestEvaluatePoliciesPrecedenceAndMultiPolicySemantics(t *testing.T) {
-	// Exact > later first-wildcard > finite '+' > trailing '*' > longer prefix.
+	// Vault precedence: exact > later first-wildcard > non-glob > fewer '+' > longer path > lex greater.
 	hcl := `
 path "kv/data/*" {
   capabilities = ["read"]
@@ -128,7 +128,7 @@ path "kv/data/sudo-only" {
 path "kv/data/root-cap" {
   capabilities = ["root"]
 }
-path "kv/data/lit*star/item" {
+path "other/lit*star/item" {
   capabilities = ["read"]
 }
 `
@@ -147,15 +147,15 @@ path "kv/data/lit*star/item" {
 		{"kv/data/jellyfin/other", false},
 		// Finite '+' rule (kv/data/+/special) beats trailing glob at same first-wildcard pos (kv/data/+/*).
 		{"kv/data/team/special", true},
-		// kv/data/+/* beats kv/data/* (same first wildcard pos 8, longer prefix before *).
-		{"kv/data/team/other", false},
+		// kv/data/* [read] beats kv/data/+/* [deny] (same first wildcard pos 8, both trailing '*', fewer '+' segments: 0 < 1).
+		{"kv/data/team/other", true},
 		// sudo alone does not imply read.
 		{"kv/data/sudo-only", false},
 		// root allows read.
 		{"kv/data/root-cap", true},
 		// Non-trailing '*' is literal.
-		{"kv/data/lit*star/item", true},
-		{"kv/data/litXstar/item", false},
+		{"other/lit*star/item", true},
+		{"other/litXstar/item", false},
 	}
 	for _, tc := range cases {
 		_, ok := EvaluatePolicies([]*ACLPolicy{pol}, tc.target)
@@ -164,17 +164,35 @@ path "kv/data/lit*star/item" {
 		}
 	}
 
-	// Multi-policy union and deny override across policies.
-	pAllow, _ := ParseACLPolicy(`path "kv/data/app/db" { capabilities = ["read"] }`)
-	pList, _ := ParseACLPolicy(`path "kv/data/app/*" { capabilities = ["list"] }`)
-	pDeny, _ := ParseACLPolicy(`path "kv/data/app/*" { capabilities = ["deny"] }`)
+	// Multi-policy Vault NewACL semantics: merge by exact rule path, then pick one winning rule.
+	pExactRead, _ := ParseACLPolicy(`path "kv/data/app/db" { capabilities = ["read"] }`)
+	pExactList, _ := ParseACLPolicy(`path "kv/data/app/db" { capabilities = ["list"] }`)
+	pExactXList, _ := ParseACLPolicy(`path "kv/data/app/x" { capabilities = ["list"] }`)
+	pGlobList, _ := ParseACLPolicy(`path "kv/data/app/*" { capabilities = ["list"] }`)
+	pGlobRead, _ := ParseACLPolicy(`path "kv/data/app/*" { capabilities = ["read"] }`)
+	pGlobDeny, _ := ParseACLPolicy(`path "kv/data/app/*" { capabilities = ["deny"] }`)
+	pBroadRead, _ := ParseACLPolicy(`path "kv/data/*" { capabilities = ["read"] }`)
 
-	caps, ok := EvaluatePolicies([]*ACLPolicy{pAllow, pList}, "kv/data/app/db")
-	if !ok || !slices.Equal(caps, []string{"list", "read"}) {
-		t.Fatalf("union = (%v, %v), want ([list read], true)", caps, ok)
+	// Exact [read] in A + glob [list] in B -> exact wins with only [read] (no union across distinct patterns).
+	if caps, ok := EvaluatePolicies([]*ACLPolicy{pExactRead, pGlobList}, "kv/data/app/db"); !ok || !slices.Equal(caps, []string{"read"}) {
+		t.Fatalf("exact read + glob list = (%v, %v), want ([read], true)", caps, ok)
 	}
-	caps, ok = EvaluatePolicies([]*ACLPolicy{pAllow, pDeny}, "kv/data/app/db")
-	if ok || !slices.Equal(caps, []string{"deny"}) {
-		t.Fatalf("deny override = (%v, %v), want ([deny], false)", caps, ok)
+	// Exact [read] in A + glob [deny] in B -> exact wins and allows read.
+	if caps, ok := EvaluatePolicies([]*ACLPolicy{pExactRead, pGlobDeny}, "kv/data/app/db"); !ok || !slices.Equal(caps, []string{"read"}) {
+		t.Fatalf("exact read + glob deny = (%v, %v), want ([read], true)", caps, ok)
+	}
+	// Same pattern in two policies: capabilities merge, and deny wins on that pattern.
+	if caps, ok := EvaluatePolicies([]*ACLPolicy{pGlobRead, pGlobList}, "kv/data/app/db"); !ok || !slices.Equal(caps, []string{"list", "read"}) {
+		t.Fatalf("same pattern merge = (%v, %v), want ([list read], true)", caps, ok)
+	}
+	if caps, ok := EvaluatePolicies([]*ACLPolicy{pGlobRead, pGlobDeny}, "kv/data/app/db"); ok || !slices.Equal(caps, []string{"deny"}) {
+		t.Fatalf("same pattern deny = (%v, %v), want ([deny], false)", caps, ok)
+	}
+	// Fail-open guards: more-specific [list] must NOT inherit [read] from a broader glob in another policy.
+	if caps, ok := EvaluatePolicies([]*ACLPolicy{pExactList, pGlobRead}, "kv/data/app/db"); ok || !slices.Equal(caps, []string{"list"}) {
+		t.Fatalf("exact list + app/* read = (%v, %v), want ([list], false)", caps, ok)
+	}
+	if caps, ok := EvaluatePolicies([]*ACLPolicy{pBroadRead, pExactXList}, "kv/data/app/x"); ok || !slices.Equal(caps, []string{"list"}) {
+		t.Fatalf("kv/data/* read + exact x list = (%v, %v), want ([list], false)", caps, ok)
 	}
 }
