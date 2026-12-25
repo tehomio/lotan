@@ -193,7 +193,24 @@ which journals the agent's lifetime and forwards signals.
   counts as owned), and the
   CLI and workers act on `effective` alone. A completed acceptance lease
   returns its report in `LeaseReport.Reason` as
-  `acceptance-report-v1:<compact JSON>` (`internal/acceptance`).
+  `acceptance-report-v1:<compact JSON>` (`internal/acceptance`). The
+  `Connect` contract also defines a read-only, lease-bound Vault probe:
+  `ConnectRequest.vault_probe` (`VaultProbeRequest`) names a lease, its
+  fencing token and a secret by registry id or KV mount and path, and
+  `ConnectResponse.vault_probe_result` (`VaultProbeResponse`) answers with a
+  verdict (`present`, `missing`, `policy-denied` or `reader-missing`), key
+  names and booleans. Neither message carries a secret value. The hub handler
+  and the host relay for these messages are not yet wired.
+- **Sandboxed pane to host.** A sandboxed pane has no route to the hub, so
+  `internal/worker/vault_probe.go` defines a file IPC in the pane's run
+  directory: the pane's `RequestVaultProbe` writes a
+  `vault-probe-req-<id>.json` file (schema
+  `lotan.worker.vault-probe-req/v1`) and polls for the matching
+  `vault-probe-resp-<id>.json`. The host side claims requests with
+  `ClaimVaultProbeRequests` (rename to `.inflight`), answers with
+  `WriteVaultProbeResponse`, and clears leftovers with
+  `RemoveVaultProbeFiles` so none reaches the run archive. No caller uses
+  these functions yet.
 - **Fleet version target.** `RegisterResponse`, the `Connect` stream and the
   `SupervisorConnect` stream can carry a `FleetTarget`: a release version
   only, plus direction (up or rollback), a per-host-group generation, an
@@ -453,7 +470,10 @@ which journals the agent's lifetime and forwards signals.
   inherited `VAULT_TOKEN`. The token never enters argv, the journal, a report,
   or the run directory's archive. `internal/worker` removes the file when the
   agent exits. `internal/scheduler` removes it when the lease ends or aborts or
-  the start fails. Workers use only gRPC
+  the start fails. A Vault probe request file from the pane carries no
+  fencing token: the host is meant to stamp `VaultProbeRequest.fencing_token`
+  from its own `worker.HeldLeaseDir` record of the lease, never from the
+  sandbox. Workers use only gRPC
   `Register` and `Connect`, plus one HTTP read: `GET
   /api/v1/repos/{repoId}/deploy-auth` for a repository in the token's scope.
   Any other HTTP route, or an unknown or out-of-scope repository, gets
@@ -1799,6 +1819,14 @@ unavailable instead of running the agent unsandboxed.
   of a finding, rotation, or audit checks its text fields against
   `internal/redact` credential signatures before it writes. A match returns
   `ErrSecretEchoBlocked` and persists nothing.
+- The Vault probe run-dir IPC (`internal/worker/vault_probe.go`) treats every
+  file as untrusted. It accepts only a 16-character lower-hex request id, so a
+  name taken from the directory cannot leave the run directory. It reads only
+  regular files, refusing symlinks and other special files, and never more
+  than 16 KiB (`VaultProbeMaxBytes`, `ErrVaultProbeTooLarge`). It writes each
+  file mode 0600 through an fsynced tmp file and a rename, so a reader never
+  sees a partial file. A claimed request that fails these checks keeps its
+  request id so the host can still answer it with an error.
 - `internal/hubclient` rewrites `<StateDir>/hub-state/deploy-auth.json` with
   `connected=false` and `effective=false` on startup, failed `Register`, and
   `Connect` stream disconnect, so sandboxed workers fail closed when offline.
