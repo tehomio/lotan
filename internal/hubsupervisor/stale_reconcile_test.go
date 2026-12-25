@@ -585,6 +585,10 @@ func TestStaleReconcilerNeverHidesASev1OnAMention(t *testing.T) {
 			Target: "b-ep1", BeadId: "b-ep1", Severity: "sev1"},
 		&hubpb.SupervisorEscalation{Id: "release-sev2", Flow: supervisorflows.CloseoutFlowName, Kind: "release-stuck", Repo: repoID,
 			Target: "b-ep1", BeadId: "b-ep1", Severity: "sev2"},
+		&hubpb.SupervisorEscalation{Id: "card-owner-decision", Flow: supervisorflows.CloseoutFlowName, Kind: "cost-gate", SuggestedAction: supervisorflows.OwnerDecisionAction,
+			Repo: repoID, Target: "7", Severity: "sev2"},
+		&hubpb.SupervisorEscalation{Id: "fix-parked-owner", Flow: supervisorflows.UnblockFlowName, Kind: supervisorflows.WakeParkedNeedsHuman,
+			Repo: repoID, Target: "8", Cause: "pr:#8", Severity: "sev2"},
 	)
 	r := &hubsupervisor.StaleReconciler{
 		Repos: st, Approvals: st, Escalations: relay, Forge: fakePRSummaries{prs},
@@ -594,10 +598,11 @@ func TestStaleReconcilerNeverHidesASev1OnAMention(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := relay.state("sup-1"); !slices.Equal(got, []string{
-		"card-legacy:needs_decision", "card-sev1:needs_decision", "fix-sev1-parked:needs_decision", "fix-sev1:needs_decision", "fix-sev2:parked",
+		"card-legacy:needs_decision", "card-owner-decision:needs_decision", "card-sev1:needs_decision",
+		"fix-parked-owner:needs_decision", "fix-sev1-parked:needs_decision", "fix-sev1:needs_decision", "fix-sev2:parked",
 		"release-sev1:needs_decision", "release-sev2:parked",
 	}) {
-		t.Fatalf("escalations = %v, want every sev1 shown, the sev2 duplicate of the card closed and the sev2 the fix drains parked", got)
+		t.Fatalf("escalations = %v, want every sev1 and owner-decision shown, the sev2 duplicate of the card closed and the sev2 the fix drains parked", got)
 	}
 }
 

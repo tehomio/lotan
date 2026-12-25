@@ -27,7 +27,10 @@ Hub sees them on the existing `SupervisorConnect` state push and relays
   becomes sev1 is promoted.
 - One subject is open once: `seedEscalation`, `Record` and
   `upsertQuestionEscalation` merge into the open record with the same id or
-  `supervisorflows.Subject` (a missing repo matches any). A merged wake's dedup
+  `supervisorflows.Subject` (a missing repo matches any). A worker question
+  (`question`/`worker-question`) keys `Subject` on `<repo>|question|<target>`
+  so it never merges into an unrelated bead or epic escalation and preserves
+  its own text. A merged wake's dedup
   key goes to `MergedKeys`, which the level prune treats as emitted too; the
   open record takes the new state only when `supervisorflows.Worse`; a parked
   record that gets worse reopens `needs_decision` with `what_changed`.
@@ -74,14 +77,18 @@ Hub sees them on the existing `SupervisorConnect` state push and relays
   bead closed or PR merged/closed, and parks (`auto: superseded by active fix
   bead <id>`) those an active fix bead drains, unparking only its own parks.
   It also resolves a duplicate of a pending hub approval card (same repo and
-  PR; never a sev1, which a bead mentioning its PR or closeout epic never
-  parks either), a
+  PR; never a sev1 or owner-decision escalation, which a bead mentioning its PR
+  or closeout epic never parks either), a
   `workflow:<name>` cause whose latest default-branch run of that workflow
   passed after the record's `created_at`, and
   (`PruneCleared`) every cause a hub flow run or alert webhook batch reported
   cleared; it stamps every escalation it leaves open checked. The hub counts
-  needs-you only for a checked (or 15 s grace) unanswered sev1; a new or
-  worsened one is checked at once (`CheckOne`).
+  needs-you for a checked (or 15 s grace) unanswered sev1 alert OR owner-only
+  decision (`supervisorflows.IsOwnerDecisionKind`: `worker-question`,
+  `parked-needs-human`, `blocker-held`, `owner-decision`) — shown once with
+  its own text and closed when answered or its cause clears; severity stays
+  strictly for alerts. A new or worsened candidate is checked at once
+  (`CheckOne`).
 - `approval-decided` wakes never seed; they close the records about the
   decided card, its target, or its bead.
 - The id is hex-safe and the only escalation datum allowed outside the

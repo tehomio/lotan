@@ -34,6 +34,9 @@ func TestClassify(t *testing.T) {
 			map[string]any{FactAtRisk: []string{AtRiskRelease}}, Sev2, []string{AtRiskRelease}},
 		{"approval wake", "hub", "reauth-required", WakeApproval, nil, Sev2, nil},
 		{"unknown kind", "hub", "x", WakeEscalate, nil, Sev2, nil},
+		{"owner decision worker question stays sev2", "question", "worker-question", WakeEscalate, nil, Sev2, nil},
+		{"owner decision parked-needs-human stays sev2", UnblockFlowName, WakeParkedNeedsHuman, WakeEscalate, nil, Sev2, nil},
+		{"owner decision blocker-held stays sev2", UnblockFlowName, WakeBlockerHeld, WakeEscalate, nil, Sev2, nil},
 		{"warning alert", AlertsFlowName, AlertsWakeNewAlert, WakeActionable,
 			map[string]any{FactAlertSeverity: "warning", FactAlertState: "firing"}, Sev2, nil},
 	} {
@@ -161,5 +164,38 @@ func TestClearedCausesReachTheReport(t *testing.T) {
 	r2, _ := NewRegistry(quiet)
 	if rep, _ := r2.RunReport(context.Background(), "quiet", Env{Now: testNow}); rep.Cleared != nil {
 		t.Fatalf("quiet run Cleared = %v, want nil", rep.Cleared)
+	}
+}
+
+func TestIsOwnerDecisionKindAndQuestionSubject(t *testing.T) {
+	for _, tc := range []struct {
+		flow, kind, action string
+		want               bool
+	}{
+		{"question", "worker-question", "reply", true},
+		{UnblockFlowName, WakeParkedNeedsHuman, "", true},
+		{UnblockFlowName, WakeBlockerHeld, "", true},
+		{"supervisor", "owner-decision", "", true},
+		{"supervisor", "cost-gate", OwnerDecisionAction, true},
+		{UnblockFlowName, WakeEpicWedged, "", false},
+		{UnblockFlowName, WakeNonTransientExhaustion, "", false},
+		{CloseoutFlowName, WakeReleaseFailed, "", false},
+		{"question", "other", "", false},
+	} {
+		if got := IsOwnerDecisionKind(tc.flow, tc.kind, tc.action); got != tc.want {
+			t.Errorf("IsOwnerDecisionKind(%q, %q, %q) = %v, want %v", tc.flow, tc.kind, tc.action, got, tc.want)
+		}
+	}
+
+	// Worker questions key Subject on "<repo>|question|<target>" even when
+	// facts carry a bead or epic id, so they never merge into an unrelated
+	// bead/epic escalation and keep their own text.
+	qSubj := Subject("question", "worker-question", "tehomio/lotan", "q-123", map[string]any{FactBead: "lotan-1", FactPR: 42})
+	if qSubj != "tehomio/lotan|question|q-123" {
+		t.Fatalf("question Subject = %q, want %q", qSubj, "tehomio/lotan|question|q-123")
+	}
+	beadSubj := Subject(UnblockFlowName, WakeEpicWedged, "tehomio/lotan", "lotan-1", map[string]any{FactBead: "lotan-1"})
+	if qSubj == beadSubj {
+		t.Fatalf("question subject %q collided with bead subject %q", qSubj, beadSubj)
 	}
 }

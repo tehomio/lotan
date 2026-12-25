@@ -567,6 +567,13 @@ func escalationSev1(e *hubpb.SupervisorEscalation) bool {
 	return sev == supervisorflows.Sev1 || sev.Rank() == 0
 }
 
+// escalationProtected reports whether e is protected from auto-parking on an
+// active fix bead and duplicate-closing against a pending PR approval card:
+// sev1 alerts (including legacy empty severity) and owner-only decisions.
+func escalationProtected(e *hubpb.SupervisorEscalation) bool {
+	return escalationSev1(e) || supervisorflows.IsOwnerDecisionKind(e.GetFlow(), e.GetKind(), e.GetSuggestedAction())
+}
+
 // escalationBead is the bead an escalation is about: its bead id, else its
 // "bead:<id>" cause; "" when none.
 func escalationBead(e *hubpb.SupervisorEscalation) string {
@@ -597,8 +604,8 @@ func (r *StaleReconciler) reconcileEscalation(ctx context.Context, supervisorID 
 			return true
 		}
 		// A pending card on the PR covers a duplicate escalation, never a
-		// sev1: the card does not say what the sev1 is about.
-		if id, ok := p.cards[f.repo.HubRepoID][pr]; ok && !escalationSev1(e) {
+		// sev1 or an owner-only decision: the card does not say what they are about.
+		if id, ok := p.cards[f.repo.HubRepoID][pr]; ok && !escalationProtected(e) {
 			r.resolve(ctx, supervisorID, e, "approval "+id+" pending", false)
 			return true
 		}
@@ -611,16 +618,16 @@ func (r *StaleReconciler) reconcileEscalation(ctx context.Context, supervisorID 
 	}
 	fix := ""
 	switch {
-	case pr > 0 && !escalationSev1(e):
-		// An open bead that only mentions the PR never parks a sev1.
+	case pr > 0 && !escalationProtected(e):
+		// An open bead that only mentions the PR never parks a sev1 or owner decision.
 		re := regexp.MustCompile(`PR #` + strconv.Itoa(pr) + `(?:\D|$)`)
 		fix = f.activeFix(func(b beads.Record) bool {
 			return b.ID != bead && re.MatchString(b.Title+"\n"+b.Description)
 		})
-	case closeoutBeadRule(e, bead) && !escalationSev1(e):
-		// A fix bead never parks a sev1: an open child may be undrained or
-		// itself wait for a person, so the hub is not sure the release is
-		// being fixed.
+	case closeoutBeadRule(e, bead) && !escalationProtected(e):
+		// A fix bead never parks a sev1 or owner decision: an open child may be
+		// undrained or itself wait for a person, so the hub is not sure the
+		// condition is being fixed.
 		postMerge := f.postMerge(bead)
 		fix = f.activeFix(func(b beads.Record) bool {
 			// An epic container is no fix, nor is a post-merge child: it

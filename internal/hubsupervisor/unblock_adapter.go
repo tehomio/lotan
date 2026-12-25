@@ -421,9 +421,13 @@ func (s *ServerUnblockSource) Clients(ctx context.Context) ([]supervisorflows.Un
 					if id != repo.HubRepoID {
 						continue
 					}
+					kept := out[i].Parked[:0]
 					for j := range out[i].Parked {
-						v.enrich(ctx, &out[i].Parked[j])
+						if v.enrich(ctx, &out[i].Parked[j]) {
+							kept = append(kept, out[i].Parked[j])
+						}
 					}
+					out[i].Parked = kept
 				}
 				blocked, parked, wedged, err := v.drained(ctx)
 				// An unreadable open-PR list leaves PR states unknown; the
@@ -776,24 +780,25 @@ func (v *unblockRepoView) splitBlockers(rec beads.Record) (open, closed []string
 }
 
 // enrich fills a live client's parked run from the tracker: labels,
-// blockers and the pull requests its reason and notes name. An unreadable
-// bead, or one closed or no longer parked (the unblock verb refuses both),
-// is left without prerequisites, which never wakes.
-func (v *unblockRepoView) enrich(ctx context.Context, p *supervisorflows.UnblockParked) {
+// blockers and the pull requests its reason and notes name. It returns false
+// when the bead is unreadable, closed, or no longer parked, so the caller
+// drops it instead of surfacing a stale wake.
+func (v *unblockRepoView) enrich(ctx context.Context, p *supervisorflows.UnblockParked) bool {
 	if v.readTracker() != nil {
-		return
+		return false
 	}
 	rec, err := v.tracker.Show(p.Bead)
 	if err != nil {
 		v.s.log().Debug("unblock: reading parked bead", "repo", v.repo.HubRepoID, "bead", p.Bead, "err", err)
-		return
+		return false
 	}
 	p.Labels = slices.Clone(rec.Labels)
 	if !parkedRecord(rec) {
-		return
+		return false
 	}
 	p.OpenBlockers, p.ClosedBlockers = v.splitBlockers(rec)
 	p.PRs = v.prRefs(ctx, p.Reason, rec.Notes)
+	return true
 }
 
 // parkedRecord reports whether rec will not re-dispatch by itself: status
