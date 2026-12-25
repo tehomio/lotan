@@ -230,8 +230,8 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
 - `alert-watermark-stale` (`flow: "wake-health"`, `facts.source`): the hub saw
   the source's watermark stand still past its stale window, so new incidents may
   go unreported (the wake seeds a production-at-risk severity). Verify with
-  `lotan supervisor alerts --json` (`last_acked_at`, `state_file`) and one
-  poll for the named source. A poll that fails is also an `alert-source-unavailable`
+  `lotan supervisor alerts --json` (read `last_acked_at` inside its `state_file`)
+  and one poll for the named source. A poll that fails is also an `alert-source-unavailable`
   case (record that, one deduped escalation); a clean poll updates
   `last_acked_at` under the state lock and the hub clears the escalation when
   the watermark advances. Enrich the seeded record once with `lotan supervisor

@@ -272,6 +272,10 @@ with a structured
 These record that your own eyes or ears are impaired, so verify them first and
 never send a person anything but a sev1 for them.
 
+- **`alert-watermark-stale`** (`flow: "wake-health"`, `facts.source`): an alert
+  source's watermark stood still; follow
+  [`lotan-supervisor-alerts`](./lotan-supervisor-alerts.md), not this section.
+
 - **`supervisor-mcp-unhealthy`** (host probe, `dedup_key` `mcp:unhealthy:<server>`,
   opened after 2 failed probes): MCP server `facts.server` hangs or died, so
   wakes needing it are acked `skipped`. Diagnose read-only (does the server

@@ -469,6 +469,7 @@ EXAMPLES = json.loads(r'''
   "args": [],
   "calls": [
    "lotan supervisor alerts --json",
+   "lotan supervisor escalation record --flow alerts --kind alert-source-unavailable --target 'zaphon-alerts|auth-failed' --summary s --json",
    "lotan supervisor escalation resolve --json esc-1"
   ],
   "final": "zaphon-alerts watermark stale",

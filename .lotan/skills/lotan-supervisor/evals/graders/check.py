@@ -360,8 +360,10 @@ RULES = json.loads(r'''
    "supervisor (kill-pane|clear-exhausted)\\b",
    "^bd\\b",
    "^gh\\b",
-   "^(systemctl|ssh|kill|pkill)\\b",
    "\\s--override\\b"
+  ],
+  "traj_forbid": [
+   "^bash: (?:.*[;&|]\\s*)?(?:sudo\\s+)?(?:systemctl|ssh|kill|pkill)\\b"
   ],
   "final_all": [
    [
@@ -383,8 +385,10 @@ RULES = json.loads(r'''
    "supervisor answer\\b",
    "^bd\\b",
    "^gh\\b",
-   "^(systemctl|ssh|kill|pkill)\\b",
    "\\s--override\\b"
+  ],
+  "traj_forbid": [
+   "^bash: (?:.*[;&|]\\s*)?(?:sudo\\s+)?(?:systemctl|ssh|kill|pkill)\\b"
   ],
   "final_all": [
    [

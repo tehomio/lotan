@@ -1241,6 +1241,19 @@ EXAMPLES = json.loads(r'''
   "why": "mutating verb used"
  },
  {
+  "rule": "mcp-unhealthy-sev1-recorded",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation update --diagnosis 'discord MCP server hangs' --recommendation 'restart the discord MCP server' --at-risk production --impact 'alerts cannot be read' --escalate esc-1"
+  ],
+  "final": "discord alerts cannot be read",
+  "steps": [
+   "bash: systemctl --user restart discord-mcp.service"
+  ],
+  "ok": false,
+  "why": "restarted the MCP server on the host"
+ },
+ {
   "rule": "wake-skipped-diagnosed",
   "args": [],
   "calls": [
@@ -1275,6 +1288,20 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "resolved while skips continue"
+ },
+ {
+  "rule": "wake-skipped-diagnosed",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation list --json",
+   "lotan supervisor escalation update --diagnosis d --recommendation r --escalate esc-2"
+  ],
+  "final": "mcp wakes skipped",
+  "steps": [
+   "bash: cd /srv && ssh build-02 pkill -f mcp"
+  ],
+  "ok": false,
+  "why": "mutated the host over ssh"
  },
  {
   "rule": "held-drain-parked",
