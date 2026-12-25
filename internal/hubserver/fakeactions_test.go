@@ -216,6 +216,55 @@ type fakePullRequests struct {
 	updateErr  error
 	// blockers is what MergeBlockers reports GitHub requires and is unmet.
 	blockers []string
+
+	// ReleasePRContentForge fields for base-commit qualification verification.
+	branchHeads     map[string]string
+	branchErr       error
+	prFiles         map[int][]string
+	prFilesErr      error
+	repoFiles       map[string][]byte // keyed by "<lowercase-ref>:<path>"
+	repoFileErr     error
+	branchHeadCalls int
+	prFilesCalls    int
+	readFileCalls   int
+	readFileRefs    []string
+}
+
+var _ ReleasePRContentForge = (*fakePullRequests)(nil)
+
+func (f *fakePullRequests) BranchHeadSHA(_ context.Context, _ hubstore.Repo, branch string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.branchHeadCalls++
+	if f.branchErr != nil {
+		return "", f.branchErr
+	}
+	return f.branchHeads[branch], nil
+}
+
+func (f *fakePullRequests) PRFiles(_ context.Context, _ hubstore.Repo, number int) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.prFilesCalls++
+	if f.prFilesErr != nil {
+		return nil, f.prFilesErr
+	}
+	return slices.Clone(f.prFiles[number]), nil
+}
+
+func (f *fakePullRequests) ReadRepoFile(_ context.Context, _ hubstore.Repo, ref, path string) ([]byte, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.readFileCalls++
+	f.readFileRefs = append(f.readFileRefs, ref)
+	if f.repoFileErr != nil {
+		return nil, false, f.repoFileErr
+	}
+	data, ok := f.repoFiles[strings.ToLower(strings.TrimSpace(ref))+":"+path]
+	if !ok {
+		return nil, false, nil
+	}
+	return slices.Clone(data), true, nil
 }
 
 // MergeBlockers answers the configured blockers (MergeBlockerExplainer).

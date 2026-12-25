@@ -3663,3 +3663,341 @@ func TestReleaseQualificationReopensPromoteCardOnHeadMove(t *testing.T) {
 		t.Fatalf("plan after sha2 approve = %+v (%v), want promoting at %s", plan, err, sha2)
 	}
 }
+
+func TestVerifyReleasePRBaseCommitFailClosedAndCheckTip(t *testing.T) {
+	ctx := context.Background()
+	const baseSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const otherSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	repo := hubstore.Repo{HubRepoID: actionRepo, DefaultBranch: "main"}
+
+	// Nil forge, invalid PR number, non-full baseSHA, empty baseRef when checkTip=true all fail closed.
+	if ok, _, err := VerifyReleasePRBaseCommit(ctx, nil, repo, 1, "", "main", baseSHA, true); err != nil || ok {
+		t.Fatalf("nil forge = (%v, %v), want (false, nil)", ok, err)
+	}
+	forge := &fakePullRequests{
+		branchHeads: map[string]string{"main": otherSHA},
+		prFiles:     map[int][]string{10: {".release-please-manifest.json", "CHANGELOG.md"}},
+	}
+	if ok, _, err := VerifyReleasePRBaseCommit(ctx, forge, repo, 0, "", "main", baseSHA, true); err != nil || ok {
+		t.Fatalf("prNumber=0 = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, _, err := VerifyReleasePRBaseCommit(ctx, forge, repo, 10, "", "main", "shortsha", true); err != nil || ok {
+		t.Fatalf("short baseSHA = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, _, err := VerifyReleasePRBaseCommit(ctx, forge, repo, 10, "", "", baseSHA, true); err != nil || ok {
+		t.Fatalf("empty baseRef with checkTip=true = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	// checkTip=false skips BranchHeadSHA even when main has moved past baseSHA.
+	ok, reason, err := VerifyReleasePRBaseCommit(ctx, forge, repo, 10, "", "main", baseSHA, false)
+	if err != nil || !ok {
+		t.Fatalf("checkTip=false = (%v, %q, %v), want (true, \"\", nil)", ok, reason, err)
+	}
+	if forge.branchHeadCalls != 0 {
+		t.Fatalf("branchHeadCalls with checkTip=false = %d, want 0", forge.branchHeadCalls)
+	}
+}
+
+func TestReleasePipelineBaseCommitQualificationMergeGate(t *testing.T) {
+	ctx := context.Background()
+	const (
+		baseSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		headSHA  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		otherSHA = "cccccccccccccccccccccccccccccccccccccccc"
+	)
+
+	newReleasePR := func(number int, headRef, title string) supervisorforge.PRSummary {
+		return supervisorforge.PRSummary{
+			Number:           number,
+			Title:            title,
+			HeadRef:          headRef,
+			BaseRef:          "main",
+			BaseSHA:          baseSHA,
+			HeadSHA:          headSHA,
+			Labels:           []string{"autorelease: pending"},
+			Mergeable:        "MERGEABLE",
+			MergeStateStatus: "CLEAN",
+			ChecksState:      "SUCCESS",
+		}
+	}
+
+	t.Run("merges via POST /prs/{n}/merge and skips forge before qual lands", func(t *testing.T) {
+		st := NewNotifyStore(openTestStore(t))
+		seedRepo(t, st)
+		forge := &fakePullRequests{
+			open:        []supervisorforge.PRSummary{newReleasePR(401, "release-please--branches--main", "chore(main): release 0.28.0")},
+			branchHeads: map[string]string{"main": baseSHA},
+			prFiles:     map[int][]string{401: {".release-please-manifest.json", "CHANGELOG.md"}},
+		}
+		_, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: forge, ReleasePipelineEnabled: enableReleasePipeline})
+		sup := mint(t, st, "sup-base-merge", RoleSupervisor, actionRepo)
+
+		// Before qualification lands, merge is refused and no forge content calls are made.
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/401/merge", sup,
+			fmt.Sprintf(`{"headSha":%q,"method":"squash"}`, headSHA))
+		if code != http.StatusConflict || body["error"] != releasetrain.ReasonRCQualificationRequired {
+			t.Fatalf("merge without qual = %d %v, want 409 %s", code, body, releasetrain.ReasonRCQualificationRequired)
+		}
+		if forge.branchHeadCalls != 0 || forge.prFilesCalls != 0 || forge.readFileCalls != 0 {
+			t.Fatalf("unexpected forge calls before qual: branch=%d files=%d read=%d",
+				forge.branchHeadCalls, forge.prFilesCalls, forge.readFileCalls)
+		}
+
+		// Record passed qualification on baseSHA (main tip) -> merge succeeds.
+		code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+			fmt.Sprintf(`{"headSha":%q,"status":"passed"}`, baseSHA))
+		if code != http.StatusCreated {
+			t.Fatalf("POST qual = %d, want 201", code)
+		}
+		code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/401/merge", sup,
+			fmt.Sprintf(`{"headSha":%q,"method":"squash"}`, headSHA))
+		if code != http.StatusOK || body["merged"] != true {
+			t.Fatalf("merge with verified base qual = %d %v, want 200 merged", code, body)
+		}
+		if forge.mergeAttempts() != 1 {
+			t.Fatalf("merge attempts = %d, want 1", forge.mergeAttempts())
+		}
+	})
+
+	t.Run("merges via release-pr-merge approval decide", func(t *testing.T) {
+		st := NewNotifyStore(openTestStore(t))
+		seedRepo(t, st)
+		forge := &fakePullRequests{
+			open:        []supervisorforge.PRSummary{newReleasePR(402, "release-please--branches--main", "chore(main): release 0.28.0")},
+			branchHeads: map[string]string{"main": baseSHA},
+			prFiles:     map[int][]string{402: {".release-please-manifest.json", "CHANGELOG.md"}},
+		}
+		_, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: forge, ReleasePipelineEnabled: enableReleasePipeline})
+		sup := mint(t, st, "sup-base-card", RoleSupervisor, actionRepo)
+
+		code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+			fmt.Sprintf(`{"headSha":%q,"status":"passed"}`, baseSHA))
+		if code != http.StatusCreated {
+			t.Fatalf("POST qual = %d, want 201", code)
+		}
+		cardID := supervisorflows.ReleasePRApprovalID(actionRepo, 402, headSHA)
+		raw, err := json.Marshal(supervisorflows.ReleasePRApprovalDetails{
+			Repo: actionRepo, PRNumber: 402, HeadSHA: headSHA, MergeMethod: "squash",
+			Version: "0.28.0", BumpKind: "minor", Gate: "major-release",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.PutApproval(ctx, hubstore.Approval{
+			ApprovalID: cardID, HubRepoID: actionRepo, Kind: supervisorflows.ReleasePRMergeApprovalKind,
+			TargetRef: "#402", Summary: "Merge release PR", DetailsJSON: string(raw), CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+cardID+"/decide", testToken, `{"decision":"approve"}`)
+		if code != http.StatusOK {
+			t.Fatalf("approve release-pr-merge with verified base qual = %d %v, want 200", code, body)
+		}
+		if forge.mergeAttempts() != 1 {
+			t.Fatalf("merge attempts = %d, want 1", forge.mergeAttempts())
+		}
+	})
+
+	t.Run("extra file, config file, renamed file, and stale base fail closed with 409", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			tip     string
+			files   []string
+			headRef string
+			cfg     map[string][]byte
+		}{
+			{
+				name:    "extra go.mod",
+				tip:     baseSHA,
+				files:   []string{".release-please-manifest.json", "CHANGELOG.md", "go.mod"},
+				headRef: "release-please--branches--main",
+			},
+			{
+				name:    "modifies release-please-config.json",
+				tip:     baseSHA,
+				files:   []string{".release-please-manifest.json", "CHANGELOG.md", "release-please-config.json"},
+				headRef: "release-please--branches--main",
+			},
+			{
+				name:    "renamed file includes previous_filename",
+				tip:     baseSHA,
+				files:   []string{".release-please-manifest.json", "CHANGELOG.md", "OLD_CHANGELOG.md"},
+				headRef: "release-please--branches--main",
+			},
+			{
+				name:    "stale baseSHA != main tip",
+				tip:     otherSHA,
+				files:   []string{".release-please-manifest.json", "CHANGELOG.md"},
+				headRef: "release-please--branches--main",
+			},
+			{
+				name:    "non-empty component with missing release-please-config.json",
+				tip:     baseSHA,
+				files:   []string{".release-please-manifest.json", "CHANGELOG.md"},
+				headRef: "release-please--branches--main--components--api",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				st := NewNotifyStore(openTestStore(t))
+				seedRepo(t, st)
+				forge := &fakePullRequests{
+					open:        []supervisorforge.PRSummary{newReleasePR(403, tc.headRef, "chore(main): release 0.28.0")},
+					branchHeads: map[string]string{"main": tc.tip},
+					prFiles:     map[int][]string{403: tc.files},
+					repoFiles:   tc.cfg,
+				}
+				_, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: forge, ReleasePipelineEnabled: enableReleasePipeline})
+				sup := mint(t, st, "sup-base-deny", RoleSupervisor, actionRepo)
+
+				comp := releasetrain.ReleasePleaseComponent(tc.headRef)
+				code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+					fmt.Sprintf(`{"headSha":%q,"component":%q,"status":"passed"}`, baseSHA, comp))
+				if code != http.StatusCreated {
+					t.Fatalf("POST qual = %d, want 201", code)
+				}
+				code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/403/merge", sup,
+					fmt.Sprintf(`{"headSha":%q,"method":"squash"}`, headSHA))
+				if code != http.StatusConflict || body["error"] != releasetrain.ReasonRCQualificationRequired {
+					t.Fatalf("merge = %d %v, want 409 %s", code, body, releasetrain.ReasonRCQualificationRequired)
+				}
+				if forge.mergeAttempts() != 0 {
+					t.Fatalf("merge attempts = %d, want 0", forge.mergeAttempts())
+				}
+			})
+		}
+	})
+
+	t.Run("forge read errors fail closed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			branchErr   error
+			prFilesErr  error
+			repoFileErr error
+		}{
+			{"BranchHeadSHA error", errors.New("github 502"), nil, nil},
+			{"PRFiles error", nil, errors.New("github 502"), nil},
+			{"ReadRepoFile error", nil, nil, errors.New("github 502")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				st := NewNotifyStore(openTestStore(t))
+				seedRepo(t, st)
+				forge := &fakePullRequests{
+					open:        []supervisorforge.PRSummary{newReleasePR(404, "release-please--branches--main", "chore(main): release 0.28.0")},
+					branchHeads: map[string]string{"main": baseSHA},
+					prFiles:     map[int][]string{404: {".release-please-manifest.json", "CHANGELOG.md"}},
+					branchErr:   tc.branchErr,
+					prFilesErr:  tc.prFilesErr,
+					repoFileErr: tc.repoFileErr,
+				}
+				_, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: forge, ReleasePipelineEnabled: enableReleasePipeline})
+				sup := mint(t, st, "sup-base-err", RoleSupervisor, actionRepo)
+
+				code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+					fmt.Sprintf(`{"headSha":%q,"status":"passed"}`, baseSHA))
+				if code != http.StatusCreated {
+					t.Fatalf("POST qual = %d, want 201", code)
+				}
+				code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/404/merge", sup,
+					fmt.Sprintf(`{"headSha":%q,"method":"squash"}`, headSHA))
+				if code != http.StatusInternalServerError {
+					t.Fatalf("merge on forge error = %d, want 500", code)
+				}
+				if forge.mergeAttempts() != 0 {
+					t.Fatalf("merge attempts = %d, want 0", forge.mergeAttempts())
+				}
+			})
+		}
+	})
+
+	t.Run("custom changelog-path read from baseSHA never headSHA", func(t *testing.T) {
+		st := NewNotifyStore(openTestStore(t))
+		seedRepo(t, st)
+		baseCfg := []byte(`{"packages":{".":{"changelog-path":"docs/CHANGES.md"}}}`)
+		// Put a permissive config at headSHA to prove headSHA is never read.
+		headCfg := []byte(`{"packages":{".":{"changelog-path":"go.mod"}}}`)
+		forge := &fakePullRequests{
+			open:        []supervisorforge.PRSummary{newReleasePR(405, "release-please--branches--main", "chore(main): release 0.28.0")},
+			branchHeads: map[string]string{"main": baseSHA},
+			prFiles:     map[int][]string{405: {".release-please-manifest.json", "docs/CHANGES.md"}},
+			repoFiles: map[string][]byte{
+				baseSHA + ":release-please-config.json": baseCfg,
+				headSHA + ":release-please-config.json": headCfg,
+			},
+		}
+		_, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: forge, ReleasePipelineEnabled: enableReleasePipeline})
+		sup := mint(t, st, "sup-base-cfg", RoleSupervisor, actionRepo)
+
+		code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+			fmt.Sprintf(`{"headSha":%q,"status":"passed"}`, baseSHA))
+		if code != http.StatusCreated {
+			t.Fatalf("POST qual = %d, want 201", code)
+		}
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/405/merge", sup,
+			fmt.Sprintf(`{"headSha":%q,"method":"squash"}`, headSHA))
+		if code != http.StatusOK || body["merged"] != true {
+			t.Fatalf("merge with custom changelog-path at baseSHA = %d %v, want 200 merged", code, body)
+		}
+		if len(forge.readFileRefs) != 1 || forge.readFileRefs[0] != baseSHA {
+			t.Fatalf("ReadRepoFile refs = %v, want [%s]", forge.readFileRefs, baseSHA)
+		}
+	})
+
+	t.Run("solo promote approval pinned to baseSHA is enforced", func(t *testing.T) {
+		st := NewNotifyStore(openTestStore(t))
+		seedRepo(t, st)
+		forge := &fakePullRequests{
+			open:        []supervisorforge.PRSummary{newReleasePR(406, "release-please--branches--main", "chore(main): release 0.28.0")},
+			branchHeads: map[string]string{"main": baseSHA},
+			prFiles:     map[int][]string{406: {".release-please-manifest.json", "CHANGELOG.md"}},
+		}
+		_, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: forge, ReleasePipelineEnabled: enableReleasePipeline})
+		aaron := mint(t, st, "aaron", RoleAdmin)
+		sup := mint(t, st, "sup-base-solo", RoleSupervisor, actionRepo)
+
+		// Create solo plan requiring promote approval and approve the plan card.
+		code, created := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup, `{
+			"planId": "plan-solo-base",
+			"title": "feat(hub)!: breaking change",
+			"changedFiles": ["proto/hub.proto"]
+		}`)
+		if code != http.StatusCreated {
+			t.Fatalf("POST solo plan = %d %v, want 201", code, created)
+		}
+		planApprID, _ := created["planApprovalId"].(string)
+		if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+planApprID+"/decide", aaron, `{"decision":"approve"}`); code != http.StatusOK {
+			t.Fatalf("approve plan card = %d %v, want 200", code, body)
+		}
+
+		// Record passed qualification at baseSHA -> opens promote card for baseSHA.
+		code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+			fmt.Sprintf(`{"planId":"plan-solo-base","headSha":%q,"status":"passed"}`, baseSHA))
+		if code != http.StatusCreated {
+			t.Fatalf("POST qual = %d, want 201", code)
+		}
+
+		// Before promote card approval: refused 409 release-promote-approval-required.
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/406/merge", sup,
+			fmt.Sprintf(`{"headSha":%q,"method":"squash"}`, headSHA))
+		if code != http.StatusConflict || body["error"] != releasetrain.ReasonReleasePromoteApprovalRequired {
+			t.Fatalf("merge before promote approval = %d %v, want 409 %s", code, body, releasetrain.ReasonReleasePromoteApprovalRequired)
+		}
+		if forge.mergeAttempts() != 0 {
+			t.Fatalf("merge attempts before promote approval = %d, want 0", forge.mergeAttempts())
+		}
+
+		// Approve promote card pinned to baseSHA -> merge succeeds.
+		promoteCardID := releaseplan.PromoteApprovalID(actionRepo, "plan-solo-base", baseSHA)
+		if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+promoteCardID+"/decide", aaron, `{"decision":"approve"}`); code != http.StatusOK {
+			t.Fatalf("approve promote card = %d %v, want 200", code, body)
+		}
+		code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/406/merge", sup,
+			fmt.Sprintf(`{"headSha":%q,"method":"squash"}`, headSHA))
+		if code != http.StatusOK || body["merged"] != true {
+			t.Fatalf("merge after promote approval at baseSHA = %d %v, want 200 merged", code, body)
+		}
+		if forge.mergeAttempts() != 1 {
+			t.Fatalf("merge attempts = %d, want 1", forge.mergeAttempts())
+		}
+	})
+}
