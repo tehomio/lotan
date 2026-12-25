@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -2168,16 +2169,23 @@ func TestOpenRevertPR(t *testing.T) {
 	})
 }
 
-func makeTestZip(t *testing.T, entries []struct {
-	name string
-	mode os.FileMode
-	body []byte
-}) []byte {
+type testZipEntry struct {
+	name  string
+	mode  os.FileMode
+	body  []byte
+	store bool
+}
+
+func makeTestZip(t *testing.T, entries []testZipEntry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	for _, e := range entries {
-		hdr := &zip.FileHeader{Name: e.name, Method: zip.Deflate}
+		method := zip.Deflate
+		if e.store {
+			method = zip.Store
+		}
+		hdr := &zip.FileHeader{Name: e.name, Method: method}
 		if e.mode != 0 {
 			hdr.SetMode(e.mode)
 		}
@@ -2247,11 +2255,7 @@ func TestReadWorkflowArtifactFile(t *testing.T) {
 
 	t.Run("follows foreign redirect stripping Authorization and picks newest non-expired", func(t *testing.T) {
 		wantJSON := []byte(`{"schema":"lotan.release.sandbox/v1","verdict":"passed"}`)
-		zipPayload := makeTestZip(t, []struct {
-			name string
-			mode os.FileMode
-			body []byte
-		}{
+		zipPayload := makeTestZip(t, []testZipEntry{
 			{name: "lotan-rc-sandbox-report.json", body: wantJSON},
 		})
 		var foreignAuth string
@@ -2302,25 +2306,45 @@ func TestReadWorkflowArtifactFile(t *testing.T) {
 	})
 
 	t.Run("rejects oversized zip", func(t *testing.T) {
+		const chunkSize = 1500 << 10 // ~1.5 MiB, each under maxArtifactEntryBytes
+		entries := []testZipEntry{
+			{name: "lotan-rc-sandbox-report.json", body: []byte(`{"schema":"lotan.release.sandbox/v1","verdict":"passed"}`)},
+		}
+		for i := range 3 {
+			blob := make([]byte, chunkSize)
+			if _, err := rand.Read(blob); err != nil {
+				t.Fatal(err)
+			}
+			entries = append(entries, testZipEntry{
+				name:  fmt.Sprintf("padding-%d.bin", i),
+				body:  blob,
+				store: true,
+			})
+		}
+		oversizedZip := makeTestZip(t, entries)
+		if len(oversizedZip) <= maxArtifactZipBytes {
+			t.Fatalf("test zip size %d is not larger than maxArtifactZipBytes (%d)", len(oversizedZip), maxArtifactZipBytes)
+		}
 		g := newFakeGitHub(t)
 		g.json("GET /repos/tehomio/lotan/actions/runs/90/artifacts", http.StatusOK, map[string]any{
 			"artifacts": []map[string]any{{"id": 30, "name": "rc-sandbox-report", "expired": false}},
 		})
 		g.handle("GET /repos/tehomio/lotan/actions/artifacts/30/zip", func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write(make([]byte, maxArtifactZipBytes+10))
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(oversizedZip)
 		})
 		c := newTestClient(t, g)
-		if _, err := c.ReadWorkflowArtifactFile(ctx, repoLotan, 90, "rc-sandbox-report", "lotan-rc-sandbox-report.json"); err == nil {
+		_, err := c.ReadWorkflowArtifactFile(ctx, repoLotan, 90, "rc-sandbox-report", "lotan-rc-sandbox-report.json")
+		if err == nil {
 			t.Fatal("oversized zip was not rejected")
+		}
+		if errors.Is(err, ErrArtifactNotFound) {
+			t.Fatalf("oversized zip returned ErrArtifactNotFound (%v), want size-limit error", err)
 		}
 	})
 
 	t.Run("rejects oversized uncompressed entry", func(t *testing.T) {
-		bigEntryZip := makeTestZip(t, []struct {
-			name string
-			mode os.FileMode
-			body []byte
-		}{
+		bigEntryZip := makeTestZip(t, []testZipEntry{
 			{name: "lotan-rc-sandbox-report.json", body: bytes.Repeat([]byte("a"), maxArtifactEntryBytes+1)},
 		})
 		g := newFakeGitHub(t)
@@ -2338,19 +2362,11 @@ func TestReadWorkflowArtifactFile(t *testing.T) {
 
 	t.Run("rejects zip-slip and symlink entries", func(t *testing.T) {
 		cases := map[string][]byte{
-			"zip-slip": makeTestZip(t, []struct {
-				name string
-				mode os.FileMode
-				body []byte
-			}{
+			"zip-slip": makeTestZip(t, []testZipEntry{
 				{name: "../evil.json", body: []byte(`{}`)},
 				{name: "lotan-rc-sandbox-report.json", body: []byte(`{}`)},
 			}),
-			"symlink": makeTestZip(t, []struct {
-				name string
-				mode os.FileMode
-				body []byte
-			}{
+			"symlink": makeTestZip(t, []testZipEntry{
 				{name: "lotan-rc-sandbox-report.json", mode: os.ModeSymlink | 0o777, body: []byte("/etc/passwd")},
 			}),
 		}
