@@ -1484,7 +1484,8 @@ type fakeGitHub struct {
 	actions []fakeActionsRun
 }
 
-// mount serves the routes of ext that the fake does not serve itself.
+// mount installs ext ahead of the fake's built-in routes, so ext can both add
+// endpoints and override built-in ones.
 func (g *fakeGitHub) mount(ext *http.ServeMux) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

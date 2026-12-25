@@ -1030,19 +1030,19 @@ func (r *rcRun) execQualification(steps []rcStep, s *rcStep) {
 			qualSynced = changed
 		}
 	}
-	q, ok, err := r.latestQual()
-	if err != nil {
-		r.fail("run %s: reading qualifications: %w", r.run.RunID, err)
-		return
-	}
-	if r.c.o.Pipeline != nil && (qualSynced || (ok && !planPastQualification(r.plan.State) && (q.Status == hubstore.ReleaseQualPassed || q.Status == hubstore.ReleaseQualWaived))) {
-		if rerr := r.c.o.Pipeline.ReconcileRepo(r.ctx, r.repo); rerr != nil {
+	if qualSynced && r.c.o.ReconcileQualification != nil {
+		if rerr := r.c.o.ReconcileQualification(r.ctx, r.repo, r.plan.PlanID); rerr != nil {
 			r.wait(s, fmt.Sprintf("reconciling release plan %s: %s", r.plan.PlanID, scrubError(rerr)))
 			return
 		}
 		if refreshed, gerr := r.c.o.Store.GetReleasePlan(r.ctx, r.plan.PlanID); gerr == nil {
 			r.plan = refreshed
 		}
+	}
+	q, ok, err := r.latestQual()
+	if err != nil {
+		r.fail("run %s: reading qualifications: %w", r.run.RunID, err)
+		return
 	}
 	if ok {
 		// A retry qualifies again: an earlier attempt's head (its failed

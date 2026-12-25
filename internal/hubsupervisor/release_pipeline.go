@@ -296,21 +296,42 @@ func (m *ReleasePipelineManager) Tick(ctx context.Context) ([]supervisorflows.Wa
 	return wakes, errors.Join(errs...)
 }
 
-// ReconcileRepo reconciles the live plans of repo once. Used after hub-side
-// qualification ingestion so release plans advance immediately without waiting
-// for the periodic ReleasePipelineInterval tick.
-func (m *ReleasePipelineManager) ReconcileRepo(ctx context.Context, repo hubstore.Repo) error {
+// ReconcilePlanQualification applies the latest qualification to planID on repo
+// once and returns any wakes it produced. Unlike Tick, it touches only planID
+// and only when that plan is in a qualification-eligible state, leaving
+// promotion, soak, and other plans to the periodic pass.
+func (m *ReleasePipelineManager) ReconcilePlanQualification(ctx context.Context, repo hubstore.Repo, planID string) ([]supervisorflows.WakeException, error) {
 	if m == nil || m.Policy == nil || m.Store == nil {
-		return nil
+		return nil, nil
 	}
 	pol := m.Policy(repo)
 	if !pol.Enabled {
-		return nil
+		return nil, nil
 	}
 	r := m.newRun(repo, pol)
-	r.reconcile(ctx)
+	r.ctx = ctx
+	if err := r.loadOwner(); err != nil {
+		return nil, err
+	}
+	p, err := m.Store.GetReleasePlan(ctx, planID)
+	if errors.Is(err, hubstore.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading release plan %s: %w", planID, err)
+	}
+	switch p.State {
+	case hubstore.ReleasePlanActive, hubstore.ReleasePlanQualifying,
+		hubstore.ReleasePlanAwaitingPromotionApproval, hubstore.ReleasePlanNeedsHuman:
+		r.qualify(p)
+		if r.owner == nil && isWaitingOwnerReason(p.WaitingReason) && !r.planUpdated[p.PlanID] {
+			next := p
+			next.WaitingReason = ""
+			r.transition(p, next, releaseplan.EventRecordWaiting, "release ownership returned")
+		}
+	}
 	r.notify()
-	return errors.Join(r.errs...)
+	return r.wakes, errors.Join(r.errs...)
 }
 
 // plRun is one repository's pass.

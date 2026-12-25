@@ -838,7 +838,10 @@ func TestITHubReleaseControlRun(t *testing.T) {
 	if merges := mergedPRs(forge.gitops); !slices.Equal(merges, []string{"5"}) {
 		t.Fatalf("org/gitops merges = %v; want Flux's #5", merges)
 	}
-	// A restart in the middle of the rollout, on the version it rolled out.
+	// A restart after Flux PR #5 is merged, on the version it rolled out:
+	// confirms the restarted hub verifies the rollout without pushing a second
+	// empty commit or re-merging (the pre-merge crash case for the Flux check
+	// trigger is covered by unit tests).
 	s = startHub("0.21.0")
 	if v := w.version(); v != "0.21.0" {
 		t.Fatalf("restarted hub reports version %q; want 0.21.0", v)

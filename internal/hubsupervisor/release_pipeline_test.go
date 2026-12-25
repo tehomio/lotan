@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2090,6 +2091,94 @@ func TestCheckReleasePRAndPromotingBaseCommit(t *testing.T) {
 		}
 		if pl.RCHeadSHA != shaY {
 			t.Fatalf("plan RCHeadSHA = %q, want %q preserved", pl.RCHeadSHA, shaY)
+		}
+	})
+}
+
+func TestReconcileReleaseQualificationRoutesWakesAndRespectsFlowLock(t *testing.T) {
+	ctx := context.Background()
+	repo := hubstore.Repo{HubRepoID: repoID, RepoName: repoID, DefaultBranch: "main"}
+
+	t.Run("synced failed qualification exhausting RC cycles routes WakeRCQualificationExhausted", func(t *testing.T) {
+		pol := pipelinePolicy()
+		pol.MaxRCCycles = 1
+		rig := newPipeline(t, pol)
+		plan := hubstore.ReleasePlan{
+			PlanID: "plan-exhaust", HubRepoID: repoID, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+			State: hubstore.ReleasePlanQualifying, MaxRCCycles: 1,
+		}
+		putPlan(t, rig.st, plan)
+
+		f := newFakeRCForge()
+		f.setWorkflowRuns(repoID, hubsupervisor.DefaultRCQualifyWorkflow, github.WorkflowRun{
+			DatabaseID: 801, HeadSHA: shaA, HeadBranch: "main", Event: "push",
+			Status: "completed", Conclusion: "failure", RunAttempt: 1,
+			CreatedAt: rpStart, UpdatedAt: rpStart.Add(time.Minute),
+		})
+		changed, err := rig.m.SyncMainQualification(ctx, f, repo, plan, hubsupervisor.DefaultRCQualifyWorkflow, shaA)
+		if err != nil || !changed {
+			t.Fatalf("SyncMainQualification = (%v, %v), want (true, nil)", changed, err)
+		}
+
+		sink := &fakeSink{}
+		h := newHost(t, hubsupervisor.Options{ReleasePipeline: rig.m, Sink: sink})
+		if err := h.ReconcileReleaseQualification(ctx, repo, plan.PlanID); err != nil {
+			t.Fatalf("ReconcileReleaseQualification = %v", err)
+		}
+
+		if p := getPlan(t, rig.st, plan.PlanID); p.State != hubstore.ReleasePlanNeedsHuman || p.RCCyclesUsed != 1 {
+			t.Fatalf("plan after reconcile = %s used=%d, want needs_human, 1", p.State, p.RCCyclesUsed)
+		}
+		wakes := sink.got()
+		if len(wakes) != 1 || wakes[0].GetKind() != hubsupervisor.WakeRCQualificationExhausted || wakes[0].GetFlow() != hubsupervisor.ReleasePipelineFlowName {
+			t.Fatalf("routed wakes = %+v, want one %s wake on %s", wakes, hubsupervisor.WakeRCQualificationExhausted, hubsupervisor.ReleasePipelineFlowName)
+		}
+	})
+
+	t.Run("skips without running while a pipeline pass holds the flow lock", func(t *testing.T) {
+		pol := pipelinePolicy()
+		rig := newPipeline(t, pol)
+		plan := hubstore.ReleasePlan{
+			PlanID: "plan-locked", HubRepoID: repoID, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+			State: hubstore.ReleasePlanQualifying,
+		}
+		putPlan(t, rig.st, plan)
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var calls atomic.Int32
+		rig.m.Policy = func(hubstore.Repo) hubsupervisor.ReleasePipelineRepoPolicy {
+			if calls.Add(1) == 1 {
+				close(entered)
+				<-release
+			}
+			return pol
+		}
+
+		h := newHost(t, hubsupervisor.Options{ReleasePipeline: rig.m})
+		tickDone := make(chan error, 1)
+		go func() {
+			tickDone <- h.SyncReleasePipeline(ctx)
+		}()
+		<-entered
+
+		if err := h.ReconcileReleaseQualification(ctx, repo, plan.PlanID); err != nil {
+			t.Fatalf("ReconcileReleaseQualification while locked = %v", err)
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("Policy calls while pipeline lock held = %d, want 1 (reconcile must not run concurrently)", got)
+		}
+
+		close(release)
+		if err := <-tickDone; err != nil {
+			t.Fatalf("SyncReleasePipeline = %v", err)
+		}
+
+		if err := h.ReconcileReleaseQualification(ctx, repo, plan.PlanID); err != nil {
+			t.Fatalf("ReconcileReleaseQualification after unlock = %v", err)
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("Policy calls after unlock = %d, want 2", got)
 		}
 	})
 }
