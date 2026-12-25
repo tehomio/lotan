@@ -241,3 +241,78 @@ func TestCaptureEnvPreservesAndScrubsHerdrSpace(t *testing.T) {
 		t.Errorf("CaptureEnv = %v, want PATH, HC_TERMINAL_SOCKET, and scrubbed LOTAN_HERDR_SPACE=sp-1", env)
 	}
 }
+
+// @spec-ref: openspec/changes/supervisor-vault-and-ops-autonomy/specs/lotan/cli/spec.md#Requirement: `lotan service refresh` and post-update `service.env` refresh
+func TestSystemdRefreshRewritesEnvWithoutTouchingEnablementOrPanes(t *testing.T) {
+	m, rr := newManager(t, "linux")
+	if err := m.Install(unit(keyA), service.InstallOptions{NoStart: true}); err != nil {
+		t.Fatal(err)
+	}
+	envPath := filepath.Join(m.Home, ".lotan/repos", keyA, "service.env")
+	if err := os.Chmod(envPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := len(rr.Calls)
+
+	u := unit(keyA)
+	u.Env = map[string]string{"PATH": "/new/bin:/usr/bin"}
+	if err := m.Refresh(u); err != nil {
+		t.Fatal(err)
+	}
+
+	if env := readFile(t, envPath); !strings.Contains(env, `PATH="/new/bin:/usr/bin"`) {
+		t.Errorf("service.env = %q, want the refreshed PATH", env)
+	}
+	if fi, err := os.Stat(envPath); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("service.env mode = %v, %v, want 0600", fi.Mode().Perm(), err)
+	}
+	if len(rr.Calls) != before {
+		t.Errorf("an unchanged executable ran service-manager commands: %v", rr.Calls[before:])
+	}
+
+	// A moved executable rewrites the shared template and reloads the manager, still without
+	// enabling, starting, stopping or restarting anything.
+	u.Executable = "/opt/lotan/bin/lotan"
+	if err := m.Refresh(u); err != nil {
+		t.Fatal(err)
+	}
+	if tmpl := readFile(t, filepath.Join(m.Home, ".config/systemd/user/lotan-drain@.service")); !strings.Contains(tmpl, "ExecStart=/opt/lotan/bin/lotan --repo %i serve") {
+		t.Errorf("template = %s", tmpl)
+	}
+	for _, c := range rr.Calls[before:] {
+		if strings.Join(c, " ") != "systemctl --user daemon-reload" {
+			t.Errorf("refresh ran %v, want only daemon-reload", c)
+		}
+	}
+}
+
+func TestLaunchdRefreshRewritesPlistKeepingAbandonProcessGroup(t *testing.T) {
+	m, rr := newManager(t, "darwin")
+	if err := m.Install(unit(keyA), service.InstallOptions{NoStart: true}); err != nil {
+		t.Fatal(err)
+	}
+	u := unit(keyA)
+	u.Executable = "/opt/lotan/bin/lotan"
+	u.Env = map[string]string{"PATH": "/new/bin"}
+	if err := m.Refresh(u); err != nil {
+		t.Fatal(err)
+	}
+	plist := readFile(t, filepath.Join(m.Home, "Library/LaunchAgents/io.tehom.lotan.drain."+keyA+".plist"))
+	for _, want := range []string{"<string>/opt/lotan/bin/lotan</string>", "<string>/new/bin</string>", "<key>AbandonProcessGroup</key>\n\t<true/>"} {
+		if !strings.Contains(plist, want) {
+			t.Errorf("plist lacks %q:\n%s", want, plist)
+		}
+	}
+	if len(rr.Calls) != 0 {
+		t.Errorf("refresh ran launchctl %v; the loaded agent must not be booted out", rr.Calls)
+	}
+}
+
+func TestRefreshRequiresAnInstalledUnit(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		m, _ := newManager(t, goos)
+		if err := m.Refresh(unit(keyA)); !errors.Is(err, service.ErrNotInstalled) {
+			t.Errorf("%s: Refresh of an absent unit = %v, want ErrNotInstalled", goos, err)
+		}
+	}
+}

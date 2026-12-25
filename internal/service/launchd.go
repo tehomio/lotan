@@ -89,6 +89,15 @@ func (m Manager) installLaunchd(u Unit, opts InstallOptions) error {
 	return m.runChecked("launchctl", "bootstrap", m.domain(), m.plistPath(u.Key))
 }
 
+// refreshLaunchd rewrites the plist only; the loaded agent is neither booted out nor kicked, so the
+// worker panes survive and the new environment applies at the next bootstrap.
+func (m Manager) refreshLaunchd(u Unit) error {
+	if err := m.ensureStateDir(u.Key); err != nil {
+		return err
+	}
+	return writeFile(m.plistPath(u.Key), []byte(renderPlist(u, m.logPath(u.Key))), 0o644)
+}
+
 func (m Manager) uninstallLaunchd(key string) error {
 	_, _ = m.run("launchctl", "bootout", m.launchdTarget(key)) // not-loaded is fine
 	return removeIfPresent(m.plistPath(key))

@@ -902,3 +902,63 @@ func TestUpdateAssetsOnlyUnreadableStateDirDefersCheckoutRetirement(t *testing.T
 		t.Fatalf("untracked formula was removed with unreadable state dir: %v", err)
 	}
 }
+
+// @spec-ref: openspec/changes/supervisor-vault-and-ops-autonomy/specs/lotan/cli/spec.md#Requirement: `lotan service refresh` and post-update `service.env` refresh
+func TestUpdateRefreshesInstalledServicesAfterTheSwap(t *testing.T) {
+	home := daemonHome(t)
+	installFakeDaemons(t)
+	prev := serviceExecutable
+	serviceExecutable = func() (string, error) { return "/opt/lotan/bin/lotan", nil }
+	t.Cleanup(func() { serviceExecutable = prev })
+	repo := gitRepoAt(t, t.TempDir(), "lotan", "")
+	mustRun(t, "repo", "register", repo, "--alias", "lot")
+	key := homeLayoutOf(t, repo).RepoKey
+	t.Setenv("PATH", "/old/bin")
+	mustRun(t, "service", "install", "lot", "--no-start")
+
+	updateSetVersion(t, "1.2.0")
+	updateStub(t, update.Result{From: "1.2.0", To: "1.3.0", Exe: "/opt/new/lotan", Swapped: true}, nil)
+	t.Setenv("PATH", "/new/bin")
+	code, out, errs := runCapture(t, "--repo", repo, "--json", "update")
+	var d updateDocument
+	if err := json.Unmarshal([]byte(out), &d); err != nil || code != exitOK || !d.Swapped || len(d.ServiceWarnings) != 0 {
+		t.Fatalf("code %d out %q stderr %q err %v", code, out, errs, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".lotan/repos", key, "service.env"))
+	if err != nil || !strings.Contains(string(raw), `PATH="/new/bin"`) {
+		t.Fatalf("service.env = %q, %v, want the post-update PATH", raw, err)
+	}
+	tmpl, err := os.ReadFile(filepath.Join(home, ".config/systemd/user/lotan-drain@.service"))
+	if err != nil || !strings.Contains(string(tmpl), "/opt/new/lotan") {
+		t.Errorf("template = %q, %v, want the swapped executable", tmpl, err)
+	}
+}
+
+// An unavailable service manager is a warning in the update document: the swap is kept, the
+// exit status stays OK and nothing is rolled back.
+func TestUpdateWarnsWithoutRollingBackWhenServiceManagerIsUnavailable(t *testing.T) {
+	daemonHome(t)
+	_, runner := installFakeDaemons(t)
+	prev := serviceExecutable
+	serviceExecutable = func() (string, error) { return "/opt/lotan/bin/lotan", nil }
+	t.Cleanup(func() { serviceExecutable = prev })
+	repo := gitRepoAt(t, t.TempDir(), "lotan", "")
+	mustRun(t, "repo", "register", repo, "--alias", "lot")
+	mustRun(t, "service", "install", "lot", "--no-start")
+	runner.Register([]string{"systemctl", "--user", "show-environment"}, "", 1)
+
+	updateSetVersion(t, "1.2.0")
+	updateStub(t, update.Result{From: "1.2.0", To: "1.3.0", Exe: "/opt/new/lotan", Swapped: true}, nil)
+	code, out, _ := runCapture(t, "--repo", repo, "--json", "update")
+	var d updateDocument
+	if err := json.Unmarshal([]byte(out), &d); err != nil || code != exitOK || !d.Swapped || d.RolledBack {
+		t.Fatalf("code %d out %q err %v", code, out, err)
+	}
+	if len(d.ServiceWarnings) != 1 || !strings.Contains(d.ServiceWarnings[0], "not available") {
+		t.Fatalf("service warnings = %v, want one unavailable-manager warning", d.ServiceWarnings)
+	}
+	_, text, _ := runCapture(t, "--repo", repo, "update")
+	if !strings.Contains(text, "warning: service refresh skipped") {
+		t.Errorf("text %q lacks the refresh warning", text)
+	}
+}

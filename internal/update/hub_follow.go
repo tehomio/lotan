@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/reload"
 	"github.com/tehomio/lotan/internal/term"
@@ -271,7 +272,7 @@ func (f *Follower) validate(t FleetTarget) error {
 		if err := lifecycleconfig.CheckHostSetting(s.Key, s.Value); err != nil {
 			return err
 		}
-		if strings.TrimSpace(s.Repo) == "" {
+		if !lifecycleconfig.IsHostConfigSetting(s.Key) && strings.TrimSpace(s.Repo) == "" {
 			return fmt.Errorf("host setting %q names no repository", s.Key)
 		}
 		if s.MinVersion != "" {
@@ -526,6 +527,12 @@ func (f *Follower) down(t FleetTarget) (failure string, escalate bool) {
 		if s.MinVersion != "" && !settingRefusedBy(s, want) {
 			continue // the restored version accepts it
 		}
+		if lifecycleconfig.IsHostConfigSetting(s.Key) {
+			if err := lifecycleconfig.RemoveHostConfigSetting(f.o.Dir, s.Key, config.ValidateUserGlobalConfig); err != nil {
+				return fmt.Sprintf("remove host setting %s: %v", s.Key, err), false
+			}
+			continue
+		}
 		dirs, err := f.repoHomes(s.Repo)
 		if err != nil {
 			return fmt.Sprintf("remove host setting %s for %s: %v", s.Key, s.Repo, err), false
@@ -574,6 +581,14 @@ func (f *Follower) settle(st FollowState) {
 		cur, _ := ParseVersion(f.o.Request.Current)
 		for _, s := range st.Target.Settings {
 			if settingRefusedBy(s, cur) {
+				continue
+			}
+			if lifecycleconfig.IsHostConfigSetting(s.Key) {
+				// A host-config tuning key belongs to the host, not to one repository.
+				if err := lifecycleconfig.WriteHostConfigSetting(f.o.Dir, s.Key, s.Value, config.ValidateUserGlobalConfig); err != nil {
+					f.say(fmt.Sprintf("hub follow: writing host setting %s failed: %v", s.Key, err))
+					return
+				}
 				continue
 			}
 			dirs, err := f.repoHomes(s.Repo)

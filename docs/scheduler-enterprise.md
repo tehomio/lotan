@@ -171,7 +171,9 @@ override a user-global `false`.
     boundary. When every loop runs it, the host settings are written to
     `~/.lotan/repos/<key>/lifecycle.toml` (mode `0600`, other keys kept,
     comments dropped) of the loops of that repository, and only then do the
-    loops take leases again. The supervisor restarts itself last, after it
+    loops take leases again. A host-config tuning setting, which belongs to
+    the host and names no repository, is written to `~/.lotan/config.toml`
+    instead (see below). The supervisor restarts itself last, after it
     sees every loop on the target; with no loop on the host it installs the
     target and updates the user assets itself. A following loop that starts
     or restarts advertises no free slot until it has read the host's state,
@@ -184,8 +186,19 @@ override a user-global `false`.
     drained and it reports an escalation. While `hold.json` keeps
     `failed_rollback`, no later target moves the host and its loops stay
     drained, until the operator recovers it and clears the hold.
+  - **Host-config tuning settings:** the client's compiled list also admits
+    non-secret operational keys of the host's own `~/.lotan/config.toml`
+    (today `disk.gocache_max_gib`, a number in `0.5..500`). The host updates
+    the key in place (the file's other tables, keys and comments are kept),
+    re-validates the result standalone with `config.ValidateUserGlobalConfig`
+    (no Git repository needed) before an atomic rename, and writes it mode
+    `0600`; an invalid result leaves the file untouched. A rollback removes
+    the key again like any other host setting. Keys under `server`, `vault`,
+    `forge`, `worker.env`, `worker.command`, `supervisor.alerts` and
+    `sandbox`, any other key, and any out-of-range value are refused.
   - **Refused:** a setting that is not on the client's list (today
-    `acceptance.mode`), an older version that is not a rollback, or a
+    `acceptance.mode` and `disk.gocache_max_gib`), an out-of-range
+    host-config value, an older version that is not a rollback, or a
     rollback to a version the host has no snapshot of changes nothing and is
     reported in the loop's output.
 - Legacy per-checkout state (`.scheduler/`) makes the scheduler refuse to start

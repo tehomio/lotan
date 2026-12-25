@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -21,21 +23,86 @@ var hostSettings = map[string]rule{
 	"acceptance.mode": oneOf(acceptanceModeTokens...),
 }
 
-// HostSettingKeys is the sorted list of keys a fleet target may set.
+// Host-config tuning bounds of disk.gocache_max_gib in GiB; they match the
+// range the host's configuration accepts for a cache cap a hub may set.
+const (
+	hostGoCacheMinGiB = 0.5
+	hostGoCacheMaxGiB = 500.0
+)
+
+// hostConfigSettings is the list, compiled into the client, of the
+// non-secret operational tuning keys of the host's own ~/.lotan/config.toml
+// (scope "host-config") a hub fleet target may set, each with the rule its
+// value must pass. They apply to the whole host, not to one repository.
+var hostConfigSettings = map[string]func(value string) (float64, error){
+	"disk.gocache_max_gib": floatInRange(hostGoCacheMinGiB, hostGoCacheMaxGiB),
+}
+
+// neverHostSettingSections are the configuration tables no hub fleet target
+// may ever write: credentials, endpoints, commands, environment and sandbox
+// policy. They are refused by name, ahead of the allowlist lookup, so adding
+// a key to either allowlist can never reach them.
+var neverHostSettingSections = []string{
+	"server", "vault", "forge", "worker.env", "worker.command", "supervisor.alerts", "sandbox",
+}
+
+// floatInRange accepts a finite decimal number in [lo, hi].
+func floatInRange(lo, hi float64) func(string) (float64, error) {
+	return func(value string) (float64, error) {
+		f, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, fmt.Errorf("%q is not a finite number", value)
+		}
+		if f < lo || f > hi {
+			return 0, fmt.Errorf("%s is outside the allowed range %v..%v", value, lo, hi)
+		}
+		return f, nil
+	}
+}
+
+// IsHostConfigSetting reports whether key is one of the host-config keys of
+// the compiled allowlist (it says nothing about a value).
+func IsHostConfigSetting(key string) bool {
+	_, ok := hostConfigSettings[key]
+	return ok
+}
+
+// HostSettingKeys is the sorted list of keys a fleet target may set: the
+// per-repository lifecycle keys and the host-config tuning keys.
 func HostSettingKeys() []string {
-	keys := make([]string, 0, len(hostSettings))
+	keys := make([]string, 0, len(hostSettings)+len(hostConfigSettings))
 	for k := range hostSettings {
+		keys = append(keys, k)
+	}
+	for k := range hostConfigSettings {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
 	return keys
 }
 
-// CheckHostSetting refuses a key that is not on the host settings list and a
+// CheckHostSetting refuses a key that is not on the host settings list, a key
+// under a credential, command, environment, server or sandbox table, and a
 // value that key's rule refuses.
 func CheckHostSetting(key, value string) error {
+	if IsHostConfigSetting(key) {
+		_, err := hostConfigSettings[key](value)
+		if err != nil {
+			return fmt.Errorf("host setting %q: %w", key, err)
+		}
+		return nil
+	}
+	return checkLifecycleHostSetting(key, value)
+}
+
+// checkLifecycleHostSetting is CheckHostSetting for the per-repository
+// lifecycle keys alone.
+func checkLifecycleHostSetting(key, value string) error {
 	check, ok := hostSettings[key]
 	if !ok {
+		if section, never := neverHostSettingSection(key); never {
+			return fmt.Errorf("host setting %q is under [%s], which a hub may never set", key, section)
+		}
 		return fmt.Errorf("host setting %q is not on the list a hub may set (%s)", key, strings.Join(HostSettingKeys(), ", "))
 	}
 	if err := check(value, key); err != nil {
@@ -44,13 +111,24 @@ func CheckHostSetting(key, value string) error {
 	return nil
 }
 
+// neverHostSettingSection names the forbidden table key sits in or under.
+func neverHostSettingSection(key string) (string, bool) {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	for _, section := range neverHostSettingSections {
+		if lower == section || strings.HasPrefix(lower, section+".") {
+			return section, true
+		}
+	}
+	return "", false
+}
+
 // WriteHostSetting sets key to value in the home-local lifecycle.toml under
 // repoHomeDir (<private root>/repos/<key>), keeping every other key. The
 // file is replaced atomically with mode 0600; an existing file that is not a
 // private regular file is refused and left alone. Comments in it are not
 // kept.
 func WriteHostSetting(repoHomeDir, key, value string) error {
-	if err := CheckHostSetting(key, value); err != nil {
+	if err := checkLifecycleHostSetting(key, value); err != nil {
 		return err
 	}
 	return editHomeLocal(repoHomeDir, func(t map[string]any) bool {
@@ -68,7 +146,7 @@ func WriteHostSetting(repoHomeDir, key, value string) error {
 // A missing file or key is not an error.
 func RemoveHostSetting(repoHomeDir, key string) error {
 	if _, ok := hostSettings[key]; !ok {
-		return CheckHostSetting(key, "")
+		return checkLifecycleHostSetting(key, "")
 	}
 	return editHomeLocal(repoHomeDir, func(t map[string]any) bool {
 		parent, leaf := hostSettingPath(t, key, false)
