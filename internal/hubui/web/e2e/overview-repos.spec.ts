@@ -1300,6 +1300,18 @@ test.describe("drain holds and CI deploy jobs", () => {
     await expect(held.getByText("closeout held", { exact: true })).toBeVisible();
     await expect(held.getByText("Closeout held by aaron:")).toBeVisible();
     await expect(held.getByText("apply vault/prod before closeout")).toBeVisible();
+    // The meter's counts, its workable count and the Unhold button never overlap, even on a phone.
+    const boxes = await Promise.all(
+      [held.getByText("58%", { exact: true }), held.getByText("7/12", { exact: true }), held.getByText("3 workable"), held.getByRole("button", { name: /^Unhold/ })].map(
+        async (l) => (await l.boundingBox())!,
+      ),
+    );
+    for (const [i, a] of boxes.entries()) {
+      for (const b of boxes.slice(i + 1)) {
+        const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+        expect(apart, "the drain row's meter, workable count and Unhold do not overlap").toBe(true);
+      }
+    }
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "repo-worker-drains-held");
     await snap(page, testInfo, "repo-worker-drains-held");

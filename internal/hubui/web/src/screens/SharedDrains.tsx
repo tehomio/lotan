@@ -365,9 +365,10 @@ export function SharedDrainRow({
             </Pill>
           )}
         </div>
-        <div className="ml-auto flex items-center gap-3 max-sm:w-full">
+        {/* On a phone the meter takes its own line so Hold/Unhold and Remove never squeeze its counts. */}
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1 max-sm:w-full">
           {p ? (
-            <div className="flex min-w-0 flex-1 items-center gap-3 sm:w-56 sm:flex-none">
+            <div className="flex min-w-0 flex-1 items-center gap-3 max-sm:basis-full sm:w-56 sm:flex-none">
               <div className="min-w-0 flex-1">
                 <Progress closed={p.closed} total={p.total} label={`${drain.beadId} progress`} />
               </div>
