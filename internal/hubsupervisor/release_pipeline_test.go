@@ -3,6 +3,7 @@ package hubsupervisor_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/forge"
+	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -486,7 +489,7 @@ func TestReleasePipelineAttestationGateFollowsPlanState(t *testing.T) {
 				PlanID: "plan-1", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualPassed,
 				Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
 			})
-			v, err := rig.m.CheckReleasePR(ctx, hubstore.Repo{HubRepoID: repoID}, "", shaA, tc.class, rpStart)
+			v, err := rig.m.CheckReleasePR(ctx, hubstore.Repo{HubRepoID: repoID}, hubsupervisor.ReleasePRCheck{HeadSHA: shaA}, tc.class, rpStart)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -542,7 +545,7 @@ func TestCheckReleasePRKeysPromotionApprovalToApprovedCardHead(t *testing.T) {
 				StartedAt: rpStart.Add(time.Minute), UpdatedAt: rpStart.Add(time.Minute),
 			})
 
-			v, err := rig.m.CheckReleasePR(ctx, repo, "", shaB, class, rpStart.Add(2*time.Minute))
+			v, err := rig.m.CheckReleasePR(ctx, repo, hubsupervisor.ReleasePRCheck{HeadSHA: shaB}, class, rpStart.Add(2*time.Minute))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -614,7 +617,7 @@ func TestCheckReleasePRResolvesActiveGatingPlanOverQualificationPlanID(t *testin
 				StartedAt: rpStart.Add(time.Minute), UpdatedAt: rpStart.Add(time.Minute),
 			})
 
-			v, err := rig.m.CheckReleasePR(ctx, repo, "", shaB, releasetrain.ClassReleasePatch, rpStart.Add(2*time.Minute))
+			v, err := rig.m.CheckReleasePR(ctx, repo, hubsupervisor.ReleasePRCheck{HeadSHA: shaB}, releasetrain.ClassReleasePatch, rpStart.Add(2*time.Minute))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -650,7 +653,7 @@ func TestCheckReleasePRResolvesActiveGatingPlanOverQualificationPlanID(t *testin
 				StartedAt: rpStart.Add(time.Minute), UpdatedAt: rpStart.Add(time.Minute),
 			})
 
-			v, err := rig.m.CheckReleasePR(ctx, repo, comp, shaB, releasetrain.ClassReleasePatch, rpStart.Add(2*time.Minute))
+			v, err := rig.m.CheckReleasePR(ctx, repo, hubsupervisor.ReleasePRCheck{Component: comp, HeadSHA: shaB}, releasetrain.ClassReleasePatch, rpStart.Add(2*time.Minute))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -701,7 +704,7 @@ func TestCheckReleasePRResolvesActiveGatingPlanOverQualificationPlanID(t *testin
 			StartedAt: rpStart.Add(time.Minute), UpdatedAt: rpStart.Add(time.Minute),
 		})
 
-		v, err := rig.m.CheckReleasePR(ctx, repo, "", shaA, releasetrain.ClassReleasePatch, rpStart.Add(2*time.Minute))
+		v, err := rig.m.CheckReleasePR(ctx, repo, hubsupervisor.ReleasePRCheck{HeadSHA: shaA}, releasetrain.ClassReleasePatch, rpStart.Add(2*time.Minute))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -788,7 +791,7 @@ func TestReleasePipelineCheckReleasePRStaleObservationDoesNotSupersedeNewerQuali
 			StartedAt: observedAt.Add(time.Second), UpdatedAt: observedAt.Add(time.Second),
 		})
 		// In-flight tick that observed shaA at observedAt reaches CheckReleasePR.
-		v, err := rig.m.CheckReleasePR(ctx, repo, "", shaA, releasetrain.ClassReleaseMinor, observedAt)
+		v, err := rig.m.CheckReleasePR(ctx, repo, hubsupervisor.ReleasePRCheck{HeadSHA: shaA}, releasetrain.ClassReleaseMinor, observedAt)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -816,7 +819,7 @@ func TestReleasePipelineCheckReleasePRStaleObservationDoesNotSupersedeNewerQuali
 			Layer1Status: hubstore.ReleaseCheckFailed, Layer2Status: hubstore.ReleaseCheckSkipped,
 			StartedAt: rpStart.Add(time.Second), UpdatedAt: rpStart.Add(time.Second),
 		})
-		v, err := rig.m.CheckReleasePR(ctx, repo, "", shaA, releasetrain.ClassReleaseMinor, time.Time{})
+		v, err := rig.m.CheckReleasePR(ctx, repo, hubsupervisor.ReleasePRCheck{HeadSHA: shaA}, releasetrain.ClassReleaseMinor, time.Time{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -844,12 +847,17 @@ func TestReleasePipelineCheckReleasePRStaleObservationDoesNotSupersedeNewerQuali
 			Status: hubstore.ReleaseQualWaived, WaivedBy: "alice", WaiverRole: "admin", WaiverReason: "ok",
 			StartedAt: rpStart, UpdatedAt: rpStart,
 		})
-		v, err := rig.m.CheckReleasePR(ctx, repo, "", shaB, releasetrain.ClassReleaseMinor, rpStart.Add(time.Minute))
+		putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-shaB", PlanID: "plan-1", HeadSHA: shaB, Cycle: 1, Status: hubstore.ReleaseQualRunning,
+			Layer1Status: hubstore.ReleaseCheckRunning, Layer2Status: hubstore.ReleaseCheckPending,
+			StartedAt: rpStart.Add(30 * time.Second), UpdatedAt: rpStart.Add(30 * time.Second),
+		})
+		v, err := rig.m.CheckReleasePR(ctx, repo, hubsupervisor.ReleasePRCheck{HeadSHA: shaB}, releasetrain.ClassReleaseMinor, rpStart.Add(time.Minute))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if v.Satisfied {
-			t.Fatalf("unqualified CheckReleasePR(shaB) satisfied = true, want false")
+			t.Fatalf("running CheckReleasePR(shaB) satisfied = true, want false")
 		}
 		if got, err := rig.st.GetReleaseQualification(ctx, qOld.QualID); err != nil || got.Status != hubstore.ReleaseQualSuperseded {
 			t.Fatalf("old qualification = (%+v, %v), want superseded", got, err)
@@ -1718,6 +1726,344 @@ func TestReleasePipelineRing1CurrencyAcrossPlans(t *testing.T) {
 		}
 		if pl := getPlan(t, rig.st, "plan-other"); pl.State != hubstore.ReleasePlanFrozen {
 			t.Fatalf("plan-other = %s, want frozen", pl.State)
+		}
+	})
+}
+
+func TestSyncMainQualification(t *testing.T) {
+	ctx := context.Background()
+	repo := hubstore.Repo{HubRepoID: repoID, RepoName: repoID, DefaultBranch: "main"}
+	plan := hubstore.ReleasePlan{PlanID: "plan-1", HubRepoID: repoID, Archetype: hubstore.ReleaseArchetypeVersionedArtifact, State: hubstore.ReleasePlanQualifying}
+
+	passingJobs := forge.RunJobsResult{Jobs: []forge.ActionsJob{
+		{Name: "rc_sandbox_layer1", Status: "completed", Conclusion: "success", RunMS: 42000},
+		{Name: "rc_attest", Status: "completed", Conclusion: "success", RunMS: 3000},
+	}}
+	validReport := func(headSHA, rollback string) []byte {
+		return []byte(`{"schema":"lotan.release.sandbox/v1","rc_version":"0.27.3-rc.1","head_sha":"` + headSHA + `","verdict":"passed","database_rollback":"` + rollback + `","elapsed_s":40,"stages":[{"name":"golden_tier_a","status":"passed","duration_ms":5000}]}`)
+	}
+
+	t.Run("success with passing jobs and sandbox report qualifies with proven rollback", func(t *testing.T) {
+		for _, ev := range []string{"push", "workflow_dispatch"} {
+			t.Run(ev, func(t *testing.T) {
+				rig := newPipeline(t, pipelinePolicy())
+				f := newFakeRCForge()
+				f.setWorkflowRuns(repoID, hubsupervisor.DefaultRCQualifyWorkflow, github.WorkflowRun{
+					DatabaseID: 101, HeadSHA: shaA, HeadBranch: "main", Event: ev,
+					Status: "completed", Conclusion: "success", RunAttempt: 1,
+					CreatedAt: rpStart, UpdatedAt: rpStart.Add(time.Minute),
+				})
+				f.setRunJobs(101, passingJobs)
+				f.setArtifact(repoID, 101, "rc-sandbox-report", "lotan-rc-sandbox-report.json", validReport(shaA, "proven"))
+
+				changed, err := rig.m.SyncMainQualification(ctx, f, repo, plan, hubsupervisor.DefaultRCQualifyWorkflow, shaA)
+				if err != nil || !changed {
+					t.Fatalf("SyncMainQualification = (%v, %v), want (true, nil)", changed, err)
+				}
+				q, err := rig.st.LatestQualificationForSHA(ctx, repoID, shaA, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if q.Status != hubstore.ReleaseQualPassed || q.PlanID != plan.PlanID || q.RCTag != "v0.27.3-rc.1" || q.GoldenTierAStatus != hubstore.ReleaseCheckPassed {
+					t.Fatalf("qualification = %+v", q)
+				}
+				rd, err := releaseplan.ParseReadiness([]byte(q.AttestationJSON))
+				if err != nil {
+					t.Fatalf("ParseReadiness: %v", err)
+				}
+				if rd.DatabaseRollback != "proven" || rd.WorkflowRunID != 101 || rd.RCTag != "v0.27.3-rc.1" || rd.GoldenTierA != "passed" || rd.PlanID != plan.PlanID {
+					t.Fatalf("readiness = %+v", rd)
+				}
+			})
+		}
+	})
+
+	t.Run("missing or corrupt sandbox report keeps passed with unproven rollback", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		f := newFakeRCForge()
+		f.setWorkflowRuns(repoID, hubsupervisor.DefaultRCQualifyWorkflow, github.WorkflowRun{
+			DatabaseID: 102, HeadSHA: shaA, HeadBranch: "main", Event: "push",
+			Status: "completed", Conclusion: "success", RunAttempt: 1,
+		})
+		f.setRunJobs(102, passingJobs)
+		// No artifact registered -> ErrArtifactNotFound.
+
+		changed, err := rig.m.SyncMainQualification(ctx, f, repo, plan, hubsupervisor.DefaultRCQualifyWorkflow, shaA)
+		if err != nil || !changed {
+			t.Fatalf("SyncMainQualification = (%v, %v), want (true, nil)", changed, err)
+		}
+		q, err := rig.st.LatestQualificationForSHA(ctx, repoID, shaA, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q.Status != hubstore.ReleaseQualPassed {
+			t.Fatalf("status = %q, want passed", q.Status)
+		}
+		rd, err := releaseplan.ParseReadiness([]byte(q.AttestationJSON))
+		if err != nil {
+			t.Fatalf("ParseReadiness: %v", err)
+		}
+		if rd.DatabaseRollback != "unproven" || rd.WorkflowRunID != 102 {
+			t.Fatalf("readiness = %+v, want unproven rollback and run 102", rd)
+		}
+	})
+
+	t.Run("skipped rc_tag jobs or mismatched branch/event never qualify", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		f := newFakeRCForge()
+		f.setWorkflowRuns(repoID, hubsupervisor.DefaultRCQualifyWorkflow,
+			// Mismatched branch and event: ignored before job fetch.
+			github.WorkflowRun{DatabaseID: 201, HeadSHA: shaA, HeadBranch: "feat/x", Event: "push", Status: "completed", Conclusion: "success"},
+			github.WorkflowRun{DatabaseID: 202, HeadSHA: shaA, HeadBranch: "main", Event: "pull_request", Status: "completed", Conclusion: "success"},
+			// Skipped conclusion: ignored.
+			github.WorkflowRun{DatabaseID: 203, HeadSHA: shaA, HeadBranch: "main", Event: "push", Status: "completed", Conclusion: "skipped"},
+			// Success run whose rc_sandbox_layer1 and rc_attest were skipped (rc_tag skipped): ignored.
+			github.WorkflowRun{DatabaseID: 204, HeadSHA: shaA, HeadBranch: "main", Event: "push", Status: "completed", Conclusion: "success", RunAttempt: 1},
+		)
+		f.setRunJobs(204, forge.RunJobsResult{Jobs: []forge.ActionsJob{
+			{Name: "rc_tag", Status: "completed", Conclusion: "success"},
+			{Name: "rc_sandbox_layer1", Status: "completed", Conclusion: "skipped"},
+			{Name: "rc_attest", Status: "completed", Conclusion: "skipped"},
+		}})
+
+		changed, err := rig.m.SyncMainQualification(ctx, f, repo, plan, hubsupervisor.DefaultRCQualifyWorkflow, shaA)
+		if err != nil || changed {
+			t.Fatalf("SyncMainQualification = (%v, %v), want (false, nil)", changed, err)
+		}
+		if _, err := rig.st.LatestQualificationForSHA(ctx, repoID, shaA, ""); !errors.Is(err, hubstore.ErrNotFound) {
+			t.Fatalf("expected no qualification recorded, got err = %v", err)
+		}
+	})
+
+	t.Run("failed run records failed qualification", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		f := newFakeRCForge()
+		f.setWorkflowRuns(repoID, hubsupervisor.DefaultRCQualifyWorkflow, github.WorkflowRun{
+			DatabaseID: 301, HeadSHA: shaA, HeadBranch: "main", Event: "push",
+			Status: "completed", Conclusion: "failure",
+		})
+		changed, err := rig.m.SyncMainQualification(ctx, f, repo, plan, hubsupervisor.DefaultRCQualifyWorkflow, shaA)
+		if err != nil || !changed {
+			t.Fatalf("SyncMainQualification = (%v, %v), want (true, nil)", changed, err)
+		}
+		q, err := rig.st.LatestQualificationForSHA(ctx, repoID, shaA, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q.Status != hubstore.ReleaseQualFailed || q.PlanID != plan.PlanID {
+			t.Fatalf("qualification = %+v, want failed for %s", q, plan.PlanID)
+		}
+		if rd, err := releaseplan.ParseReadiness([]byte(q.AttestationJSON)); err != nil || rd.Verdict != releaseplan.StatusFailed || rd.WorkflowRunID != 301 {
+			t.Fatalf("readiness = (%+v, %v), want failed run 301", rd, err)
+		}
+	})
+
+	t.Run("adopts existing non-waived row under its own QualID, is idempotent, and never overwrites waived rows", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		// Pre-existing row under a different QualID and different/empty PlanID.
+		putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "manual-qual-0273", PlanID: "", HeadSHA: shaA, Cycle: 1,
+			Status: hubstore.ReleaseQualRunning, Layer1Status: hubstore.ReleaseCheckRunning,
+			StartedAt: rpStart, UpdatedAt: rpStart,
+		})
+		f := newFakeRCForge()
+		f.setWorkflowRuns(repoID, hubsupervisor.DefaultRCQualifyWorkflow, github.WorkflowRun{
+			DatabaseID: 401, HeadSHA: shaA, HeadBranch: "main", Event: "push",
+			Status: "completed", Conclusion: "success", RunAttempt: 1,
+		})
+		f.setRunJobs(401, passingJobs)
+		f.setArtifact(repoID, 401, "rc-sandbox-report", "lotan-rc-sandbox-report.json", validReport(shaA, "proven"))
+
+		changed, err := rig.m.SyncMainQualification(ctx, f, repo, plan, hubsupervisor.DefaultRCQualifyWorkflow, shaA)
+		if err != nil || !changed {
+			t.Fatalf("first SyncMainQualification = (%v, %v), want (true, nil)", changed, err)
+		}
+		q, err := rig.st.GetReleaseQualification(ctx, "manual-qual-0273")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q.Status != hubstore.ReleaseQualPassed || q.PlanID != plan.PlanID {
+			t.Fatalf("adopted qualification = %+v, want passed with plan %s", q, plan.PlanID)
+		}
+
+		// Re-polling with the same run is idempotent and does not re-fetch jobs/artifacts.
+		jobsBefore := f.count("jobs ")
+		changed, err = rig.m.SyncMainQualification(ctx, f, repo, plan, hubsupervisor.DefaultRCQualifyWorkflow, shaA)
+		if err != nil || changed {
+			t.Fatalf("second SyncMainQualification = (%v, %v), want (false, nil)", changed, err)
+		}
+		if f.count("jobs ") != jobsBefore {
+			t.Fatalf("jobs calls = %d, want %d (idempotent skip)", f.count("jobs "), jobsBefore)
+		}
+
+		// Admin-waived row is never overwritten.
+		putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "waived-shaB", PlanID: plan.PlanID, HeadSHA: shaB, Cycle: 1,
+			Status: hubstore.ReleaseQualWaived, WaivedBy: "alice", WaiverRole: "admin", WaiverReason: "approved",
+			StartedAt: rpStart, UpdatedAt: rpStart,
+		})
+		f.setWorkflowRuns(repoID, hubsupervisor.DefaultRCQualifyWorkflow, github.WorkflowRun{
+			DatabaseID: 402, HeadSHA: shaB, HeadBranch: "main", Event: "push",
+			Status: "completed", Conclusion: "failure",
+		})
+		changed, err = rig.m.SyncMainQualification(ctx, f, repo, plan, hubsupervisor.DefaultRCQualifyWorkflow, shaB)
+		if err != nil || changed {
+			t.Fatalf("waived SyncMainQualification = (%v, %v), want (false, nil)", changed, err)
+		}
+		if got, err := rig.st.GetReleaseQualification(ctx, "waived-shaB"); err != nil || got.Status != hubstore.ReleaseQualWaived {
+			t.Fatalf("waived row = (%+v, %v), want waived preserved", got, err)
+		}
+	})
+
+	t.Run("non-controlled repo does not ingest", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		rig.m.Control = &fakeControlHooks{controlled: map[string]bool{}}
+		f := newFakeRCForge()
+		f.setWorkflowRuns(repoID, hubsupervisor.DefaultRCQualifyWorkflow, github.WorkflowRun{
+			DatabaseID: 501, HeadSHA: shaA, HeadBranch: "main", Event: "push",
+			Status: "completed", Conclusion: "success", RunAttempt: 1,
+		})
+		f.setRunJobs(501, passingJobs)
+
+		changed, err := rig.m.SyncMainQualification(ctx, f, repo, plan, hubsupervisor.DefaultRCQualifyWorkflow, shaA)
+		if err != nil || changed {
+			t.Fatalf("non-controlled SyncMainQualification = (%v, %v), want (false, nil)", changed, err)
+		}
+		if _, err := rig.st.LatestQualificationForSHA(ctx, repoID, shaA, ""); !errors.Is(err, hubstore.ErrNotFound) {
+			t.Fatalf("expected no qualification for non-controlled repo, got err = %v", err)
+		}
+	})
+}
+
+func TestCheckReleasePRAndPromotingBaseCommit(t *testing.T) {
+	ctx := context.Background()
+	repo := hubstore.Repo{HubRepoID: repoID, RepoName: repoID, DefaultBranch: "main"}
+	const (
+		shaX   = "1111111111111111111111111111111111111111"
+		shaY   = "2222222222222222222222222222222222222222"
+		relSHA = "3333333333333333333333333333333333333333"
+	)
+
+	t.Run("CheckReleasePR accepts verified baseSHA and fails closed on extra files, stale base, or forge error", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		f := newFakeRCForge()
+		rig.m.Forge = f
+		f.heads[repoID+"/main"] = shaY
+		f.addPR(repoID, supervisorforge.PRSummary{Number: 30, HeadSHA: relSHA, BaseRef: "main", BaseSHA: shaY},
+			".release-please-manifest.json", "CHANGELOG.md")
+		putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-y", PlanID: "plan-1", HeadSHA: shaY, Cycle: 1, Status: hubstore.ReleaseQualPassed,
+			Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckSkipped,
+			StartedAt: rpStart, UpdatedAt: rpStart,
+		})
+
+		check := hubsupervisor.ReleasePRCheck{Number: 30, HeadSHA: relSHA, BaseRef: "main", BaseSHA: shaY}
+		v, err := rig.m.CheckReleasePR(ctx, repo, check, releasetrain.ClassReleasePatch, rpStart.Add(time.Minute))
+		if err != nil || !v.Satisfied {
+			t.Fatalf("CheckReleasePR(valid base) = (%+v, %v), want Satisfied=true", v, err)
+		}
+
+		// Extra file fails closed.
+		f.addPR(repoID, supervisorforge.PRSummary{Number: 31, HeadSHA: relSHA, BaseRef: "main", BaseSHA: shaY},
+			".release-please-manifest.json", "CHANGELOG.md", "go.mod")
+		v, err = rig.m.CheckReleasePR(ctx, repo, hubsupervisor.ReleasePRCheck{Number: 31, HeadSHA: relSHA, BaseRef: "main", BaseSHA: shaY}, releasetrain.ClassReleasePatch, rpStart.Add(time.Minute))
+		if err != nil || v.Satisfied {
+			t.Fatalf("CheckReleasePR(extra file) = (%+v, %v), want Satisfied=false", v, err)
+		}
+
+		// Stale baseSHA (main moved ahead) fails closed.
+		f.heads[repoID+"/main"] = shaX
+		v, err = rig.m.CheckReleasePR(ctx, repo, check, releasetrain.ClassReleasePatch, rpStart.Add(time.Minute))
+		if err != nil || v.Satisfied {
+			t.Fatalf("CheckReleasePR(stale base) = (%+v, %v), want Satisfied=false", v, err)
+		}
+		f.heads[repoID+"/main"] = shaY
+
+		// Forge read error fails closed with error.
+		f.readFileErr = errors.New("github 502")
+		v, err = rig.m.CheckReleasePR(ctx, repo, check, releasetrain.ClassReleasePatch, rpStart.Add(time.Minute))
+		if err == nil || v.Satisfied {
+			t.Fatalf("CheckReleasePR(forge error) = (%+v, %v), want error and Satisfied=false", v, err)
+		}
+	})
+
+	t.Run("stale PR at base X does not supersede qualifying tip Y; moving PR to base Y supersedes X and satisfies", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		f := newFakeRCForge()
+		rig.m.Forge = f
+		f.heads[repoID+"/main"] = shaY
+		f.addPR(repoID, supervisorforge.PRSummary{Number: 30, HeadSHA: relSHA, BaseRef: "main", BaseSHA: shaX},
+			".release-please-manifest.json", "CHANGELOG.md")
+		qX := putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-x", PlanID: "plan-1", HeadSHA: shaX, Cycle: 1, Status: hubstore.ReleaseQualPassed,
+			StartedAt: rpStart, UpdatedAt: rpStart,
+		})
+		qY := putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-y", PlanID: "plan-1", HeadSHA: shaY, Cycle: 1, Status: hubstore.ReleaseQualPassed,
+			StartedAt: rpStart.Add(time.Second), UpdatedAt: rpStart.Add(time.Second),
+		})
+
+		// PR is still based on stale X while main tip is Y: must hold and leave Y intact.
+		v, err := rig.m.CheckReleasePR(ctx, repo, hubsupervisor.ReleasePRCheck{Number: 30, HeadSHA: relSHA, BaseRef: "main", BaseSHA: shaX}, releasetrain.ClassReleasePatch, rpStart.Add(time.Minute))
+		if err != nil || v.Satisfied {
+			t.Fatalf("stale PR CheckReleasePR = (%+v, %v), want held", v, err)
+		}
+		if got, err := rig.st.GetReleaseQualification(ctx, qY.QualID); err != nil || got.Status != hubstore.ReleaseQualPassed {
+			t.Fatalf("tip Y qualification = (%+v, %v), want passed preserved", got, err)
+		}
+
+		// Once PR rebases onto Y, CheckReleasePR satisfies and supersedes X.
+		f.setPR(repoID, 30, func(p *fakeRCPR) { p.pr.BaseSHA = shaY })
+		v, err = rig.m.CheckReleasePR(ctx, repo, hubsupervisor.ReleasePRCheck{Number: 30, HeadSHA: relSHA, BaseRef: "main", BaseSHA: shaY}, releasetrain.ClassReleasePatch, rpStart.Add(2*time.Minute))
+		if err != nil || !v.Satisfied {
+			t.Fatalf("rebased PR CheckReleasePR = (%+v, %v), want Satisfied=true", v, err)
+		}
+		if got, err := rig.st.GetReleaseQualification(ctx, qX.QualID); err != nil || got.Status != hubstore.ReleaseQualSuperseded {
+			t.Fatalf("old X qualification = (%+v, %v), want superseded", got, err)
+		}
+	})
+
+	t.Run("plRun.promoting accepts verified baseSHA and preserves RCHeadSHA, failing closed on extra files", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		f := newFakeRCForge()
+		rig.m.Forge = f
+		if _, err := rig.st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+			PlanID: "plan-promo", HubRepoID: repoID, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+			TrainKind: hubstore.ReleaseTrainKindPatch, State: hubstore.ReleasePlanPromoting,
+			RCHeadSHA: shaY, TargetVersion: "0.27.3", CreatedAt: rpStart, UpdatedAt: rpStart,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rig.st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+			HubRepoID: repoID, PRNumber: 30, HeadRef: "release-please--branches--main", BaseRef: "main",
+			HeadSHA: relSHA, BaseSHA: shaY, State: hubstore.ReleasePRReleased,
+			Version: "0.27.3", BumpKind: hubstore.ReleasePRBumpPatch,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Disallowed file -> stays promoting.
+		f.addPR(repoID, supervisorforge.PRSummary{Number: 30, HeadSHA: relSHA, BaseRef: "main", BaseSHA: shaY},
+			".release-please-manifest.json", "CHANGELOG.md", "README.md")
+		if _, err := rig.m.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if pl := getPlan(t, rig.st, "plan-promo"); pl.State != hubstore.ReleasePlanPromoting {
+			t.Fatalf("plan state with extra file = %q, want promoting", pl.State)
+		}
+
+		// Manifest + changelog only -> advances to soaking and preserves RCHeadSHA == shaY.
+		f.addPR(repoID, supervisorforge.PRSummary{Number: 30, HeadSHA: relSHA, BaseRef: "main", BaseSHA: shaY},
+			".release-please-manifest.json", "CHANGELOG.md")
+		if _, err := rig.m.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		pl := getPlan(t, rig.st, "plan-promo")
+		if pl.State != hubstore.ReleasePlanSoaking {
+			t.Fatalf("plan state = %q, want soaking", pl.State)
+		}
+		if pl.RCHeadSHA != shaY {
+			t.Fatalf("plan RCHeadSHA = %q, want %q preserved", pl.RCHeadSHA, shaY)
 		}
 	})
 }
