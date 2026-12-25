@@ -184,8 +184,11 @@ which journals the agent's lifetime and forwards signals.
 - **Fleet version target.** `RegisterResponse`, the `Connect` stream and the
   `SupervisorConnect` stream can carry a `FleetTarget`: a release version
   only, plus direction (up or rollback), a per-host-group generation, an
-  allowlisted list of per-repo host settings (key, value, repo and minimum
-  client version), and an early-group flag. The host
+  allowlisted list of host settings (key, value and minimum client version),
+  and an early-group flag. A per-repository lifecycle key names a repo. A
+  host-config key, such as `disk.gocache_max_gib`, names no repo and tunes
+  the whole host. The hub's `SetFleetTarget` still refuses a setting without
+  a repo, so a hub sends no host-config key today. The host
   downloads and verifies the release itself. Only a host with
   `[update] follow = "hub"` acts on it, and config validation refuses that
   key together with `auto_update = true`, so each host has one update
@@ -966,6 +969,7 @@ answer "where does X live?".
 | Package | Owns |
 |---|---|
 | `internal/payload`, `internal/install`, `internal/update` | The embedded payload, its install scopes, and verified self-update with pre-upgrade snapshots, post-swap health and soak probes, and automatic rollback; hub fleet-target following |
+| `internal/service` | The per-repository OS service behind `lotan service` that keeps a `serve` conductor running: a `systemd --user` template unit on Linux and a LaunchAgent on macOS. `Manager.Refresh` re-renders an installed unit without changing its enablement or running process |
 | `internal/adapters`, `internal/overlay`, `internal/tiers` | Harness adapter rendering, layered overlays, and the agent tier ladder |
 | `internal/telemetry`, `internal/journalotel`, `internal/sessiontrace` | OTLP providers, journal-to-log mirroring, and run spans |
 | `internal/skillaudit`, `internal/personaaudit`, `internal/contextaudit` and their `*lint`, `*test`, `*eval`, `*std` siblings | Offline audits of skills, personas, and context files |
@@ -1070,16 +1074,32 @@ unavailable instead of running the agent unsandboxed.
   rollback and stays on its current version. `SelfReleaseFlow` in
   `internal/supervisorflows` snapshots before install and rolls back when
   user-scope `lotan init --yes` or `lotan verify` fails after it.
+- **Service refresh after update.** After a kept swap, `lotan update`
+  re-renders every installed OS service unit for the new binary through
+  `service.Manager.Refresh`. A refresh never starts, stops or signals a
+  service. A refresh that fails or cannot run becomes a `service_warnings`
+  entry and never rolls back or fails the update. The operator retries with
+  `lotan service refresh`.
 - **Hub fleet follow.** `update.Follower` refuses a target, changing nothing,
-  when it names a host setting off the compiled list in
-  `internal/lifecycleconfig` (only `acceptance.mode`) or an older version
-  that is not a rollback onto one of the host's own snapshots. Order up: every
+  when it names a host setting off the compiled lists in
+  `internal/lifecycleconfig` or an older version that is not a rollback onto
+  one of the host's own snapshots. The per-repository list holds
+  `acceptance.mode`, written to the repository's `lifecycle.toml`. The
+  host-config list holds non-secret tuning keys, such as
+  `disk.gocache_max_gib` (0.5 to 500), written to the host's private
+  `~/.lotan/config.toml`. A key under `server`, `vault`, `forge`,
+  `worker.env`, `worker.command`, `supervisor.alerts` or `sandbox` is refused
+  by name before either list is read. A host-config write keeps every other
+  table and comment. It stages a `0600` candidate, re-validates it with
+  `config.ValidateUserGlobalConfig`, and only then renames it over the file.
+  A refused candidate or a file that is not private leaves the original
+  untouched, and the generation stays unsettled. Order up: every
   loop drains (`hubclient.Drain` advertises zero free slots), the one process
   holding the updater lock calls `update.Apply` with the pinned version, each
   loop restarts onto the new binary through its reload watch, the host
   settings are written, and only then do loops take leases again; the
-  supervisor re-execs last. Order down: every loop drains, the settings are
-  removed, and `update.Rollback` restores the target version's snapshot. A
+  supervisor re-execs last. Order down: every loop drains, the settings
+  (host-config keys included) are removed, and `update.Rollback` restores the target version's snapshot. A
   marker scan that cannot list the directory or read a live process's marker
   blocks the update. A failed update leaves the host on its version and
   resumes leases; a failed rollback keeps every loop drained and logs
