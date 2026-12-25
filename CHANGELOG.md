@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.27.2](https://github.com/tehomio/lotan/compare/v0.27.1...v0.27.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **ci:** normalize Tier-1 gate with a suite-like probe and drop the retry ([#866](https://github.com/tehomio/lotan/issues/866)) ([6e09dee](https://github.com/tehomio/lotan/commit/6e09deefee67b7c6432038bc95e7d8c11a5d9954))
+* **hub:** close the admin-only answer review of [#859](https://github.com/tehomio/lotan/issues/859) ([#872](https://github.com/tehomio/lotan/issues/872)) ([862a32c](https://github.com/tehomio/lotan/commit/862a32c33872fe485fa799f2a75ff728d418ed2b))
+* **release-control:** harden soak probes and hub-lost escalation ([#846](https://github.com/tehomio/lotan/issues/846)) ([a89abd4](https://github.com/tehomio/lotan/commit/a89abd46b2ce708ea5b01943ee77ba8a1bfb6cdd))
+
 ## [0.27.1](https://github.com/tehomio/lotan/compare/v0.27.0...v0.27.1) (2026-12-25)
 
 
