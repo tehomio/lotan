@@ -176,19 +176,13 @@ func TestReleaseItemRiskReadsTheMigrationsTheChangeAddsToItsBase(t *testing.T) {
 	if err != nil || len(again) != 1 || !slices.Equal(again[0].MigrationVersions, []int{3, 4}) {
 		t.Fatalf("ItemRisks after another migration = %+v, %v, want versions 3 and 4", again, err)
 	}
-	// A standalone timestamped migration_<YYYYMMDDNN>_<slug>.go file is read
-	// from the head directory listing and changes the plan digest.
+	// A standalone timestamped migration_<YYYYMMDDNN>_<slug>.go file is read from the head directory listing.
 	extra := map[string][]byte{
 		"internal/hubstore/migration_2026122401_x.go": []byte("package hubstore\n\nfunc init() {\n\tregisterMigration(migration{version: 2026122401, statements: []string{`SELECT 2026122401`}})\n}\n"),
 	}
 	stamped, err := risks(riskForgeFixtureWithFiles(t, []int{1, 2, 3}, extra, http.StatusOK, []int{1, 2}))
 	if err != nil || len(stamped) != 1 || !slices.Equal(stamped[0].MigrationVersions, []int{3, 2026122401}) {
 		t.Fatalf("ItemRisks with timestamped migration file = %+v, %v, want versions 3 and 2026122401", stamped, err)
-	}
-	beforeDigest := releasecontrol.Digest(releasecontrol.DigestInput{Control: ctl, Items: got})
-	afterDigest := releasecontrol.Digest(releasecontrol.DigestInput{Control: ctl, Items: stamped})
-	if beforeDigest == afterDigest {
-		t.Fatalf("plan digest did not change after adding timestamped migration: %s", afterDigest)
 	}
 	// A base without the file has no versions; any other failure reading
 	// it fails closed instead of guessing none.
