@@ -470,7 +470,7 @@ function Counts({ state, sharedDrains }: { state: RepoState | undefined; sharedD
   if (!state) return <p className="m-0 mt-3 text-[0.8125rem] text-muted">No state pushed yet.</p>;
   const fleet = state.board?.fleet;
   const drains =
-    sharedDrains !== undefined ? sharedDrains : (state.board?.drains ?? []).filter((d) => !d.done || d.closeout).length;
+    sharedDrains !== undefined ? sharedDrains : (state.board?.drains ?? []).filter((d) => !d.done || d.closeout || d.holdCloseout).length;
   return (
     <dl className="m-0 mt-3 [display:grid] grid-cols-5 gap-x-1 gap-y-2 border-t border-line pt-3">
       <Stat label="Running" n={fleet?.inProgress.length ?? 0} />

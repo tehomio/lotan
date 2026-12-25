@@ -25,7 +25,9 @@ import type {
   DrainAddResult,
   HubDeployAuthGrantRequest,
   HubDeployAuthStatus,
+  DeployJobView,
   HubDrainEntry,
+  HubDrainHoldRequest,
   HubDrainList,
   HubInfo,
   HubRepoList,
@@ -326,6 +328,16 @@ export const api = {
     call<HubDrainEntry>("POST", `${hubRepo(repoId)}/drains`, { beadId, note }),
   removeHubDrain: (repoId: string, beadId: string) =>
     call<void>("DELETE", `${hubRepo(repoId)}/drains/${encodeURIComponent(beadId)}`),
+  /**
+   * Admin only: parks (holdCloseout true, with an optional reason) or releases
+   * the closeout of an active shared drain; its children keep building.
+   */
+  setHubDrainHold: (repoId: string, beadId: string, holdCloseout: boolean, reason = "") =>
+    call<HubDrainEntry>(
+      "PUT",
+      `${hubRepo(repoId)}/drains/${encodeURIComponent(beadId)}/hold`,
+      withOptional<HubDrainHoldRequest>({ holdCloseout }, { reason }),
+    ),
   /** Clears a no-auto bead for unattended work under the shared drain holding it. */
   allowHubDrain: (repoId: string, beadId: string, note = "") =>
     call<HubDrainEntry>("POST", `${hubRepo(repoId)}/drains/${encodeURIComponent(beadId)}/allow`, withOptional({}, { note })),
@@ -361,6 +373,9 @@ export const api = {
   /** Human only: opens the capability window and approves its pending prompt. */
   openReleaseTrain: (hubRepoId: string, note = "") =>
     call<ReleaseTrainView>("POST", `${hubRepo(hubRepoId)}/release-train/open`, { note }),
+  /** One CI-brokered (github_workflow) deploy job's status. */
+  deployJob: (hubRepoId: string, jobId: string, signal?: AbortSignal) =>
+    get<DeployJobView>(`${hubRepo(hubRepoId)}/deploy-jobs/${encodeURIComponent(jobId)}`, signal),
   /** Human only: sets or clears deploy/release holds, or enters patch-only. */
   setReleaseTrainHolds: (hubRepoId: string, req: ReleaseTrainHoldsRequest) =>
     call<ReleaseTrainView>("POST", `${hubRepo(hubRepoId)}/release-train/holds`, req),

@@ -1,5 +1,8 @@
-// Managed supervisors: a card list at /supervisors (Delete on stale ones),
-// server-held approvals (a release-pr-merge card names the pull request,
+// Managed supervisors: a card list at /supervisors (Delete on stale ones; each
+// card counts the server wakes delivered, skipped and dropped),
+// server-held approvals (a deploy card names its adapter, bead, commit and
+// changed files and badges its approval tier, never_blanket or
+// blanket-eligible; a release-pr-merge card names the pull request,
 // version and head it merges; a release-plan-approve card the plan's risk
 // class, score and reasons, and under release control its release contents;
 // a release-control-approve card the contents it binds, every operator target
@@ -18,7 +21,8 @@
 // risk, the one thing to do, what changed), each answerable through the
 // answer route, parkable from a dialog, or dismissable. The sticky right rail
 // holds the context meter and controls (Recycle and Self-Release confirm in a
-// dialog), approvals (a solid danger badge on dangerous deploys), worker
+// dialog), approvals (a solid danger badge on dangerous deploys, and the
+// approval tier of a deploy), worker
 // questions, a collapsed Digest (not-urgent decisions, overdue chores, items
 // in hand, answered ones and recently closed ones), a quiet Parked panel
 // (Unpark or Dismiss), a collapsed read-only Triaging panel (escalations the
@@ -29,6 +33,7 @@ import * as Tabs from "@radix-ui/react-tabs";
 import {
   AlarmClock,
   ArrowDown,
+  BellOff,
   Bot,
   Check,
   ChevronDown,
@@ -42,6 +47,7 @@ import {
   Info,
   ListChecks,
   LoaderCircle,
+  MailCheck,
   MessageCircleQuestion,
   MessageSquare,
   MessageSquareReply,
@@ -82,6 +88,7 @@ import {
 } from "react";
 import { api, ApiError, errorText, supervisorEventsURL } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { DeployFloorNote, DeployTierBadge, deployFloor, jsonObject, useDeployAudit } from "../components/DeployJobs";
 import { doThis, NeedsYouFacts, SeverityPill, Sev1Badge } from "../components/EscalationFacts";
 import { MarkdownMessage } from "../components/MarkdownMessage";
 import { releaseControl, ReleaseContents } from "../components/ReleaseContents";
@@ -103,7 +110,7 @@ import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, Kbd, LoadError, modKey, Skeleton, useAction, useLoad, useNow } from "../ui";
 import { hubRepoAnchor } from "./Overview";
 import { ReleaseBumpBadge, ReleasePRRow, SafeLink, useReleasePRs } from "./RepoPage";
-import { isHubDrainActive, isWedged } from "./SharedDrains";
+import { HoldPill, isHubDrainActive, isHubDrainHeld, isWedged } from "./SharedDrains";
 import type {
   AuditEntry,
   DrainCloseout,
@@ -589,15 +596,18 @@ function DeployContext({ d }: { d: DeployDetails }) {
   );
 }
 
-function ApprovalCard({ supervisorId, approval, enabled }: {
+function ApprovalCard({ supervisorId, approval, enabled, audit = null }: {
   supervisorId: string;
   approval: SupervisorApproval;
   enabled: boolean;
+  /** The deploy.exec audit rows that tell a deploy card's approval tier. */
+  audit?: readonly AuditEntry[] | null;
 }) {
   const [note, setNote] = useState("");
   const { busy, error, run } = useAction();
   const summaryId = useId();
   const deploy = approval.kind === "deploy" ? parseDeployDetails(approval.details) : null;
+  const floor = approval.kind === "deploy" ? deployFloor(approval.id, approval.details, audit) : null;
   const decide = (verdict: "SUPERVISOR_APPROVAL_VERDICT_APPROVED" | "SUPERVISOR_APPROVAL_VERDICT_REJECTED") =>
     void run(() => api.supervisorApproval(supervisorId, approval.id, verdict, note.trim()));
   return (
@@ -607,6 +617,7 @@ function ApprovalCard({ supervisorId, approval, enabled }: {
     >
       <p className="m-0 flex flex-wrap items-center gap-1.5 text-xs text-muted">
         {deploy?.dangerous && <DangerBadge />}
+        <DeployTierBadge floor={floor} />
         <Pill tone="warn">{approval.kind}</Pill>
         <span className="font-mono break-all">{approval.repo}</span>
         <span aria-hidden="true">·</span>
@@ -615,6 +626,7 @@ function ApprovalCard({ supervisorId, approval, enabled }: {
       <p id={summaryId} className="m-0 mt-1.5 text-sm font-medium whitespace-pre-wrap text-fg">
         {approval.summary}
       </p>
+      <DeployFloorNote floor={floor} />
       {deploy ? (
         <DeployContext d={deploy} />
       ) : (
@@ -1635,6 +1647,8 @@ interface DrainRowData {
   rank: number;
   progress: { closed: number; total: number } | null;
   closeout: DrainCloseout | null;
+  /** An admin holds the drain's closeout. */
+  holdCloseout: boolean;
   wedged: boolean;
   wedgedReason: string;
   postMergeCount: number;
@@ -1657,7 +1671,9 @@ interface RepoDrainGroup {
   drains: DrainRowData[];
 }
 
-const isDrainActive = (d: Pick<DrainView, "done" | "closeout">) => !d.done || Boolean(d.closeout);
+/** A drain still in play: unfinished, closing out, or held (its closeout waits even once every child closed). */
+const isDrainActive = (d: Pick<DrainView, "done" | "closeout" | "holdCloseout">) =>
+  !d.done || Boolean(d.closeout || d.holdCloseout);
 
 interface WorkerDrainState {
   loading: boolean;
@@ -1777,6 +1793,7 @@ function useSupervisorDrains(
             rank: e.rank,
             progress: e.progress ? { closed: e.progress.closed, total: e.progress.total } : null,
             closeout: e.closeout ?? e.progress?.closeout ?? null,
+            holdCloseout: isHubDrainHeld(e),
             ...drainFlags(e.progress),
           }));
         out.push({
@@ -1802,6 +1819,7 @@ function useSupervisorDrains(
           rank: d.rank,
           progress: { closed: d.closed, total: d.total },
           closeout: d.closeout ?? null,
+          holdCloseout: Boolean(d.holdCloseout),
           ...drainFlags(d),
         }));
       out.push({
@@ -1825,6 +1843,7 @@ function useSupervisorDrains(
         rank: d.rank,
         progress: { closed: d.closed, total: d.total },
         closeout: d.closeout ?? null,
+        holdCloseout: Boolean(d.holdCloseout),
         ...drainFlags(d),
       }));
     if (fallback.length > 0) {
@@ -1877,6 +1896,7 @@ function CompactDrainRow({ d }: { d: DrainRowData }) {
             </span>
           )}
           {d.kind && d.kind !== "epic" && <Pill tone="neutral">{d.kind}</Pill>}
+          {d.holdCloseout && <HoldPill />}
           {d.wedged && (
             <Pill tone="danger" icon={TriangleAlert} title={d.wedgedReason || undefined}>
               wedged
@@ -2172,6 +2192,9 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
   const { connected, state, log } = useSupervisorStream(supervisorId);
   const online = Boolean(info?.managedRuntime);
   const drains = useSupervisorDrains(info ? info.managedRepos : null, state, online);
+  const approvals = state?.pendingApprovals ?? [];
+  // The deploy.exec audit rows tell each deploy card's approval tier.
+  const deployAudit = useDeployAudit("", approvals.some((a) => a.kind === "deploy"));
   const [tab, setTab] = useState<SupervisorTab>(routeTab);
   const [chatDraft, setChatDraft] = useState("");
   const [seenChatKey, setSeenChatKey] = useState(-1);
@@ -2203,7 +2226,6 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
   const adminToken = isSupervisorAdminToken(info);
   const label = supervisorLabel(info, supervisors);
   const questions = activeQuestions(hubState, info.managedRepos);
-  const approvals = state?.pendingApprovals ?? [];
   const { needsYou, digest, parked, triaging } = bucketEscalations(state?.escalations, state?.recentlyClosed);
   const unseenChat =
     tab === "chat"
@@ -2280,6 +2302,7 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
             </span>
           )}
         </p>
+        <WakeCounters s={info} className="mt-2" />
       </header>
       {adminToken && (
         <Banner tone="warn" icon={ShieldAlert}>
@@ -2380,7 +2403,7 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
             {approvals.length > 0 ? (
               <div className="flex flex-col gap-3">
                 {approvals.map((a) => (
-                  <ApprovalCard key={a.id} supervisorId={supervisorId} approval={a} enabled={online} />
+                  <ApprovalCard key={a.id} supervisorId={supervisorId} approval={a} enabled={online} audit={deployAudit.entries} />
                 ))}
               </div>
             ) : (
@@ -2429,6 +2452,42 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
         </aside>
       </div>
     </>
+  );
+}
+
+/**
+ * A supervisor's server wake outcomes since the hub last registered it:
+ * delivered, skipped (acknowledged but skipped or handled degraded) and
+ * dropped (never delivered or never acknowledged). Each pill carries an icon
+ * and its word, so it reads without color; skipped and dropped turn warn and
+ * danger once non-zero. Hidden on hubs that predate the counters.
+ */
+function WakeCounters({ s, className }: { s: SupervisorInfo; className?: string }) {
+  if (s.wakesDelivered === undefined && s.wakesSkipped === undefined && s.wakesDropped === undefined) return null;
+  const delivered = s.wakesDelivered ?? 0;
+  const skipped = s.wakesSkipped ?? 0;
+  const dropped = s.wakesDropped ?? 0;
+  return (
+    <div className={cx("flex flex-wrap items-center gap-1.5", className)}>
+      <span className="text-xs font-medium text-muted">Wakes</span>
+      <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0" aria-label="Wakes">
+        <li>
+          <Pill tone="neutral" icon={MailCheck} title="Server wakes the supervisor acknowledged as handled">
+            {num(delivered)} delivered
+          </Pill>
+        </li>
+        <li>
+          <Pill tone={skipped > 0 ? "warn" : "neutral"} icon={BellOff} title="Server wakes the supervisor skipped or handled degraded">
+            {num(skipped)} skipped
+          </Pill>
+        </li>
+        <li>
+          <Pill tone={dropped > 0 ? "danger" : "neutral"} icon={Unplug} title="Server wakes that never reached the supervisor or got no acknowledgement">
+            {num(dropped)} dropped
+          </Pill>
+        </li>
+      </ul>
+    </div>
   );
 }
 
@@ -2543,6 +2602,7 @@ function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: str
         </div>
       )}
       <ActivityPills s={s} questions={questions} />
+      <WakeCounters s={s} />
       <p className="m-0 mt-auto text-xs text-muted">
         <span className="font-mono break-all">{s.supervisorId}</span>
         {s.lastSeen && (
@@ -2641,6 +2701,86 @@ function ReleasePRApprovalFacts({ d }: { d: ReleasePRApprovalDetails }) {
         <p className="m-0 mb-2 text-xs font-medium text-danger">
           A major release: approving merges it and publishes a new major version.
         </p>
+      )}
+    </>
+  );
+}
+
+/** The pinned payload of a server-held deploy card (the hub deploy route's openDeployCard). */
+interface ServerDeployApprovalDetails {
+  adapter: string;
+  bead: string;
+  commit: string;
+  changedFiles: string[];
+  dangerous: boolean;
+  callout: string;
+}
+
+function serverDeployApprovalDetails(details: unknown): ServerDeployApprovalDetails | null {
+  const o = jsonObject(details);
+  if (!o) return null;
+  return {
+    adapter: str(o.adapter),
+    bead: str(o.bead),
+    commit: str(o.commit),
+    changedFiles: strs(o.changedFiles),
+    dangerous: o.dangerous === true,
+    callout: str(o.callout),
+  };
+}
+
+/** At most this many changed files are listed on a deploy card. */
+const DEPLOY_FILES_SHOWN = 8;
+
+/** What a server-held deploy card deploys: adapter, bead, commit, blast radius and changed files. */
+function ServerDeployApprovalFacts({ d }: { d: ServerDeployApprovalDetails }) {
+  const row = "flex min-w-0 gap-1.5";
+  const files = d.changedFiles.slice(0, DEPLOY_FILES_SHOWN);
+  const more = d.changedFiles.length - files.length;
+  return (
+    <>
+      <dl className="m-0 mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
+        {d.adapter && (
+          <div className={row}>
+            <dt>Adapter</dt>
+            <dd className="m-0 min-w-0 font-mono break-all text-fg">{d.adapter}</dd>
+          </div>
+        )}
+        {d.bead && (
+          <div className={row}>
+            <dt>Bead</dt>
+            <dd className="m-0 min-w-0 font-mono break-all text-fg">{d.bead}</dd>
+          </div>
+        )}
+        {d.commit && (
+          <div className={row}>
+            <dt>Commit</dt>
+            <dd className="m-0 font-mono text-fg" title={d.commit}>
+              {d.commit.slice(0, 7)}
+            </dd>
+          </div>
+        )}
+      </dl>
+      {d.callout && (
+        <p
+          className={cx(
+            "m-0 mb-2 rounded-md border px-2.5 py-1.5 text-xs break-words",
+            d.dangerous ? "border-danger/45 bg-danger-tint text-danger" : "border-line bg-inset text-fg",
+          )}
+        >
+          <span className="font-semibold">Blast radius: </span>
+          {d.callout}
+        </p>
+      )}
+      {files.length > 0 && (
+        <ul aria-label="Changed files" className="m-0 mb-2 list-none p-0 text-xs text-muted">
+          {files.map((f, i) => (
+            <li key={`${i}:${f}`} className="font-mono break-all">
+              {f}
+            </li>
+          ))}
+          {more > 0 && <li>and {more} more</li>}
+        </ul>
       )}
     </>
   );
@@ -2968,7 +3108,18 @@ function ReleasePromoteApprovalFacts({ d, hubRepoId }: { d: ReleasePromoteApprov
   );
 }
 
-function ServerApprovalCard({ approval, onDecided }: { approval: ServerApproval; onDecided: () => void }) {
+function ServerApprovalCard({
+  approval,
+  onDecided,
+  audit = null,
+}: {
+  approval: ServerApproval;
+  onDecided: () => void;
+  /** The deploy.exec audit rows that tell a deploy card's approval tier. */
+  audit?: readonly AuditEntry[] | null;
+}) {
+  const deploy = approval.kind === "deploy" ? serverDeployApprovalDetails(approval.details) : null;
+  const floor = approval.kind === "deploy" ? deployFloor(approval.approvalId, approval.details, audit) : null;
   const releasePR = approval.kind === "release-pr-merge" ? releasePRApprovalDetails(approval.details) : null;
   const releasePlan = approval.kind === "release-plan-approve" ? releasePlanApprovalDetails(approval.details) : null;
   const releasePromote = approval.kind === "release-promote" ? releasePromoteApprovalDetails(approval.details) : null;
@@ -2983,6 +3134,8 @@ function ServerApprovalCard({ approval, onDecided }: { approval: ServerApproval;
   return (
     <article className="rounded-lg border border-line bg-elevated p-3">
       <div className="mb-1.5 flex flex-wrap items-center gap-2">
+        {deploy?.dangerous && <DangerBadge />}
+        <DeployTierBadge floor={floor} />
         <span className="inline-flex items-center rounded-full border border-warn/35 bg-warn-tint px-2 text-[0.6875rem] leading-[1.125rem] font-semibold text-warn">
           {approval.kind}
         </span>
@@ -2995,6 +3148,12 @@ function ServerApprovalCard({ approval, onDecided }: { approval: ServerApproval;
         )}
       </div>
       <p className="m-0 mb-2 text-sm text-fg">{approval.summary}</p>
+      {floor && floor !== "routine" && (
+        <div className="-mt-1.5 mb-2">
+          <DeployFloorNote floor={floor} />
+        </div>
+      )}
+      {deploy && <ServerDeployApprovalFacts d={deploy} />}
       {releasePR && <ReleasePRApprovalFacts d={releasePR} />}
       {releasePlan && <ReleasePlanApprovalFacts d={releasePlan} hubRepoId={approval.hubRepoId} />}
       {releasePlan && (
@@ -3034,6 +3193,7 @@ export function ServerApprovals() {
   useEffect(() => {
     void reload();
   }, [reload, approvalsVersion, reconnectVersion]);
+  const deployAudit = useDeployAudit("", (approvals ?? []).some((a) => a.kind === "deploy"));
   return (
     <Panel title="Pending approvals" icon={ShieldCheck} count={approvals?.length} hot className="mb-4">
       <LoadError error={error} what="pending approvals" onRetry={() => void reload()} busy={loading} className="mb-2" />
@@ -3042,7 +3202,7 @@ export function ServerApprovals() {
       ) : (
         <div className="flex flex-col gap-2">
           {approvals.map((a) => (
-            <ServerApprovalCard key={a.approvalId} approval={a} onDecided={() => void reload()} />
+            <ServerApprovalCard key={a.approvalId} approval={a} onDecided={() => void reload()} audit={deployAudit.entries} />
           ))}
         </div>
       )}
@@ -3094,6 +3254,12 @@ export const AUDIT_ACTIONS = [
   "release_owner.take",
   "release_owner.return",
   "deploy.exec",
+  "deploy.ci_claim",
+  "deploy.ci_result",
+  "drain.add",
+  "drain.remove",
+  "drain.hold",
+  "drain.unhold",
   "approval.decide",
   "release_plan.create",
   "release_plan.promote",
