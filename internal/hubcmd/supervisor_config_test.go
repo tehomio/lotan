@@ -1188,6 +1188,28 @@ rollout_marker = "version"
 			t.Fatalf("RolloutRepoFor(tehomio/lotan) = %q, want tehomio/gitops", got)
 		}
 	})
+
+	t.Run("DeploysOnMerge honors global flows.deploy and default_adapter with per-repo opt-out", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig(`
+[flows.deploy]
+enabled = true
+[deploy]
+default_adapter = "k8s"
+[deploy.adapters.k8s]
+command = ["/bin/true"]
+[repos."org/lib".deploy]
+enabled = false
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.DeploysOnMerge(hubstore.Repo{HubRepoID: "org/app"}) {
+			t.Fatal("DeploysOnMerge(org/app) = false, want true via global deploy + default_adapter")
+		}
+		if cfg.DeploysOnMerge(hubstore.Repo{HubRepoID: "org/lib"}) {
+			t.Fatal("DeploysOnMerge(org/lib) = true, want false when per-repo deploy.enabled = false")
+		}
+	})
 }
 
 func TestValidateWithRuntimeRequiresAServerForgeForReleaseControl(t *testing.T) {

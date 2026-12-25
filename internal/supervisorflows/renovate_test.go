@@ -210,6 +210,9 @@ func TestRenovateMajorGating(t *testing.T) {
 				pr.Labels = tc.labels
 			}
 			fc.PRs = []supervisorforge.PRSummary{pr}
+			if tc.autoMajor {
+				fc.Files[pr.Number] = []string{"package.json"}
+			}
 			cfg := renovateConfig(tc.autoMajor, 2)
 
 			first := tickRenovate(t, f, fc, cfg, nil)
@@ -434,7 +437,9 @@ func TestRenovateIteratesTargetsWithTheirOwnConfigAndClientID(t *testing.T) {
 
 	fcA, fcB := supervisorforge.NewFakeClient(), supervisorforge.NewFakeClient()
 	fcA.PRs = []supervisorforge.PRSummary{major}
+	fcA.Files[major.Number] = []string{"package.json"}
 	fcB.PRs = []supervisorforge.PRSummary{major, red}
+	fcB.Files[major.Number] = []string{"package.json"}
 
 	targets := []RenovateTarget{
 		{RepoRoot: "/repo-a", Renovate: renovateConfig(false, 3).Renovate, Guardrails: config.DefaultGuardrails(), Forge: fcA, ClientID: "client-a"},
@@ -777,6 +782,46 @@ func TestRenovateStatefulOrLiveMajorRequiresApprovalEvenWithAutoMergeMajors(t *t
 				Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
 			},
 			files:      []string{"package.json"},
+			wantMerged: true,
+		},
+		{
+			name: "memcached docker-compose major fails closed to approval card",
+			pr: supervisorforge.PRSummary{
+				Number: 27, HeadRef: "renovate/memcached-2.x", HeadSHA: "sha-mem", Author: "renovate[bot]",
+				Title: "chore(deps): update memcached docker tag to v2", Body: "| memcached | `1.6.0` -> `2.0.0` | major |",
+				Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+			},
+			files:      []string{"docker-compose.prod.yml"},
+			wantMerged: false,
+		},
+		{
+			name: "versioned stateful token postgres16 in library manifest fails closed",
+			pr: supervisorforge.PRSummary{
+				Number: 28, HeadRef: "renovate/postgres16-major", HeadSHA: "sha-pg16", Author: "renovate[bot]",
+				Title: "chore(deps): update postgres16 client to 2.0.0", Body: "| postgres16 | `1.0.0` -> `2.0.0` | major |",
+				Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+			},
+			files:      []string{"go.mod", "go.sum"},
+			wantMerged: false,
+		},
+		{
+			name: "non-library file or empty changed file list fails closed",
+			pr: supervisorforge.PRSummary{
+				Number: 29, HeadRef: "renovate/tool-2.x", HeadSHA: "sha-unk", Author: "renovate[bot]",
+				Title: "chore(deps): update custom-tool to 2.0.0", Body: "| custom-tool | `1.0.0` -> `2.0.0` | major |",
+				Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+			},
+			files:      nil,
+			wantMerged: false,
+		},
+		{
+			name: "github workflow major auto-merges on non-deploying repo",
+			pr: supervisorforge.PRSummary{
+				Number: 30, HeadRef: "renovate/actions-checkout-5.x", HeadSHA: "aabbcc2", Author: "renovate[bot]",
+				Title: "chore(deps): update actions/checkout action to v5", Body: "| actions/checkout | `4.0.0` -> `5.0.0` | major |",
+				Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+			},
+			files:      []string{".github/workflows/ci.yml"},
 			wantMerged: true,
 		},
 	}

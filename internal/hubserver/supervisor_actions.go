@@ -18,6 +18,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/defects"
 	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/hubcloseout"
@@ -144,6 +145,15 @@ type PullRequests interface {
 // *hubforge.PullRequestsAdapter implements it.
 type OpenPRSummaryLister interface {
 	ListOpenPRSummaries(ctx context.Context, repo hubstore.Repo) ([]supervisorforge.PRSummary, error)
+}
+
+// PRFileLister is an optional PullRequests capability: it lists the
+// repo-relative paths changed by pull request number so handlePRMerge can
+// classify major Renovate updates against changed paths. When absent,
+// handlePRMerge fails closed on non-admin major Renovate merges.
+// *hubforge.PullRequestsAdapter implements it.
+type PRFileLister interface {
+	PRFiles(ctx context.Context, repo hubstore.Repo, number int) ([]string, error)
 }
 
 // MergeBlockerExplainer is an optional PullRequests capability: it names, one
@@ -786,6 +796,35 @@ type beadCreateResponse struct {
 // dedupLabelPrefix marks a fix bead's dedup key.
 const dedupLabelPrefix = "dedup:"
 
+// enforceRenovateFixGateLabels keeps hand-filed renovate-fix beads
+// non-merging: it refuses gate:merged-pr and adds gate:ready-pr automatically
+// whenever no gate:* label is supplied.
+func enforceRenovateFixGateLabels(labels []string) ([]string, error) {
+	var hasRenovateFix, hasGate, hasMergedPR bool
+	for _, l := range labels {
+		norm := strings.ToLower(strings.TrimSpace(l))
+		if norm == supervisorflows.RenovateFixLabel {
+			hasRenovateFix = true
+		}
+		if strings.HasPrefix(norm, "gate:") {
+			hasGate = true
+			if norm == "gate:merged-pr" {
+				hasMergedPR = true
+			}
+		}
+	}
+	if !hasRenovateFix {
+		return labels, nil
+	}
+	if hasMergedPR {
+		return nil, errors.New("renovate-fix beads cannot carry gate:merged-pr; they end at green checks (gate:ready-pr)")
+	}
+	if !hasGate {
+		labels = append(labels, defects.LabelGateReadyPR)
+	}
+	return labels, nil
+}
+
 // maxDedupKeyBytes bounds a dedupKey.
 const maxDedupKeyBytes = 200
 
@@ -893,6 +932,12 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.DedupKey != "" && !slices.Contains(labels, dedupLabelPrefix+body.DedupKey) {
 		labels = append(labels, dedupLabelPrefix+body.DedupKey)
+	}
+	var errRenovateGate error
+	labels, errRenovateGate = enforceRenovateFixGateLabels(labels)
+	if errRenovateGate != nil {
+		writeError(w, http.StatusBadRequest, "bad-request", errRenovateGate.Error())
+		return
 	}
 	bw := s.beadWriterOr503(w, repo)
 	if bw == nil {
@@ -1968,7 +2013,17 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 	if isRenovatePR(pr, s.depMatcher()) {
 		if !isAdmin(r) {
 			if major, _ := supervisorflows.ClassifyMajorRenovatePR(pr); major {
-				if statefulOrLive, liveReason := supervisorflows.ClassifyStatefulOrLiveMajor(pr, nil, s.repoDeploysOnMerge(repo)); statefulOrLive {
+				var files []string
+				if fl, ok := s.opts.PullRequests.(PRFileLister); ok {
+					var ferr error
+					files, ferr = fl.PRFiles(r.Context(), repo, pr.Number)
+					if ferr != nil {
+						s.deny(w, r, ev, http.StatusConflict, "major-approval-required",
+							fmt.Sprintf("#%d is a major Renovate update whose changed files could not be read (%v) and requires a human renovate-merge approval", pr.Number, ferr))
+						return
+					}
+				}
+				if statefulOrLive, liveReason := supervisorflows.ClassifyStatefulOrLiveMajor(pr, files, s.repoDeploysOnMerge(repo)); statefulOrLive {
 					s.deny(w, r, ev, http.StatusConflict, "major-approval-required",
 						fmt.Sprintf("#%d is a major update of a stateful or live target (%s) and requires a human renovate-merge approval", pr.Number, liveReason))
 					return
@@ -3409,7 +3464,7 @@ func (s *Server) checkRenovateRolloutHold(ctx context.Context, st hubstore.Store
 		return true, fmt.Sprintf("cannot merge Renovate PR while deploy soak %s is %s", soak.SoakID, soak.Status), nil
 	}
 	runs, err := st.ListReleaseRuns(ctx, hubstore.ReleaseRunFilter{
-		States: []string{hubstore.ReleaseRunRollingOut, hubstore.ReleaseRunSoaking},
+		States: hubstore.RenovateHoldReleaseRunStates(),
 	})
 	if err != nil {
 		return false, "", fmt.Errorf("checking active release runs for %s: %w", repo.HubRepoID, err)

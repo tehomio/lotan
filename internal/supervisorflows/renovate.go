@@ -810,7 +810,8 @@ var (
 	// statefulMajorTokenRe matches stateful datastores, databases, caches,
 	// queues, storage systems, secret stores, and stateful observability
 	// backends whose major upgrades must always require human approval.
-	statefulMajorTokenRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(postgres(?:ql)?|cloudnative-pg|cnpg|redis|valkey|mysql|mariadb|mongo(?:db)?|sqlite|dolt|cockroach(?:db)?|cassandra|clickhouse|elasticsearch|opensearch|etcd|kafka|redpanda|rabbitmq|nats|minio|ceph|rook|longhorn|openebs|vault|consul|grafana|mimir|loki|tempo|pyroscope|prometheus|thanos|victoria-?metrics|influxdb|alertmanager)(?:$|[^a-z0-9])`)
+	// Optional trailing digits handle versioned names like postgres16 or redis7.
+	statefulMajorTokenRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(postgres(?:ql)?|pgbouncer|cloudnative-pg|cnpg|timescaledb|redis|valkey|dragonfly|keydb|memcached|mysql|mariadb|mongo(?:db)?|sqlite|dolt|cockroach(?:db)?|cassandra|scylladb|clickhouse|elasticsearch|opensearch|solr|neo4j|zookeeper|etcd|kafka|redpanda|pulsar|rabbitmq|nats|minio|ceph|rook|longhorn|openebs|vault|consul|keycloak|grafana|mimir|loki|tempo|pyroscope|prometheus|thanos|victoria-?metrics|influxdb|alertmanager)(?:[0-9]+)?(?:$|[^a-z0-9])`)
 )
 
 // ClassifyMajorRenovatePR reports whether pr is a major-version update (fail-safe:
@@ -819,39 +820,73 @@ func ClassifyMajorRenovatePR(pr supervisorforge.PRSummary) (bool, string) {
 	return classifyMajor(pr)
 }
 
-// ClassifyStatefulOrLiveMajor reports whether a major Renovate PR touches a
-// live or stateful target that must always require a human renovate-merge
-// approval card, even when auto_merge_majors is true.
+// ClassifyStatefulOrLiveMajor reports whether a major Renovate PR must require
+// a human renovate-merge approval card even when auto_merge_majors is true.
+//
+// Fail-closed allowlist: a major PR may auto-merge under auto_merge_majors=true
+// only when the repository does NOT deploy on merge, changed files are known
+// and non-empty, every changed file is a recognised library-dependency
+// manifest/lockfile (or CI workflow / toolchain version file), and no
+// stateful/live component token matches. Anything else (container images,
+// compose, Helm, Kubernetes/GitOps, Terraform, migrations, unknown or
+// unreadable files) requires the renovate-merge approval card.
 func ClassifyStatefulOrLiveMajor(pr supervisorforge.PRSummary, files []string, deploysOnMerge bool) (bool, string) {
 	if deploysOnMerge {
 		return true, "repository deploys on merge"
 	}
+	if len(files) == 0 {
+		return true, "changed files unavailable (failing closed)"
+	}
 	for _, f := range files {
-		if isLiveInfraPath(f) {
-			return true, "live/infra path " + f
+		if !isRecognizedLibraryDepFile(f) {
+			return true, "non-library/live path " + f
 		}
 	}
-	text := strings.Join([]string{pr.Title, pr.HeadRef, strings.Join(pr.Labels, " "), pr.Body}, "\n")
+	text := strings.Join([]string{pr.Title, pr.HeadRef, strings.Join(pr.Labels, " "), pr.Body, strings.Join(files, "\n")}, "\n")
 	if m := statefulMajorTokenRe.FindStringSubmatch(text); len(m) > 1 {
 		return true, "stateful/live component " + strings.ToLower(m[1])
 	}
 	return false, ""
 }
 
-func isLiveInfraPath(p string) bool {
-	lower := strings.ToLower(strings.TrimSpace(p))
+// isRecognizedLibraryDepFile reports whether p is a recognised library
+// dependency manifest, lockfile, toolchain version file, or GitHub Actions
+// workflow file outside live/infra/migration directories.
+func isRecognizedLibraryDepFile(p string) bool {
+	lower := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(filepath.ToSlash(p))), "./")
 	if lower == "" {
 		return false
 	}
-	base := path.Base(lower)
-	if strings.Contains(base, "helmrelease") || strings.Contains(base, "kustomization") {
-		return true
-	}
 	for _, seg := range strings.Split(lower, "/") {
 		switch seg {
-		case "helm", "charts", "k8s", "kube", "kubernetes", "manifests", "flux", "argocd", "infra", "deploy", "clusters", "migrations":
-			return true
+		case "helm", "charts", "k8s", "kube", "kubernetes", "manifests", "flux", "argocd",
+			"infra", "deploy", "clusters", "migrations", "migrate", "terraform", "gitops", "environments":
+			return false
 		}
+	}
+	if strings.HasPrefix(lower, ".github/workflows/") && (strings.HasSuffix(lower, ".yml") || strings.HasSuffix(lower, ".yaml")) {
+		return true
+	}
+	base := path.Base(lower)
+	switch base {
+	case "go.mod", "go.sum", "go.work", "go.work.sum",
+		"package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml", "bun.lock", "bun.lockb", ".nvmrc", ".node-version",
+		"cargo.toml", "cargo.lock", "rust-toolchain", "rust-toolchain.toml",
+		"pyproject.toml", "poetry.lock", "uv.lock", "pipfile", "pipfile.lock", "pdm.lock", "setup.py", "setup.cfg", ".python-version",
+		"gemfile", "gemfile.lock", ".ruby-version",
+		"composer.json", "composer.lock",
+		"mix.exs", "mix.lock", "rebar.config", "rebar.lock",
+		"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle.lockfile", "libs.versions.toml", "gradle-wrapper.properties", "build.sbt",
+		"directory.packages.props", "directory.build.props", "packages.lock.json", "global.json",
+		"package.swift", "package.resolved", "pubspec.yaml", "pubspec.lock",
+		"mise.toml", ".mise.toml", "mise.lock", ".tool-versions", ".go-version":
+		return true
+	}
+	if (strings.HasPrefix(base, "requirements") || strings.HasPrefix(base, "constraints")) && strings.HasSuffix(base, ".txt") {
+		return true
+	}
+	if strings.HasSuffix(base, ".csproj") || strings.HasSuffix(base, ".fsproj") || strings.HasSuffix(base, ".vbproj") {
+		return true
 	}
 	return false
 }

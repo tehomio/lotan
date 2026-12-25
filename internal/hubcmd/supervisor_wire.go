@@ -544,17 +544,34 @@ func (c SupervisorConfig) renovateOverride(repo hubstore.Repo) *hubsupervisor.Re
 
 // DeploysOnMerge reports whether merges to repo's default branch deploy live:
 // a continuous-gitops or staged-monorepo release pipeline, a repository with a
-// configured deploy adapter or deploy flow enabled, or a repository named as
-// another repository's release_control.rollout_repo.
+// configured deploy adapter or deploy flow enabled (using the same global
+// [flows.deploy] + [deploy] default_adapter and per-repo override resolution as
+// deployPolicy/deployAdapterForRepo), or a repository named as another
+// repository's release_control.rollout_repo.
 func (c SupervisorConfig) DeploysOnMerge(repo hubstore.Repo) bool {
-	if ov, ok := c.repoOverride(repo); ok {
+	ov, ok := c.repoOverride(repo)
+	if ok {
 		if ov.ReleasePipeline.Archetype == hubstore.ReleaseArchetypeContinuousGitOps ||
 			ov.ReleasePipeline.Archetype == hubstore.ReleaseArchetypeStagedMonorepo {
 			return true
 		}
-		if ov.Deploy.Adapter != "" || (ov.Deploy.Enabled != nil && *ov.Deploy.Enabled) {
+		if ov.Deploy.Enabled != nil && *ov.Deploy.Enabled {
 			return true
 		}
+		if ov.Deploy.Adapter != "" && (ov.Deploy.Enabled == nil || *ov.Deploy.Enabled) {
+			return true
+		}
+	}
+	deployEnabled := c.DeployFlow
+	if ok && ov.Deploy.Enabled != nil {
+		deployEnabled = *ov.Deploy.Enabled
+	}
+	adapter := c.DefaultDeployAdapter
+	if ok && ov.Deploy.Adapter != "" {
+		adapter = ov.Deploy.Adapter
+	}
+	if deployEnabled && adapter != "" {
+		return true
 	}
 	id := strings.ToLower(strings.TrimSpace(repo.HubRepoID))
 	name := strings.ToLower(strings.TrimSpace(repo.RepoName))

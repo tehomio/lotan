@@ -195,6 +195,26 @@ func TestServerRenovateTargetsRolloutHoldAndDeploysOnMerge(t *testing.T) {
 			wantHold: true,
 		},
 		{
+			name: "post-merge release run states (updating_fleet, rolling_back, needs_human) hold renovate merges",
+			prepare: func(t *testing.T, st hubstore.Store) hubsupervisor.RenovateRolloutReader {
+				seedOther(t, st)
+				if _, err := st.CreateReleaseRun(ctx, hubstore.ReleaseRun{
+					RunID: "run-3", PlanID: "plan-1", HubRepoID: otherRepo, State: hubstore.ReleaseRunUpdatingFleet,
+					CreatedAt: now, UpdatedAt: now,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return st
+			},
+			rolloutRepoFor: func(id string) string {
+				if id == otherRepo {
+					return repoID
+				}
+				return ""
+			},
+			wantHold: true,
+		},
+		{
 			name: "unreadable release runs fail closed",
 			prepare: func(_ *testing.T, st hubstore.Store) hubsupervisor.RenovateRolloutReader {
 				return failingRolloutReader{Store: st, runsErr: errors.New("db offline")}

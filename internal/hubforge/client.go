@@ -2191,6 +2191,11 @@ func (a *PullRequestsAdapter) ListOpenPRSummaries(ctx context.Context, repo hubs
 	return a.c.ListOpenPRSummaries(ctx, repo)
 }
 
+// PRFiles lists the repo-relative paths changed by pull request number.
+func (a *PullRequestsAdapter) PRFiles(ctx context.Context, repo hubstore.Repo, number int) ([]string, error) {
+	return a.c.PRFiles(ctx, repo, number)
+}
+
 // MergePR applies hubcloseout.CheckMerge before any HTTP, then merges.
 func (a *PullRequestsAdapter) MergePR(ctx context.Context, repo hubstore.Repo, req hubcloseout.MergeRequest) error {
 	return a.c.MergePR(ctx, repo, req)

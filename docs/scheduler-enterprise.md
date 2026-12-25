@@ -1135,14 +1135,20 @@ when no card could be ensured (no approvals surface, or the hub refused) does th
 flow fall back to the `renovate-major-approval` or `renovate-guardrail` wake.
 Failing Renovate PRs file `no-spec` + `renovate-fix` + `gate:ready-pr` beads so
 workers stop at green checks and never merge; the Renovate flow handles merging
-under its own rules. Major updates of stateful components (datastores, caches,
-queues, observability storage) or live targets (repositories whose merges
-deploy, or live GitOps/cluster/migration paths) always require a human
-`renovate-merge` approval even when `auto_merge_majors = true`. On the hub,
-Renovate merges (automatic and approved `renovate-merge` cards) are also held
-whenever `release_hold`, `deploy_hold`, an active deploy soak, or a
-`rolling_out`/`soaking` release run affecting the repository is active, failing
-closed when that state cannot be read.
+under its own rules, and supervisor bead creation automatically adds
+`gate:ready-pr` (and refuses `gate:merged-pr`) on any `renovate-fix` bead. Major
+updates only auto-merge under `auto_merge_majors = true` when the repository
+does not deploy on merge, every changed file is a recognised library-dependency
+manifest/lockfile (or toolchain version / `.github/workflows/*` file), and no
+stateful/live component token matches; anything else (container images, compose,
+Helm, Kubernetes/GitOps, Terraform, migrations, unknown or unreadable files)
+always requires a human `renovate-merge` approval card. On both the hub and
+local/hub-connected watches, Renovate merges (automatic and approved
+`renovate-merge` cards) are also held whenever `release_hold`, `deploy_hold`, an
+active deploy soak, or any non-terminal post-merge release run (`rolling_out`,
+`soaking`, `updating_fleet`, `rolling_back`, `needs_human`, `fixing`,
+`retrying`) affecting the repository is active, failing closed when that state
+cannot be read.
 
 ### Supervisor chores
 

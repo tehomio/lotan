@@ -2940,8 +2940,8 @@ func TestRenovateMergeRefusedDuringRolloutSoakDeployHoldAndForFixOrMajorBypass(t
 		t.Fatal(err)
 	}
 
-	// 3c. Upstream release run in rolling_out targeting actionRepo refuses both
-	// renovate-merge card approval and direct Renovate PR merge.
+	// 3c. Upstream release run in post-merge non-terminal states targeting
+	// actionRepo refuses both renovate-merge card approval and direct Renovate PR merge.
 	run, err := st.CreateReleaseRun(ctx, hubstore.ReleaseRun{
 		RunID: "run-up-1", PlanID: "plan-up", HubRepoID: upstreamRepo, State: hubstore.ReleaseRunRollingOut,
 		CreatedAt: now, UpdatedAt: now,
@@ -2949,14 +2949,47 @@ func TestRenovateMergeRefusedDuringRolloutSoakDeployHoldAndForFixOrMajorBypass(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-51/decide", testToken, `{"decision":"approve"}`); code != http.StatusConflict || body["error"] != "rollout-in-progress" {
-		t.Fatalf("approve during upstream rollout = %d %v, want 409 rollout-in-progress", code, body)
-	}
-	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/52/merge", supTok, `{"headSha":"sha52"}`); code != http.StatusConflict || body["error"] != "rollout-in-progress" {
-		t.Fatalf("direct renovate merge during upstream rollout = %d %v, want 409 rollout-in-progress", code, body)
+	for _, state := range []string{
+		hubstore.ReleaseRunRollingOut,
+		hubstore.ReleaseRunUpdatingFleet,
+		hubstore.ReleaseRunRollingBack,
+		hubstore.ReleaseRunNeedsHuman,
+	} {
+		run.State, run.UpdatedAt = state, now.Add(time.Minute)
+		if err := st.UpdateReleaseRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-51/decide", testToken, `{"decision":"approve"}`); code != http.StatusConflict || body["error"] != "rollout-in-progress" {
+			t.Fatalf("approve during upstream %s = %d %v, want 409 rollout-in-progress", state, code, body)
+		}
+		if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/52/merge", supTok, `{"headSha":"sha52"}`); code != http.StatusConflict || body["error"] != "rollout-in-progress" {
+			t.Fatalf("direct renovate merge during upstream %s = %d %v, want 409 rollout-in-progress", state, code, body)
+		}
 	}
 	if len(prs.merges()) != 0 {
 		t.Fatalf("merges while held = %+v, want none", prs.merges())
+	}
+
+	// 4. Hand-filed renovate-fix beads auto-add gate:ready-pr and refuse gate:merged-pr.
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/beads", supTok,
+		`{"title":"fix renovate #51","labels":["no-spec","renovate-fix"]}`); code != http.StatusCreated {
+		t.Fatalf("create renovate-fix bead = %d %v, want 201", code, body)
+	} else {
+		beadObj, _ := body["bead"].(map[string]any)
+		rawLabels, _ := beadObj["labels"].([]any)
+		var gotLabels []string
+		for _, l := range rawLabels {
+			if s, ok := l.(string); ok {
+				gotLabels = append(gotLabels, s)
+			}
+		}
+		if !slices.Contains(gotLabels, "gate:ready-pr") {
+			t.Fatalf("hand-filed renovate-fix labels = %v, want gate:ready-pr added automatically", gotLabels)
+		}
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/beads", supTok,
+		`{"title":"bad renovate fix","labels":["no-spec","renovate-fix","gate:merged-pr"]}`); code != http.StatusBadRequest {
+		t.Fatalf("create renovate-fix bead with gate:merged-pr = %d %v, want 400", code, body)
 	}
 
 	// Once the upstream run finishes, approving the pending card succeeds and merges.
@@ -2969,5 +3002,80 @@ func TestRenovateMergeRefusedDuringRolloutSoakDeployHoldAndForFixOrMajorBypass(t
 	}
 	if len(prs.merges()) != 1 || prs.merges()[0].Number != 51 {
 		t.Fatalf("merges after approval = %+v, want PR #51", prs.merges())
+	}
+}
+
+type fakePullRequestsWithFiles struct {
+	*fakePullRequests
+	files    map[int][]string
+	filesErr error
+}
+
+func (f *fakePullRequestsWithFiles) PRFiles(_ context.Context, _ hubstore.Repo, number int) ([]string, error) {
+	if f.filesErr != nil {
+		return nil, f.filesErr
+	}
+	return f.files[number], nil
+}
+
+func TestSupervisorDirectMergeMajorRenovateFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
+		HubRepoID: actionRepo, Mode: hubstore.ModeAcceptingCapabilities, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	livePR := supervisorforge.PRSummary{
+		Number: 61, Title: "chore(deps): update helm release ingress-nginx to v5",
+		Body: "| ingress-nginx | `4.11.0` -> `5.0.0` | major |", HeadRef: "renovate/ingress-nginx-5.x",
+		HeadSHA: "sha61", Author: "renovate[bot]",
+		ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+	}
+	libPR := supervisorforge.PRSummary{
+		Number: 62, Title: "chore(deps): update module github.com/spf13/cobra to v2",
+		Body: "| github.com/spf13/cobra | `1.8.0` -> `2.0.0` | major |", HeadRef: "renovate/cobra-2.x",
+		HeadSHA: "sha62", Author: "renovate[bot]",
+		ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+	}
+	supTok := mint(t, st, "sup-direct", RoleSupervisor, actionRepo)
+
+	// 1. Without PRFileLister, direct non-admin merge refuses every major (fail closed).
+	noFilesPRs := &fakePullRequests{open: []supervisorforge.PRSummary{livePR, libPR}}
+	_, baseNoFiles := startServer(t, Options{
+		AuthToken: testToken, Store: st, PullRequests: noFilesPRs,
+	})
+	if code, body := apiJSON(t, http.MethodPost, baseNoFiles+actionRepoURL+"/prs/61/merge", supTok, `{"headSha":"sha61"}`); code != http.StatusConflict || body["error"] != "major-approval-required" {
+		t.Fatalf("live-path major without file lister = %d %v, want 409 major-approval-required", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodPost, baseNoFiles+actionRepoURL+"/prs/62/merge", supTok, `{"headSha":"sha62"}`); code != http.StatusConflict || body["error"] != "major-approval-required" {
+		t.Fatalf("lib major without file lister = %d %v, want 409 major-approval-required", code, body)
+	}
+
+	// 2. With PRFileLister, live path is refused, unreadable files fail closed,
+	// and a pure library manifest major in a non-deploying repo succeeds.
+	withFiles := &fakePullRequestsWithFiles{
+		fakePullRequests: &fakePullRequests{open: []supervisorforge.PRSummary{livePR, libPR}},
+		files: map[int][]string{
+			61: {"clusters/prod/ingress/helmrelease.yaml"},
+			62: {"go.mod", "go.sum"},
+		},
+	}
+	_, baseFiles := startServer(t, Options{
+		AuthToken: testToken, Store: st, PullRequests: withFiles,
+	})
+	if code, body := apiJSON(t, http.MethodPost, baseFiles+actionRepoURL+"/prs/61/merge", supTok, `{"headSha":"sha61"}`); code != http.StatusConflict || body["error"] != "major-approval-required" {
+		t.Fatalf("live-path major with file lister = %d %v, want 409 major-approval-required", code, body)
+	}
+	withFiles.filesErr = errors.New("forge 500")
+	if code, body := apiJSON(t, http.MethodPost, baseFiles+actionRepoURL+"/prs/62/merge", supTok, `{"headSha":"sha62"}`); code != http.StatusConflict || body["error"] != "major-approval-required" {
+		t.Fatalf("unreadable files major = %d %v, want 409 major-approval-required", code, body)
+	}
+	withFiles.filesErr = nil
+	if code, body := apiJSON(t, http.MethodPost, baseFiles+actionRepoURL+"/prs/62/merge", supTok, `{"headSha":"sha62"}`); code != http.StatusOK {
+		t.Fatalf("pure library major on non-deploying repo = %d %v, want 200", code, body)
 	}
 }

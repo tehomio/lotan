@@ -28,6 +28,7 @@ import (
 
 // Compile-time proof that the adapter is what the hub server consumes.
 var _ hubserver.PullRequests = (*PullRequestsAdapter)(nil)
+var _ hubserver.PRFileLister = (*PullRequestsAdapter)(nil)
 
 const (
 	testToken = "ghs_" + "T0kenT0kenT0kenT0kenT0ken12"

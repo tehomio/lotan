@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -115,7 +116,7 @@ func newSupervisorFlowKitWithStore(cfg config.Config, home string, server config
 			Git:    gitCloseout{run: process.Default, gh: forge.NewGHRunner(cfg.Forge, nil)},
 			GH:     ghCloseout{cfg: cfg.Forge},
 		},
-		&supervisorflows.RenovateFlow{Beads: &bdFixBeads{}, Targets: renovateTargets(targets)},
+		&supervisorflows.RenovateFlow{Beads: &bdFixBeads{}, Targets: renovateTargets(targets, hub)},
 		&supervisorflows.ChoresFlow{Beads: &bdChoreBeads{}, Repos: choreRepos(targets)},
 		&supervisorflows.UnblockFlow{Source: unblockSource},
 		release,
@@ -179,9 +180,9 @@ func newSupervisorFlowKitWithStore(cfg config.Config, home string, server config
 }
 
 // renovateTargets lists, each tick, the local repositories whose layered
-// [supervisor.renovate] is enabled, each with its own guardrails, forge and
-// loop to admit a fix bead on.
-func renovateTargets(targets targetResolver) func(context.Context) ([]supervisorflows.RenovateTarget, error) {
+// [supervisor.renovate] is enabled, each with its own guardrails, forge,
+// deploy-on-merge flag, rollout hold state, and loop to admit a fix bead on.
+func renovateTargets(targets targetResolver, hub *hubAPIClient) func(context.Context) ([]supervisorflows.RenovateTarget, error) {
 	return func(ctx context.Context) ([]supervisorflows.RenovateTarget, error) {
 		resolved, err := targets.Resolve(ctx)
 		if err != nil {
@@ -192,17 +193,112 @@ func renovateTargets(targets targetResolver) func(context.Context) ([]supervisor
 			if !t.Local || !t.Config.Supervisor.Renovate.Enabled {
 				continue
 			}
+			deploys := localDeploysOnMerge(t)
+			held, holdReason := localRenovateRolloutHold(ctx, hub, t, deploys)
 			out = append(out, supervisorflows.RenovateTarget{
-				RepoRoot:       t.RepoRoot,
-				Renovate:       t.Config.Supervisor.Renovate,
-				Guardrails:     t.Config.Guardrails,
-				Forge:          supervisorforge.NewGH(t.Config.Forge, nil),
-				ClientID:       unblockClientID(t),
-				DeploysOnMerge: localDeploysOnMerge(t),
+				RepoRoot:          t.RepoRoot,
+				Renovate:          t.Config.Supervisor.Renovate,
+				Guardrails:        t.Config.Guardrails,
+				Forge:             supervisorforge.NewGH(t.Config.Forge, nil),
+				ClientID:          unblockClientID(t),
+				DeploysOnMerge:    deploys,
+				RolloutHold:       held,
+				RolloutHoldReason: holdReason,
 			})
 		}
 		return out, nil
 	}
+}
+
+// localRenovateRolloutHold consults the Hub's release-train holds, active
+// deploy soaks, and non-terminal post-merge release runs for a local target.
+// When the repository deploys on merge and no hold source is configured or
+// readable, it fails closed (RolloutHold=true) so Renovate merges wait until
+// rollout/soak state can be verified.
+func localRenovateRolloutHold(ctx context.Context, hub *hubAPIClient, t supervisorTarget, deploysOnMerge bool) (bool, string) {
+	if hub == nil {
+		if deploysOnMerge {
+			return true, "repository deploys on merge and no hub hold source is configured (failing closed)"
+		}
+		return false, ""
+	}
+	cfg := t.Config
+	if cfg.RepoRoot == "" {
+		cfg.RepoRoot = t.RepoRoot
+	}
+	repoID, err := hubRepoIDFor(cfg)
+	if err != nil || repoID == "" {
+		if deploysOnMerge || t.ClientID != "" {
+			return true, "cannot identify hub repository for rollout hold check (failing closed)"
+		}
+		return false, ""
+	}
+	qctx, cancel := context.WithTimeout(ctx, supervisorHubQueryTimeout)
+	defer cancel()
+
+	// 1. Release train holds (release_hold / deploy_hold).
+	raw, err := hub.call(qctx, serverAction{method: http.MethodGet, path: repoPath(repoID, "release-train")})
+	if err != nil {
+		var refused *hubActionError
+		if !deploysOnMerge && errors.As(err, &refused) && refused.status == http.StatusNotFound {
+			return false, ""
+		}
+		return true, "hub release-train state unreadable (failing closed)"
+	}
+	var rt struct {
+		DeployHold  bool   `json:"deployHold"`
+		ReleaseHold bool   `json:"releaseHold"`
+		HoldReason  string `json:"holdReason"`
+	}
+	if err := json.Unmarshal(raw, &rt); err != nil {
+		return true, "hub release-train response unreadable (failing closed)"
+	}
+	if rt.ReleaseHold {
+		return true, "release hold is active"
+	}
+	if rt.DeployHold {
+		return true, "deploy hold is active"
+	}
+
+	// 2. Active deploy soaks.
+	soakRaw, err := hub.call(qctx, serverAction{method: http.MethodGet, path: repoPath(repoID, "soaks") + "?limit=20"})
+	if err != nil {
+		var refused *hubActionError
+		if !errors.As(err, &refused) || refused.status != http.StatusNotImplemented {
+			return true, "hub deploy soak state unreadable (failing closed)"
+		}
+	} else {
+		var soaksDoc struct {
+			Soaks []struct {
+				SoakID string `json:"soakId"`
+				Status string `json:"status"`
+			} `json:"soaks"`
+		}
+		if err := json.Unmarshal(soakRaw, &soaksDoc); err != nil {
+			return true, "hub deploy soak response unreadable (failing closed)"
+		}
+		for _, sk := range soaksDoc.Soaks {
+			if sk.Status == "verifying" || sk.Status == "soaking" {
+				return true, fmt.Sprintf("deploy soak %s is %s", sk.SoakID, sk.Status)
+			}
+		}
+	}
+
+	// 3. Active post-merge release runs.
+	runs, err := listReleaseRuns(qctx, hub, repoID, releaseRunListLimit)
+	if err != nil {
+		var refused *hubActionError
+		if !errors.As(err, &refused) || refused.status != http.StatusNotImplemented {
+			return true, "hub release run state unreadable (failing closed)"
+		}
+	} else {
+		for _, run := range runs.Runs {
+			if hubstore.ReleaseRunHoldsRenovate(run.State) {
+				return true, fmt.Sprintf("release run %s is %s", run.RunID, run.State)
+			}
+		}
+	}
+	return false, ""
 }
 
 // localDeploysOnMerge reports whether a local repository's merges deploy live

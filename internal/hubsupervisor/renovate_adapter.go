@@ -208,7 +208,7 @@ func (t *ServerRenovateTargets) Targets(ctx context.Context) ([]supervisorflows.
 	)
 	if t.Rollout != nil {
 		activeRuns, activeRunsErr = t.Rollout.ListReleaseRuns(ctx, hubstore.ReleaseRunFilter{
-			States: []string{hubstore.ReleaseRunRollingOut, hubstore.ReleaseRunSoaking},
+			States: hubstore.RenovateHoldReleaseRunStates(),
 		})
 	}
 	out := make([]supervisorflows.RenovateTarget, 0, len(repos))

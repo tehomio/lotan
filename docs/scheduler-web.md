@@ -1421,25 +1421,31 @@ is audited as `denied`.
   `*.sops.*`, `*.sops`, `*.pem`, `*.key`, shared with `DeployFlow`) or a green
   PR on `renovate-major-approval`, it opens a deterministic `renovate-merge`
   card pinned to repo, PR number, `head_sha`, and `merge_method`, and withdraws
-  pending cards whose PR closed, merged, or moved to a new head SHA. Major
-  updates of stateful or live targets (any repository whose merges deploy —
-  `continuous-gitops`, `staged-monorepo`, a configured deploy adapter, or a
-  `release_control.rollout_repo` target — plus stateful datastore/observability
-  components and live cluster/GitOps paths) always require a `renovate-merge`
-  approval card even when `auto_merge_majors = true`, and non-admin direct
-  merges of those PRs are refused with `409 major-approval-required`.
-  `renovate-fix` beads are filed with `gate:ready-pr` and explicit no-merge
-  instructions so workers stop once checks are green; direct merges naming a
-  `renovate-fix` bead are refused with `409 renovate-fix-no-merge`. Approving
-  a `renovate-merge` card checks forge availability, card payload match,
-  matching `head_sha`, merge readiness, `release_hold`, `deploy_hold`, active
-  deploy soaks, and active `rolling_out`/`soaking` release runs (including
-  upstream runs targeting this repository as their rollout repository, failing
-  closed when state is unreadable) before resolving the card (leaving it
-  `pending` and retryable on `409`, including `409 rollout-in-progress`), then
-  resolves the card, merges the PR server-side pinned to `head_sha` and
-  `merge_method`, and audits both `approval.decide` and `pr.merge`; rejecting
-  skips merge execution. A
+  pending cards whose PR closed, merged, or moved to a new head SHA. Under
+  `auto_merge_majors = true`, a major update may auto-merge only when the
+  repository does not deploy on merge (not `continuous-gitops`,
+  `staged-monorepo`, deploy-enabled/adapter-configured, or a
+  `release_control.rollout_repo` target), every changed file is a recognised
+  library-dependency manifest/lockfile (or toolchain version /
+  `.github/workflows/*` file), and no stateful/live component token matches;
+  anything else (including unreadable or unavailable file lists) requires a
+  `renovate-merge` approval card, and non-admin direct merges of those PRs are
+  refused with `409 major-approval-required`. `renovate-fix` beads are filed
+  with `gate:ready-pr` and explicit no-merge instructions (and
+  `POST /api/v1/repos/{repoId}/beads` automatically adds `gate:ready-pr` and
+  refuses `gate:merged-pr` on `renovate-fix` beads) so workers stop once checks
+  are green; direct merges naming a `renovate-fix` bead are refused with
+  `409 renovate-fix-no-merge`. Approving a `renovate-merge` card checks forge
+  availability, card payload match, matching `head_sha`, merge readiness,
+  `release_hold`, `deploy_hold`, active deploy soaks, and any non-terminal
+  post-merge release run (`rolling_out`, `soaking`, `updating_fleet`,
+  `rolling_back`, `needs_human`, `fixing`, `retrying`, including upstream runs
+  targeting this repository as their rollout repository, failing closed when
+  state is unreadable) before resolving the card (leaving it `pending` and
+  retryable on `409`, including `409 rollout-in-progress`), then resolves the
+  card, merges the PR server-side pinned to `head_sha` and `merge_method`, and
+  audits both `approval.decide` and `pr.merge`; rejecting skips merge
+  execution. A
   decision also wakes the connected supervisors that may see the repository
   with an `actionable` `SupervisorWake{kind: "approval-decided"}`, which opens
   no escalation and closes the ones about that card, its target or its bead.
