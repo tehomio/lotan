@@ -1116,6 +1116,35 @@ client_secret_env = "ITEST_OIDC_SECRET"
 		t.Fatal(err)
 	}
 	leaks("runtime-state.json", string(raw))
+
+	// Hub-mode supervisorrun disables local [supervisor.vault] renewal by default
+	// (local_renew_in_hub_mode = false) so only lotan-server renews Vault.
+	s := w.StartServer()
+	w.userConfig(`[server]
+enabled = true
+address = "` + s.Addr + `"
+token_file = "` + s.TokenFile + `"
+admin_token_file = "` + s.TokenFile + `"
+
+[supervisor.vault]
+enabled = true
+address = "` + vault.URL + `"
+token_file = "` + tokenFile + `"
+`)
+	lookupsBefore, renewalsBefore := vault.Counts()
+	pHub := w.startSupervisor("sup-hub-vault", w.Repo)
+	WaitFor(t, supStepTimeout, "hub-mode supervisor to connect to lotan-server", func() bool {
+		var list hubpb.SupervisorList
+		hubGet(t, s, "/api/v1/supervisors", &list)
+		return slices.ContainsFunc(list.GetSupervisors(), func(info *hubpb.SupervisorInfo) bool {
+			return info.GetSupervisorId() == "sup-hub-vault"
+		})
+	})
+	if lookupsAfter, renewalsAfter := vault.Counts(); lookupsAfter != lookupsBefore || renewalsAfter != renewalsBefore {
+		t.Errorf("hub-mode supervisor performed local Vault calls (lookups %d->%d, renewals %d->%d), want disabled by default when local_renew_in_hub_mode=false",
+			lookupsBefore, lookupsAfter, renewalsBefore, renewalsAfter)
+	}
+	pHub.terminate()
 }
 
 // ---- IT-SUP-09 --------------------------------------------------------------
@@ -1510,6 +1539,18 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 		open, triaging, ok := hubSupervisorCounts(t, s, id)
 		return ok && open == 0 && triaging == 2
 	})
+	// Verify the thin supervisor returned structured SupervisorAck{outcome:"ok"}
+	// on SupervisorConnect wakes, advancing wakes_delivered on the hub.
+	WaitFor(t, supStepTimeout, "the hub to report wakes_delivered >= 2 for "+id, func() bool {
+		var list hubpb.SupervisorList
+		hubGet(t, s, "/api/v1/supervisors", &list)
+		for _, info := range list.GetSupervisors() {
+			if info.GetSupervisorId() == id && info.GetWakesDelivered() >= 2 {
+				return true
+			}
+		}
+		return false
+	})
 	res := w.lotan(w.Repo, "supervisor", "escalation", "list", "--disposition", "triaging", "--json")
 	if res.Code != 0 || !strings.Contains(res.Stdout, extendID) || !strings.Contains(res.Stdout, escalateID) {
 		t.Errorf("escalation list --disposition triaging: exit %d\n%s%s\nwant both triaging escalations", res.Code, res.Stdout, res.Stderr)
@@ -1609,6 +1650,27 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 		return ok && open == 3 && triaging == 0
 	})
 	p.terminate()
+
+	// ---- host-side MCP health probe & structured skipped SupervisorAck ----
+	// Verify the MCPHealthTracker / SendWake / hub_bridge contract directly so
+	// we don't wait 2 * 30s (the minimum mcp_health_interval_seconds).
+	t.Run("mcp-health-and-wake-ack", func(t *testing.T) {
+		tracker := supervisorrun.NewMCPHealthTracker(supervisorrun.DefaultMCPFailureThreshold)
+		unhealthy, count := tracker.RecordFailure("grafana", errors.New("eof"))
+		if unhealthy || count != 1 || tracker.IsUnhealthy("grafana") {
+			t.Fatalf("after 1st failure: unhealthy=%v count=%d isUnhealthy=%v; want false, 1, false", unhealthy, count, tracker.IsUnhealthy("grafana"))
+		}
+		unhealthy, count = tracker.RecordFailure("grafana", errors.New("eof"))
+		if !unhealthy || count != 2 || !tracker.IsUnhealthy("grafana") {
+			t.Fatalf("after 2nd failure: unhealthy=%v count=%d isUnhealthy=%v; want true, 2, true", unhealthy, count, tracker.IsUnhealthy("grafana"))
+		}
+		if got := tracker.UnhealthyServers(); !slices.Equal(got, []string{"grafana"}) {
+			t.Errorf("UnhealthyServers() = %v, want [grafana]", got)
+		}
+		if !tracker.RecordSuccess("grafana") || tracker.IsUnhealthy("grafana") {
+			t.Errorf("RecordSuccess did not clear unhealthy state for grafana")
+		}
+	})
 }
 
 // ---- IT-SUP-12 --------------------------------------------------------------

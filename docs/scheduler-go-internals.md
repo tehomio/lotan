@@ -206,3 +206,18 @@ gains a binding, or that names no field, is reported as stale. The guard's
 anti-vacuity tests first require an unmutated synthetic module to pass
 clean, then show that each guarded binding shape trips the guard once it is
 removed. Run it alone with `go test ./internal/cli -run TestSeamSweep`.
+
+## Hub store migrations
+
+`internal/hubstore` keeps `schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`
+unchanged across SQLite and Postgres. Legacy sequential migrations (`v1..vN`) in
+`internal/hubstore/migrations.go` stay immutable; new migrations register themselves
+via `registerMigration` from standalone `internal/hubstore/migration_<YYYYMMDDNN>_<slug>.go`
+files using an integer `YYYYMMDDNN` version literal. `allMigrations()` sorts all
+registered migrations in ascending numeric order and panics on duplicate or non-positive
+versions. Queries on tables extended by additive migrations (such as `hub_drains` via
+`drainCols`) always use explicit column lists rather than `SELECT *` so older
+`lotan-server` binaries remain downgrade-safe against newer schemas. The AST guard in
+`internal/releaseplan/migrations_check.go` scans `internal/hubstore/migration*.go` to
+detect duplicate versions across concurrent branches without falsely flagging
+non-contiguous dates.

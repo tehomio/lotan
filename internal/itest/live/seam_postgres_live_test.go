@@ -816,4 +816,102 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	if kept, err := stores[0].ListDevOpsRuns(ctx, hubstore.DevOpsRunFilter{HubRepoID: doOther}); err != nil || len(kept) != 1 {
 		t.Fatalf("other repo DevOps runs after DeleteRepo = %+v, %v; want 1 kept", kept, err)
 	}
+
+	// ---- YYYYMMDDNN migration, hub_drains.hold_closeout, and concurrent hub_locks ----
+	pgDB, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("open pgx for schema_migrations check: %v", err)
+	}
+	defer func() { _ = pgDB.Close() }()
+	migRows, err := pgDB.QueryContext(ctx, "SELECT version FROM schema_migrations ORDER BY version")
+	if err != nil {
+		t.Fatalf("SELECT version FROM schema_migrations: %v", err)
+	}
+	var versions []int
+	for migRows.Next() {
+		var v int
+		if err := migRows.Scan(&v); err != nil {
+			t.Fatalf("scan schema_migrations version: %v", err)
+		}
+		versions = append(versions, v)
+	}
+	_ = migRows.Close()
+	if !slices.Contains(versions, 2026122401) || !slices.IsSorted(versions) {
+		t.Fatalf("schema_migrations versions = %v, want ascending including timestamped 2026122401", versions)
+	}
+
+	const opsRepo = "org/ops-autonomy-pg"
+	if err := stores[0].UpsertRepo(ctx, hubstore.Repo{HubRepoID: opsRepo, RepoName: opsRepo, DoltHost: "127.0.0.1", DoltPort: 1, DoltDatabase: "app"}); err != nil {
+		t.Fatalf("UpsertRepo %s: %v", opsRepo, err)
+	}
+	// Drain hold round-trip across two Postgres connections + downgrade-safe
+	// pre-hold column list read.
+	if err := stores[0].PutDrain(ctx, hubstore.Drain{
+		HubRepoID: opsRepo, BeadID: "ops-epic-1", Kind: "epic", Rank: 0, SetBy: "admin", SetAt: now,
+		HoldCloseout: true, HoldReason: "pg staging hold", HeldBy: "admin",
+	}); err != nil {
+		t.Fatalf("PutDrain held: %v", err)
+	}
+	drains, err := stores[1].ListDrains(ctx, opsRepo)
+	if err != nil || len(drains) != 1 || !drains[0].HoldCloseout || drains[0].HoldReason != "pg staging hold" || drains[0].HeldBy != "admin" {
+		t.Fatalf("ListDrains on second connection = %+v, %v; want hold_closeout=true", drains, err)
+	}
+	var legacyBead string
+	if err := pgDB.QueryRowContext(ctx, "SELECT bead_id FROM hub_drains WHERE hub_repo_id = $1 AND bead_id = $2", opsRepo, "ops-epic-1").Scan(&legacyBead); err != nil || legacyBead != "ops-epic-1" {
+		t.Fatalf("downgrade-safe explicit-column read of hub_drains = %q, %v", legacyBead, err)
+	}
+	if err := stores[1].SetDrainHold(ctx, opsRepo, "ops-epic-1", false, "", ""); err != nil {
+		t.Fatalf("SetDrainHold false: %v", err)
+	}
+	if drains, err = stores[0].ListDrains(ctx, opsRepo); err != nil || len(drains) != 1 || drains[0].HoldCloseout {
+		t.Fatalf("ListDrains after unhold = %+v, %v; want hold_closeout=false", drains, err)
+	}
+
+	// Concurrent hub_locks racing across two Postgres connections.
+	const lockKey = "pg-tf-homelab"
+	var (
+		lwg         sync.WaitGroup
+		lmu         sync.Mutex
+		lockWinners []string
+		lockErrs    []error
+	)
+	for i := range racers {
+		lwg.Add(1)
+		go func() {
+			defer lwg.Done()
+			owner := fmt.Sprintf("lease-%d", i)
+			ok, holder, err := stores[i%2].AcquireLock(ctx, hubstore.Lock{
+				LockKey: lockKey, OwnerKind: "lease", OwnerID: owner, HubRepoID: opsRepo,
+				AcquiredAt: now, ExpiresAt: now.Add(5 * time.Minute),
+			})
+			lmu.Lock()
+			defer lmu.Unlock()
+			if err != nil {
+				lockErrs = append(lockErrs, err)
+				return
+			}
+			if ok {
+				lockWinners = append(lockWinners, owner)
+			} else if holder.OwnerID == "" {
+				lockErrs = append(lockErrs, fmt.Errorf("loser %s got empty holder", owner))
+			}
+		}()
+	}
+	lwg.Wait()
+	if len(lockErrs) > 0 || len(lockWinners) != 1 {
+		t.Fatalf("%d concurrent AcquireLock calls: winners=%v errs=%v; want exactly 1 winner", racers, lockWinners, lockErrs)
+	}
+	winner := lockWinners[0]
+	if liveLocks, err := stores[1].ListLocks(ctx, opsRepo, now); err != nil || len(liveLocks) != 1 || liveLocks[0].OwnerID != winner {
+		t.Fatalf("ListLocks on second connection = %+v, %v; want 1 lock owned by %s", liveLocks, err, winner)
+	}
+	if renewed, err := stores[1].RenewLock(ctx, lockKey, "lease", winner, now.Add(10*time.Minute)); err != nil || !renewed {
+		t.Fatalf("RenewLock by winner = %v, %v; want true", renewed, err)
+	}
+	if err := stores[0].DeleteRepo(ctx, opsRepo); err != nil {
+		t.Fatalf("DeleteRepo %s: %v", opsRepo, err)
+	}
+	if liveLocks, err := stores[1].ListLocks(ctx, opsRepo, now); err != nil || len(liveLocks) != 0 {
+		t.Fatalf("ListLocks after DeleteRepo = %+v, %v; want empty", liveLocks, err)
+	}
 }

@@ -70,10 +70,12 @@ type DoltIssue struct {
 	// Ephemeral marks a wisp, which List never returns.
 	Ephemeral bool
 	// Parent is the parent-child target; Blockers are "blocks" targets;
-	// CausedBy are the non-blocking "caused-by" targets.
-	Parent   string
-	Blockers []string
-	CausedBy []string
+	// CausedBy are the non-blocking "caused-by" targets; DiscoveredFrom are
+	// the non-blocking "discovered-from" targets.
+	Parent         string
+	Blockers       []string
+	CausedBy       []string
+	DiscoveredFrom []string
 
 	created time.Time
 	closed  time.Time
@@ -119,6 +121,7 @@ func (d *DoltServer) Put(is DoltIssue) {
 	cp.Labels = slices.Clone(is.Labels)
 	cp.Blockers = slices.Clone(is.Blockers)
 	cp.CausedBy = slices.Clone(is.CausedBy)
+	cp.DiscoveredFrom = slices.Clone(is.DiscoveredFrom)
 	d.byID[is.ID] = &cp
 }
 
@@ -134,6 +137,7 @@ func (d *DoltServer) Issue(id string) (DoltIssue, bool) {
 	cp.Labels = slices.Clone(is.Labels)
 	cp.Blockers = slices.Clone(is.Blockers)
 	cp.CausedBy = slices.Clone(is.CausedBy)
+	cp.DiscoveredFrom = slices.Clone(is.DiscoveredFrom)
 	return cp, true
 }
 
@@ -572,6 +576,9 @@ func (d *DoltServer) query(m *myConn, raw string) error {
 			for _, c := range is.CausedBy {
 				edge(c, "caused-by")
 			}
+			for _, df := range is.DiscoveredFrom {
+				edge(df, "discovered-from")
+			}
 		}
 		return m.rows(strCols("issue_id", "depends_on_issue_id", "type", "status"), rows)
 	case strings.HasPrefix(q, "SELECT COUNT(DISTINCT i.id) FROM issues i"):
@@ -649,6 +656,8 @@ func (d *DoltServer) query(m *myConn, raw string) error {
 		return d.insertIssueLocked(m, q, lits)
 	case strings.HasPrefix(q, "INSERT INTO dependencies"):
 		return d.insertDependencyLocked(m, lits)
+	case strings.HasPrefix(q, "DELETE FROM dependencies"):
+		return d.deleteDependencyLocked(m, lits)
 	case strings.HasPrefix(q, "UPDATE issues SET metadata ="):
 		is := d.byID[lits[len(lits)-1]]
 		if is == nil {
@@ -903,8 +912,46 @@ func (d *DoltServer) insertDependencyLocked(m *myConn, lits []string) error {
 			return m.ok(0)
 		}
 		is.CausedBy = append(is.CausedBy, target)
+	case "discovered-from":
+		if slices.Contains(is.DiscoveredFrom, target) {
+			return m.ok(0)
+		}
+		is.DiscoveredFrom = append(is.DiscoveredFrom, target)
 	default:
 		return m.fail(1105, "itest dolt double: unsupported dependency type "+lits[2])
 	}
 	return m.ok(1)
+}
+
+func (d *DoltServer) deleteDependencyLocked(m *myConn, lits []string) error {
+	if len(lits) < 3 {
+		return m.fail(1105, "itest dolt double: malformed dependency delete")
+	}
+	is := d.byID[lits[0]]
+	if is == nil {
+		return m.ok(0)
+	}
+	target, kind := lits[1], lits[2]
+	switch kind {
+	case "parent-child":
+		if is.Parent != target {
+			return m.ok(0)
+		}
+		is.Parent = ""
+		return m.ok(1)
+	case "blocks":
+		n := len(is.Blockers)
+		is.Blockers = slices.DeleteFunc(is.Blockers, func(s string) bool { return s == target })
+		return m.ok(n - len(is.Blockers))
+	case "caused-by":
+		n := len(is.CausedBy)
+		is.CausedBy = slices.DeleteFunc(is.CausedBy, func(s string) bool { return s == target })
+		return m.ok(n - len(is.CausedBy))
+	case "discovered-from":
+		n := len(is.DiscoveredFrom)
+		is.DiscoveredFrom = slices.DeleteFunc(is.DiscoveredFrom, func(s string) bool { return s == target })
+		return m.ok(n - len(is.DiscoveredFrom))
+	default:
+		return m.fail(1105, "itest dolt double: unsupported dependency delete type "+kind)
+	}
 }

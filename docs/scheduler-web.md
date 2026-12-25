@@ -113,7 +113,12 @@ A TOML file the operator owns (never read from a repository). Every problem in i
 ```toml
 [vault]                      # optional; the server's own Vault client
 address = "https://vault.example:8200"   # https, or http to loopback; no user info
-token_file = "/etc/lotan/vault-token"    # required; re-read on every call
+auth_method = "token"        # "token" (default) | "kubernetes" | "approle"
+token_file = "/etc/lotan/vault-token"    # auth_method="token": re-read on every call
+# auth_method="kubernetes": k8s_mount = "kubernetes", k8s_role = "lotan-server",
+#   k8s_jwt_file = "/var/run/secrets/kubernetes.io/serviceaccount/token" (re-read per login)
+# auth_method="approle":    approle_mount = "approle", role_id_file = "...", secret_id_file = "..."
+# max_reauth_failures = 3    # 1..20; consecutive login failures before vault-reauth escalation
 namespace = ""               # also: ca_cert, ca_path, timeout
 renew_interval = "10m"       # 1m..24h; renews the server's own token
 worker_policy = "lotan-worker"           # per-lease worker token policy (default for every repo)
@@ -128,10 +133,18 @@ never_unattended = ["destructive", "secrets"]
 require_approval = true
 default_adapter = "homelab-k8s"   # optional; must name a declared adapter
 [deploy.adapters.homelab-k8s]  # trusted deploy adapters for POST /api/v1/repos/{id}/deploy
-command = ["/usr/local/bin/lotan-deploy-k8s", "--env", "prod"]  # absolute argv[0], no shell
+kind = "local"               # "local" (default) | "github_workflow" (CI-brokered via GitHub OIDC)
+command = ["/usr/local/bin/lotan-deploy-k8s", "--env", "prod"]  # local: absolute argv[0], no shell
 timeout = "10m"
 require_approval = true
-vault_policy = "lotan-deploy-homelab"   # needs [vault]; mints a short-lived VAULT_TOKEN per run
+never_blanket = false        # true requires per-run RoleAdmin approval even under blanket deploy auth
+# lock_key = "tf-homelab"    # optional hub_locks mutual exclusion shared with lock:<key> beads (409 lock-held)
+# lock_ttl = "30m"           # optional TTL for lock_key
+# kind = "github_workflow": workflow_repo = "org/repo", workflow_file = "deploy.yml",
+#   workflow_ref = "main", workflow_target = "homelab" (refuses command/vault_policy; returns 202 Accepted;
+#   CI runner claims via OIDC POST /api/v1/deploy-jobs/{jobId}/claim and reports via /result;
+#   status read via GET /api/v1/repos/{repoId}/deploy-jobs/{jobId})
+vault_policy = "lotan-deploy-homelab"   # local only; needs [vault]; mints a short-lived VAULT_TOKEN per run
 # also: blast_patterns = ["infra/**"], env = { KUBECONFIG = "/etc/lotan/kubeconfig" }
 # post-deploy smoke check, soak and runtime rollback (absolute non-shell argv like command):
 # verify_command = ["/usr/local/bin/smoke", "--env", "prod"], verify_timeout = "2m"
@@ -162,7 +175,9 @@ lookback_hours = 24          # 1..168
 drain_mode = "auto"          # auto | ask | bead-only
 noise_rewake_occurrences = 5 # 0 disables, else 1..1000
 noise_rewake_cooldown = "6h" # 1m..168h in whole minutes
-# [alerts.sources.<name>]    # transport = "http" | "mcp" ("command" refused); credential_env XOR credential_file XOR [..oidc]
+wake_skip_escalation_threshold = 3  # 1..20 consecutive skipped/degraded/dropped wakes before supervisor-wake-skipped
+# watermark_stale_after = "30m"     # positive duration; alerts source watermark stall -> alert-watermark-stale
+# [alerts.sources.<name>]    # transport = "http" | "mcp" ("command" refused); enabled mcp sources require target_repo or channel_repos; credential_env XOR credential_file XOR [..oidc]
 # [alerts.webhooks.<name>]   # POST /api/v1/alerts/webhook/<name>; secret_file XOR secret_env (re-read through symlinks)
 
 # [defects]                  # breaker/retention knobs of [supervisor.defects]: poll_interval, retention_days, drain_mode,
@@ -248,6 +263,13 @@ installation_id = 7890123
 private_key_file = "/etc/lotan/forge/private-key.pem"
 repositories = ["lotan", "tevel"]   # bare names or owner/repo; scopes the App token
 ```
+
+Additional hub operational-autonomy HTTP routes and UI projections:
+
+- **Drain closeout holds & removal suppression:** `PUT /api/v1/repos/{repoId}/drains/{beadId}/hold` (`RoleAdmin` only; `RoleSupervisor` receives `403` and a `denied` audit row) sets or clears `hold_closeout` and `hold_reason`. Held drains continue building pre-merge children onto `epic/<id>` while suppressing acceptance dispatch and PR closeout/merge; an admin `DELETE /api/v1/repos/{repoId}/drains/{beadId}` records `unblock-suppress` state so `UnblockFlow` does not re-admit the removed drain until a person re-adds it.
+- **Distributed mutual-exclusion locks:** `GET /api/v1/locks?hub_repo_id=` (admin and repo-scoped supervisor; workers receive `403`) lists live `hub_locks` entries shared across `lock:<key>` bead leases and `[deploy.adapters.*]` `lock_key` runs.
+- **CI-brokered deploy jobs:** `POST /api/v1/deploy-jobs/{jobId}/claim` and `POST /api/v1/deploy-jobs/{jobId}/result` accept only GitHub Actions OIDC tokens (`401` for hub bearer tokens; `409` on replay claim); `GET /api/v1/repos/{repoId}/deploy-jobs/{jobId}` returns job status to admins and repo-scoped supervisors without echoing the one-time nonce.
+- **Supervisor wake counters:** `GET /api/v1/supervisors` projects `wakesDelivered`, `wakesSkipped`, and `wakesDropped` per connected supervisor (rendered on the Supervisors view in the Hub UI).
 
 #### Server forge
 

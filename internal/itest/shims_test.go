@@ -551,6 +551,35 @@ func bdShim(s *shimIO) int {
 				b.Labels = append(b.Labels, pos[2])
 			}
 			return 0
+		case "dep":
+			if len(pos) != 3 || (pos[0] != "add" && pos[0] != "remove") {
+				return s.unsupported()
+			}
+			b := st.find(pos[1])
+			if b == nil {
+				return s.fail("no issue found matching %q", pos[1])
+			}
+			target := pos[2]
+			if pos[0] == "remove" {
+				if b.Parent == target {
+					b.Parent = ""
+				}
+				b.Dependencies = slices.DeleteFunc(b.Dependencies, func(d beads.Dependency) bool {
+					return depTarget(d) == target
+				})
+				return 0
+			}
+			kind := cmp.Or(flags["type"], beads.BlockingDependency)
+			if kind == bdParentChild {
+				b.Parent = target
+				return 0
+			}
+			if !slices.ContainsFunc(b.Dependencies, func(d beads.Dependency) bool {
+				return depTarget(d) == target && depType(d) == kind
+			}) {
+				b.Dependencies = append(b.Dependencies, beads.Dependency{IssueID: b.ID, DependsOnID: target, Type: kind})
+			}
+			return 0
 		case "config":
 			if len(pos) != 2 || pos[0] != "get" || pos[1] != "actor" {
 				return s.unsupported()

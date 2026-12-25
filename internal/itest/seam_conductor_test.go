@@ -1602,10 +1602,18 @@ func TestITCond07PostMergeCloseoutBlockedParkAndWedged(t *testing.T) {
 	first.Priority = &p0
 	postMerge := condBead("task-3", "Wire the main-only workflow", "task", "epic-1")
 	postMerge.Labels = []string{"post-merge"}
+	chorePre := condBead("task-4", "Pre-merge work for chore epic", "task", "epic-2")
+	chorePre.Status = beads.StatusClosed
+	choreChild := condBead("task-5", "Sync Miro board after merge", "task", "epic-2")
+	choreChild.Labels = []string{"post-merge-chore"}
+	downstream := condBead("task-6", "Downstream work blocked by epic-2", "task", "")
+	downstream.Dependencies = []beads.Dependency{{IssueID: "task-6", DependsOnID: "epic-2", Type: beads.BlockingDependency}}
 	w := newCondWorld(t, ctx, condOpts{
 		beads: []BdBead{
 			condBead("epic-1", "Ship the two-phase epic", "epic", ""), first,
 			condBead("task-2", "More pre-merge work", "task", "epic-1"), postMerge,
+			condBead("epic-2", "Ship the chore epic", "epic", ""), chorePre, choreChild,
+			downstream,
 		},
 		worker:   "harness = \"generic\"\ncommand = [\"/bin/sh\", \"-c\", " + strconv.Quote(script) + "]",
 		extra:    "[zellij]\nmax_panes = 1\n",
@@ -1741,6 +1749,56 @@ func TestITCond07PostMergeCloseoutBlockedParkAndWedged(t *testing.T) {
 	}
 	if n != 1 || w.remoteRef(t, "epic/epic-1") == "" {
 		t.Fatalf("integration PRs from epic/epic-1 = %d (branch kept: %v), want exactly one over the retained branch", n, w.remoteRef(t, "epic/epic-1") != "")
+	}
+
+	// 7. Standalone parity for post-merge-chore vs blocking post-merge: an epic
+	// whose only remaining child carries post-merge-chore withholds that chore
+	// until epic/epic-2 merges, then detaches it as discovered-from and closes
+	// epic-2 immediately so downstream epic-3 unblocks.
+	w.run(up, "git", "checkout", "--quiet", "-b", "epic/epic-2", "origin/main")
+	writeFile(t, filepath.Join(up, "chore-feature.txt"), "chore feature\n", 0o644)
+	w.run(up, "git", "add", "chore-feature.txt")
+	w.run(up, "git", "commit", "--quiet", "-m", "feat: add chore epic feature")
+	w.run(up, "git", "push", "--quiet", "origin", "epic/epic-2")
+	choreTip := w.run(up, "git", "rev-parse", "HEAD")
+
+	w.must(t, 0, "drain", "add", "epic-2")
+	w.tickUntil(t, "epic-2 integration PR to open", func(c condTick) bool { return c.has("epic-integration", "epic-2", "opened") })
+	if target("task-5") != "" {
+		t.Fatal("post-merge-chore task-5 started before epic/epic-2 merged")
+	}
+	if b := w.bead(t, "epic-2"); b.Status != beads.StatusOpen {
+		t.Fatalf("epic-2 is %q while its integration PR is open, want open", b.Status)
+	}
+	w.run(w.Repo, "git", "--git-dir", w.Origin, "update-ref", "refs/heads/main", choreTip)
+	choreMergeSHA := w.remoteRef(t, "main")
+	UpdateShimState(w.Env, condGhTool, func(st *GhState) {
+		for _, pr := range st.PRs {
+			if pr["headRefName"] == "epic/epic-2" {
+				pr["state"], pr["headRefOid"], pr["mergeCommit"] = "MERGED", choreMergeSHA, map[string]any{"oid": choreMergeSHA}
+			}
+		}
+	})
+	closedChore := w.tickUntil(t, "epic-2 to close on merge detaching task-5", func(c condTick) bool { return c.has("epic-closed", "epic-2", "") })
+	if !closedChore.has("focus-cleared", "epic-2", "") {
+		t.Fatalf("epic-2 closing tick: %s, want the drain cleared", closedChore.kinds())
+	}
+	if b := w.bead(t, "epic-2"); b.Status != beads.StatusClosed {
+		t.Fatalf("epic-2 status = %q after merge with only post-merge-chore child, want closed", b.Status)
+	}
+	detached := w.bead(t, "task-5")
+	if detached.Status != beads.StatusOpen || detached.Parent != "" {
+		t.Fatalf("detached chore task-5 = %+v, want status open and Parent cleared", detached)
+	}
+	if !slices.ContainsFunc(detached.Dependencies, func(d beads.Dependency) bool {
+		return depTarget(d) == "epic-2" && depType(d) == beads.DiscoveredFromDependency
+	}) {
+		t.Errorf("detached chore task-5 deps = %+v, want discovered-from epic-2", detached.Dependencies)
+	}
+	var bdState BdState
+	w.ReadShimState("bd", &bdState)
+	if !bdState.ready(*bdState.find("task-6")) {
+		t.Errorf("downstream task-6 is not ready after epic-2 closed")
 	}
 }
 
