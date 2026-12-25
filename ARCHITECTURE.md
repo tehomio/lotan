@@ -250,7 +250,11 @@ which journals the agent's lifetime and forwards signals.
   relays to a client: `ResetBranch`, `ClearExhausted`, `DrainAdd`,
   `KillPane`, and the read-only run telemetry `pane-tail` and `events`. The
   hub pushes a `SupervisorWake` down each stream whose token scope allows the
-  wake's repository, and it does not wait for a reply. Besides flow wakes, a
+  wake's repository, and it does not wait for a reply. `HubBridge`
+  (`internal/supervisorrun/hub_bridge.go`) replies with a `SupervisorAck`
+  (`proto/lotan/hub/v1/hub.proto`) carrying `outcome` (`ok`, `skipped`, or
+  `degraded`) and a secret-scrubbed `reason` of at most 256 bytes. `Runner.SendWake`
+  drops any wake it acks `skipped` and never delivers it later. Besides flow wakes, a
   worker's state push that adds an unanswered `lotan ask` question makes the
   hub push a `question`/`worker-question` wake
   (`Service.SendSupervisorWakeForRepo`) only to supervisors whose token
@@ -381,7 +385,11 @@ which journals the agent's lifetime and forwards signals.
   ACP (JSON-RPC 2.0). Its `session/new` call appends a system prompt that
   names the `lotan-supervisor.md` skill file to follow and passes the
   `[supervisor.runtime] mcp_servers` list as `mcpServers`, so the harness
-  reaches those MCP servers directly. `pi` is opt-in and runs
+  reaches those MCP servers directly. `Runner`
+  (`internal/supervisorrun/mcp_health.go`) also probes those configured servers
+  (stdio, HTTP, and SSE) off the orchestrator loop on
+  `[supervisor.runtime] mcp_health_interval_seconds` (default 300 s, 10-second
+  probe timeout). `pi` is opt-in and runs
   `pi --mode rpc`.
 
 ### Trust boundaries
@@ -709,7 +717,9 @@ which journals the agent's lifetime and forwards signals.
   server's `env_from` and `headers_from` from the supervisor's environment at
   harness start. The config names only the variables, never the values. The
   resolved values reach the harness only inside `session/new`, and the runner
-  redacts them from the harness stderr it logs. `internal/supervisorrun` strips
+  redacts them from the harness stderr it logs. `DefaultMCPProber` uses those
+  resolved values for host-side probes and scrubs them from probe errors
+  (`internal/redact`). `internal/supervisorrun` strips
   `VAULT_*` and `LOTAN_*` token and secret variables from the harness
   environment. It keeps `LOTAN_HUB_SUPERVISOR_TOKEN_FILE`, a path rather than a
   secret, so harness-invoked verbs retain the supervisor token. Every escalation
@@ -957,7 +967,7 @@ answer "where does X live?".
 | `internal/defects` | Pure-Go escaped-defect core: the `lotan.defect.{event,origin,evidence,retro}/v1` schemas, redacting webhook normalization for ten vendor sources, fingerprints, deterministic circuit breakers (repro gate, repo caps, soak collapse, storm, recurrence, failed rollback), sanitized evidence, and Tier-2 guardrail eligibility; `DefectsFlow` in `internal/supervisorflows` consumes it |
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, chores, unblock, deploy, defects, devops, self_release) that run without an LLM wake. `Classify`, `Subject`, `Cause` and `Worse` (`severity.go`) derive an escalation's severity, subject, cause and worsening from wake facts, and a flow reports a cause it saw disappear through `Env.ClearCause` (`FlowReport.Cleared`). `ChoresFlow` raises one `chore-overdue` wake per overdue `human-chore` bead, whose due date `lotan supervisor bead create --due` stamps in `metadata.due_at`. `DevOpsFlow` detects CI, test, cache, and flake regressions and SLO breaches over a `DevOpsStore`, and caps its open `devops-velocity` beads per repository. `DefectsFlow` persists through the `hubstore` defect tables and `hub_flow_state`, attributes each deployed defect to its originating epic through the `DefectsOrigins` port (`lotan.defect.origin/v1`: the soak's deploy bead, a deploy bead whose approval attestation names the commit, or the deployed merge commit's subject, each confirmed in the tracker and walked to an epic, else `legacy-unattributed`), files forward-fix beads with a non-blocking `caused-by` edge to that origin, and applies the `internal/defects` breakers before any drain. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head. It never merges a `RenovateTarget`'s owner-held PRs (`ReleaseOwnerHeld`, `ReleaseOwnerPRs`, plus Release Please PRs) and merges nothing when `ReleaseOwnerHoldAll` is set. `UnblockFlow` raises an actionable `park-resolved` wake for a parked bead whose recorded prerequisites have all resolved; it never unparks the bead itself. With `auto_admit_blockers` it drains an eligible open upstream blocker, but holds back one carrying a consent label (`no-auto`, matched as a label token), one whose labels its source could not read, and one a person removed from the drain after the flow saw it in the drain (each drain entry it adds or sees is remembered in its supervisor counters); each held blocker raises one actionable `blocker-held` wake, and only a person drains it. `ParseReleasePRApprovalDetails` and `ReleasePRApprovalID` define the pinned payload and deterministic card ID for `release-pr-merge` approvals |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
-| `internal/supervisorrun` | The supervisor runtime: harness driver (`agy`, `pi`), `runtime-state.json` (`Store`, `EscalationStore`), and `HubBridge` (`SupervisorConnect` wakes, `FleetTarget` handoff, and cached `RuntimeState.ReleaseRuns` rollout-outage escalation) |
+| `internal/supervisorrun` | The supervisor runtime: harness driver (`agy`, `pi`), `runtime-state.json` (`Store`, `EscalationStore`), off-loop MCP health probing (`DefaultMCPProber`, `MCPHealthTracker`), and `HubBridge` (`SupervisorConnect` wakes with structured `WakeOutcome` acks, `FleetTarget` handoff, and cached `RuntimeState.ReleaseRuns` rollout-outage escalation) |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard (including the sev1 needs-you escalations shown apart from the supervisor digest, the per-repository and supervisor Release PRs panels and `release-pr-merge` approval cards, refreshed by `release-prs` and `approvals` SSE events, and the per-repository Velocity screen over the DevOps read routes, refreshed by `devops` SSE events) |
 
@@ -1640,7 +1650,11 @@ unavailable instead of running the agent unsandboxed.
   that fails `config.IsSafeEndpointURL`.
 - `lotan supervisor run` refuses to start when an enabled built-in plugin is
   not wired (`internal/supervisorrun/validate.go`). For `devops` that means
-  `DevOpsFlow` without targets or a state store.
+  `DevOpsFlow` without targets or a state store. `validateSupervisorStartup`
+  (`internal/cli/supervisor_run_cmd.go`) also refuses a standalone user-scope
+  run (no `--repo`) when an enabled `mcp` or `http` alert source sets neither
+  `target_repo` nor `channel_repos`. In hub mode, it checks local Vault wiring
+  when `[supervisor.vault] local_renew_in_hub_mode = true`.
 - `internal/hubclient` refuses a relayed `ResetBranch` for the default branch
   (`main`, `master`, the `[worktree] base_ref` branch, or the remote's `HEAD`)
   or for a branch whose checked-out worktree has uncommitted changes. A refusal
@@ -1871,6 +1885,19 @@ unavailable instead of running the agent unsandboxed.
   operator. Worker-question triage follows the same clock. With no prompt-pane
   launcher, the runner hands an escalated question to the operator as a
   `needs_decision` escalation instead of a pane.
+- **MCP health probes and wake outcomes.** `Runner` probes configured
+  `[[supervisor.runtime.mcp_servers]]` off the orchestrator loop on
+  `[supervisor.runtime] mcp_health_interval_seconds` (default 300 s, `0`
+  disables; 10-second `DefaultMCPProbeTimeout` per server, secret-scrubbed
+  errors). After two consecutive failures (`DefaultMCPFailureThreshold`),
+  `MCPHealthTracker` opens a `supervisor-mcp-unhealthy` escalation
+  (`mcp:unhealthy:<server>`) and prunes it as `cause_gone` on recovery.
+  `Runner.SendWake` acks wakes targeting an unhealthy MCP server as `skipped`
+  (`mcp-server-unhealthy:<server>`) and drops them. It also acks `skipped` on a
+  full queue, a wedged turn, or a quiet answered subject, and drops the wake.
+  When a recycle is pending, the harness is restarting, or another MCP server
+  is unhealthy, delivered wakes ack `degraded` with a scrubbed reason capped at
+  256 bytes.
 - **Escalation severity and the needs-you check.** Severity fails safe: an
   escalation with no severity (from an older runner) counts as sev1, and an
   actionable wake whose facts classify as sev1 still opens an escalation. A
@@ -2059,7 +2086,8 @@ unavailable instead of running the agent unsandboxed.
   under a release hold, or a PR in `patch-only` whose normalized title
   classifies as a capability).
 - With `[server] enabled = true`, the thin supervisor runs no local flow and
-  holds no Vault token. `lotan-server serve` with `--supervisor-config` wires
+  does not renew Vault tokens locally unless
+  `[supervisor.vault] local_renew_in_hub_mode = true` opts it in. `lotan-server serve` with `--supervisor-config` wires
   the deploy action backend and the flow host. A configured server forge wires
   the pull-request merge and closeout backends. The flow host,
   `internal/hubsupervisor`, runs only the flows that `[flows.*]` enables, plus
