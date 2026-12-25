@@ -91,6 +91,9 @@ func TestVaultProbeIPC(t *testing.T) {
 		if got.Result.Verdict != "present" || got.Result.CurrentVersion != 2 {
 			t.Fatalf("unexpected result: %+v", got.Result)
 		}
+		if strings.Contains(out, `"reason"`) {
+			t.Fatalf("present JSON must omit reason: %s", out)
+		}
 	})
 
 	t.Run("require-present fails on missing", func(t *testing.T) {
@@ -124,6 +127,47 @@ func TestVaultProbeIPC(t *testing.T) {
 		}
 		if !strings.Contains(errOut, "refused") {
 			t.Fatalf("stderr %q, want refused", errOut)
+		}
+	})
+
+	t.Run("json refusal reasons", func(t *testing.T) {
+		runDir := t.TempDir()
+		t.Setenv("LOTAN_HUB_LEASE", "lease-1")
+		t.Setenv("LOTAN_JOURNAL", filepath.Join(runDir, "journal.jsonl"))
+		startHostResponder(t, runDir, worker.VaultProbeIPCResponse{
+			ErrorCode:    "refused",
+			ErrorMessage: "hubvault: vault path is not allowed for repository",
+		})
+		code, out, errOut := runCapture(t, "vault", "probe", "--secret-id", "app-ssh", "--json")
+		if code != 1 {
+			t.Fatalf("exit %d, want 1 (stdout=%q stderr=%q)", code, out, errOut)
+		}
+		var got worker.VaultProbeIPCResponse
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("unmarshal stdout %q: %v", out, err)
+		}
+		if got.Reason != worker.VaultProbeReasonPathNotAllowed {
+			t.Fatalf("Reason = %q, want %q (got=%+v)", got.Reason, worker.VaultProbeReasonPathNotAllowed, got)
+		}
+		if !strings.Contains(errOut, "("+worker.VaultProbeReasonPathNotAllowed+")") {
+			t.Fatalf("stderr %q does not contain reason (%s)", errOut, worker.VaultProbeReasonPathNotAllowed)
+		}
+	})
+
+	t.Run("local timeout emits unavailable json", func(t *testing.T) {
+		runDir := t.TempDir()
+		t.Setenv("LOTAN_HUB_LEASE", "lease-1")
+		t.Setenv("LOTAN_JOURNAL", filepath.Join(runDir, "journal.jsonl"))
+		code, out, errOut := runCapture(t, "vault", "probe", "--secret-id", "app-ssh", "--timeout", "30ms", "--json")
+		if code != 1 {
+			t.Fatalf("exit %d, want 1 (stdout=%q stderr=%q)", code, out, errOut)
+		}
+		var got worker.VaultProbeIPCResponse
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("unmarshal stdout %q: %v", out, err)
+		}
+		if got.ErrorCode != "unavailable" || got.Reason != worker.VaultProbeReasonUnavailable {
+			t.Fatalf("got = %+v, want error_code=unavailable reason=unavailable", got)
 		}
 	})
 }

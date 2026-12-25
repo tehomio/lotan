@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -87,13 +88,29 @@ func runVaultSubcommand(argv []string, opts options, stdout, stderr io.Writer) i
 		ReaderAuthRole:  *readerAuthRole,
 		ReaderAuthMount: *readerAuthMount,
 	}
+	wantJSON := opts.json || *jsonFlag
 	resp, err := worker.RequestVaultProbe(ctx, runDir, req, 0)
 	if err != nil {
+		if wantJSON && errors.Is(err, context.DeadlineExceeded) {
+			timeoutResp := worker.VaultProbeIPCResponse{
+				Schema:       worker.VaultProbeRespSchema,
+				ErrorCode:    "unavailable",
+				Reason:       worker.VaultProbeReasonUnavailable,
+				ErrorMessage: "vault probe timed out waiting for host",
+			}
+			enc := json.NewEncoder(stdout)
+			enc.SetEscapeHTML(false)
+			if encErr := enc.Encode(timeoutResp); encErr != nil {
+				_, _ = fmt.Fprintf(stderr, "vault probe: encode json: %v\n", encErr)
+			}
+		}
 		_, _ = fmt.Fprintf(stderr, "vault probe: %v\n", err)
 		return 1
 	}
 
-	wantJSON := opts.json || *jsonFlag
+	if resp.ErrorCode != "" && resp.Reason == "" {
+		resp.Reason = worker.VaultProbeErrorReason(resp.ErrorCode, resp.ErrorMessage)
+	}
 	if wantJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetEscapeHTML(false)
@@ -107,7 +124,11 @@ func runVaultSubcommand(argv []string, opts options, stdout, stderr io.Writer) i
 	}
 
 	if resp.ErrorCode != "" {
-		_, _ = fmt.Fprintln(stderr, term.ScrubTerminalText(fmt.Sprintf("vault probe refused (%s): %s", resp.ErrorCode, resp.ErrorMessage)))
+		reason := resp.Reason
+		if reason == "" {
+			reason = resp.ErrorCode
+		}
+		_, _ = fmt.Fprintln(stderr, term.ScrubTerminalText(fmt.Sprintf("vault probe refused (%s): %s", reason, resp.ErrorMessage)))
 		return 1
 	}
 	if *requirePresent && resp.Result.Verdict != "present" {

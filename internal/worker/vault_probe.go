@@ -37,6 +37,15 @@ const (
 	// bounding host I/O if a pane floods its run directory.
 	VaultProbeMaxClaimsPerScan = 16
 
+	// Stable machine-readable refusal/error reasons emitted in
+	// VaultProbeIPCResponse.Reason and `lotan vault probe --json`.
+	VaultProbeReasonNotConfigured  = "not-configured"
+	VaultProbeReasonPathNotAllowed = "path-not-allowed"
+	VaultProbeReasonUnavailable    = "unavailable"
+	VaultProbeReasonRefused        = "refused"
+	VaultProbeReasonInvalid        = "invalid"
+	VaultProbeReasonUnsupported    = "unsupported"
+
 	vaultProbeHiddenPrefix = "."
 	vaultProbeFileSuffix   = ".json"
 	vaultProbeTmpSuffix    = ".tmp"
@@ -101,13 +110,44 @@ type VaultProbeIPCResult struct {
 
 // VaultProbeIPCResponse is the body of a response file. A refused or failed
 // probe sets ErrorCode (the lower-case hub error class, for example
-// "refused") and ErrorMessage and leaves Result empty.
+// "refused"), Reason (the stable machine-readable refusal reason), and
+// ErrorMessage and leaves Result empty.
 type VaultProbeIPCResponse struct {
 	Schema       string              `json:"schema"`
 	RequestID    string              `json:"request_id"`
 	ErrorCode    string              `json:"error_code,omitempty"`
+	Reason       string              `json:"reason,omitempty"`
 	ErrorMessage string              `json:"error_message,omitempty"`
 	Result       VaultProbeIPCResult `json:"result"`
+}
+
+// VaultProbeErrorReason maps a hub or local IPC error code and message to a
+// stable machine-readable reason for lotan vault probe --json. It returns ""
+// when errorCode is empty.
+func VaultProbeErrorReason(errorCode, errorMessage string) string {
+	code := strings.ToLower(strings.TrimSpace(errorCode))
+	if code == "" {
+		return ""
+	}
+	msg := strings.ToLower(strings.TrimSpace(errorMessage))
+	switch code {
+	case "unavailable":
+		if strings.Contains(msg, "vault is not configured") {
+			return VaultProbeReasonNotConfigured
+		}
+		return VaultProbeReasonUnavailable
+	case "refused":
+		if strings.Contains(msg, "vault path is not allowed") {
+			return VaultProbeReasonPathNotAllowed
+		}
+		return VaultProbeReasonRefused
+	case "invalid":
+		return VaultProbeReasonInvalid
+	case "unsupported":
+		return VaultProbeReasonUnsupported
+	default:
+		return VaultProbeReasonUnavailable
+	}
 }
 
 // ClaimedVaultProbe is one request file the host took. Err is set when the

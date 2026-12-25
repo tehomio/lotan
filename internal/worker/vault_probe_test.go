@@ -2,6 +2,7 @@ package worker_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -282,5 +283,47 @@ func TestRemoveVaultProbeFilesKeepsEverythingElse(t *testing.T) {
 	worker.RemoveVaultProbeFiles(runDir)
 	if left := dirNames(t, runDir); len(left) != 1 || left[0] != "journal.jsonl" {
 		t.Fatalf("left = %v, want only journal.jsonl", left)
+	}
+}
+
+func TestVaultProbeErrorReasonMappingAndJSON(t *testing.T) {
+	cases := []struct {
+		name string
+		code string
+		msg  string
+		want string
+	}{
+		{"empty", "", "", ""},
+		{"not-configured", "unavailable", "vault is not configured on this hub", worker.VaultProbeReasonNotConfigured},
+		{"store-not-configured", "unavailable", "hub store is not configured", worker.VaultProbeReasonUnavailable},
+		{"hub-timeout", "unavailable", "vault probe timed out waiting for hub", worker.VaultProbeReasonUnavailable},
+		{"vault-error", "unavailable", "hubvault: vault kv metadata: invalid deletion_time", worker.VaultProbeReasonUnavailable},
+		{"path-not-allowed", "refused", "hubvault: vault path is not allowed for repository", worker.VaultProbeReasonPathNotAllowed},
+		{"stale-fencing", "refused", "stale fencing token", worker.VaultProbeReasonRefused},
+		{"lease-mismatch", "refused", "lease_id does not match held lease", worker.VaultProbeReasonRefused},
+		{"invalid", "invalid", "secretId or path is required", worker.VaultProbeReasonInvalid},
+		{"unsupported", "unsupported", "hubvault: vault mount is not a KV v2 secrets engine", worker.VaultProbeReasonUnsupported},
+		{"unknown-code-falls-back", "internal", "boom", worker.VaultProbeReasonUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := worker.VaultProbeErrorReason(tc.code, tc.msg); got != tc.want {
+				t.Fatalf("VaultProbeErrorReason(%q, %q) = %q, want %q", tc.code, tc.msg, got, tc.want)
+			}
+		})
+	}
+
+	errJSON, err := json.Marshal(worker.VaultProbeIPCResponse{
+		Schema:       worker.VaultProbeRespSchema,
+		RequestID:    "0123456789abcdef",
+		ErrorCode:    "unavailable",
+		Reason:       worker.VaultProbeReasonNotConfigured,
+		ErrorMessage: "vault is not configured on this hub",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(errJSON), `"reason":"not-configured"`) {
+		t.Fatalf("error JSON missing reason: %s", errJSON)
 	}
 }

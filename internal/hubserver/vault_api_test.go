@@ -16,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/redact"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 func TestVaultHTTPRoutesStatusProbeSeedAndErrors(t *testing.T) {
@@ -765,5 +766,177 @@ func TestWorkerVaultProbeUnsupportedKV(t *testing.T) {
 	}
 	if got.GetErrorCode() != hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED {
 		t.Fatalf("KV v1 worker probe = %+v, want ERROR_CODE_UNSUPPORTED", got)
+	}
+}
+
+// TestWorkerVaultProbeHubErrorReasonContract feeds the real Connect responses
+// emitted by Server.handleWorkerVaultProbe into worker.VaultProbeErrorReason so
+// any wording drift on the hub side breaks this contract test immediately.
+func TestWorkerVaultProbeHubErrorReasonContract(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	codeString := func(code hubpb.ErrorCode) string {
+		if code == hubpb.ErrorCode_ERROR_CODE_UNSPECIFIED {
+			return ""
+		}
+		return strings.ToLower(strings.TrimPrefix(code.String(), "ERROR_CODE_"))
+	}
+
+	probeOnce := func(t *testing.T, opts Options, req *hubpb.VaultProbeRequest) *hubpb.VaultProbeResponse {
+		t.Helper()
+		_, base := startServer(t, opts)
+		hub := dial(t, base)
+		authCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+testToken))
+		reg, err := hub.Register(authCtx, registerRequest(actionRepo))
+		if err != nil {
+			t.Fatalf("Register: %v", err)
+		}
+		streamCtx, cancel := context.WithCancel(authCtx)
+		defer cancel()
+		stream, err := hub.Connect(streamCtx)
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		if err := stream.Send(&hubpb.ConnectRequest{
+			Body: &hubpb.ConnectRequest_Hello{Hello: &hubpb.Hello{ClientId: reg.GetClientId(), SessionId: reg.GetSessionId()}},
+		}); err != nil {
+			t.Fatalf("Send Hello: %v", err)
+		}
+		if err := stream.Send(&hubpb.ConnectRequest{
+			Body: &hubpb.ConnectRequest_VaultProbe{VaultProbe: req},
+		}); err != nil {
+			t.Fatalf("Send VaultProbe: %v", err)
+		}
+		for {
+			msg, err := stream.Recv()
+			if err != nil {
+				t.Fatalf("Recv: %v", err)
+			}
+			if res := msg.GetVaultProbeResult(); res != nil {
+				return res
+			}
+		}
+	}
+
+	t.Run("vault nil maps to not-configured", func(t *testing.T) {
+		st := openTestStore(t)
+		seedRepo(t, st)
+		got := probeOnce(t, Options{
+			ServerVersion: "dev",
+			AuthToken:     testToken,
+			Store:         st,
+			Now:           func() time.Time { return now },
+		}, &hubpb.VaultProbeRequest{RequestId: "r-novault", LeaseId: "lease-1", Path: "app/sec"})
+		if reason := worker.VaultProbeErrorReason(codeString(got.GetErrorCode()), got.GetErrorMessage()); reason != worker.VaultProbeReasonNotConfigured {
+			t.Fatalf("nil Vault -> (%v, %q) -> reason %q, want %q", got.GetErrorCode(), got.GetErrorMessage(), reason, worker.VaultProbeReasonNotConfigured)
+		}
+	})
+
+	t.Run("store nil maps to unavailable not not-configured", func(t *testing.T) {
+		got := probeOnce(t, Options{
+			ServerVersion: "dev",
+			AuthToken:     testToken,
+			Vault:         &fakeVaultService{},
+			Now:           func() time.Time { return now },
+		}, &hubpb.VaultProbeRequest{RequestId: "r-nostore", LeaseId: "lease-1", Path: "app/sec"})
+		if reason := worker.VaultProbeErrorReason(codeString(got.GetErrorCode()), got.GetErrorMessage()); reason != worker.VaultProbeReasonUnavailable {
+			t.Fatalf("nil Store -> (%v, %q) -> reason %q, want %q", got.GetErrorCode(), got.GetErrorMessage(), reason, worker.VaultProbeReasonUnavailable)
+		}
+	})
+
+	// Drive all lease-authenticated hub error paths against one live server.
+	st := openTestStore(t)
+	seedRepo(t, st)
+	vault := &fakeVaultService{}
+	_, base := startServer(t, Options{
+		ServerVersion: "dev",
+		AuthToken:     testToken,
+		Store:         st,
+		Vault:         vault,
+		Now:           func() time.Time { return now },
+	})
+	hub := dial(t, base)
+	authCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+testToken))
+	reg, err := hub.Register(authCtx, registerRequest(actionRepo))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	streamCtx, cancel := context.WithCancel(authCtx)
+	defer cancel()
+	stream, err := hub.Connect(streamCtx)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if err := stream.Send(&hubpb.ConnectRequest{
+		Body: &hubpb.ConnectRequest_Hello{Hello: &hubpb.Hello{ClientId: reg.GetClientId(), SessionId: reg.GetSessionId()}},
+	}); err != nil {
+		t.Fatalf("Send Hello: %v", err)
+	}
+	liveLease, err := st.CreateLease(ctx, hubstore.NewLease{
+		LeaseID:         "lease-contract",
+		HubRepoID:       actionRepo,
+		BeadID:          "bead-contract",
+		WorkerClientID:  reg.GetClientId(),
+		WorkerSessionID: reg.GetSessionId(),
+		Now:             now,
+		ExpiresAt:       now.Add(5 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("CreateLease: %v", err)
+	}
+	sendAndRecv := func(req *hubpb.VaultProbeRequest) *hubpb.VaultProbeResponse {
+		t.Helper()
+		if err := stream.Send(&hubpb.ConnectRequest{
+			Body: &hubpb.ConnectRequest_VaultProbe{VaultProbe: req},
+		}); err != nil {
+			t.Fatalf("Send %s: %v", req.GetRequestId(), err)
+		}
+		for {
+			msg, err := stream.Recv()
+			if err != nil {
+				t.Fatalf("Recv %s: %v", req.GetRequestId(), err)
+			}
+			if res := msg.GetVaultProbeResult(); res != nil {
+				return res
+			}
+		}
+	}
+
+	cases := []struct {
+		name       string
+		probeErr   error
+		req        *hubpb.VaultProbeRequest
+		wantReason string
+	}{
+		{
+			name:       "path-not-allowed",
+			probeErr:   hubvault.ErrPathNotAllowed,
+			req:        &hubpb.VaultProbeRequest{RequestId: "c-pna", LeaseId: liveLease.LeaseID, FencingToken: liveLease.FencingToken, Path: "app/sec"},
+			wantReason: worker.VaultProbeReasonPathNotAllowed,
+		},
+		{
+			name:       "invalid-empty-target",
+			req:        &hubpb.VaultProbeRequest{RequestId: "c-inv", LeaseId: liveLease.LeaseID, FencingToken: liveLease.FencingToken},
+			wantReason: worker.VaultProbeReasonInvalid,
+		},
+		{
+			name:       "unparsable-deletion-time-arrives-as-unavailable",
+			probeErr:   errors.New("hubvault: vault kv metadata: invalid deletion_time"),
+			req:        &hubpb.VaultProbeRequest{RequestId: "c-deltime", LeaseId: liveLease.LeaseID, FencingToken: liveLease.FencingToken, Path: "app/sec"},
+			wantReason: worker.VaultProbeReasonUnavailable,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			vault.probeFn = func(context.Context, hubstore.Repo, hubvault.ProbeRequest) (hubvault.ProbeResult, error) {
+				return hubvault.ProbeResult{}, tc.probeErr
+			}
+			got := sendAndRecv(tc.req)
+			reason := worker.VaultProbeErrorReason(codeString(got.GetErrorCode()), got.GetErrorMessage())
+			if reason != tc.wantReason {
+				t.Fatalf("%s -> (%v, %q) -> reason %q, want %q", tc.name, got.GetErrorCode(), got.GetErrorMessage(), reason, tc.wantReason)
+			}
+		})
 	}
 }
