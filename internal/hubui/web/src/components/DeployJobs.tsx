@@ -184,7 +184,7 @@ function until(iso: string, now: number): string {
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 /** The GitHub Actions run page of a claimed job, when its parts are well-formed. */
-function runURL(job: DeployJobView): string {
+export function runURL(job: DeployJobView): string {
   const run = job.claim?.runId ?? "";
   const repo = job.claim?.repository || job.workflowRepo;
   return /^\d+$/.test(run) && REPO_RE.test(repo) ? `https://github.com/${repo}/actions/runs/${run}` : "";

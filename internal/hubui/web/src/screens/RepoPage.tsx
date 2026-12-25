@@ -768,7 +768,7 @@ function tabCount(
       return { n: fleet?.attention.length ?? 0, hot: true, label: "need attention" };
     case "drains": {
       if (sharedDrains !== undefined) return sharedDrains === null ? null : drainsBadge(sharedDrains);
-      const active = (state?.board?.drains ?? []).filter((d) => !d.done || d.closeout);
+      const active = (state?.board?.drains ?? []).filter((d) => !d.done || d.closeout || d.holdCloseout);
       return drainsBadge({ n: active.length, hot: active.some(drainNeedsPerson) });
     }
     case "questions":

@@ -39,9 +39,16 @@ export function Pill({ tone, children, title }: { tone: Tone; children: ReactNod
 const INPUT =
   "h-8 min-w-0 flex-1 rounded-md border border-line-strong bg-inset px-2.5 text-sm text-fg placeholder:text-subtle disabled:opacity-60";
 
-/** A shared drain still in play: unfinished, closing out, or unknown (tracker unreadable). */
+/** An admin holds the drain's closeout; the hub's stored hold is the source, the measured view mirrors it. */
+export const isHubDrainHeld = (d: HubDrainEntry) => Boolean(d.holdCloseout ?? d.progress?.holdCloseout);
+
+/**
+ * A shared drain still in play: unfinished, closing out, held, or unknown
+ * (tracker unreadable). A held drain whose children all closed still reads
+ * done from the tracker, yet its acceptance, merge and closeout wait.
+ */
 export const isHubDrainActive = (d: HubDrainEntry) =>
-  !d.progress ? true : !d.progress.done || Boolean(d.closeout || d.progress.closeout);
+  !d.progress ? true : !d.progress.done || Boolean(d.closeout || d.progress.closeout) || isHubDrainHeld(d);
 
 /** The active shared drains of one hub repository, as a count. */
 export const activeHubDrains = (drains: readonly HubDrainEntry[]) => drains.filter(isHubDrainActive).length;
@@ -345,8 +352,7 @@ export function SharedDrainRow({
   const blocked = p?.blocked ?? [];
   const needsHuman = p?.needsHuman ?? [];
   const links = Boolean(closeout?.prUrl || closeout?.releasePrUrl || closeout?.releaseRunUrl || closeout?.releaseTag);
-  // The hub's stored hold is the source; the measured view mirrors it.
-  const held = Boolean(drain.holdCloseout ?? p?.holdCloseout);
+  const held = isHubDrainHeld(drain);
   const holdReason = drain.holdReason || p?.holdReason || "";
   return (
     <li className={cx("flex flex-col gap-2 py-3", inset)}>

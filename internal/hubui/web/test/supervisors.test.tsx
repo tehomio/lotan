@@ -19,6 +19,17 @@ import {
 } from "./fixtures";
 import type { DrainView, SupervisorEvent, SupervisorRuntimeState } from "../src/types";
 
+/**
+ * Installs fetchMock as fetch, except the deploy audit read a deploy approval
+ * card makes for its tier: that answers no rows and stays off fetchMock's record,
+ * so call counts and orders cover only the requests a test exercises.
+ */
+function stubFetchMock(fetchMock: (url: string, init?: RequestInit) => unknown) {
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+    url.startsWith("/api/v1/audit") ? Promise.resolve(Response.json({ entries: [] })) : fetchMock(url, init),
+  );
+}
+
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
   onopen: (() => void) | null = null;
@@ -179,7 +190,7 @@ describe("SupervisorScreen", () => {
   // @spec-ref: openspec/specs/lotan/web/spec.md#Native Supervisor screen in `hubui`
   it("posts an approval decision with its note", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetchMock(fetchMock);
     const { push } = renderScreen();
     push("snapshot", runtime());
 
@@ -198,7 +209,7 @@ describe("SupervisorScreen", () => {
   // @spec-ref: openspec/specs/lotan/web/spec.md#Native Supervisor screen in `hubui`
   it("sends a message and a control action", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetchMock(fetchMock);
     const { push } = renderScreen(hubWith(), "chat");
     push("snapshot", runtime());
 
@@ -222,7 +233,7 @@ describe("SupervisorScreen", () => {
     ["Self-release", "Trigger self-release", "self_release"],
   ])("sends %s only after confirming in a dialog, never window.confirm", async (trigger, confirmLabel, action) => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetchMock(fetchMock);
     const confirm = vi.fn(() => true);
     vi.stubGlobal("confirm", confirm);
     const { push } = renderScreen();
@@ -343,7 +354,7 @@ describe("SupervisorScreen", () => {
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
   it("lists pending worker questions across managed repos and answers via the client endpoint", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetchMock(fetchMock);
     const other = repoState();
     other.board!.fleet!.questions = [
       { run: "r9", questionId: "q9", question: "Deploy to prod?", askedBy: "deployer", options: [], askedAt: "" },
@@ -400,7 +411,7 @@ describe("SupervisorScreen", () => {
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
   it("deletes a stale supervisor after confirmation and returns to the list", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetchMock(fetchMock);
     window.history.replaceState(null, "", "/supervisors/sup-1");
     renderScreen(hubWith({ supervisors: [supervisor({ status: "SUPERVISOR_STATUS_STALE" })] }));
 
@@ -444,7 +455,7 @@ describe("SupervisorScreen", () => {
 
   it("reports an unregistered supervisor without fetching worker drains", () => {
     const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetchMock(fetchMock);
     renderScreen(
       hubWith({
         supervisors: [],
@@ -580,7 +591,7 @@ describe("SupervisorScreen", () => {
       }
       return new Response(null, { status: 404 });
     });
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetchMock(fetchMock);
 
     renderScreen(
       hubWith({
@@ -753,7 +764,7 @@ describe("SupervisorScreen", () => {
       }
       return new Response(null, { status: 404 });
     });
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetchMock(fetchMock);
 
     const standaloneState = repoState();
     standaloneState.board!.drains = [drain({ id: "tevel-e1", title: "Standalone epic", closed: 2, total: 4, done: false })];
@@ -827,7 +838,7 @@ describe("SupervisorScreen", () => {
       }
       return new Response(null, { status: 404 });
     });
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetchMock(fetchMock);
 
     renderScreen(
       hubWith({
@@ -849,7 +860,7 @@ describe("Needs you", () => {
   const ok = () => new Response(null, { status: 204 });
   const stubFetch = (impl: (url: string, init?: RequestInit) => Response | Promise<Response> = ok) => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => impl(url, init));
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetchMock(fetchMock);
     return fetchMock;
   };
   const exhaustedHub = (over: Partial<HubState> = {}) =>
@@ -1073,7 +1084,7 @@ describe("Needs you", () => {
 describe("Parked escalations", () => {
   const stubFetch = () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetchMock(fetchMock);
     return fetchMock;
   };
   const section = (name: RegExp) => screen.getByRole("heading", { name }).closest("section")!;
@@ -1297,7 +1308,7 @@ describe("Digest", () => {
 
   it("answers a not-urgent decision through the answer route, and dismisses an answered one", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetchMock(fetchMock);
     const { push } = renderScreen();
     const { escalations } = replayEscalations();
     push("snapshot", runtime({ escalations }));
@@ -1415,7 +1426,7 @@ describe("Supervisors", () => {
       if (url.startsWith("/api/v1/audit")) return new Response(JSON.stringify({ entries: [] }), { status: 200 });
       return new Response(null, { status: 204 });
     });
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetchMock(fetchMock);
     const confirm = vi.fn(() => true);
     vi.stubGlobal("confirm", confirm);
     render(

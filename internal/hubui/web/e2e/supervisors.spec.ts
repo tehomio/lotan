@@ -475,7 +475,11 @@ test.describe("wake counters and deploy approval tiers", () => {
         json: {
           entries:
             req.search.get("action") === "deploy.exec"
-              ? [refusal("ap-vault", "never_blanket: requires per-run RoleAdmin approval"), refusal("ap-dns", "adapter requires approval")]
+              ? [
+                  refusal("ap-vault", "never_blanket: requires per-run RoleAdmin approval"),
+                  refusal("ap-dns", "adapter requires approval"),
+                  refusal("ap-1", "never_blanket: requires per-run RoleAdmin approval"),
+                ]
               : [],
         },
       }));
@@ -502,6 +506,9 @@ test.describe("wake counters and deploy approval tiers", () => {
 
     await page.goto("/supervisors/sup-1");
     await expect(page.getByRole("list", { name: "Wakes" })).toContainText("1 dropped");
+    // The workstation's own deploy card reads its tier from the same audit log.
+    const ingress = page.getByRole("article").filter({ hasText: "Deploy tevel-d1: ingress change to prod" });
+    await expect(ingress).toContainText("never_blanket · per-run approval");
     await expectAccessible(page, testInfo, "supervisor-workstation-wakes");
     await snap(page, testInfo, "supervisor-workstation-wakes");
   });

@@ -86,7 +86,8 @@ function Closeout({ c }: { c: DrainCloseout }) {
 }
 
 function DrainItem({ d }: { d: DrainView }) {
-  const done = d.done && !d.closeout;
+  // A held drain is not done even when every child closed: its closeout waits.
+  const done = d.done && !d.closeout && !d.holdCloseout;
   // A drain whose epic is blocked waits on its blockers; should a wedged flag
   // arrive with it, waiting wins, as on a shared drain row.
   const waiting = isWaiting(d);

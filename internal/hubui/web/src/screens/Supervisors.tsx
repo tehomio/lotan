@@ -110,7 +110,7 @@ import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, Kbd, LoadError, modKey, Skeleton, useAction, useLoad, useNow } from "../ui";
 import { hubRepoAnchor } from "./Overview";
 import { ReleaseBumpBadge, ReleasePRRow, SafeLink, useReleasePRs } from "./RepoPage";
-import { isHubDrainActive, isWedged } from "./SharedDrains";
+import { HoldPill, isHubDrainActive, isHubDrainHeld, isWedged } from "./SharedDrains";
 import type {
   AuditEntry,
   DrainCloseout,
@@ -1647,6 +1647,8 @@ interface DrainRowData {
   rank: number;
   progress: { closed: number; total: number } | null;
   closeout: DrainCloseout | null;
+  /** An admin holds the drain's closeout. */
+  holdCloseout: boolean;
   wedged: boolean;
   wedgedReason: string;
   postMergeCount: number;
@@ -1669,7 +1671,9 @@ interface RepoDrainGroup {
   drains: DrainRowData[];
 }
 
-const isDrainActive = (d: Pick<DrainView, "done" | "closeout">) => !d.done || Boolean(d.closeout);
+/** A drain still in play: unfinished, closing out, or held (its closeout waits even once every child closed). */
+const isDrainActive = (d: Pick<DrainView, "done" | "closeout" | "holdCloseout">) =>
+  !d.done || Boolean(d.closeout || d.holdCloseout);
 
 interface WorkerDrainState {
   loading: boolean;
@@ -1789,6 +1793,7 @@ function useSupervisorDrains(
             rank: e.rank,
             progress: e.progress ? { closed: e.progress.closed, total: e.progress.total } : null,
             closeout: e.closeout ?? e.progress?.closeout ?? null,
+            holdCloseout: isHubDrainHeld(e),
             ...drainFlags(e.progress),
           }));
         out.push({
@@ -1814,6 +1819,7 @@ function useSupervisorDrains(
           rank: d.rank,
           progress: { closed: d.closed, total: d.total },
           closeout: d.closeout ?? null,
+          holdCloseout: Boolean(d.holdCloseout),
           ...drainFlags(d),
         }));
       out.push({
@@ -1837,6 +1843,7 @@ function useSupervisorDrains(
         rank: d.rank,
         progress: { closed: d.closed, total: d.total },
         closeout: d.closeout ?? null,
+        holdCloseout: Boolean(d.holdCloseout),
         ...drainFlags(d),
       }));
     if (fallback.length > 0) {
@@ -1889,6 +1896,7 @@ function CompactDrainRow({ d }: { d: DrainRowData }) {
             </span>
           )}
           {d.kind && d.kind !== "epic" && <Pill tone="neutral">{d.kind}</Pill>}
+          {d.holdCloseout && <HoldPill />}
           {d.wedged && (
             <Pill tone="danger" icon={TriangleAlert} title={d.wedgedReason || undefined}>
               wedged
@@ -2184,6 +2192,9 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
   const { connected, state, log } = useSupervisorStream(supervisorId);
   const online = Boolean(info?.managedRuntime);
   const drains = useSupervisorDrains(info ? info.managedRepos : null, state, online);
+  const approvals = state?.pendingApprovals ?? [];
+  // The deploy.exec audit rows tell each deploy card's approval tier.
+  const deployAudit = useDeployAudit("", approvals.some((a) => a.kind === "deploy"));
   const [tab, setTab] = useState<SupervisorTab>(routeTab);
   const [chatDraft, setChatDraft] = useState("");
   const [seenChatKey, setSeenChatKey] = useState(-1);
@@ -2215,7 +2226,6 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
   const adminToken = isSupervisorAdminToken(info);
   const label = supervisorLabel(info, supervisors);
   const questions = activeQuestions(hubState, info.managedRepos);
-  const approvals = state?.pendingApprovals ?? [];
   const { needsYou, digest, parked, triaging } = bucketEscalations(state?.escalations, state?.recentlyClosed);
   const unseenChat =
     tab === "chat"
@@ -2393,7 +2403,7 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
             {approvals.length > 0 ? (
               <div className="flex flex-col gap-3">
                 {approvals.map((a) => (
-                  <ApprovalCard key={a.id} supervisorId={supervisorId} approval={a} enabled={online} />
+                  <ApprovalCard key={a.id} supervisorId={supervisorId} approval={a} enabled={online} audit={deployAudit.entries} />
                 ))}
               </div>
             ) : (
