@@ -151,7 +151,13 @@ which journals the agent's lifetime and forwards signals.
   Sessions are revoked by ID, by secret hash, or for every session of a
   subject. A hub with OIDC sign-in prunes sessions that ended more than 24
   hours earlier (`PruneSessions`) at start and then hourly. Audit rows carry
-  `actor_subject` for signed-in people. The hub keeps registered clients and
+  `actor_subject` for signed-in people. Drain rows (`hub_drains`) also record
+  closeout holds (`hold_closeout`, `hold_reason`, `held_by`), updated through
+  `SetDrainHold`. Distributed locks (`LockStore` on `Store`,
+  `internal/hubstore/locks.go`) persist TTL-backed mutual-exclusion rows in
+  `hub_locks` for `lease` and `deploy` owners. Each lock carries an optional
+  `hub_repo_id` without a foreign key, and `DeleteRepo` removes its rows
+  explicitly. The hub keeps registered clients and
   their last pushed state in memory only.
 - **DevOps telemetry.** The `DevOpsStore` interface, embedded in the hub
   `Store`, persists CI run, job, test, and regression time series in
@@ -1999,6 +2005,15 @@ unavailable instead of running the agent unsandboxed.
   `updated_at` the writer read are unchanged, so a soak action that keeps the
   state is never overwritten; every writer moves `updated_at` past the value
   it read.
+- **Hub locks.** `AcquireLock` (`internal/hubstore/locks.go`) enforces mutual
+  exclusion on SQLite and Postgres with one conditional upsert. It inserts an
+  unheld `lock_key`, reclaims an expired row (`expires_at <= acquired_at`), or
+  renews re-entrantly for the same `(owner_kind, owner_id)`. When another live
+  owner holds the key, it returns `(false, holder, nil)` without overwriting;
+  `ErrLockHeld` is the sentinel for lock-held refusals. It retries up to three
+  times if a competing holder releases between the upsert and the holder read.
+  `RenewLock`, `ReleaseLock`, and `ReleaseLocksByOwner` scope writes to
+  `(owner_kind, owner_id)`, and `ListLocks` returns only unexpired rows.
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
   releases the bead with a handoff note.
