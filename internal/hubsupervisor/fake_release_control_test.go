@@ -58,8 +58,6 @@ type fakeRCForge struct {
 	onListRuns func()
 	// onRevert runs after a revert pull request is opened, outside the lock.
 	onRevert func(repo string, n int)
-	// onCreateEmptyCommit runs before CreateEmptyCommit mutates state, outside the lock.
-	onCreateEmptyCommit func(repo, branch, expectedHeadSHA string)
 	// revertChecks, when set, is the checks state of every revert PR.
 	revertChecks string
 	// mergeErrs fails the next mergeErrs merges with a passing GitHub error.
@@ -328,12 +326,6 @@ func (f *fakeRCForge) ReadRepoFile(_ context.Context, repo hubstore.Repo, ref, p
 
 func (f *fakeRCForge) CreateEmptyCommit(_ context.Context, repo hubstore.Repo, branch, expectedHeadSHA, _ string) (string, error) {
 	f.mu.Lock()
-	hook := f.onCreateEmptyCommit
-	f.mu.Unlock()
-	if hook != nil {
-		hook(repo.HubRepoID, branch, expectedHeadSHA)
-	}
-	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record("empty-commit %s@%s", repo.HubRepoID, branch)
 	if f.emptyCommitErr != nil {
@@ -352,6 +344,25 @@ func (f *fakeRCForge) CreateEmptyCommit(_ context.Context, repo hubstore.Repo, b
 	f.commits++
 	sha := fmt.Sprintf("%040x", 0xe0000000+f.commits)
 	if target != nil {
+		oldPrefix := repo.HubRepoID + "@" + target.pr.HeadSHA + ":"
+		newPrefix := repo.HubRepoID + "@" + sha + ":"
+		var copied []struct {
+			key  string
+			file *hubforge.RepoFile
+		}
+		for k, rf := range f.files {
+			if path, ok := strings.CutPrefix(k, oldPrefix); ok && rf != nil {
+				cp := *rf
+				cp.Content = append([]byte(nil), rf.Content...)
+				copied = append(copied, struct {
+					key  string
+					file *hubforge.RepoFile
+				}{key: newPrefix + path, file: &cp})
+			}
+		}
+		for _, c := range copied {
+			f.files[c.key] = c.file
+		}
 		target.pr.HeadSHA = sha
 		if f.emptyCommitChecks != "" {
 			target.pr.ChecksState = f.emptyCommitChecks

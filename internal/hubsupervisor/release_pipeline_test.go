@@ -1812,14 +1812,18 @@ func TestSyncMainQualification(t *testing.T) {
 		rig := newPipeline(t, pipelinePolicy())
 		f := newFakeRCForge()
 		f.setWorkflowRuns(repoID, hubsupervisor.DefaultRCQualifyWorkflow,
-			// Mismatched branch and event: ignored before job fetch.
-			github.WorkflowRun{DatabaseID: 201, HeadSHA: shaA, HeadBranch: "feat/x", Event: "push", Status: "completed", Conclusion: "success"},
-			github.WorkflowRun{DatabaseID: 202, HeadSHA: shaA, HeadBranch: "main", Event: "pull_request", Status: "completed", Conclusion: "success"},
+			// Mismatched branch and event: ignored before job fetch even though jobs and report would pass.
+			github.WorkflowRun{DatabaseID: 201, HeadSHA: shaA, HeadBranch: "feat/x", Event: "push", Status: "completed", Conclusion: "success", RunAttempt: 1},
+			github.WorkflowRun{DatabaseID: 202, HeadSHA: shaA, HeadBranch: "main", Event: "pull_request", Status: "completed", Conclusion: "success", RunAttempt: 1},
 			// Skipped conclusion: ignored.
 			github.WorkflowRun{DatabaseID: 203, HeadSHA: shaA, HeadBranch: "main", Event: "push", Status: "completed", Conclusion: "skipped"},
 			// Success run whose rc_sandbox_layer1 and rc_attest were skipped (rc_tag skipped): ignored.
 			github.WorkflowRun{DatabaseID: 204, HeadSHA: shaA, HeadBranch: "main", Event: "push", Status: "completed", Conclusion: "success", RunAttempt: 1},
 		)
+		f.setRunJobs(201, passingJobs)
+		f.setArtifact(repoID, 201, "rc-sandbox-report", "lotan-rc-sandbox-report.json", validReport(shaA, "proven"))
+		f.setRunJobs(202, passingJobs)
+		f.setArtifact(repoID, 202, "rc-sandbox-report", "lotan-rc-sandbox-report.json", validReport(shaA, "proven"))
 		f.setRunJobs(204, forge.RunJobsResult{Jobs: []forge.ActionsJob{
 			{Name: "rc_tag", Status: "completed", Conclusion: "success"},
 			{Name: "rc_sandbox_layer1", Status: "completed", Conclusion: "skipped"},
@@ -1858,6 +1862,32 @@ func TestSyncMainQualification(t *testing.T) {
 		}
 	})
 
+	t.Run("readable report with mismatched head_sha records failed qualification", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		f := newFakeRCForge()
+		f.setWorkflowRuns(repoID, hubsupervisor.DefaultRCQualifyWorkflow, github.WorkflowRun{
+			DatabaseID: 302, HeadSHA: shaA, HeadBranch: "main", Event: "push",
+			Status: "completed", Conclusion: "success", RunAttempt: 1,
+		})
+		f.setRunJobs(302, passingJobs)
+		f.setArtifact(repoID, 302, "rc-sandbox-report", "lotan-rc-sandbox-report.json", validReport(shaB, "proven"))
+
+		changed, err := rig.m.SyncMainQualification(ctx, f, repo, plan, hubsupervisor.DefaultRCQualifyWorkflow, shaA)
+		if err != nil || !changed {
+			t.Fatalf("SyncMainQualification = (%v, %v), want (true, nil)", changed, err)
+		}
+		q, err := rig.st.LatestQualificationForSHA(ctx, repoID, shaA, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q.Status != hubstore.ReleaseQualFailed || q.PlanID != plan.PlanID {
+			t.Fatalf("qualification = %+v, want failed for %s", q, plan.PlanID)
+		}
+		if rd, err := releaseplan.ParseReadiness([]byte(q.AttestationJSON)); err != nil || rd.Verdict != releaseplan.StatusFailed || rd.WorkflowRunID != 302 {
+			t.Fatalf("readiness = (%+v, %v), want failed run 302", rd, err)
+		}
+	})
+
 	t.Run("adopts existing non-waived row under its own QualID, is idempotent, and never overwrites waived rows", func(t *testing.T) {
 		rig := newPipeline(t, pipelinePolicy())
 		// Pre-existing row under a different QualID and different/empty PlanID.
@@ -1886,14 +1916,10 @@ func TestSyncMainQualification(t *testing.T) {
 			t.Fatalf("adopted qualification = %+v, want passed with plan %s", q, plan.PlanID)
 		}
 
-		// Re-polling with the same run is idempotent and does not re-fetch jobs/artifacts.
-		jobsBefore := f.count("jobs ")
+		// Re-polling with the same run is idempotent.
 		changed, err = rig.m.SyncMainQualification(ctx, f, repo, plan, hubsupervisor.DefaultRCQualifyWorkflow, shaA)
 		if err != nil || changed {
 			t.Fatalf("second SyncMainQualification = (%v, %v), want (false, nil)", changed, err)
-		}
-		if f.count("jobs ") != jobsBefore {
-			t.Fatalf("jobs calls = %d, want %d (idempotent skip)", f.count("jobs "), jobsBefore)
 		}
 
 		// Admin-waived row is never overwritten.

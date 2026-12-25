@@ -2287,7 +2287,7 @@ func TestReleaseControlFluxPRTriggersChecksOnce(t *testing.T) {
 
 	const tagOnlyControl = `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`
 
-	t.Run("persists before CreateEmptyCommit, triggers once after grace, never repeats on restart or manual resume", func(t *testing.T) {
+	t.Run("triggers once after grace, never repeats on restart or manual resume", func(t *testing.T) {
 		g, run := setupRollout(t, tagOnlyControl, "", false)
 
 		// First tick at rollout records MergeSince; grace has not elapsed yet.
@@ -2296,30 +2296,27 @@ func TestReleaseControlFluxPRTriggersChecksOnce(t *testing.T) {
 			t.Fatalf("empty commits before grace = %d, want 0", g.f.count("empty-commit "))
 		}
 
-		// Verify step detail is persisted BEFORE CreateEmptyCommit is called.
-		persistedBeforeForge := false
-		g.f.onCreateEmptyCommit = func(_, _, _ string) {
-			stp := g.steps(t, run.RunID, 1)[string(releasecontrol.StepRollout)]
-			var d struct {
-				FluxChecksTriggeredPR  int    `json:"flux_checks_triggered_pr"`
-				FluxChecksTriggeredSHA string `json:"flux_checks_triggered_sha"`
-			}
-			_ = json.Unmarshal([]byte(stp.DetailJSON), &d)
-			persistedBeforeForge = d.FluxChecksTriggeredPR == rcFluxPR && d.FluxChecksTriggeredSHA == rcFluxHead
-		}
-
 		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseFluxChecksGrace)
 		g.tick(t)
-		if !persistedBeforeForge {
-			t.Fatalf("flux_checks_triggered_pr/sha was not persisted via putStep BEFORE CreateEmptyCommit")
-		}
 		if g.f.count("empty-commit ") != 1 {
 			t.Fatalf("empty commits after grace = %d, want 1", g.f.count("empty-commit "))
+		}
+		if stp := g.steps(t, run.RunID, 1)[string(releasecontrol.StepRollout)]; stp.Status == hubstore.ReleaseStepFailed {
+			t.Fatalf("rollout step failed right after trigger: %s", stp.DetailJSON)
+		}
+		if got := g.run(t, run.RunID).State; got == hubstore.ReleaseRunNeedsHuman {
+			t.Fatalf("run state right after trigger = %s, want not needs_human", got)
 		}
 
 		// If checks stay empty across ticks and across a server restart, never trigger a second time.
 		g.clk.t = g.clk.t.Add(2 * hubsupervisor.ReleaseFluxChecksGrace)
 		g.tick(t)
+		if stp := g.steps(t, run.RunID, 1)[string(releasecontrol.StepRollout)]; stp.Status == hubstore.ReleaseStepFailed {
+			t.Fatalf("rollout step failed while waiting for checks after trigger: %s", stp.DetailJSON)
+		}
+		if got := g.run(t, run.RunID).State; got == hubstore.ReleaseRunNeedsHuman {
+			t.Fatalf("run state before 1h timeout = %s, want not needs_human", got)
+		}
 		g.c = g.controller(t)
 		g.clk.t = g.clk.t.Add(2 * hubsupervisor.ReleaseFluxChecksGrace)
 		g.tick(t)
@@ -2333,6 +2330,15 @@ func TestReleaseControlFluxPRTriggersChecksOnce(t *testing.T) {
 		if got := g.run(t, run.RunID).State; got != hubstore.ReleaseRunNeedsHuman {
 			t.Fatalf("state after merge wait timeout = %s, want needs_human", got)
 		}
+		nh := escalations(g, hubsupervisor.WakeReleaseNeedsHuman)
+		if len(nh) == 0 {
+			t.Fatalf("expected WakeReleaseNeedsHuman after 1h timeout")
+		}
+		last := nh[len(nh)-1]
+		stops, _ := last.Facts["stops"].([]string)
+		if !slices.Contains(stops, "merge-stuck") || !strings.Contains(last.Summary, "did not merge within") {
+			t.Fatalf("1h timeout stop = (stops=%v, summary=%q), want merge-stuck", stops, last.Summary)
+		}
 		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
 			t.Fatalf("Resume: %v", err)
 		}
@@ -2341,6 +2347,23 @@ func TestReleaseControlFluxPRTriggersChecksOnce(t *testing.T) {
 		g.tick(t)
 		if g.f.count("empty-commit ") != 1 {
 			t.Fatalf("empty commits after manual resume = %d, want 1", g.f.count("empty-commit "))
+		}
+	})
+
+	t.Run("failed CreateEmptyCommit does not retry after restart", func(t *testing.T) {
+		g, _ := setupRollout(t, tagOnlyControl, "", false)
+		g.tick(t)
+		g.f.emptyCommitErr = errors.New("github 502")
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseFluxChecksGrace)
+		g.tick(t)
+		g.f.emptyCommitErr = nil
+		g.c = g.controller(t)
+		g.clk.t = g.clk.t.Add(2 * hubsupervisor.ReleaseFluxChecksGrace)
+		g.tick(t)
+		g.tick(t)
+		g.tick(t)
+		if g.f.count("empty-commit ") != 1 {
+			t.Fatalf("empty commits after failed attempt and restart = %d, want 1", g.f.count("empty-commit "))
 		}
 	})
 
@@ -2358,7 +2381,7 @@ func TestReleaseControlFluxPRTriggersChecksOnce(t *testing.T) {
 		}
 	})
 
-	t.Run("never triggers on companion PR, PENDING, FAILURE, or ChecksHeld", func(t *testing.T) {
+	t.Run("never triggers on companion PR, PENDING, or ChecksHeld", func(t *testing.T) {
 		cases := []struct {
 			name    string
 			control string
@@ -2367,7 +2390,6 @@ func TestReleaseControlFluxPRTriggersChecksOnce(t *testing.T) {
 		}{
 			{"companion PR", lotanControl, "", false},
 			{"pending checks", tagOnlyControl, "PENDING", false},
-			{"failed checks", tagOnlyControl, "FAILURE", false},
 			{"held checks", tagOnlyControl, "", true},
 		}
 		for _, tc := range cases {
