@@ -1322,6 +1322,7 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow",
 		},
 		Invariant:      "wiring:server-release-train-branch-sync-and-dependency-prs",
 		RegressionBead: "lotan-tx9z",
@@ -1410,6 +1411,9 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	t.Run("train", func(t *testing.T) {
 		runITHub11ReleaseTrainBranchSync(t)
 	})
+	t.Run("pr_ready", func(t *testing.T) {
+		runITHub02PRReady(t)
+	})
 }
 
 // ---- IT-HUB-11 (forge, folded into IT-HUB-02) -------------------------------
@@ -1434,8 +1438,10 @@ type forgePR struct {
 	Ref    string
 	SHA    string
 	// Merged marks it merged at MergeSHA. Closed marks it closed without merging.
+	// Draft marks it as a draft pull request.
 	Merged   bool
 	Closed   bool
+	Draft    bool
 	MergeSHA string
 	// Author is the PR author's login; "" is "dev".
 	Author string
@@ -1463,16 +1469,17 @@ type fakeGitHub struct {
 	*httptest.Server
 	pub *rsa.PublicKey
 
-	mu       sync.Mutex
-	prs      []forgePR
-	calls    []string
-	mints    int
-	merges   []map[string]string
-	updates  []map[string]string
-	patches  []map[string]string
-	comments []map[string]string
-	runs     map[string][]map[string]any
-	heads    int
+	mu             sync.Mutex
+	prs            []forgePR
+	calls          []string
+	mints          int
+	merges         []map[string]string
+	updates        []map[string]string
+	patches        []map[string]string
+	comments       []map[string]string
+	readyMutations []string
+	runs           map[string][]map[string]any
+	heads          int
 	// mainSHA is main's head; "" is forgeBaseSHA.
 	mainSHA string
 	// ext serves the routes a scenario mounts beyond these (mount).
@@ -1526,6 +1533,7 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 	}))
 	m.HandleFunc("PUT /repos/org/app/pulls/{n}/merge", g.authed(g.merge))
 	m.HandleFunc("PUT /repos/org/app/pulls/{n}/update-branch", g.authed(g.updateBranch))
+	m.HandleFunc("POST /graphql", g.authed(g.graphql))
 	m.HandleFunc("GET /repos/org/app/git/ref/heads/{branch...}", g.authed(func(w http.ResponseWriter, _ *http.Request) {
 		g.mu.Lock()
 		sha := cmp.Or(g.mainSHA, forgeBaseSHA)
@@ -1636,7 +1644,7 @@ func (g *fakeGitHub) wire(p forgePR) map[string]any {
 		labels = append(labels, map[string]any{"name": l})
 	}
 	out := map[string]any{
-		"number": p.Number, "title": p.Title, "body": p.Body, "state": "open", "draft": false,
+		"number": p.Number, "node_id": fmt.Sprintf("PR_kwDO%d", p.Number), "title": p.Title, "body": p.Body, "state": "open", "draft": p.Draft,
 		"html_url": "https://github.example/org/app/pull/" + strconv.Itoa(p.Number),
 		"user":     map[string]any{"login": cmp.Or(p.Author, "dev")}, "labels": labels,
 		"head": map[string]any{"ref": p.Ref, "sha": p.SHA}, "base": map[string]any{"ref": "main", "sha": forgeBaseSHA},
@@ -1915,6 +1923,39 @@ func (g *fakeGitHub) updateCalls() []map[string]string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.updates)
+}
+
+func (g *fakeGitHub) graphql(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Query     string            `json:"query"`
+		Variables map[string]string `json:"variables"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	id := body.Variables["id"]
+	g.mu.Lock()
+	g.readyMutations = append(g.readyMutations, id)
+	for i := range g.prs {
+		if fmt.Sprintf("PR_kwDO%d", g.prs[i].Number) == id {
+			g.prs[i].Draft = false
+		}
+	}
+	g.mu.Unlock()
+	g.json(w, http.StatusOK, map[string]any{
+		"data": map[string]any{
+			"markPullRequestReadyForReview": map[string]any{
+				"pullRequest": map[string]any{"isDraft": false},
+			},
+		},
+	})
+}
+
+func (g *fakeGitHub) readyCalls() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.readyMutations)
 }
 
 func (g *fakeGitHub) snapshot() (calls []string, mints int, merges []map[string]string) {
@@ -2479,6 +2520,98 @@ func gateAudit(t testing.TB, s *Server, action string) []gateAuditRow {
 	}
 	hubGetJSON(t, s, "/api/v1/audit?action="+action, &out)
 	return out.Entries
+}
+
+// runITHub02PRReady proves the end-to-end hub -> Dolt -> hub_approvals ->
+// hubforge GraphQL markPullRequestReadyForReview flow for POST .../prs/{n}/ready:
+// a repo-scoped supervisor token is refused 409 approval-required for a draft PR
+// whose bead carries gate:draft-pr, a human admin approves the card, the retry
+// marks the PR ready over GraphQL and audits pr.ready, and head-moved and
+// release-pr refusals never reach GraphQL.
+func runITHub02PRReady(t *testing.T) {
+	e := NewEnv(t)
+	e.InstallShim("gh", &GhState{})
+	dolt := StartDolt(t, DoltIssue{
+		ID: "app-p6l3j", Title: "gated draft pr", Priority: 1, Labels: []string{"gate:draft-pr"},
+	})
+	const (
+		gatedSHA = "1111111111111111111111111111111111111111"
+		staleSHA = "2222222222222222222222222222222222222222"
+		relSHA   = "3333333333333333333333333333333333333333"
+	)
+	keyPath, pub := writeForgeKey(t, e.Root)
+	gh := newFakeGitHub(t, pub, []forgePR{
+		{Number: 71, Title: "feat: gated draft", Ref: "sched/p6l3j", SHA: gatedSHA, Draft: true},
+		{Number: 72, Title: "chore(main): release 1.2.3", Ref: "release-please--branches--main", SHA: relSHA, Draft: true},
+	})
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\napi_url = %q\ntimeout = \"10s\"\n",
+		forgeAppID, forgeInstallationID, keyPath, gh.URL), 0o600)
+	s := e.StartServer("--repos-config", forgeHubRepos(e, dolt, e.Origin), "--supervisor-config", supCfg)
+	waitHubRepo(t, s)
+	supToken := mintToken(t, s, "sup-pr-ready", "supervisor", hubRepoName)
+
+	// 1. Head-moved and release-PR refusals never invoke GraphQL.
+	code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/71/ready", supToken,
+		map[string]any{"headSha": staleSHA, "reason": "checks green"})
+	if code != http.StatusConflict || !strings.Contains(string(body), `"head-moved"`) {
+		t.Fatalf("head-moved = %d %s, want 409 head-moved", code, body)
+	}
+	code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/72/ready", supToken,
+		map[string]any{"headSha": relSHA, "reason": "release pr"})
+	if code != http.StatusConflict || !strings.Contains(string(body), `"release-pr-refused"`) {
+		t.Fatalf("release-pr = %d %s, want 409 release-pr-refused", code, body)
+	}
+
+	// 2. Gated draft PR opens a pending approval card and returns 409 approval-required.
+	code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/71/ready", supToken,
+		map[string]any{"headSha": gatedSHA, "reason": "checks green after fix"})
+	if code != http.StatusConflict {
+		t.Fatalf("gated draft without approval = %d %s, want 409", code, body)
+	}
+	var gatedResp struct {
+		Error      string `json:"error"`
+		ApprovalID string `json:"approvalId"`
+		Approval   string `json:"approval"`
+	}
+	if err := json.Unmarshal(body, &gatedResp); err != nil || gatedResp.Error != "approval-required" || gatedResp.Approval != "pending" || gatedResp.ApprovalID == "" {
+		t.Fatalf("gated response = %s, want approval-required pending with approvalId", body)
+	}
+	if got := gh.readyCalls(); len(got) != 0 {
+		t.Fatalf("GraphQL mark-ready called before approval: %v", got)
+	}
+
+	// 3. Human admin approves the card; supervisor retries and succeeds over GraphQL.
+	code, body = hubCall(t, s, http.MethodPost, "/api/v1/approvals/"+url.PathEscape(gatedResp.ApprovalID)+"/decide", s.Token,
+		map[string]any{"decision": "approve", "note": "approved for review"})
+	if code != http.StatusOK {
+		t.Fatalf("admin decide = %d %s, want 200", code, body)
+	}
+	code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/71/ready", supToken,
+		map[string]any{"headSha": gatedSHA, "reason": "checks green after fix"})
+	if code != http.StatusOK {
+		t.Fatalf("approved pr ready = %d %s, want 200", code, body)
+	}
+	var okResp struct {
+		Ready        bool   `json:"ready"`
+		Number       int    `json:"number"`
+		HeadSHA      string `json:"headSha"`
+		AlreadyReady bool   `json:"alreadyReady"`
+		BeadID       string `json:"beadId"`
+		ApprovalID   string `json:"approvalId"`
+	}
+	if err := json.Unmarshal(body, &okResp); err != nil || !okResp.Ready || okResp.Number != 71 || okResp.HeadSHA != gatedSHA || okResp.AlreadyReady || okResp.BeadID != "app-p6l3j" || okResp.ApprovalID != gatedResp.ApprovalID {
+		t.Fatalf("200 body = %s, unexpected", body)
+	}
+	if got := gh.readyCalls(); !slices.Equal(got, []string{"PR_kwDO71"}) {
+		t.Fatalf("GraphQL mark-ready calls = %v, want [PR_kwDO71]", got)
+	}
+
+	// 4. Audit log recorded the ok pr.ready row with the caller's reason.
+	code, body = hubCall(t, s, http.MethodGet, "/api/v1/audit?action=pr.ready", s.Token, nil)
+	if code != http.StatusOK || !strings.Contains(string(body), `"outcome":"ok"`) || !strings.Contains(string(body), `"checks green after fix"`) {
+		t.Fatalf("audit pr.ready = %d %s, want ok row with reason", code, body)
+	}
 }
 
 // runITHub11ReleaseTrainBranchSync (folded into IT-HUB-02): a real

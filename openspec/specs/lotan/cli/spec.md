@@ -1843,3 +1843,13 @@ Before swapping binaries, `lotan update` and `SelfReleaseFlow` SHALL snapshot pr
 - **THEN** the command exchanges atomic IPC files in the run directory with the host loop, prints the `VaultProbeResponse` JSON with zero secret values, and exits `0` (or `1` if `--require-present` is set and `verdict != "present"`)
 - **AND** running `lotan vault seed` exits `2` explaining seeding is supervisor/server-only
 - **AND** running `lotan vault probe` without `$LOTAN_HUB_LEASE` exits `1`
+
+### Requirement: Server-backed `lotan supervisor pr ready` CLI verb
+
+`lotan` SHALL expose `lotan supervisor pr ready --hub-repo R --head-sha SHA --reason TEXT [--bead ID] [--approval ID] [--json] NUMBER`, calling `POST /api/v1/repos/{repoId}/prs/{number}/ready` with `{headSha, reason, beadId?, approvalId?}`. It SHALL require `--hub-repo`, `--head-sha`, `--reason`, and a positive integer `NUMBER` (exiting `2` before any HTTP request when missing or invalid), print `marked #N ready at <sha>` (or `#N was already ready at <sha>` when `alreadyReady` is true) in text mode or the hub JSON document with `--json`, and exit `1` on hub refusal with the hub's error code and an actionable hint (naming `approvalId` on `409 approval-required`).
+
+#### Scenario: Supervisor marks a PR ready and receives an approval hint when gated
+
+- **WHEN** an operator or supervisor runs `lotan supervisor pr ready --hub-repo r1 --head-sha abcdef1 --reason "green after fix" 12`
+- **THEN** `lotan` sends `POST /api/v1/repos/r1/prs/12/ready` with `{"headSha":"abcdef1","reason":"green after fix"}` and prints `marked #12 ready at abcdef1` (or `#12 was already ready at abcdef1` when `alreadyReady` is true)
+- **AND** when the hub refuses with HTTP `409 approval-required` carrying `approvalId`, `lotan` exits `1` and prints the refusal code and a hint naming `approvalId`

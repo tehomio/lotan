@@ -203,8 +203,14 @@ type fakeUpdateBranchCall struct {
 	ExpectedHeadSHA string
 }
 
+// fakeMarkPRReadyCall records one MarkPRReady invocation.
+type fakeMarkPRReadyCall struct {
+	Number          int
+	ExpectedHeadSHA string
+}
+
 // fakePullRequests is a forge with fixed open pull requests that records
-// every merge and branch update it is asked to make.
+// every merge, branch update and mark-ready it is asked to make.
 type fakePullRequests struct {
 	mu     sync.Mutex
 	open   []supervisorforge.PRSummary
@@ -215,6 +221,8 @@ type fakePullRequests struct {
 	mergeErr   error
 	updated    []fakeUpdateBranchCall
 	updateErr  error
+	readyCalls []fakeMarkPRReadyCall
+	readyErr   error
 	// blockers is what MergeBlockers reports GitHub requires and is unmet.
 	blockers []string
 }
@@ -327,6 +335,34 @@ func (f *fakePullRequests) updates() []fakeUpdateBranchCall {
 	return slices.Clone(f.updated)
 }
 
+// MarkPRReady records the call and returns any configured error.
+func (f *fakePullRequests) MarkPRReady(_ context.Context, _ hubstore.Repo, number int, expectedHeadSHA string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.readyCalls = append(f.readyCalls, fakeMarkPRReadyCall{Number: number, ExpectedHeadSHA: expectedHeadSHA})
+	if f.readyErr != nil {
+		return f.readyErr
+	}
+	for i := range f.open {
+		if f.open[i].Number == number {
+			f.open[i].Draft = false
+		}
+	}
+	return nil
+}
+
+func (f *fakePullRequests) setReadyErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.readyErr = err
+}
+
+func (f *fakePullRequests) readies() []fakeMarkPRReadyCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.readyCalls)
+}
+
 // fakeCloseoutTrigger records every PR closeout triggered.
 type fakeCloseoutTrigger struct {
 	mu        sync.Mutex
@@ -380,10 +416,18 @@ type readingBeadWriter struct {
 func (f readingBeadWriter) List(filter doltbeads.ListFilter) ([]beads.Record, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	includeClosed := slices.Contains(filter.Statuses, "all") || slices.Contains(filter.Statuses, "closed")
+	q := strings.ToLower(strings.TrimSpace(filter.Query))
 	var out []beads.Record
 	for _, id := range f.order {
 		rec := f.records[id]
-		if rec.Status == "closed" || (filter.Label != "" && !slices.Contains(rec.Labels, filter.Label)) {
+		if !includeClosed && rec.Status == "closed" {
+			continue
+		}
+		if filter.Label != "" && !slices.Contains(rec.Labels, filter.Label) {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(rec.ID), q) && !strings.Contains(strings.ToLower(rec.Title), q) {
 			continue
 		}
 		out = append(out, rec)

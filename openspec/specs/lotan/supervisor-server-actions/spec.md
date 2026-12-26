@@ -1384,3 +1384,18 @@ resolve SHALL close that card.
 - **WHEN** a connected worker sends `VaultProbeRequest` with its live `(lease_id, fencing_token)` for an allowlisted secret in `lease.HubRepoID`
 - **THEN** `lotan-server` executes the probe under `probe_policy`, audits `vault.probe` for the worker, and returns `VaultProbeResponse` with the verdict and zero secret values
 - **AND** a `VaultProbeRequest` presenting an expired, aborted, foreign, or stale-fencing-token `lease_id` is refused with `ERROR_CODE_REFUSED` and a `denied` audit row
+
+### Requirement: Server-backed PR ready action and `gate:draft-pr` approval flow
+
+`lotan-server` SHALL expose `POST /api/v1/repos/{repoId}/prs/{number}/ready` (audit action `pr.ready`), admitted for a repo-scoped supervisor token or human admin. The JSON request body (`DisallowUnknownFields`) SHALL require `headSha` and a trimmed `reason` of at most `maxActionReasonBytes` bytes, and SHALL accept optional `beadId` and `approvalId`. The handler SHALL enforce release ownership (`409 release-owned-by-other`), head pinning (`409 head-moved`), release-PR refusal (`409 release-pr-refused` for Release Please and `release-bump/` PRs), `needs-human` label refusal on the PR or its resolved bead (`409 pr-needs-human`), and fail-closed bead resolution (`epic/<id>` and `sched/<slug>[-g<N>]`, refusing with `409 bead-mismatch`, `409 bead-required`, or `409 bead-ambiguous`). When either the PR or its resolved bead carries `gate:draft-pr`, the route SHALL require a human-approved `hub_approvals` card of kind `pr-ready` pinned to `(hubRepoId, prNumber, headSha)` (deterministic ID `pr-ready-<sha256[:16]>`, decided by a human admin via the dashboard or `POST /api/v1/approvals/{id}/decide`), opening a pending card and returning `409 approval-required` when absent and returning `409 approval-mismatch` on mismatched or cross-repo `approvalId`. On success it SHALL invoke `MarkPRReady`, publish `ChangeReleaseTrain`, audit `pr.ready` with the caller's `reason`, and return `200` with `{ready: true, number, headSha, alreadyReady, beadId?, approvalId?, warnings?}`.
+
+#### Scenario: Gated draft PR opens a human-only approval card and succeeds once approved
+
+- **WHEN** a repo-scoped supervisor calls `POST /api/v1/repos/{repoId}/prs/{number}/ready` for a draft PR whose bead carries `gate:draft-pr` without a human-approved card for its current head SHA
+- **THEN** `lotan-server` opens a pending `pr-ready` approval card pinned to `(repoId, number, headSha)`, returns HTTP `409 approval-required` with `approvalId` and `approval: "pending"`, audits `pr.ready` as `denied` with the caller's `reason` and `refusalCode`, and makes no GraphQL mutation
+- **AND** once a human admin approves that card via `POST /api/v1/approvals/{id}/decide`, retrying `POST /api/v1/repos/{repoId}/prs/{number}/ready` at the same `headSha` marks the PR ready over GraphQL, audits `pr.ready` as `ok`, and returns HTTP `200` with `ready: true` and `approvalId`
+
+#### Scenario: Moved head, release PR, and needs-human PRs are refused before touching the forge
+
+- **WHEN** `POST /api/v1/repos/{repoId}/prs/{number}/ready` targets a PR whose head differs from `headSha`, a Release Please or `release-bump/` PR, or a PR or resolved bead carrying `needs-human`
+- **THEN** `lotan-server` returns HTTP `409` (`head-moved`, `release-pr-refused`, or `pr-needs-human`), audits `pr.ready` as `denied` with the caller's `reason`, and does not invoke `MarkPRReady`
