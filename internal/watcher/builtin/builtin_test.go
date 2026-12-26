@@ -117,8 +117,32 @@ func TestHTTPPluginProbesAndArrRemediations(t *testing.T) {
 	}
 	arr.mu.Unlock()
 
-	// 3. arr_stalled_import probe.
+	// 3. arr_stalled_import probe: healthy queue returns StatusOK; stalled item returns StatusFailing.
 	dlID := "0123456789abcdef0123456789abcdef"
+	stalledProbeReq := watcher.ProbeRequest{
+		Secrets: secrets,
+		Params: map[string]any{
+			"url":         arr.server.URL + "/api/v3/queue?includeUnknownSeriesItems=false",
+			"auth_header": "X-Api-Key",
+			"secret_ref":  "arr_key",
+			"check_kind":  "arr_stalled_import",
+		},
+	}
+	arr.mu.Lock()
+	arr.queueRecords = []map[string]any{{
+		"id":                    9,
+		"title":                 "Healthy.Release",
+		"downloadId":            dlID,
+		"trackedDownloadStatus": "ok",
+		"trackedDownloadState":  "downloading",
+	}}
+	arr.mu.Unlock()
+
+	healthyQueueRes, err := plugin.Probe(ctx, stalledProbeReq)
+	if err != nil || healthyQueueRes.Status != watcher.StatusOK {
+		t.Fatalf("expected healthy arr_stalled_import probe, got (%+v, %v)", healthyQueueRes, err)
+	}
+
 	arr.mu.Lock()
 	arr.queueRecords = []map[string]any{{
 		"id":                    10,
@@ -129,15 +153,7 @@ func TestHTTPPluginProbesAndArrRemediations(t *testing.T) {
 	}}
 	arr.mu.Unlock()
 
-	stalledRes, err := plugin.Probe(ctx, watcher.ProbeRequest{
-		Secrets: secrets,
-		Params: map[string]any{
-			"url":         arr.server.URL + "/api/v3/queue?includeUnknownSeriesItems=false",
-			"auth_header": "X-Api-Key",
-			"secret_ref":  "arr_key",
-			"check_kind":  "arr_stalled_import",
-		},
-	})
+	stalledRes, err := plugin.Probe(ctx, stalledProbeReq)
 	if err != nil || stalledRes.Status != watcher.StatusFailing {
 		t.Fatalf("expected failing arr_stalled_import probe, got (%+v, %v)", stalledRes, err)
 	}
@@ -199,6 +215,24 @@ func TestHTTPPluginProbesAndArrRemediations(t *testing.T) {
 	if err != nil || !execClean.Passed {
 		t.Fatalf("arr_manual_import Execute = (%+v, %v)", execClean, err)
 	}
+	arr.mu.Lock()
+	if len(arr.commands) != 2 {
+		arr.mu.Unlock()
+		t.Fatalf("expected 2 recorded commands, got %d: %#v", len(arr.commands), arr.commands)
+	}
+	miCmd := arr.commands[1]
+	arr.mu.Unlock()
+	if miCmd["name"] != "ManualImport" {
+		t.Fatalf("arr_manual_import command name = %v, want ManualImport", miCmd["name"])
+	}
+	miFiles, ok := miCmd["files"].([]any)
+	if !ok || len(miFiles) != 1 {
+		t.Fatalf("arr_manual_import files = %#v, want 1 file", miCmd["files"])
+	}
+	miFile, ok := miFiles[0].(map[string]any)
+	if !ok || miFile["downloadId"] != dlID {
+		t.Fatalf("arr_manual_import file[0] = %#v, want downloadId %q", miFiles[0], dlID)
+	}
 	postClean, err := plugin.PostVerify(ctx, miReq)
 	if err != nil || !postClean.Passed {
 		t.Fatalf("arr_manual_import PostVerify = (%+v, %v)", postClean, err)
@@ -241,7 +275,7 @@ func TestPromQLPluginMetricsAndCapacityRunwayProbe(t *testing.T) {
 		t.Fatalf("QueryMetrics = (%+v, %v)", mq, err)
 	}
 
-	// Capacity runway ProbePlugin (gt 0.0 -> failing)
+	// Capacity runway ProbePlugin: breached (2 > 0.0 -> failing) and healthy (0 > 0.0 -> ok).
 	runwayRes, err := plugin.Probe(ctx, watcher.ProbeRequest{
 		Endpoint: srv.URL,
 		Params: map[string]any{
@@ -254,7 +288,19 @@ func TestPromQLPluginMetricsAndCapacityRunwayProbe(t *testing.T) {
 		t.Fatalf("expected capacity runway probe to fail, got (%+v, %v)", runwayRes, err)
 	}
 
-	// Tunnel stall ProbePlugin (lt 1.0 -> failing)
+	runwayOK, err := plugin.Probe(ctx, watcher.ProbeRequest{
+		Endpoint: srv.URL,
+		Params: map[string]any{
+			"query":     `vector(0)`,
+			"operator":  "gt",
+			"threshold": 0.0,
+		},
+	})
+	if err != nil || runwayOK.Status != watcher.StatusOK {
+		t.Fatalf("expected non-breached gt 0 probe to pass, got (%+v, %v)", runwayOK, err)
+	}
+
+	// Tunnel stall ProbePlugin: breached (0.2 < 1.0 -> failing) and healthy (0.2 < 0.1 -> ok).
 	tunRes, err := plugin.Probe(ctx, watcher.ProbeRequest{
 		Endpoint: srv.URL,
 		Params: map[string]any{
@@ -265,6 +311,18 @@ func TestPromQLPluginMetricsAndCapacityRunwayProbe(t *testing.T) {
 	})
 	if err != nil || tunRes.Status != watcher.StatusFailing {
 		t.Fatalf("expected tunnel stall probe to fail, got (%+v, %v)", tunRes, err)
+	}
+
+	tunOK, err := plugin.Probe(ctx, watcher.ProbeRequest{
+		Endpoint: srv.URL,
+		Params: map[string]any{
+			"query":     `sum(rate(node_network_receive_bytes_total{instance="qbittorrent01", device="tun0"}[10m])) or vector(0)`,
+			"operator":  "lt",
+			"threshold": 0.1,
+		},
+	})
+	if err != nil || tunOK.Status != watcher.StatusOK {
+		t.Fatalf("expected non-breached lt probe to pass, got (%+v, %v)", tunOK, err)
 	}
 }
 

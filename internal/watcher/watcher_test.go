@@ -14,32 +14,11 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/watcher"
 )
-
-type stubPlugin struct {
-	name       string
-	runnerOnly bool
-}
-
-func (s stubPlugin) Name() string     { return s.name }
-func (s stubPlugin) RunnerOnly() bool { return s.runnerOnly }
-func (s stubPlugin) Probe(context.Context, watcher.ProbeRequest) (watcher.ProbeResult, error) {
-	return watcher.ProbeResult{Status: watcher.StatusOK, Summary: "ok"}, nil
-}
-func (s stubPlugin) QueryChanges(context.Context, watcher.ChangeQueryRequest) (watcher.ChangeQueryResult, error) {
-	return watcher.ChangeQueryResult{Summary: "ok"}, nil
-}
-
-type fakeHostResolver struct {
-	ips []netip.Addr
-}
-
-func (f fakeHostResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
-	return f.ips, nil
-}
 
 func TestRegistryAndRunnerOnlyMarker(t *testing.T) {
 	reg := watcher.NewRegistry()
@@ -259,6 +238,12 @@ func TestSecretResolverSymlinkRotationAndCaps(t *testing.T) {
 	if len(known) != 3 {
 		t.Fatalf("expected 3 remembered secrets, got %d", len(known))
 	}
+	scrubbed := watcher.ScrubText("old="+v1+" new="+v2+" env="+envVal, known...)
+	for _, secret := range []string{v1, v2, envVal} {
+		if strings.Contains(scrubbed, secret) {
+			t.Fatalf("known secrets failed to scrub %q: %q", secret, scrubbed)
+		}
+	}
 }
 
 func TestScrubRedactionBoundsAndUntrustedFraming(t *testing.T) {
@@ -281,6 +266,9 @@ func TestScrubRedactionBoundsAndUntrustedFraming(t *testing.T) {
 	gotSum := watcher.ScrubSummary(longSummary)
 	if len(gotSum) > watcher.MaxSummaryBytes {
 		t.Fatalf("summary length %d exceeds %d", len(gotSum), watcher.MaxSummaryBytes)
+	}
+	if !utf8.ValidString(gotSum) {
+		t.Fatalf("truncated summary is not valid UTF-8: %q", gotSum)
 	}
 
 	// Evidence capped at 64 KiB with truncated=true and valid JSON.
