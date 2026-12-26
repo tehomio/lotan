@@ -1049,6 +1049,29 @@ which journals the agent's lifetime and forwards signals.
   reports the PR `CONFLICTING` or `DIRTY`. It fast-forward pushes the PR head
   branch only when `HEAD` moved. It never merges the PR, and it emits a
   supervisor wake on refusal or conflict. Shutdown drains the worker.
+- **Watcher plugins (not yet wired).** `internal/watcher`,
+  `internal/watcher/builtin`, and `internal/watcher/extplugin` define the
+  incident-response plugin layer, which is not yet wired into `lotan-server` or
+  `lotan`. `watcher.DefaultSecretResolver` resolves logical `secret_ref` names
+  locally from `secret_file` or `secret_env` on each call, following symlinks
+  for live rotation. Raw secrets never cross plugin requests or errors.
+  `watcher.ScrubText`, `ScrubSummary`, `ScrubEvidence`, and
+  `FrameUntrustedData` strip terminal escapes, redact known secrets and PII
+  through `internal/redact`, and wrap external output in
+  `<untrusted-flow-data>` delimiters. `watcher.SSRFGuardDialContext`
+  (`NewSSRFGuardedHTTPClient`) validates every resolved IP at dial time, unmaps
+  IPv4-in-IPv6, dials the validated IP directly to block DNS rebinding, and
+  refuses redirects. `DiscordNotifier`, `SlackNotifier`, and `WebhookNotifier`
+  use this client by default, and `extplugin.HTTPPlugin` enables it when
+  `SSRFGuard` is set. `extplugin.HTTPPlugin` (`external-http`) speaks
+  `lotan.watcher.plugin.req/v1` and `lotan.watcher.plugin.resp/v1` and may run
+  on both hub and runners (`RunnerOnly() == false`). `extplugin.ExecPlugin`
+  (`external-exec`) and `extplugin.MCPPlugin` (`external-mcp`) report
+  `RunnerOnly() == true` (`watcher.IsRunnerOnlyKind`) and must never run on
+  `lotan-server`. `ExecPlugin` runs a static absolute `BinaryPath` directly
+  without a shell under a scrubbed environment plus `EnvAllow`. `MCPPlugin`
+  invokes only tools in `AllowedTools` and frames outputs in
+  `<untrusted-flow-data>`.
 
 ### Embedded assets
 
@@ -1163,6 +1186,9 @@ answer "where does X live?".
 | `internal/supervisorrun` | The supervisor runtime: harness driver (`agy`, `pi`), `runtime-state.json` (`Store`, `EscalationStore`), and `HubBridge` (`SupervisorConnect` wakes, `FleetTarget` handoff, and cached `RuntimeState.ReleaseRuns` rollout-outage escalation) |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard (including the sev1 needs-you escalations shown apart from the supervisor digest, the per-repository and supervisor Release PRs panels and `release-pr-merge` approval cards, refreshed by `release-prs` and `approvals` SSE events, the per-repository Velocity screen over the DevOps read routes, refreshed by `devops` SSE events, the read-only per-repository Security tab over the security read routes, refreshed by `security` SSE events, and the overview and per-repository deploy authorization panel, refreshed by `deploy-auth` SSE events) |
+| `internal/watcher` | Neutral incident-response watcher plugin core (not yet wired into `lotan-server` or `lotan`): the seven plugin interfaces (`ProbePlugin`, `LogQueryPlugin`, `MetricQueryPlugin`, `SilencePlugin`, `ChangeProvider`, `RemediationPlugin`, `NotifierPlugin`), `RunnerOnlyPlugin`, thread-safe `Registry`, fail-closed `ParamSchema` allowlist, `SecretResolver` (`DefaultSecretResolver`), redaction and `<untrusted-flow-data>` framing (`ScrubText`, `ScrubSummary`, `ScrubEvidence`, `FrameUntrustedData`), and dial-time SSRF guard (`SSRFGuardDialContext`, `NewSSRFGuardedHTTPClient`) |
+| `internal/watcher/builtin` | Compiled-in watcher plugins registered by `RegisterAll` (not yet wired): `HTTPPlugin` (HTTP/JSON probes and `*arr` remediations), `PromQLPlugin`, `LokiPlugin`, `AlertmanagerPlugin`, pure-Go Kubernetes REST `K8sPlugin` (no `client-go` or `kubectl`), and SSRF-guarded `DiscordNotifier`, `SlackNotifier`, and `WebhookNotifier` |
+| `internal/watcher/extplugin` | External watcher plugin adapters (not yet wired): `HTTPPlugin` (`external-http`, `lotan.watcher.plugin.req/v1` / `lotan.watcher.plugin.resp/v1`) and runner-only `ExecPlugin` (`external-exec`) and `MCPPlugin` (`external-mcp`) |
 
 ### Asset suite and tooling
 
@@ -2069,6 +2095,23 @@ unavailable instead of running the agent unsandboxed.
   redacted and capped at 64 KiB, keeping the newest. An unknown run or missing
   journal answers `NOT_FOUND`, a run holding no pane answers `REFUSED`, and a
   missing or failed screen reader answers `UNAVAILABLE`.
+- `internal/watcher` and `internal/watcher/extplugin` fail closed on input,
+  network, size, and placement checks (not yet wired into `lotan-server` or
+  `lotan`). `ParamSchema.Validate` rejects unknown keys, missing required keys,
+  type mismatches, pattern/enum/range violations, and shell metacharacters
+  (`ContainsShellMetachars`). `SSRFGuardDialContext` returns `ErrSSRFBlocked`
+  on invalid addresses, empty DNS results, or any resolved IP in a blocked
+  range (`IsBlockedIP`), and `NewSSRFGuardedHTTPClient` refuses redirects.
+  `ResolveFile` caps secret reads at `MaxSecretFileBytes` (16 KiB) and rejects
+  empty or NUL-containing values without echoing secret content. Requests are
+  capped at `MaxRequestBytes` (32 KiB), summaries at `MaxSummaryBytes` (512
+  bytes), and evidence and external plugin responses at `MaxEvidenceBytes` (64
+  KiB). External responses decode with `DisallowUnknownFields` and require
+  `ResponseSchema` (`lotan.watcher.plugin.resp/v1`). `ExecPlugin` rejects
+  non-absolute or metacharacter `BinaryPath` values and caps stderr at 4 KiB.
+  `MCPPlugin` rejects any tool outside `AllowedTools`. `IsRunnerOnlyKind` flags
+  `external-exec` and `external-mcp` as runner-only so `lotan-server` refuses
+  them.
 
 ### Warn and continue
 
