@@ -456,15 +456,16 @@ func (s *Server) releaseRunWrite(w http.ResponseWriter, r *http.Request, action,
 	return run, ev, own, true
 }
 
-// sanitizeReleaseReason removes invalid UTF-8 and control characters (replacing
-// ASCII line/tab whitespace with a space so words do not run together), trims
-// surrounding whitespace, and redacts secrets.
+// sanitizeReleaseReason removes invalid UTF-8, control characters, and Unicode
+// format characters (such as bidi overrides and zero-width characters),
+// replacing ASCII line/tab whitespace with a space so words do not run
+// together, trims surrounding whitespace, and redacts secrets.
 func sanitizeReleaseReason(raw string) string {
 	cleaned := strings.Map(func(r rune) rune {
 		switch {
 		case r == '\n' || r == '\r' || r == '\t':
 			return ' '
-		case unicode.IsControl(r):
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
 			return -1
 		default:
 			return r

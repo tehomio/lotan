@@ -1081,7 +1081,7 @@ func TestReleaseRunSupervisorReasonSanitizesControlChars(t *testing.T) {
 	})
 	sup := mint(t, st, "sup-app", RoleSupervisor, actionRepo)
 	runURL := base + actionRepoURL + "/release-runs/" + run.RunID
-	rawReason := "flaky\x00job\nforged\r\x1b[31mred"
+	rawReason := "flaky\x00job\nforged\r\x1b[31mred\u202eoverride"
 
 	resumePayload, _ := json.Marshal(map[string]any{"reason": rawReason})
 	if code, body := apiJSON(t, http.MethodPost, runURL+"/resume", sup, string(resumePayload)); code != http.StatusOK {
@@ -1092,6 +1092,7 @@ func TestReleaseRunSupervisorReasonSanitizesControlChars(t *testing.T) {
 		t.Fatalf("rerun-failed-jobs with control chars = %d %v, want 200", code, body)
 	}
 
+	isUnsafe := func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }
 	for _, tc := range []struct {
 		action string
 		passed string
@@ -1104,21 +1105,23 @@ func TestReleaseRunSupervisorReasonSanitizesControlChars(t *testing.T) {
 			t.Fatalf("audit rows for %s = %+v, %v; want 1", tc.action, rows, err)
 		}
 		got := rows[0].Reason
-		if strings.ContainsFunc(got, unicode.IsControl) || !strings.Contains(got, "flaky") || !strings.Contains(got, "forged") {
-			t.Fatalf("%s audit Reason = %q, want control chars removed and text preserved", tc.action, got)
+		if strings.ContainsFunc(got, isUnsafe) || !strings.Contains(got, "flaky") || !strings.Contains(got, "forged") || !strings.Contains(got, "override") {
+			t.Fatalf("%s audit Reason = %q, want control/format chars removed and text preserved", tc.action, got)
 		}
-		if tc.passed != got || strings.ContainsFunc(tc.passed, unicode.IsControl) {
+		if tc.passed != got || strings.ContainsFunc(tc.passed, isUnsafe) {
 			t.Fatalf("%s controller reason = %q, audit Reason = %q; want both sanitized identically", tc.action, tc.passed, got)
 		}
 	}
 
-	// A reason containing only control characters sanitizes to empty and is rejected.
-	onlyCtrl, _ := json.Marshal(map[string]any{"reason": "\x00\n\x1b"})
-	if code, _ := apiJSON(t, http.MethodPost, runURL+"/resume", sup, string(onlyCtrl)); code != http.StatusBadRequest {
-		t.Fatalf("resume control-only reason = %d, want 400", code)
-	}
-	onlyCtrlRerun, _ := json.Marshal(map[string]any{"workflowRunId": 900, "reason": "\x00\n\x1b"})
-	if code, _ := apiJSON(t, http.MethodPost, runURL+"/rerun-failed-jobs", sup, string(onlyCtrlRerun)); code != http.StatusBadRequest {
-		t.Fatalf("rerun-failed-jobs control-only reason = %d, want 400", code)
+	// A reason containing only control or format characters sanitizes to empty and is rejected.
+	for _, raw := range []string{"\x00\n\x1b", "\u202e"} {
+		onlyCtrl, _ := json.Marshal(map[string]any{"reason": raw})
+		if code, _ := apiJSON(t, http.MethodPost, runURL+"/resume", sup, string(onlyCtrl)); code != http.StatusBadRequest {
+			t.Fatalf("resume control/format-only reason %q = %d, want 400", raw, code)
+		}
+		onlyCtrlRerun, _ := json.Marshal(map[string]any{"workflowRunId": 900, "reason": raw})
+		if code, _ := apiJSON(t, http.MethodPost, runURL+"/rerun-failed-jobs", sup, string(onlyCtrlRerun)); code != http.StatusBadRequest {
+			t.Fatalf("rerun-failed-jobs control/format-only reason %q = %d, want 400", raw, code)
+		}
 	}
 }
