@@ -18,10 +18,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/evalcore"
 	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/skilleval"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 const (
@@ -118,6 +120,8 @@ func runSkillEval(argv []string, opts options, stdout, stderr io.Writer) int {
 		return runEvalScore(rest, opts, stdout, stderr)
 	case evalCalibrateAction:
 		return runEvalCalibrate(rest, opts, stdout, stderr)
+	case evalBudgetAction:
+		return runEvalBudget(rest, opts, stdout, stderr)
 	}
 	scrubbedPrintf(stderr, "%s: skill eval: unknown action %q\n", config.Program, action)
 	skillUsage(stderr)
@@ -257,7 +261,7 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	f := newSkillFlags(evalRunAction)
 	var (
 		plan, model, judgeModel string
-		runner, pi              string
+		runner, pi, beadID      string
 		approve, judgeOnly      bool
 		unsafeNoSandbox         bool
 		keyEnv                  []string
@@ -276,12 +280,25 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	f.fs.BoolVar(&judgeOnly, "judge-only", false, "judge the records of an earlier run instead of running trials")
 	f.fs.IntVar(&parallel, "parallel", 1, fmt.Sprintf("trials run at once (1..%d)", skilleval.MaxParallel))
 	f.fs.Float64Var(&maxCost, "max-cost-usd", 0, "refuse before starting if the estimated cost exceeds this cap, and stop starting trials and judgments once spend reaches it (0: uncapped)")
+	f.fs.StringVar(&beadID, "bead", "", "bead id for epic eval budget tracking and enforcement (default: $LOTAN_RUN)")
 	f.fs.BoolVar(&unsafeNoSandbox, "unsafe-no-sandbox", false, "run trials and code graders without OS sandboxing")
 	if code, ok := evalParse(f, argv, []requiredFlag{{"plan", &plan}}, stdout, stderr); !ok {
 		return code
 	}
 	if err := skilleval.RequireApproval(approve); err != nil {
 		return admissionError(stderr, err)
+	}
+	beadID = strings.TrimSpace(beadID)
+	if beadID == "" {
+		beadID = strings.TrimSpace(worker.DefaultRunID())
+	}
+	if beadID != "" {
+		if !beads.ValidID(beadID) {
+			return evalUsage(stderr, fmt.Sprintf("run: invalid --bead %q", beadID))
+		}
+		if err := validateRunID(beadID, externalRun); err != nil {
+			return evalUsage(stderr, fmt.Sprintf("run: invalid --bead %q: %v", beadID, err))
+		}
 	}
 	if parallel < 1 || parallel > skilleval.MaxParallel {
 		return evalUsage(stderr, fmt.Sprintf("run: --parallel must be between 1 and %d", skilleval.MaxParallel))
@@ -315,12 +332,30 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		RunnerVersion: evalRunnerVersion(), UnsafeNoSandbox: unsafeNoSandbox, Credentials: evalCredentials(keyEnv, hostDir),
 		EvidenceStore: evalEvidenceStore(plan, true),
 	}
+	var (
+		gate       *epicBudgetGate
+		actualCost float64
+	)
+	if beadID != "" {
+		gate = newEpicBudgetGate(ctx, opts, beadID, plan, maxCost, stderr)
+		ro.BeforeSpend = gate.beforeSpend
+		defer func() {
+			gate.settle(actualCost, stderr)
+		}()
+	}
 	if isSuite {
 		sum, err := skilleval.RunSuite(ctx, plan, ro)
+		actualCost = sum.CostUSD
 		if err != nil {
 			return admissionError(stderr, err)
 		}
-		if !evalEmit(f.json(opts), sum, sum.Text(), stdout, stderr) {
+		gate.settle(actualCost, stderr)
+		eb := gate.summary(stderr)
+		payload := struct {
+			skilleval.SuiteRunSummary
+			EpicBudget *epicBudgetSummary `json:"epic_budget,omitempty"`
+		}{SuiteRunSummary: sum, EpicBudget: eb}
+		if !evalEmit(f.json(opts), payload, appendEpicBudgetText(sum.Text(), eb), stdout, stderr) {
 			return exitError
 		}
 		if sum.Failed() {
@@ -329,16 +364,31 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		return exitOK
 	}
 	sum, err := skilleval.Run(ctx, plan, ro)
+	actualCost = sum.CostUSD
 	if err != nil {
 		return admissionError(stderr, err)
 	}
-	if !evalEmit(f.json(opts), sum, sum.Text(), stdout, stderr) {
+	gate.settle(actualCost, stderr)
+	eb := gate.summary(stderr)
+	payload := struct {
+		skilleval.RunSummary
+		EpicBudget *epicBudgetSummary `json:"epic_budget,omitempty"`
+	}{RunSummary: sum, EpicBudget: eb}
+	if !evalEmit(f.json(opts), payload, appendEpicBudgetText(sum.Text(), eb), stdout, stderr) {
 		return exitError
 	}
 	if sum.Failed() {
 		return exitLintFindings
 	}
 	return exitOK
+}
+
+func appendEpicBudgetText(text string, eb *epicBudgetSummary) string {
+	if eb == nil {
+		return text
+	}
+	return text + fmt.Sprintf("epic budget %s: spent $%.4f / $%.4f (remaining $%.4f)\n",
+		eb.Epic, eb.SpentUSD, eb.BudgetUSD, eb.RemainingUSD)
 }
 
 // evalRunnerVersion is the eval runner's identity for skill eval reuse:
