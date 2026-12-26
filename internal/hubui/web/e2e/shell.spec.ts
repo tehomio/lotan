@@ -167,8 +167,8 @@ test.describe("workspace shell", () => {
 
     const repos = nav.getByRole("region", { name: "Repositories" });
     await expect(repos.getByRole("link")).toHaveCount(12);
-    // Only the sev1 counts: the worker question and the live work do not.
-    await expect(nav.getByRole("link", { name: /Supervisors/ })).toHaveText("Supervisors1 sev1 escalation needs you");
+    // Only needs-you escalations count: the client question and live work do not.
+    await expect(nav.getByRole("link", { name: /Supervisors/ })).toHaveText("Supervisors1 escalation needs you");
     if (isMobile(testInfo)) {
       await expectAccessible(page, testInfo, "drawer");
       await snap(page, testInfo, "drawer");

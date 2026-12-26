@@ -154,7 +154,10 @@ func TestReleaseRunVerbsPostWhatTheHubRoutesExpect(t *testing.T) {
 		{"soak fail", []string{"soak", "fail", "--reason", "drains stalled"}, base + `/soak Bearer ` + releaseRunTestAdminTok + ` {"action":"fail","reason":"drains stalled"}`},
 		{"review", []string{"review", "--pr", "7", "--head", strings.ToUpper(releaseRunTestHead), "--verdict", "fail", "--findings", "gate reads data the other side edits"},
 			base + `/reviews Bearer ` + releaseRunTestAdminTok + ` {"findings":"gate reads data the other side edits","headSha":"` + releaseRunTestHead + `","pr":7,"verdict":"fail"}`},
+		{"rerun-failed-jobs", []string{"rerun-failed-jobs", "--workflow-run", "9876543210", "--reason", "rc_qualify raced with tag publish"},
+			base + `/rerun-failed-jobs Bearer ` + releaseRunTestAdminTok + ` {"reason":"rc_qualify raced with tag publish","workflowRunId":9876543210}`},
 		{"resume retry", []string{"resume", "--retry", "--note", "fixes merged"}, base + `/resume Bearer ` + releaseRunTestAdminTok + ` {"note":"fixes merged","retry":true}`},
+		{"resume reason alias", []string{"resume", "--reason", "main_ci green now"}, base + `/resume Bearer ` + releaseRunTestAdminTok + ` {"note":"main_ci green now"}`},
 		{"cancel", []string{"cancel", "--reason", "wrong plan"}, base + `/cancel Bearer ` + releaseRunTestAdminTok + ` {"reason":"wrong plan"}`},
 		{"unfreeze", []string{"unfreeze", "--reason", "run cancelled after the incident"}, base + `/unfreeze Bearer ` + releaseRunTestAdminTok + ` {"reason":"run cancelled after the incident"}`},
 		{"confirm the waiting step", []string{"confirm", "--note", "ran it"}, base + `/steps/s2/confirm Bearer ` + releaseRunTestAdminTok + ` {"note":"ran it"}`},
@@ -188,6 +191,10 @@ func TestReleaseRunRefusesBadInputBeforeAnyHubCallAndWordsHubRefusals(t *testing
 		{"run", "review", "--pr", "7", "--head", releaseRunTestHead, "--verdict", "fail"},
 		{"run", "review", "--head", releaseRunTestHead, "--verdict", "pass"},
 		{"run", "review", "--pr", "7", "--head", releaseRunTestHead, "--verdict", "maybe"},
+		{"run", "rerun-failed-jobs", "--workflow-run", "0", "--reason", "flake"},
+		{"run", "rerun-failed-jobs", "--workflow-run", "42"},
+		{"run", "rerun-failed-jobs", "--workflow-run", "42", "--reason", "   "},
+		{"run", "resume", "--note", "a", "--reason", "b"},
 	} {
 		code, _, errOut := runCapture(t, append([]string{"release"}, append(args, "--hub-repo", "tehomio/lotan")...)...)
 		if code != exitUsage {
@@ -208,12 +215,20 @@ func TestReleaseRunRefusesBadInputBeforeAnyHubCallAndWordsHubRefusals(t *testing
 		hub.status, hub.errBody = status, body
 	}
 	refuse(http.StatusForbidden, `{"error":"forbidden","message":"admin token required"}`)
-	code, _, errOut := runCapture(t, "release", "run", "resume", "--hub-repo", "tehomio/lotan")
-	if code != exitHubRefused || !strings.Contains(errOut, "needs an admin token") {
-		t.Fatalf("supervisor resume = %d %q, want a hub refusal naming the admin token", code, errOut)
+	for _, tc := range []struct {
+		verbArgs []string
+		wantHint string
+	}{
+		{[]string{"resume", "--retry"}, "resume --retry needs an admin token"},
+		{[]string{"cancel"}, "needs an admin token"},
+	} {
+		code, _, errOut := runCapture(t, append([]string{"release", "run"}, append(tc.verbArgs, "--hub-repo", "tehomio/lotan")...)...)
+		if code != exitHubRefused || !strings.Contains(errOut, tc.wantHint) {
+			t.Fatalf("supervisor %v = %d %q, want a hub refusal containing %q", tc.verbArgs, code, errOut, tc.wantHint)
+		}
 	}
 	refuse(http.StatusConflict, `{"error":"release-owned-by-other","message":"an admin owns the release"}`)
-	code, _, errOut = runCapture(t, "release", "run", "soak", "fail", "--reason", "r", "--hub-repo", "tehomio/lotan")
+	code, _, errOut := runCapture(t, "release", "run", "soak", "fail", "--reason", "r", "--hub-repo", "tehomio/lotan")
 	if code != exitHubRefused || !strings.Contains(errOut, "release-owned-by-other") || !strings.Contains(errOut, "do not retry") {
 		t.Fatalf("owned soak = %d %q, want the owner refusal with its hint", code, errOut)
 	}
@@ -314,4 +329,40 @@ func TestReleaseRunAttachSendsThePlansControlDocumentWithTheSupervisorToken(t *t
 	if code != exitHubRefused || !strings.Contains(errOut, "cancels the run") {
 		t.Fatalf("attach after approval = %d %q, want a refusal saying how to change approved contents", code, errOut)
 	}
+}
+
+func TestReleaseRunRerunFailedJobsAndSupervisorResume(t *testing.T) {
+	hub := startReleaseRunHub(t, true)
+	hub.list = `{"controlEnabled":true,"runs":[{"runId":"run-2","state":"retrying"}]}`
+
+	refuse := func(status int, body string) {
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		hub.status, hub.errBody = status, body
+	}
+
+	// Supervisor resume without --retry surfaces 403 refusals verbatim without the stale admin-token hint.
+	t.Run("403 wrong state", func(t *testing.T) {
+		refuse(http.StatusForbidden, `{"error":"release-run-supervisor-denied","message":"release run run-2 is in state soaking (supervisor may resume only from retrying or needs_human)"}`)
+		code, _, errOut := runCapture(t, "release", "run", "resume", "--reason", "checking", "--hub-repo", "tehomio/lotan")
+		if code != exitHubRefused || !strings.Contains(errOut, "supervisor may resume only from retrying or needs_human") {
+			t.Fatalf("resume 403 wrong state = %d %q, want verbatim refusal", code, errOut)
+		}
+		if strings.Contains(errOut, "needs an admin token") {
+			t.Fatalf("resume without --retry should not append stale admin-token hint: %q", errOut)
+		}
+	})
+
+	// Supervisor rerun-failed-jobs surfaces 403 refusals verbatim without the admin-token hint.
+	t.Run("403 rerun-failed-jobs", func(t *testing.T) {
+		refuse(http.StatusForbidden, `{"error":"release-run-supervisor-denied","message":"workflow run 9876543210 is not a failed gate for run-2"}`)
+		code, _, errOut := runCapture(t, "release", "run", "rerun-failed-jobs",
+			"--workflow-run", "9876543210", "--reason", "try again", "--hub-repo", "tehomio/lotan")
+		if code != exitHubRefused || !strings.Contains(errOut, "release-run-supervisor-denied") || !strings.Contains(errOut, "workflow run 9876543210 is not a failed gate for run-2") {
+			t.Fatalf("rerun refusal = %d %q, want verbatim refusal", code, errOut)
+		}
+		if strings.Contains(errOut, "needs an admin token") {
+			t.Fatalf("rerun-failed-jobs should not append admin-token hint: %q", errOut)
+		}
+	})
 }

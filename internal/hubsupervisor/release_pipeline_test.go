@@ -1721,3 +1721,96 @@ func TestReleasePipelineRing1CurrencyAcrossPlans(t *testing.T) {
 		}
 	})
 }
+
+func TestReleasePipelinePersonOnlyWakesCarryOwnerDecisionFacts(t *testing.T) {
+	ctx := context.Background()
+	assertOwnerDecision := func(t *testing.T, wakes []supervisorflows.WakeException, wantKind string) {
+		t.Helper()
+		if len(wakes) != 1 || wakes[0].Kind != wantKind {
+			t.Fatalf("wakes = %v, want one %s", wakeKinds(wakes), wantKind)
+		}
+		w := wakes[0]
+		if got, _ := w.Facts[supervisorflows.FactSuggestedAction].(string); got != supervisorflows.OwnerDecisionAction {
+			t.Errorf("%s suggested_action = %q, want %q", wantKind, got, supervisorflows.OwnerDecisionAction)
+		}
+		if rec, _ := w.Facts[supervisorflows.FactRecommendation].(string); strings.TrimSpace(rec) == "" {
+			t.Errorf("%s recommendation is empty, want operator guidance", wantKind)
+		}
+	}
+
+	t.Run("release-plan-blocked", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		if err := rig.st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: repoID, ReleaseHold: true, UpdatedAt: rpStart}); err != nil {
+			t.Fatal(err)
+		}
+		appID := releaseplan.PlanApprovalID(repoID, "plan-blocked")
+		putPlan(t, rig.st, hubstore.ReleasePlan{
+			PlanID: "plan-blocked", State: hubstore.ReleasePlanAwaitingPlanApproval,
+			TrainKind: hubstore.ReleaseTrainKindBatchable, PlanApprovalID: appID,
+		})
+		if _, err := rig.st.PutApproval(ctx, hubstore.Approval{
+			ApprovalID: appID, HubRepoID: repoID, Kind: releaseplan.PlanApproveKind, TargetRef: "plan-blocked",
+			Summary: "Approve batchable release plan plan-blocked", CreatedAt: rpStart,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rig.st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+			ApprovalID: appID, Status: hubstore.ApprovalApproved, DecidedBy: "aaron", Now: rpStart,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		assertOwnerDecision(t, pipelineTick(t, rig.m), hubsupervisor.WakeReleasePlanBlocked)
+	})
+
+	t.Run("release-staging-blocked without adapter", func(t *testing.T) {
+		pol := pipelinePolicy()
+		pol.StagingAdapter = ""
+		rig := newPipeline(t, pol)
+		putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-nostage", State: hubstore.ReleasePlanQualifying, RequiresStaging: true})
+		putQual(t, rig.st, hubstore.ReleaseQualification{
+			PlanID: "plan-nostage", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualRunning, Layer1Status: hubstore.ReleaseCheckPassed,
+		})
+		assertOwnerDecision(t, pipelineTick(t, rig.m), hubsupervisor.WakeReleaseStagingBlocked)
+	})
+
+	t.Run("release-staging-blocked refused deploy", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		if err := rig.st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: repoID, DeployHold: true, UpdatedAt: rpStart}); err != nil {
+			t.Fatal(err)
+		}
+		putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-heldstage", State: hubstore.ReleasePlanQualifying, RequiresStaging: true})
+		putQual(t, rig.st, hubstore.ReleaseQualification{
+			PlanID: "plan-heldstage", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualRunning, Layer1Status: hubstore.ReleaseCheckPassed,
+		})
+		assertOwnerDecision(t, pipelineTick(t, rig.m), hubsupervisor.WakeReleaseStagingBlocked)
+	})
+
+	t.Run("rc-qualification-exhausted", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		putPlan(t, rig.st, hubstore.ReleasePlan{
+			PlanID: "plan-exh", State: hubstore.ReleasePlanQualifying, RCCyclesUsed: 1, MaxRCCycles: 2,
+		})
+		putQual(t, rig.st, hubstore.ReleaseQualification{
+			PlanID: "plan-exh", HeadSHA: shaA, Cycle: 2, Status: hubstore.ReleaseQualFailed, Layer2Status: hubstore.ReleaseCheckFailed,
+		})
+		assertOwnerDecision(t, pipelineTick(t, rig.m), hubsupervisor.WakeRCQualificationExhausted)
+	})
+
+	t.Run("rc-qualification-failed is not owner-decision", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		rig.m.Beads = nil
+		putPlan(t, rig.st, hubstore.ReleasePlan{
+			PlanID: "plan-retry", State: hubstore.ReleasePlanQualifying, RCCyclesUsed: 0, MaxRCCycles: 2,
+		})
+		putQual(t, rig.st, hubstore.ReleaseQualification{
+			PlanID: "plan-retry", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualFailed, Layer2Status: hubstore.ReleaseCheckFailed,
+		})
+		wakes := pipelineTick(t, rig.m)
+		if len(wakes) != 1 || wakes[0].Kind != hubsupervisor.WakeRCQualificationFailed {
+			t.Fatalf("wakes = %v, want one %s", wakeKinds(wakes), hubsupervisor.WakeRCQualificationFailed)
+		}
+		if got, _ := wakes[0].Facts[supervisorflows.FactSuggestedAction].(string); got != "" {
+			t.Errorf("rc-qualification-failed suggested_action = %q, want empty", got)
+		}
+	})
+}

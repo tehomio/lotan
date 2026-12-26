@@ -37,6 +37,9 @@ func fixStep(steps []rcStep) *rcStep {
 func maxSeq(steps []rcStep) int {
 	n := 0
 	for _, s := range steps {
+		if s.kind() == releasecontrol.StepCIRerun {
+			continue
+		}
 		n = max(n, s.row.Seq)
 	}
 	return n
@@ -108,6 +111,7 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 		keep := rcDetail{
 			Target: s.detail.Target, Reviews: s.detail.Reviews, Requests: s.detail.Requests, Merged: s.detail.Merged,
 			ItemPRs: s.detail.ItemPRs, LastMerge: s.detail.LastMerge,
+			HeadSHA: s.detail.HeadSHA, Reruns: s.detail.Reruns, RerunRunID: s.detail.RerunRunID,
 			RolloutRepo:     s.detail.RolloutRepo,
 			RolloutMergeSHA: s.detail.RolloutMergeSHA, SupersededMergeSHA: s.detail.SupersededMergeSHA,
 			RolloutMergeMethod: s.detail.RolloutMergeMethod,
@@ -321,13 +325,23 @@ func (r *rcRun) needsHuman(f *rcStep, reason string, stops []releasecontrol.Stop
 	details := make([]string, 0, len(stops))
 	for _, st := range stops {
 		codes = append(codes, string(st.Code))
-		details = append(details, st.Detail)
+		if d := strings.TrimSpace(st.Detail); d != "" {
+			details = append(details, d)
+		}
+	}
+	summary := fmt.Sprintf("Release run %s of plan %s needs a human at attempt %d: %s", r.run.RunID, r.plan.PlanID, r.run.Attempt, reason)
+	if len(details) > 0 {
+		summary += " (" + strings.Join(details, "; ") + ")"
 	}
 	r.raise(f, WakeReleaseNeedsHuman, r.run.RunID,
-		fmt.Sprintf("Release run %s of plan %s needs a human at attempt %d: %s (%s)", r.run.RunID, r.plan.PlanID, r.run.Attempt, reason, strings.Join(details, "; ")),
+		summary,
 		fmt.Sprintf("%d:%s", r.run.Attempt, strings.Join(codes, ",")),
-		releaseBlocked(map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State,
-			"reason": reason, "stops": codes, "details": details},
+		releaseBlocked(map[string]any{
+			"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State,
+			"reason": reason, "stops": codes, "details": details,
+			supervisorflows.FactSuggestedAction: supervisorflows.OwnerDecisionAction,
+			supervisorflows.FactRecommendation:  fmt.Sprintf("Inspect the failure and resume, retry, or cancel release run %s.", r.run.RunID),
+		},
 			"release run "+r.run.RunID+" of plan "+r.plan.PlanID+" is stopped until a person decides", rank))
 }
 
@@ -449,6 +463,8 @@ func (r *rcRun) reraise() {
 	stopped := slices.Contains([]string{hubstore.ReleaseRunNeedsHuman, hubstore.ReleaseRunRollingBack, hubstore.ReleaseRunRetrying}, r.run.State)
 	for _, s := range steps {
 		switch {
+		case s.kind() == releasecontrol.StepCIRerun:
+			continue
 		case s.row.Kind == stepKindFix:
 			if !stopped || s.row.Status != hubstore.ReleaseStepRunning {
 				continue
@@ -658,7 +674,11 @@ func (r *rcRun) rollbackWaits(rb *rcStep, repo hubstore.Repo) bool {
 	r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
 		fmt.Sprintf("Release run %s attempt %d failed after its rollout and its rollback is stopped (%s); decide whether the hub rolls back", r.run.RunID, r.run.Attempt, why),
 		fmt.Sprintf("rollback-waits:%d:%s", r.run.Attempt, why),
-		releaseBlocked(map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State, "reason": why},
+		releaseBlocked(map[string]any{
+			"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State, "reason": why,
+			supervisorflows.FactSuggestedAction: supervisorflows.OwnerDecisionAction,
+			supervisorflows.FactRecommendation:  fmt.Sprintf("Lift the hold or return release ownership so the hub can roll back, or roll back by hand and cancel release run %s.", r.run.RunID),
+		},
 			"release run "+r.run.RunID+" cannot roll back until a person decides", 0))
 	return true
 }
@@ -924,6 +944,9 @@ func (r *rcRun) retrying() {
 		r.stopRetry(f, out.Stops)
 		return
 	}
+	if r.tryAutoAdvanceMainCI(steps, f) {
+		return
+	}
 	r.closeHeldFluxPRs()
 	label := ReleaseFixLabelPrefix + r.run.RunID
 	open, err := r.c.o.Forge.ListOpenPRs(r.ctx, r.repo, nil, []string{label})
@@ -994,8 +1017,12 @@ func (r *rcRun) retrying() {
 			f.detail.EscalatedAt = new(r.now)
 			rank := r.failureRank(f)
 			if r.putStep(f) {
+				diagSummary := fmt.Sprintf("Release run %s: no fix pull request labeled %s arrived within %s of the failure", r.run.RunID, label, ReleaseSupervisorWait)
+				if detail := strings.TrimSpace(f.detail.Failure); detail != "" {
+					diagSummary += " (" + detail + ")"
+				}
 				r.raise(f, WakeReleaseNeedsHuman, r.run.RunID,
-					fmt.Sprintf("Release run %s: no fix pull request labeled %s arrived within %s of the failure (%s)", r.run.RunID, label, ReleaseSupervisorWait, f.detail.Failure),
+					diagSummary,
 					fmt.Sprintf("diagnosis:%d", r.run.Attempt), releaseBlocked(map[string]any{"run_id": r.run.RunID, "attempt": r.run.Attempt, "fix_label": label},
 						"release run "+r.run.RunID+" failed and no fix is on its way; the release stays stopped until a person acts", rank))
 			}
@@ -1016,6 +1043,47 @@ func (r *rcRun) retrying() {
 		return
 	}
 	r.startRetry(f)
+}
+
+// tryAutoAdvanceMainCI re-reads main_ci at the exact failed commit while the
+// run is retrying. When every workflow run at that commit is green now, and no
+// rollout merged, no admin owns the release, and no plan hold stands, it marks
+// the fix step succeeded, stamps ResumedAt on main_ci, transitions
+// retrying->merging via EventResume, and calls walk() so main_ci is re-judged
+// without a waiver.
+func (r *rcRun) tryAutoAdvanceMainCI(steps []rcStep, f *rcStep) bool {
+	if r.owner != nil || rolloutMerged(steps) {
+		return false
+	}
+	if f.detail.FailedStep != "" && f.detail.FailedStep != string(releasecontrol.StepMainCI) {
+		return false
+	}
+	mc := findStep(steps, releasecontrol.StepMainCI)
+	if mc == nil || mc.row.Status != hubstore.ReleaseStepFailed || strings.TrimSpace(mc.detail.HeadSHA) == "" {
+		return false
+	}
+	if held, err := r.planHeld(false); err != nil || held != "" {
+		return false
+	}
+	runs, err := r.c.o.Forge.WorkflowRunsForSHA(r.ctx, r.repo, mc.detail.HeadSHA)
+	if err != nil || !allRunsGreenAtSHA(runs, mc.detail.HeadSHA) {
+		return false
+	}
+	f.row.Status, f.detail.Waiting = hubstore.ReleaseStepSucceeded, ""
+	if !r.putStep(f) {
+		return false
+	}
+	mc.detail.ResumedAt = new(r.now)
+	if !r.putStep(mc) {
+		return false
+	}
+	next := r.run
+	next.State = hubstore.ReleaseRunMerging
+	if !r.saveRun(next, releasecontrol.EventResume, fmt.Sprintf("main_ci at %s is green now", mc.detail.HeadSHA)) {
+		return false
+	}
+	r.walk()
+	return true
 }
 
 // pruneFixPRs keeps the run's fix pull requests that merged, dropping one

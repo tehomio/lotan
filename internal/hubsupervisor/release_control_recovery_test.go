@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1064,4 +1065,527 @@ func TestReleaseControlResumedRollbackThatFailsAgainRequiresSecondResume(t *test
 	if len(nh) == 0 || !strings.Contains(strings.Join(nh[len(nh)-1].Facts["stops"].([]string), ","), string(releasecontrol.StopRollbackFailed)) {
 		t.Fatalf("needs-human wakes after restart = %+v, want rollback-failed stop", nh)
 	}
+}
+
+func TestReleaseControlAutoAdvanceOnGreenMainCI(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA})
+	run := g.attach(t)
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 15)
+
+	// Pending run at failed SHA must not advance.
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "in_progress", HeadSHA: rcMainSHA})
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRetrying {
+		t.Fatalf("pending run: state = %s, want retrying", got.State)
+	}
+
+	// Empty runs at failed SHA must not advance.
+	g.f.setRuns(rcMainSHA)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRetrying {
+		t.Fatalf("empty runs: state = %s, want retrying", got.State)
+	}
+
+	// Green run at a different SHA must not advance.
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 901, Status: "completed", Conclusion: "success", HeadSHA: rcMainSHA2})
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRetrying {
+		t.Fatalf("wrong SHA green run: state = %s, want retrying", got.State)
+	}
+
+	// Green at exact failed SHA, but admin owns the release -> stays retrying.
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "success", HeadSHA: rcMainSHA})
+	if _, err := g.st.SetReleaseOwner(ctx, hubstore.ReleaseOwnerUpdate{HubRepoID: repoID, OwnerRole: "admin", OwnerName: "aaron", Now: g.clk.now()}); err != nil {
+		t.Fatal(err)
+	}
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRetrying {
+		t.Fatalf("admin owns release: state = %s, want retrying", got.State)
+	}
+	if err := g.st.DeleteReleaseOwner(ctx, repoID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Green at exact failed SHA, but plan is frozen (plan hold) -> stays retrying.
+	plan, err := g.st.GetReleasePlan(ctx, rcPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origPlanState := plan.State
+	plan.State, plan.FreezeReason, plan.UpdatedAt = hubstore.ReleasePlanFrozen, "manual freeze", g.clk.now()
+	if err := g.st.UpdateReleasePlanIfState(ctx, plan, origPlanState); err != nil {
+		t.Fatal(err)
+	}
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRetrying {
+		t.Fatalf("frozen plan: state = %s, want retrying", got.State)
+	}
+	plan.State, plan.FreezeReason, plan.UpdatedAt = origPlanState, "", g.clk.now()
+	if err := g.st.UpdateReleasePlanIfState(ctx, plan, hubstore.ReleasePlanFrozen); err != nil {
+		t.Fatal(err)
+	}
+
+	// Green at exact failed SHA, no owner, no hold -> auto-advances on attempt 1.
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	got := g.run(t, run.RunID)
+	if got.Attempt != 1 {
+		t.Fatalf("attempt = %d, want 1 (re-judged without starting attempt 2)", got.Attempt)
+	}
+	if got.State != hubstore.ReleaseRunQualifying {
+		t.Fatalf("state = %s, want qualifying after main_ci re-judged green", got.State)
+	}
+	steps := g.steps(t, run.RunID, 1)
+	if steps["main_ci"].Status != hubstore.ReleaseStepSucceeded {
+		t.Fatalf("main_ci status = %s, want succeeded", steps["main_ci"].Status)
+	}
+	if steps["fix"].Status != hubstore.ReleaseStepSucceeded {
+		t.Fatalf("fix step status = %s, want succeeded", steps["fix"].Status)
+	}
+
+	// Human hold must prevent auto-advance and escalate to needs_human instead.
+	t.Run("human hold stops auto-advance", func(t *testing.T) {
+		g2 := newRCRig(t, lotanControl)
+		g2.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA})
+		r2 := g2.attach(t)
+		g2.until(t, r2.RunID, hubstore.ReleaseRunRetrying, 15)
+		setPersonHold(t, g2, true, false)
+		g2.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "success", HeadSHA: rcMainSHA})
+		g2.clk.t = g2.clk.t.Add(time.Minute)
+		g2.tick(t)
+		if got := g2.run(t, r2.RunID); got.State != hubstore.ReleaseRunNeedsHuman {
+			t.Fatalf("human hold: state = %s, want needs_human", got.State)
+		}
+	})
+
+	// Failed qualification with green main_ci must not auto-advance.
+	t.Run("failed qualification with green main_ci does not auto-advance", func(t *testing.T) {
+		g2 := newRCRig(t, lotanControl)
+		r2 := g2.attach(t)
+		g2.until(t, r2.RunID, hubstore.ReleaseRunQualifying, 15)
+		failTime := g2.clk.now().Add(time.Minute)
+		g2.clk.t = failTime
+		if _, err := g2.st.UpsertReleaseQualification(ctx, hubstore.ReleaseQualification{
+			QualID: "qual-fail-no-advance", HubRepoID: repoID, PlanID: rcPlan, HeadSHA: rcMainSHA, Cycle: 1,
+			Status: hubstore.ReleaseQualFailed, StartedAt: failTime, CompletedAt: new(failTime), UpdatedAt: failTime,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		g2.until(t, r2.RunID, hubstore.ReleaseRunRetrying, 10)
+		g2.clk.t = g2.clk.t.Add(time.Minute)
+		g2.tick(t)
+		if got := g2.run(t, r2.RunID); got.State != hubstore.ReleaseRunRetrying {
+			t.Fatalf("failed qualification with green CI: state = %s, want retrying", got.State)
+		}
+	})
+}
+
+func TestReleaseControlRerunFailedJobsBoundedAndConcurrent(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	g.f.setRuns(rcMainSHA,
+		github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA},
+		github.WorkflowRun{DatabaseID: 901, Status: "in_progress", HeadSHA: rcMainSHA},
+		github.WorkflowRun{DatabaseID: 902, Status: "completed", Conclusion: "success", HeadSHA: rcMainSHA},
+	)
+	g.f.setRuns(rcMainSHA2, github.WorkflowRun{DatabaseID: 999, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA2})
+	run := g.attach(t)
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 15)
+
+	// Refusals: workflow mismatch (non-positive, wrong commit, pending, green).
+	for _, tc := range []struct {
+		name  string
+		wfID  int64
+		match error
+	}{
+		{"non-positive id", 0, hubsupervisor.ErrReleaseRunWorkflowMismatch},
+		{"different commit", 999, hubsupervisor.ErrReleaseRunWorkflowMismatch},
+		{"in progress run", 901, hubsupervisor.ErrReleaseRunWorkflowMismatch},
+		{"green run", 902, hubsupervisor.ErrReleaseRunWorkflowMismatch},
+	} {
+		if _, err := g.c.RerunFailedJobs(ctx, run.RunID, tc.wfID, "flaky race", supActor); !errors.Is(err, tc.match) {
+			t.Errorf("%s: got err %v, want %v", tc.name, err, tc.match)
+		}
+	}
+
+	// Refusal: admin owns release.
+	if _, err := g.st.SetReleaseOwner(ctx, hubstore.ReleaseOwnerUpdate{HubRepoID: repoID, OwnerRole: "admin", OwnerName: "aaron", Now: g.clk.now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.c.RerunFailedJobs(ctx, run.RunID, 900, "flaky race", supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunOwned) {
+		t.Fatalf("admin owned: got %v, want ErrReleaseRunOwned", err)
+	}
+	if err := g.st.DeleteReleaseOwner(ctx, repoID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Refusal: human hold.
+	setPersonHold(t, g, true, false)
+	if _, err := g.c.RerunFailedJobs(ctx, run.RunID, 900, "flaky race", supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunHumanHold) || !strings.Contains(err.Error(), "release_hold") {
+		t.Fatalf("human hold: got %v, want ErrReleaseRunHumanHold naming release_hold", err)
+	}
+	setPersonHold(t, g, false, false)
+
+	// Concurrent calls: exactly one succeeds, all others fail with ErrReleaseRunRerunExhausted naming 900.
+	const workers = 8
+	var wg sync.WaitGroup
+	errs := make([]error, workers)
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, errs[idx] = g.c.RerunFailedJobs(ctx, run.RunID, 900, "flaky race", supActor)
+		}(i)
+	}
+	wg.Wait()
+	succeeded, exhausted := 0, 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, hubsupervisor.ErrReleaseRunRerunExhausted):
+			if !strings.Contains(err.Error(), "900") {
+				t.Errorf("exhausted error %q does not name prior workflow run 900", err.Error())
+			}
+			exhausted++
+		default:
+			t.Errorf("unexpected concurrent error: %v", err)
+		}
+	}
+	if succeeded != 1 || exhausted != workers-1 {
+		t.Fatalf("concurrent rerun: succeeded=%d exhausted=%d, want 1 and %d", succeeded, exhausted, workers-1)
+	}
+	if n := g.f.count("rerun-failed-jobs " + repoID + " 900"); n != 1 {
+		t.Fatalf("forge RerunFailedJobs called %d times, want 1", n)
+	}
+	step := g.steps(t, run.RunID, 1)["ci_rerun"]
+	if step.Kind != string(releasecontrol.StepCIRerun) || step.ExternalRef != "900" || step.Status != hubstore.ReleaseStepSucceeded {
+		t.Fatalf("ci-rerun step = %+v, want kind=ci_rerun ref=900 status=succeeded", step)
+	}
+
+	// Attempt 2 gets a fresh rerun slot.
+	fixSHA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 77, Title: "fix(ci): race", HeadRef: "fix/race", BaseRef: "main",
+		HeadSHA: fixSHA, Labels: []string{hubsupervisor.ReleaseFixLabelPrefix + run.RunID}, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"}, "internal/hubsupervisor/release_control.go")
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t) // controller records the open fix PR
+	g.f.setPR(repoID, 77, func(p *fakeRCPR) { p.merged, p.mergeSHA = true, rcMainSHA2 })
+	g.f.heads[repoID+"/main"] = rcMainSHA2
+	g.f.setRuns(rcMainSHA2, github.WorkflowRun{DatabaseID: 950, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA2})
+	g.until(t, run.RunID, hubstore.ReleaseRunPreparing, 5)
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 20)
+	if got := g.run(t, run.RunID); got.Attempt != 2 {
+		t.Fatalf("attempt = %d, want 2", got.Attempt)
+	}
+	if _, err := g.c.RerunFailedJobs(ctx, run.RunID, 950, "attempt 2 flake", supActor); err != nil {
+		t.Fatalf("attempt 2 first rerun: %v", err)
+	}
+	if _, err := g.c.RerunFailedJobs(ctx, run.RunID, 950, "attempt 2 second", supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunRerunExhausted) || !strings.Contains(err.Error(), "950") {
+		t.Fatalf("attempt 2 second rerun = %v, want ErrReleaseRunRerunExhausted naming 950", err)
+	}
+
+	t.Run("state outside allowed and post-rollout refused", func(t *testing.T) {
+		g2 := newRCRig(t, lotanControl)
+		g2.f.revertChecks = "FAILURE"
+		attached, err := g2.c.AttachControl(ctx, repoID, rcPlan, []byte(g2.control), supActor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attached.Run.State != hubstore.ReleaseRunPreparing {
+			t.Fatalf("attached state = %s, want preparing", attached.Run.State)
+		}
+
+		// Run in preparing (outside allowlist, no rollout merged) -> ErrReleaseRunState naming allowed states, no forge call.
+		if _, err := g2.c.RerunFailedJobs(ctx, attached.Run.RunID, 900, "flaky", supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunState) || !strings.Contains(err.Error(), "must be merging, qualifying, retrying, or needs_human") {
+			t.Fatalf("preparing rerun: got %v, want ErrReleaseRunState naming allowed states", err)
+		}
+		if n := g2.f.count("rerun-failed-jobs "); n != 0 {
+			t.Fatalf("preparing rerun: forge called %d times, want 0", n)
+		}
+
+		// Advance through rollout and fail soak -> rollback fails -> needs_human after merged rollout -> refused, no forge call.
+		r2 := g2.attach(t)
+		g2.qualify(t, rcRelSHA, "0.16.0")
+		g2.until(t, r2.RunID, hubstore.ReleaseRunSoaking, 40)
+		if _, err := g2.c.FailSoak(ctx, r2.RunID, "errors spiked", supActor); err != nil {
+			t.Fatal(err)
+		}
+		g2.until(t, r2.RunID, hubstore.ReleaseRunNeedsHuman, 15)
+		if _, err := g2.c.RerunFailedJobs(ctx, r2.RunID, 900, "flaky", supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunState) || !strings.Contains(err.Error(), "already rolled out") {
+			t.Fatalf("post-rollout needs_human rerun: got %v, want ErrReleaseRunState naming already rolled out", err)
+		}
+		if n := g2.f.count("rerun-failed-jobs "); n != 0 {
+			t.Fatalf("post-rollout needs_human rerun: forge called %d times, want 0", n)
+		}
+	})
+
+	t.Run("forge error marks ci_rerun failed and exhausts attempt slot", func(t *testing.T) {
+		g2 := newRCRig(t, lotanControl)
+		g2.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA})
+		r2 := g2.attach(t)
+		g2.until(t, r2.RunID, hubstore.ReleaseRunRetrying, 15)
+
+		forgeErr := errors.New("github 502 bad gateway")
+		g2.f.rerunFailedErr = forgeErr
+		if _, err := g2.c.RerunFailedJobs(ctx, r2.RunID, 900, "flaky", supActor); !errors.Is(err, forgeErr) {
+			t.Fatalf("forge error rerun: got %v, want %v", err, forgeErr)
+		}
+		step := g2.steps(t, r2.RunID, 1)["ci_rerun"]
+		if step.Kind != string(releasecontrol.StepCIRerun) || step.ExternalRef != "900" || step.Status != hubstore.ReleaseStepFailed {
+			t.Fatalf("ci-rerun step after forge error = %+v, want kind=ci_rerun ref=900 status=failed", step)
+		}
+
+		// Slot was claimed before the forge call, so a second call in the same attempt is exhausted.
+		g2.f.rerunFailedErr = nil
+		if _, err := g2.c.RerunFailedJobs(ctx, r2.RunID, 900, "retry after 502", supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunRerunExhausted) || !strings.Contains(err.Error(), "900") {
+			t.Fatalf("second call after forge error = %v, want ErrReleaseRunRerunExhausted naming 900", err)
+		}
+		if n := g2.f.count("rerun-failed-jobs " + repoID + " 900"); n != 1 {
+			t.Fatalf("forge RerunFailedJobs called %d times, want 1", n)
+		}
+	})
+}
+
+func TestReleaseControlAdminResumeFromRetrying(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA})
+	run := g.attach(t)
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 15)
+
+	// Admin retry=true from retrying is refused (retrying -> retrying is not allowed).
+	if _, err := g.c.Resume(ctx, run.RunID, true, adminActor); !errors.Is(err, hubsupervisor.ErrReleaseRunState) {
+		t.Fatalf("admin retry=true from retrying: got %v, want ErrReleaseRunState", err)
+	}
+
+	// Admin retry=false from retrying moves to merging on attempt 1 and marks fix succeeded.
+	if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+		t.Fatalf("admin retry=false from retrying: %v", err)
+	}
+	got := g.run(t, run.RunID)
+	if got.State != hubstore.ReleaseRunMerging || got.Attempt != 1 {
+		t.Fatalf("after admin resume from retrying: state=%s attempt=%d, want merging attempt 1", got.State, got.Attempt)
+	}
+	if st := g.steps(t, run.RunID, 1)["fix"]; st.Status != hubstore.ReleaseStepSucceeded {
+		t.Fatalf("fix step = %s, want succeeded", st.Status)
+	}
+}
+
+func TestReleaseControlSupervisorResume(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("main_ci from needs_human and refusals", func(t *testing.T) {
+		g := newRCRig(t, lotanControl)
+		g.pol.MaxAttempts = 1
+		g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA})
+		run := g.attach(t)
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 15)
+
+		// retry=true refused for supervisor.
+		if _, err := g.c.Resume(ctx, run.RunID, true, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunSupervisorDenied) || !strings.Contains(err.Error(), "retry") {
+			t.Fatalf("retry=true: got %v, want ErrReleaseRunSupervisorDenied naming retry", err)
+		}
+
+		// Gate still red -> ErrReleaseRunGateNotGreen.
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunGateNotGreen) || !strings.Contains(err.Error(), "main_ci is not green at failed commit "+rcMainSHA[:12]) {
+			t.Fatalf("red gate: got %v, want ErrReleaseRunGateNotGreen naming main_ci and failed commit", err)
+		}
+
+		// Make gate green at exact SHA, test transient blocks.
+		g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "success", HeadSHA: rcMainSHA})
+
+		// Admin owns release -> ErrReleaseRunOwned.
+		if _, err := g.st.SetReleaseOwner(ctx, hubstore.ReleaseOwnerUpdate{HubRepoID: repoID, OwnerRole: "admin", OwnerName: "aaron", Now: g.clk.now()}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunOwned) {
+			t.Fatalf("admin owned: got %v, want ErrReleaseRunOwned", err)
+		}
+		if err := g.st.DeleteReleaseOwner(ctx, repoID); err != nil {
+			t.Fatal(err)
+		}
+
+		// Human hold -> ErrReleaseRunHumanHold.
+		setPersonHold(t, g, true, false)
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunHumanHold) || !strings.Contains(err.Error(), "release_hold") {
+			t.Fatalf("human hold: got %v, want ErrReleaseRunHumanHold naming release_hold", err)
+		}
+		setPersonHold(t, g, false, false)
+
+		// Plan frozen -> ErrReleaseRunHumanHold.
+		plan, err := g.st.GetReleasePlan(ctx, rcPlan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		origState := plan.State
+		plan.State, plan.FreezeReason, plan.UpdatedAt = hubstore.ReleasePlanFrozen, "paused", g.clk.now()
+		if err := g.st.UpdateReleasePlanIfState(ctx, plan, origState); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunHumanHold) || !strings.Contains(err.Error(), "frozen") {
+			t.Fatalf("frozen plan: got %v, want ErrReleaseRunHumanHold naming frozen", err)
+		}
+		plan.State, plan.FreezeReason, plan.UpdatedAt = origState, "", g.clk.now()
+		if err := g.st.UpdateReleasePlanIfState(ctx, plan, hubstore.ReleasePlanFrozen); err != nil {
+			t.Fatal(err)
+		}
+
+		// Clean green main_ci -> supervisor resumes successfully from needs_human.
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); err != nil {
+			t.Fatalf("supervisor resume green main_ci: %v", err)
+		}
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunMerging {
+			t.Fatalf("state after resume = %s, want merging", got.State)
+		}
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunQualifying || got.Attempt != 1 {
+			t.Fatalf("after tick: state=%s attempt=%d, want qualifying attempt 1", got.State, got.Attempt)
+		}
+
+		// State outside {retrying, needs_human} -> ErrReleaseRunSupervisorDenied.
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunSupervisorDenied) || !strings.Contains(err.Error(), "state") {
+			t.Fatalf("wrong state (qualifying): got %v, want ErrReleaseRunSupervisorDenied naming state", err)
+		}
+	})
+
+	t.Run("main_ci from retrying", func(t *testing.T) {
+		g := newRCRig(t, lotanControl)
+		g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA})
+		run := g.attach(t)
+		g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 15)
+
+		g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "success", HeadSHA: rcMainSHA})
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); err != nil {
+			t.Fatalf("supervisor resume main_ci from retrying: %v", err)
+		}
+		got := g.run(t, run.RunID)
+		if got.State != hubstore.ReleaseRunMerging || got.Attempt != 1 {
+			t.Fatalf("state=%s attempt=%d, want merging attempt 1", got.State, got.Attempt)
+		}
+		if st := g.steps(t, run.RunID, 1)["fix"]; st.Status != hubstore.ReleaseStepSucceeded {
+			t.Fatalf("fix step = %s, want succeeded", st.Status)
+		}
+	})
+
+	t.Run("qualification from retrying", func(t *testing.T) {
+		g := newRCRig(t, lotanControl)
+		// Require staging on the plan so we can verify stagingSatisfied.
+		plan, err := g.st.GetReleasePlan(ctx, rcPlan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan.RequiresStaging, plan.UpdatedAt = true, g.clk.now()
+		if err := g.st.UpdateReleasePlanIfState(ctx, plan, plan.State); err != nil {
+			t.Fatal(err)
+		}
+		run := g.attach(t)
+		g.until(t, run.RunID, hubstore.ReleaseRunQualifying, 15)
+
+		// Record a failed qualification at rcMainSHA.
+		failTime := g.clk.now().Add(time.Minute)
+		g.clk.t = failTime
+		if _, err := g.st.UpsertReleaseQualification(ctx, hubstore.ReleaseQualification{
+			QualID: "qual-1", HubRepoID: repoID, PlanID: rcPlan, HeadSHA: rcMainSHA, Cycle: 1,
+			Status: hubstore.ReleaseQualFailed, StartedAt: failTime, CompletedAt: new(failTime), UpdatedAt: failTime,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
+
+		// Failed qualification -> ErrReleaseRunGateNotGreen.
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunGateNotGreen) {
+			t.Fatalf("failed qual: got %v, want ErrReleaseRunGateNotGreen", err)
+		}
+
+		// Waived qualification at exact SHA -> still ErrReleaseRunGateNotGreen (never waived).
+		t2 := g.clk.now().Add(time.Minute)
+		if _, err := g.st.UpsertReleaseQualification(ctx, hubstore.ReleaseQualification{
+			QualID: "qual-waived", HubRepoID: repoID, PlanID: rcPlan, HeadSHA: rcMainSHA, Cycle: 2,
+			Status: hubstore.ReleaseQualWaived, StagingStatus: hubstore.ReleaseCheckPassed, WaivedBy: "aaron",
+			StartedAt: t2, CompletedAt: new(t2), UpdatedAt: t2,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunGateNotGreen) || !strings.Contains(err.Error(), "waiv") {
+			t.Fatalf("waived qual: got %v, want ErrReleaseRunGateNotGreen naming waiver", err)
+		}
+
+		// Passed qualification at exact SHA, but staging not passed -> ErrReleaseRunGateNotGreen.
+		t3 := t2.Add(time.Minute)
+		if _, err := g.st.UpsertReleaseQualification(ctx, hubstore.ReleaseQualification{
+			QualID: "qual-nostaging", HubRepoID: repoID, PlanID: rcPlan, HeadSHA: rcMainSHA, Cycle: 3,
+			Status: hubstore.ReleaseQualPassed, StagingStatus: hubstore.ReleaseCheckFailed,
+			StartedAt: t3, CompletedAt: new(t3), UpdatedAt: t3,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunGateNotGreen) || !strings.Contains(err.Error(), "staging") {
+			t.Fatalf("staging not satisfied: got %v, want ErrReleaseRunGateNotGreen naming staging", err)
+		}
+
+		// Passed qualification at a DIFFERENT SHA -> ErrReleaseRunGateNotGreen.
+		t4 := t3.Add(time.Minute)
+		if _, err := g.st.UpsertReleaseQualification(ctx, hubstore.ReleaseQualification{
+			QualID: "qual-wrongsha", HubRepoID: repoID, PlanID: rcPlan, HeadSHA: rcMainSHA2, Cycle: 4,
+			Status: hubstore.ReleaseQualPassed, StagingStatus: hubstore.ReleaseCheckPassed,
+			StartedAt: t4, CompletedAt: new(t4), UpdatedAt: t4,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunGateNotGreen) {
+			t.Fatalf("wrong sha qual: got %v, want ErrReleaseRunGateNotGreen", err)
+		}
+
+		// Passed qualification at exact SHA with staging passed -> supervisor resumes from retrying!
+		t5 := t4.Add(time.Minute)
+		if _, err := g.st.UpsertReleaseQualification(ctx, hubstore.ReleaseQualification{
+			QualID: "qual-ok", HubRepoID: repoID, PlanID: rcPlan, HeadSHA: rcMainSHA, Cycle: 5,
+			Status: hubstore.ReleaseQualPassed, StagingStatus: hubstore.ReleaseCheckPassed,
+			StartedAt: t5, CompletedAt: new(t5), UpdatedAt: t5,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); err != nil {
+			t.Fatalf("supervisor resume passed qual: %v", err)
+		}
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunQualifying {
+			t.Fatalf("state after qual resume = %s, want qualifying", got.State)
+		}
+		if st := g.steps(t, run.RunID, 1)["fix"]; st.Status != hubstore.ReleaseStepSucceeded {
+			t.Fatalf("fix step = %s, want succeeded", st.Status)
+		}
+	})
+
+	t.Run("non-gate step before rollout refused for supervisor", func(t *testing.T) {
+		g := newRCRig(t, lotanControl)
+		g.f.setPR(rcTevel, rcCompanion, func(p *fakeRCPR) { p.pr.ChecksState = "FAILURE" })
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 40)
+		// Companion PR failed checks before merging: rollout step failed with no rollout merged.
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunSupervisorDenied) || !strings.Contains(err.Error(), "failed step is rollout") {
+			t.Fatalf("non-gate step resume by supervisor: got %v, want ErrReleaseRunSupervisorDenied naming failed step rollout", err)
+		}
+	})
+
+	t.Run("post-rollout refused for supervisor", func(t *testing.T) {
+		g := newRCRig(t, lotanControl)
+		g.f.revertChecks = "FAILURE"
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		soakFailed(t, g, run.RunID)
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
+		// Rollout merged and rollback failed -> supervisor refused.
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunSupervisorDenied) || !strings.Contains(err.Error(), "rollout already merged") {
+			t.Fatalf("post-rollout resume by supervisor: got %v, want ErrReleaseRunSupervisorDenied naming rollout already merged", err)
+		}
+	})
 }

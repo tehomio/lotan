@@ -90,7 +90,7 @@ starting a server. `token mint --role` is `worker` (default), `supervisor` or
 `admin`; a supervisor token (also `role = "supervisor"` in `--auth-config`) may
 open `SupervisorConnect` and call the repo-scoped supervisor HTTP routes for its
 `--repos` only, and is refused `403` on token admin, client forget, release-owner
-changes, release run resume, cancel and confirm, and other human-only endpoints. An `admin` token minted with named
+changes, release run cancel, unfreeze and confirm, and other human-only endpoints. An `admin` token minted with named
 `--repos` is held to them on every route (see
 [Scoped admin tokens](#scoped-admin-tokens)). Token creation refuses the reserved
 audit actor names `admin-token-file`, `dashboard` and `insecure-no-auth`, which
@@ -1361,8 +1361,28 @@ hub store.
     findings) and `POST .../release-runs/{runId}/soak` (`{"action":"extend"|
     "fail","minutes"?,"reason"}`; only while `soaking`; nothing shortens or
     passes a soak). Supervisor tokens may post both.
-  - *Human:* `POST .../release-runs/{runId}/resume` (`{"note"?,"retry"?}`;
-    `"retry": true` starts the next attempt), `.../cancel`,
+  - `POST .../release-runs/{runId}/rerun-failed-jobs`
+    (`{"workflowRunId":int64,"reason"}`, strict JSON; reason required; admin
+    with recent sign-in or repo-scoped supervisor). Reruns the failed jobs of
+    a completed failed workflow run belonging to the attempt's commits at most
+    once per attempt (live states `merging`, `qualifying`, `retrying`,
+    `needs_human`; before rollout; no human hold or held plan). Refusals
+    return `400 bad-request`, `409 release-run-workflow-mismatch`,
+    `409 release-run-rerun-exhausted` (naming the prior workflow run), or
+    `409 release-run-human-hold`, audited with the caller's reason and
+    `detail.refusal`.
+  - `POST .../release-runs/{runId}/resume` (`{"note"?,"reason"?,"retry"?}`;
+    admin with recent sign-in keeps optional note and `"retry": true` to start
+    the next attempt; a repo-scoped supervisor may resume with `"retry": false`
+    and a required reason from `retrying` or `needs_human` only when no admin
+    owns the release, no human hold or held plan stands, no rollout/rollback/operator
+    step occurred, and the failed `main_ci` or `qualification` gate is green at
+    the exact failed commit, never on a waiver). Supervisor refusals return
+    `400 bad-request` (empty reason), `403 release-run-supervisor-denied`
+    (`retry=true`, wrong state/step, or post-rollout), `409 release-run-gate-not-green`,
+    or `409 release-run-human-hold`, each audited with the supervisor's reason
+    and `detail.refusal`.
+  - *Human:* `POST .../release-runs/{runId}/cancel`,
     `.../unfreeze` (`{"reason"?}`; only a `cancelled` or `released` run, else
     `409 invalid-release-run-state`: the plans the run's failed soaks froze return to
     their earlier states and the hold the hub set for it is lifted) and
@@ -1372,8 +1392,8 @@ hub store.
     `409 release-control-disabled` without release control, `503` without
     the release controller and `404 release-run-not-found` for an unknown run
     or another repository's, and is audited, refusals included
-    (`release_run.attach`, `.review`, `.soak`, `.resume`, `.cancel`,
-    `.unfreeze`, `.confirm`).
+    (`release_run.attach`, `.review`, `.soak`, `.rerun_failed_jobs`, `.resume`,
+    `.cancel`, `.unfreeze`, `.confirm`).
   - The `oidc` auth tier: `POST /api/v1/release-steps/{stepId}/claim`
     (`{"nonce"}`) and `.../result` (`{"status":"planned"|"succeeded"|"failed",
     "summary"?,"plan"?:{"add","change","destroy","addresses"}}`) accept only a

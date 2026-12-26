@@ -59,6 +59,8 @@ type fakeRCForge struct {
 	revertChecks string
 	// mergeErrs fails the next mergeErrs merges with a passing GitHub error.
 	mergeErrs int
+	// rerunFailedErr, when set, is returned by RerunFailedJobs.
+	rerunFailedErr error
 }
 
 func newFakeRCForge() *fakeRCForge {
@@ -246,6 +248,13 @@ func (f *fakeRCForge) RerunWorkflowRun(_ context.Context, repo hubstore.Repo, ru
 	defer f.mu.Unlock()
 	f.record("rerun %s %d", repo.HubRepoID, runID)
 	return nil
+}
+
+func (f *fakeRCForge) RerunFailedJobs(_ context.Context, repo hubstore.Repo, runID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("rerun-failed-jobs %s %d", repo.HubRepoID, runID)
+	return f.rerunFailedErr
 }
 
 func (f *fakeRCForge) GetFile(_ context.Context, repo hubstore.Repo, ref, path string) (*hubforge.RepoFile, error) {

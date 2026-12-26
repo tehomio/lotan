@@ -380,7 +380,7 @@ func (s *Server) checkReleaseOwner(
 			ev.Detail = m
 		}
 		m["ownerName"] = owner.OwnerName
-		s.deny(w, r, *ev, http.StatusConflict, codeReleaseOwnedByOther, msg)
+		s.deny(w, r, withAuditRefusal(*ev, msg), http.StatusConflict, codeReleaseOwnedByOther, msg)
 		return ownerCheckResult{}, false
 	}
 	res := ownerCheckResult{
