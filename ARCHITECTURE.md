@@ -27,7 +27,7 @@ The operator uses both. The system depends on these external systems:
 | Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes, and the LLM harness `lotan supervisor run` drives (Agy by default, or Pi) | `internal/harness`; for the supervisor, `internal/supervisorrun` |
 | zellij, herdr, herdr-core, tmux | Terminal multiplexers that host panes | `internal/multiplexer` and its adapters |
 | OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink for the CLI and for `lotan-server` (`service.name=lotan-server`) | `internal/telemetry`, `internal/journalotel` |
-| HashiCorp Vault | Optional per-lease worker tokens brokered by the hub, and credential rotation primitives | `internal/hubvault`, `internal/hubrotate` |
+| HashiCorp Vault | Optional per-lease worker tokens, server-mediated diagnostics and mechanical seeding, deploy pre-flight, and credential rotation | `internal/hubvault`, `internal/hubdeploy`, `internal/hubrotate` |
 | GitHub Actions OIDC | Identity of the CI jobs that claim and report release operator steps; the hub verifies their tokens against GitHub's published JWKS | `internal/hubserver` (`GitHubOIDC`, `JWKSKeySet`) |
 | OpenID Connect provider | Optional identity provider for hub browser sign-in of people in the `viewer`, `operator` and `admin` roles; the hub validates `--oidc-config` at startup and contacts the provider only from its sign-in and callback routes | `internal/oidcrp` (`github.com/coreos/go-oidc/v3`, `golang.org/x/oauth2`) |
 
@@ -197,7 +197,36 @@ which journals the agent's lifetime and forwards signals.
   counts as owned), and the
   CLI and workers act on `effective` alone. A completed acceptance lease
   returns its report in `LeaseReport.Reason` as
-  `acceptance-report-v1:<compact JSON>` (`internal/acceptance`).
+  `acceptance-report-v1:<compact JSON>` (`internal/acceptance`). The
+  `Connect` contract also defines a read-only, lease-bound Vault probe:
+  `ConnectRequest.vault_probe` (`VaultProbeRequest`) names a lease, its
+  fencing token and a secret by registry id or KV mount and path, and
+  `ConnectResponse.vault_probe_result` (`VaultProbeResponse`) answers with a
+  verdict (`present`, `missing`, `policy-denied` or `reader-missing`), key
+  names and booleans. Neither message carries a secret value. The host relay in
+  `internal/hubclient` forwards these messages over `Connect`.
+  `internal/hubserver` (`Service.dispatchVaultProbe`, `handleWorkerVaultProbe`
+  in `vault_api.go`) handles each probe on a bounded goroutine (32 slots) off
+  the `Connect` receive loop, verifies lease ownership, fencing token, live
+  state, and expiry against the store, and calls `Options.Vault` scoped to the
+  lease's repository. `internal/hubcmd` wires `Options.Vault` when
+  `--supervisor-config` declares `[vault]`; without `[vault]`, the handler
+  answers `ERROR_CODE_UNAVAILABLE`.
+- **Sandboxed pane to host.** A sandboxed pane has no route to the hub, so
+  `internal/worker/vault_probe.go` defines a file IPC in the pane's run
+  directory: the pane's `RequestVaultProbe` writes a
+  `vault-probe-req-<id>.json` file (schema
+  `lotan.worker.vault-probe-req/v1`) and polls for the matching
+  `vault-probe-resp-<id>.json`. `internal/hubclient` (`workerLoop`) scans
+  `HubWorker.HeldLeaseDirs()` on a 100 ms ticker and claims requests with
+  `ClaimVaultProbeRequestsN` (rename to `.inflight`). It refuses a mismatched
+  `lease_id`, stamps the held lease's fencing token, relays over `Connect` for
+  up to 15 seconds, and answers with `WriteVaultProbeResponse`.
+  `scheduler.RemoveRunVaultFiles` calls `RemoveVaultProbeFiles` so no probe
+  file reaches the run archive. `lotan vault probe`
+  (`internal/cli/vault_cmd.go`) calls `RequestVaultProbe` with
+  `$LOTAN_HUB_LEASE` and the run directory. It refuses every other `vault`
+  subcommand because seeding stays supervisor- and server-only.
 - **Fleet version target.** `RegisterResponse`, the `Connect` stream and the
   `SupervisorConnect` stream can carry a `FleetTarget`: a release version
   only, plus direction (up or rollback), a per-host-group generation, an
@@ -252,9 +281,16 @@ which journals the agent's lifetime and forwards signals.
   `internal/hubserver/release_pipeline.go`, refreshed by
   `ChangeReleasePipeline` `release-pipeline` SSE events), tracked Release
   Please PR list (`GET /api/v1/release-prs`, refreshed by `ChangeReleasePRs`
-  `release-prs` SSE events), deploy, the repository's blanket deploy
+  `release-prs` SSE events), deploy (merging repository-level
+  `Options.RepoPreflightVault` and request `preflightVault` checks), the
+  repository's blanket deploy
   authorization read (`GET /api/v1/repos/{repoId}/deploy-auth`, refreshed
-  by `deploy-auth` SSE events), approvals list and decide (approving a
+  by `deploy-auth` SSE events), Vault diagnostics and mechanical seeding
+  (`GET /api/v1/repos/{repoId}/vault/status`, `POST .../vault/probe`, and
+  `POST .../vault/seed` in `internal/hubserver/vault_api.go`, wired by
+  `internal/hubcmd` when `[vault]` is configured and called by
+  `lotan supervisor vault status|probe|seed`; without `[vault]` they answer
+  `503 unavailable`), approvals list and decide (approving a
   `renovate-merge` or `release-pr-merge` card makes the hub merge that PR
   itself; deciding `release-plan-approve` or `release-promote` advances or
   cancels the linked release plan), a plan's release control document
@@ -467,7 +503,11 @@ which journals the agent's lifetime and forwards signals.
   inherited `VAULT_TOKEN`. The token never enters argv, the journal, a report,
   or the run directory's archive. `internal/worker` removes the file when the
   agent exits. `internal/scheduler` removes it when the lease ends or aborts or
-  the start fails. Workers use only gRPC
+  the start fails. A Vault probe request file from the pane carries no
+  fencing token. `internal/hubclient` refuses any request whose `lease_id`
+  differs from the held lease and stamps `VaultProbeRequest.fencing_token` from
+  `HubWorker.HeldLeaseDirs()` (`worker.HeldLeaseDir`), never from the sandbox.
+  Workers use only gRPC
   `Register` and `Connect`, plus one HTTP read: `GET
   /api/v1/repos/{repoId}/deploy-auth` for a repository in the token's scope.
   Any other HTTP route, or an unknown or out-of-scope repository, gets
@@ -561,7 +601,8 @@ which journals the agent's lifetime and forwards signals.
   route is deliberately unlisted: it is a machine route for scanner
   webhooks, never a person's. `stepUpRoutes`
   (token administration, terminal start and attach, deploy and deploy
-  grant, rollback, manual security rotation, merge, promotion,
+  grant, rollback, manual security rotation, Vault mechanical seeding, merge,
+  promotion,
   release-train open, waivers,
   supervisor-held approvals, supervisor messages and control, release-owner
   take and return, bead create, update and close, release-run resume,
@@ -747,6 +788,21 @@ which journals the agent's lifetime and forwards signals.
   present. `lotan worker` starts
   that wrapper in its own process group and signals the whole group, so no
   agent outlives its pane.
+- **Worker Vault token guard.** `internal/worker`
+  (`internal/worker/vault_guard.go`) isolates each worker's `vault` CLI token
+  storage from the operator's `~/.vault-token`. Before starting the child,
+  `worker.Run` creates a `0700` guard directory beside the run journal (falling
+  back to `os.TempDir()`). It writes a `0600` `vault.hcl` and a `0700` POSIX
+  `sh` token helper, then exports `VAULT_CONFIG_PATH` (`EnvVaultConfigPath`) to
+  the child. Injection runs after `[worker.env_policy]` deny rules, so broad
+  rules such as `VAULT_*` do not disable it. Setting `VAULT_CONFIG_PATH` in
+  `Options.ExtraEnv` (`[worker.env]`) skips the guard. The helper confines
+  `store`, `get`, and `erase` to the guard directory, never touching
+  `~/.vault-token`. On `get`, it falls back to `$VAULT_TOKEN_FILE` for leased
+  workers. `worker.Run` removes the guard directory when the child exits. The
+  guard intercepts only `vault` CLI token-helper calls; `[worker.sandbox]`
+  masks `~/.vault-token` from direct filesystem access. See
+  [the security reference](./docs/scheduler-security.md#worker-vault-token-guard).
 - **Eval credentials.** `skill`, `persona`, and `context eval run` without
   `--key-env` seed each trial with an access-only copy of the operator's Pi
   login (`internal/evalcore`). Refresh tokens are blanked, `!command` keys are
@@ -905,6 +961,38 @@ which journals the agent's lifetime and forwards signals.
 - **Vault lease brokering.** `internal/hubvault` mints a policy-scoped,
   non-renewable token per lease. `internal/hubdispatch` revokes it when the lease
   ends. No supervisor action or flow returns a Vault token to a caller.
+- **Vault diagnostics, mechanical seeding, and deploy pre-flight.** `[vault]`
+  (`probe_policy`, `seed_policy`, `probe_ttl`, `seed_ttl`, `[vault.secrets.*]`),
+  `[repos."<id>".vault]` (`probe_prefixes`, `seed_prefixes`), and
+  `preflight_vault` entries come only from `--supervisor-config`, never from a
+  repository. `hubvault.PolicyResolver` enforces repository scope, prefix
+  allowlists, and secret source. It refuses `source = "human"`
+  (`ErrHumanSecretDenied`) and unregistered `add-missing-keys` targets
+  (`ErrAddMissingKeysUnregistered`). It wraps every request-validation failure
+  (mount, path, key names, reader policy, role, and auth mount, seed mode,
+  generator spec) so that it matches `hubvault.ErrInvalidRequest`, which keeps
+  malformed input apart from policy denials and Vault failures.
+  `hubvault.Client.Probe` and `Seed` verify
+  that the mount is a KV v2 engine (`ErrUnsupportedKVVersion`), treat a future
+  `deletion_time` as live, and fail closed on an unparsable timestamp. Both run
+  under short-lived, non-renewable ephemeral tokens when `probe_policy` or
+  `seed_policy` is configured (`withOpToken`) and revoke each token on
+  completion. `Client.Seed` generates mechanical secrets server-side
+  (`ssh-ed25519`, `random`, `uuid`, `password-hash`) and writes KV v2 with
+  check-and-set (`create-only` uses `cas=0`; `add-missing-keys` preserves
+  existing keys and refuses partial pairs with `ErrPartialPairExists` or
+  deleted versions with `ErrSecretDeleted`). Neither
+  HTTP routes nor CLI verbs accept literal secret values. Probe, seed, and
+  pre-flight responses and audit rows are zero-echo: they carry only verdicts,
+  key names, versions, lengths, public keys, and fingerprints.
+  `internal/hubdeploy` runs Vault pre-flight (`VaultPreflighter`) before minting
+  an adapter token or running the deploy command, combining adapter, repository,
+  and request specs additively (`MergePreflightSpecs`) so requests cannot weaken
+  declarative checks. Opt-in `auto_seed_mechanical` seeds only missing mechanical
+  secrets and re-probes them; human secrets are never seeded. After pre-flight
+  passes, `hubdeploy.Request.RecheckAuth` re-reads live `deploy_hold`,
+  `release_hold`, blanket-grant, and release-owner state before token minting or
+  command execution, and may only narrow authority.
 - **Credential rotation.** `internal/hubcmd` builds one `hubrotate.Executor`
   when `[security.rotation.rules.*]` declares a rule. The hub calls it for the
   admin rotate route and an approved `security-rotate` card, and the hosted
@@ -1043,10 +1131,10 @@ answer "where does X live?".
 
 | Package | Owns |
 |---|---|
-| `internal/hubserver` | The gRPC service, HTTP mux, authentication (bearer tokens, the admin-token cookie, OIDC sign-in and sessions in `oidc.go`, and the human role route table in `tiers.go`), relay of requests and terminal bytes, the audited supervisor action API with its rolling 24-hour budgets, guardrails and fix-bead dedup, the hub's per-escalation check state behind the needs-you and digest counts, the push alert webhook route and its `AlertWebhookHandler` seam, the DevOps ingest and read routes and their `DevOpsIngester` seam, the defect ingest route and defect, soak, retro (which backfills the retro-confirmed origin onto the defect row and its primary forward-fix bead) and rollback routes behind the `DefectWebhookHandler` and `DefectsBackend` seams, `PostDeploy` (the one post-deploy verify, soak and auto-rollback path), the security ingest, read, rotate and audit routes and their `SecurityWebhookHandler`, `SecurityRotator` and `SecurityAuditor` seams, execution of approved `security-cve-merge` and `security-rotate` cards, supervisor wake delivery, the release run routes behind the `ReleaseRunController` and `ReleasePlanSource` seams, the OIDC-tier release step claim and result routes (`GitHubOIDC`, `JWKSKeySet`), and the per-host-group fleet version target (`SetFleetTarget`, `FleetStatus`, `RepoWorkersAt`). `internal/hubcmd` sets `ReleaseRuns`, `ReleasePlans`, `ReleaseOIDC`, `ReleaseOperatorTargets` and `ReleaseControlEnabled` only when a repository enables release control; otherwise those routes answer `409` or `503` |
+| `internal/hubserver` | The gRPC service, HTTP mux, authentication (bearer tokens, the admin-token cookie, OIDC sign-in and sessions in `oidc.go`, and the human role route table in `tiers.go`), relay of requests and terminal bytes, the audited supervisor action API with its rolling 24-hour budgets, guardrails and fix-bead dedup, the hub's per-escalation check state behind the needs-you and digest counts, the push alert webhook route and its `AlertWebhookHandler` seam, the DevOps ingest and read routes and their `DevOpsIngester` seam, the defect ingest route and defect, soak, retro (which backfills the retro-confirmed origin onto the defect row and its primary forward-fix bead) and rollback routes behind the `DefectWebhookHandler` and `DefectsBackend` seams, `PostDeploy` (the one post-deploy verify, soak and auto-rollback path), the security ingest, read, rotate and audit routes and their `SecurityWebhookHandler`, `SecurityRotator` and `SecurityAuditor` seams, the Vault diagnostics and mechanical seeding routes and lease-fenced worker `VaultProbe` handler (`vault_api.go`) behind the `VaultService` seam (`Options.Vault`) and deploy Vault pre-flight (`Options.RepoPreflightVault`), both wired by `internal/hubcmd` when `[vault]` is configured, execution of approved `security-cve-merge` and `security-rotate` cards, supervisor wake delivery, the release run routes behind the `ReleaseRunController` and `ReleasePlanSource` seams, the OIDC-tier release step claim and result routes (`GitHubOIDC`, `JWKSKeySet`), and the per-host-group fleet version target (`SetFleetTarget`, `FleetStatus`, `RepoWorkersAt`). `internal/hubcmd` sets `ReleaseRuns`, `ReleasePlans`, `ReleaseOIDC`, `ReleaseOperatorTargets` and `ReleaseControlEnabled` only when a repository enables release control; otherwise those routes answer `409` or `503` |
 | `internal/hubclient` | The conductor's best-effort connection to the hub, the atomic `<StateDir>/hub-state/deploy-auth.json` mirror of `DeployAuthState`, and the local handling of relayed hub requests, including a guarded branch reset and secret-scrubbed `PaneTail` and `RunEvents` reads |
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook; epic acceptance leases (`workflow = "acceptance"`, pinned to the `epic/<id>` tip, leased ahead of drained beads; beads then follow drains tiered by each drain bead's priority) whose reports the hub evaluates into `acceptance_json`, deduplicated remediation child beads or an `epic-acceptance-escalated` wake; a per-repository minimum client version (`SetMinClientVersion`, in memory, set by the release controller) withholds leases from workers below it or with an unparseable version |
-| `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor; rotation primitives (KV v2 key replacement with check-and-set, AppRole secret-id generation and accessor destroy, lease revocation) |
+| `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor; ephemeral-token KV v2 probe and ACL policy evaluation (`Probe`, `ACLPolicy`); server-side mechanical secret generators (`ssh-ed25519`, `random`, `uuid`, `password-hash`) and CAS seeding (`Seed`); trusted policy and secret-registry authorization (`PolicyResolver`); and rotation primitives (KV v2 key replacement with check-and-set, AppRole secret-id generation and accessor destroy, lease revocation) |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/oidcrp` | The hub's provider-neutral OpenID Connect relying party: `--oidc-config` parsing and validation (`LoadConfig`, `ParseConfig`), role mapping (`RoleFor`, `RequiresSecondFactor`), and a `Client` with lazy provider discovery, PKCE sign-in (`Begin`, `Finish`) and ID-token verification; `oidcrptest` is its fake provider |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker. Its runner keeps a drain epic under the acceptance gate open until acceptance passed or was waived at the `epic/<id>` head, and records the `acceptance-queued` (due, no run leased yet), `acceptance-running`, `acceptance-remediating` or `acceptance-escalated` stage with the acceptance status, head and round on the drain's closeout |
@@ -1058,7 +1146,7 @@ answer "where does X live?".
 | `internal/releasesoak` | Soak measurement and evaluation for supervisor release control, importing only the standard library and `internal/releasecontrol`. It defines the signal-reader interfaces (`Sources`), pre-rollout baseline capture (`BaselineAccumulator`, `CaptureBaseline`), minute-by-minute evaluation (`Evaluator`), and supervisor `ApplyExtend` and `ApplyFail` actions. Missing data never passes: unreadable signals block `OutcomeHealthy`, extend the soak after 10 minutes, and escalate at twice the planned length. It writes no database state (`MarshalState` and `MarshalBaseline` target `hub_release_runs`); `hubsupervisor.ReleaseController` supplies the sources and persists the result |
 | `internal/releasegolden` | Two-tier Golden Bug-Bead Regression engine over `internal/bench` (`.agents/benchmarks/release-regression/`): Tier A zero-LLM deterministic binary replay under a 5-minute ceiling (`RunTierA`), deterministic risk/component/recency slicing and fail-closed USD-capped Tier B agentic replay (`SelectTierBSlice`, `RunTierB`), task auto-scaffolding (`ScaffoldTask`), and graduation (`GraduateTask`) |
 | `internal/releaseqa` | Layer 2 context-isolated, repo-read-only, diff-scoped `qa-breaker` RC QA (`Run`, `ParseVerdict`, `lotan.release.qa.run/v1`) over `internal/evalcore`: probes a booted RC `lotan-server` with an ephemeral token under a 15-minute ceiling and optional USD cap, and enforces a clean working tree and strict verdict allowlist |
-| `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, and runs argv without a shell under a scrubbed environment. A deploy (`Execute`) refuses on `deploy_hold`, a commit outside the default branch (`VerifyCommit`), or a missing approval that no live blanket deploy grant covers. An adapter may also declare a verify command (`ExecuteVerify`, a read-only post-deploy check), a rollback command and a soak window. `ExecuteRollback` is the emergency path: it ignores `deploy_hold` and approval, restores the previous deploy SHA, then re-runs verify. A rollback that does not verify comes back as `FailedRollback` for the caller to escalate |
+| `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, and runs argv without a shell under a scrubbed environment. A deploy (`Execute`) refuses on `deploy_hold`, a commit outside the default branch (`VerifyCommit`), a missing approval that no live blanket deploy grant covers, or a failed Vault pre-flight (`VaultPreflighter`, `MergePreflightSpecs`, `ErrVaultPreflightFailed`, run before minting any adapter Vault token or executing the command). An adapter may also declare a verify command (`ExecuteVerify`, a read-only post-deploy check), a rollback command and a soak window. `ExecuteRollback` is the emergency path: it ignores `deploy_hold` and approval, restores the previous deploy SHA, then re-runs verify. A rollback that does not verify comes back as `FailedRollback` for the caller to escalate |
 | `internal/hubrotate` | Trusted credential-rotation executor: runs one `[security.rotation.rules.*]` rule from the server's own `--supervisor-config` through a Vault-native backend (`vault_kv_v2`, `vault_approle`, `vault_lease_revoke`) or an `adapter` command, then the adapter's `verify_command`; a Result's status stays within the `hub_security_rotations` enum (a failed verification is `failed` with `VerifyPassed` false). Like `internal/hubdeploy`, it takes last run, approval state and force as `Request` inputs and opens neither the hub store nor the HTTP layer; `internal/hubserver` and `internal/hubsupervisor` call it and record each result in `hub_security_rotations` |
 | `internal/defects` | Pure-Go escaped-defect core: the `lotan.defect.{event,origin,evidence,retro}/v1` schemas, redacting webhook normalization for ten vendor sources, fingerprints, deterministic circuit breakers (repro gate, repo caps, soak collapse, storm, recurrence, failed rollback), sanitized evidence, and Tier-2 guardrail eligibility; `DefectsFlow` in `internal/supervisorflows` consumes it |
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, chores, unblock, deploy, defects, devops, self_release, security) that run without an LLM wake. `Classify`, `Subject`, `Cause` and `Worse` (`severity.go`) derive an escalation's severity, subject, cause and worsening from wake facts, and a flow reports a cause it saw disappear through `Env.ClearCause` (`FlowReport.Cleared`). `ChoresFlow` raises one `chore-overdue` wake per overdue `human-chore` bead, whose due date `lotan supervisor bead create --due` stamps in `metadata.due_at`. `DevOpsFlow` detects CI, test, cache, and flake regressions and SLO breaches over a `DevOpsStore`, and caps its open `devops-velocity` beads per repository. `DefectsFlow` persists through the `hubstore` defect tables and `hub_flow_state`, attributes each deployed defect to its originating epic through the `DefectsOrigins` port (`lotan.defect.origin/v1`: the soak's deploy bead, a deploy bead whose approval attestation names the commit, or the deployed merge commit's subject, each confirmed in the tracker and walked to an epic, else `legacy-unattributed`), files forward-fix beads with a non-blocking `caused-by` edge to that origin, and applies the `internal/defects` breakers before any drain. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head. It never merges a `RenovateTarget`'s owner-held PRs (`ReleaseOwnerHeld`, `ReleaseOwnerPRs`, plus Release Please PRs) and merges nothing when `ReleaseOwnerHoldAll` is set. `UnblockFlow` raises an actionable `park-resolved` wake for a parked bead whose recorded prerequisites have all resolved; it never unparks the bead itself. With `auto_admit_blockers` it drains an eligible open upstream blocker, but holds back one carrying a consent label (`no-auto`, matched as a label token), one whose labels its source could not read, and one a person removed from the drain after the flow saw it in the drain (each drain entry it adds or sees is remembered in its supervisor counters); each held blocker raises one actionable `blocker-held` wake, and only a person drains it. `ParseReleasePRApprovalDetails` and `ReleasePRApprovalID` define the pinned payload and deterministic card ID for `release-pr-merge` approvals. `SecurityFlow`, enabled locally by `[supervisor.security]` and on the hub by `[flows.security]`, polls GitHub Dependabot and Secret Scanning alerts into a `SecurityStore`, triages CVEs at or above `min_severity` against fix PRs (fast-tracking none blocked by a `SecurityTarget`'s release train or admin release owner, failing closed when either record is unreadable), contains secret leaks, runs scheduled rotations and files the opt-in AppSec audit bead. Its `SecurityApprovals` (`security-cve-merge`, `security-rotate` cards) and `SecurityRotator` seams are nil in the local supervisor and backed by `HubSecurityAdapter` on the hub; with `poll_github = false` the hub runs it webhook-only, without a forge |
@@ -1558,6 +1646,10 @@ unavailable instead of running the agent unsandboxed.
   exactly one of `secret_file` and `secret_env`, and a rotation rule whose
   adapter is undeclared, whose Vault backend or adapter `vault_policy` has no
   `[vault]` table, or whose `vault_approle` adapter lacks `verify_command`.
+  `validatePreflightVault` also refuses any `preflight_vault` entry without
+  `[vault]`, with an unknown `secret_id`, with `auto_seed_mechanical` and
+  `add-missing-keys` on an unregistered path, or with a mount or path that
+  contradicts `[vault.secrets.*]`.
 - `lotan-server serve` refuses to start when both a `[forge]` table and
   `--forge-*` settings configure the server forge, or when `hubforge.New`
   rejects a mixed or incomplete credential mode.
@@ -1831,6 +1923,67 @@ unavailable instead of running the agent unsandboxed.
   of a finding, rotation, or audit checks its text fields against
   `internal/redact` credential signatures before it writes. A match returns
   `ErrSecretEchoBlocked` and persists nothing.
+- The Vault probe run-dir IPC (`internal/worker/vault_probe.go`) treats every
+  file as untrusted. It accepts only a 16-character lower-hex request id, so a
+  name taken from the directory cannot leave the run directory.
+  `readVaultProbeFile` opens each file once with `O_NOFOLLOW|O_NONBLOCK` and
+  checks `fstat` for a regular file, refusing symlinks and FIFOs without
+  blocking. It reads at most 16 KiB (`VaultProbeMaxBytes`,
+  `ErrVaultProbeTooLarge`). It writes each file mode 0600 through an fsynced
+  tmp file and a rename, so a reader never sees a partial file. A claimed
+  request that fails these checks keeps its request id so the host can still
+  answer it with an error. `internal/hubclient` bounds probe claims per scan
+  (`VaultProbeMaxClaimsPerScan`, 16), per lease (4), and globally (16). It
+  answers `refused` on a `lease_id` mismatch and `unavailable` on a 15-second
+  timeout or `Connect` disconnect, and deletes every `.inflight` file when done.
+  Each error response and `lotan vault probe --json` carry a stable `reason`
+  from `VaultProbeErrorReason` (`not-configured`, `path-not-allowed`,
+  `unavailable`, `refused`, `invalid`, or `unsupported`), including
+  `unavailable` on a host-wait timeout.
+- Hub Vault HTTP routes (`internal/hubserver/vault_api.go`) admit `admin` and
+  repository-scoped `supervisor` tokens and refuse workers (`403`). They
+  validate mounts, paths, key names, and seed modes before calling
+  `Options.Vault`, reject unknown JSON fields on `vault/seed` (`400`) so no
+  literal secret value enters the hub, and answer `503 unavailable` when
+  `Options.Vault` is nil or Vault requires re-authentication
+  (`hubvault.ErrReauth`). Resolver validation failures
+  (`hubvault.ErrInvalidRequest`) map to `400` (`bad-request`). Policy denials
+  map to `403` (`human-secret-denied`, `path-not-allowed`,
+  `seed-mode-not-allowed`, and `policy-denied` on Vault HTTP `403` via
+  `hubvault.ErrVaultPolicyDenied`), seed conflicts to `409`
+  (`already-exists`, `cas-conflict`, `partial-pair-exists`, `secret-deleted`),
+  non-KV-v2 mounts to `422` (`unsupported-kv-version`), and other Vault errors
+  to `502` (`vault-error`). Errors from `Options.Vault` that map to `400`,
+  `403`, `409`, or `422` are audited as `denied`; the rest as `failed`. Probe
+  and seed audit rows scrub and bound targets
+  (`safeAuditIdentifier`, 128 bytes) and record only non-secret metadata, with
+  zero secret echo.
+- The hub worker `VaultProbe` handler (`internal/hubserver/service.go`,
+  `vault_api.go`) runs off the `Connect` receive loop under a 32-slot semaphore
+  (`maxWorkerVaultProbes`) so slow Vault I/O never stalls worker streams. It
+  fails closed with `ERROR_CODE_REFUSED` on a missing, foreign, stale-fenced,
+  non-live, or expired lease or a policy denial, `ERROR_CODE_INVALID` on bad
+  inputs, including resolver validation failures (`hubvault.ErrInvalidRequest`),
+  `ERROR_CODE_UNSUPPORTED` on a non-KV-v2 mount, and
+  `ERROR_CODE_UNAVAILABLE` when `Options.Vault` is nil, all 32 slots are busy,
+  or the store or Vault fails. Every worker probe writes a
+  `RoleWorker` `vault.probe` audit row with scrubbed targets and zero secret
+  echo.
+- `POST /api/v1/repos/{repoId}/deploy` validates each request `preflightVault`
+  spec (`400`), merges repository-level `Options.RepoPreflightVault` and
+  request specs through `hubdeploy.MergePreflightSpecs`, and fails closed with
+  `409 vault-preflight-failed` (audited as `denied` with non-secret pre-flight
+  results) on `hubdeploy.ErrVaultPreflightFailed`. `hubsupervisor.DeployRunner`
+  enforces the same adapter and repository `preflight_vault` checks before
+  minting an adapter token or running the deploy command. When
+  `auto_seed_mechanical` is set on a missing mechanical secret, `hubVaultService`
+  seeds and re-probes it, auditing each step with zero secret echo; human
+  secrets and any seed or re-probe failure still fail closed. Both
+  `handleDeploy` and `hubsupervisor.DeployRunner` wire
+  `hubdeploy.Request.RecheckAuth` to re-read live `deploy_hold`, `release_hold`,
+  blanket grants, and release ownership after pre-flight passes; any hold,
+  revocation, ownership conflict, or store error fails closed before token
+  minting or command execution.
 - `internal/hubclient` rewrites `<StateDir>/hub-state/deploy-auth.json` with
   `connected=false` and `effective=false` on startup, failed `Register`, and
   `Connect` stream disconnect, so sandboxed workers fail closed when offline.
@@ -1956,6 +2109,16 @@ unavailable instead of running the agent unsandboxed.
   so a Vault outage never stalls worker streams. A failed revocation is logged,
   and the sweep on each tick retries every accessor whose lease has ended. The token TTL bounds any token the hub
   never recorded.
+- **Worker Vault token guard and offline diagnostics.** If `worker.Run` cannot
+  create the per-run Vault guard, it writes one diagnostic line to stderr and
+  starts the child anyway (fail-open). `lotan doctor`
+  (`internal/cli/doctor_cmd.go`) inspects `~/.vault-token`, any distinct
+  `[supervisor.vault] token_file`, and `[worker.sandbox]` offline and
+  read-only. It opens token files with `O_NOFOLLOW` and a 4 KiB cap, and echoes
+  no token bytes. It warns on malformed shapes or `backend = "none"`, exiting 0
+  on warnings and 2 on usage or I/O errors. `lotan verify`
+  (`internal/cli/verify_cmd.go`) appends the same token-shape warnings and
+  ignores token-file I/O errors so asset verification continues.
 - **Branch sync.** `BranchSyncer` in `internal/hubsupervisor` only watches
   held PRs for conflicts and never calls update-branch: a `BEHIND` branch
   without a conflict is left alone, since GitHub squash-merges it directly. A
@@ -2297,8 +2460,10 @@ unavailable instead of running the agent unsandboxed.
   classifies as a capability).
 - With `[server] enabled = true`, the thin supervisor runs no local flow and
   holds no Vault token. `lotan-server serve` with `--supervisor-config` wires
-  the deploy action backend, the flow host, and, when declared, the rotation
-  executor and the security ingest webhooks. A configured server forge wires
+  the deploy action backend, the flow host, and, when declared, the Vault
+  diagnostics, seeding, and deploy pre-flight service (`Options.Vault`,
+  `Options.RepoPreflightVault`), the rotation executor, and the security ingest
+  webhooks. A configured server forge wires
   the pull-request merge and closeout backends. The flow host,
   `internal/hubsupervisor`, runs only the flows that `[flows.*]` enables, plus
   the release-train watcher, the branch syncer, the stale reconciler, and (when a server forge and at
@@ -2385,6 +2550,11 @@ unavailable instead of running the agent unsandboxed.
   override passes the cap.
 - Only `lotan-server` holds the Vault server token that mints lease tokens.
   `internal/hubdispatch` revokes each lease token when its lease ends.
+- Vault diagnostics, mechanical seeding, and deploy pre-flight are
+  server-mediated and zero-echo: no HTTP route, gRPC message, CLI verb, or audit
+  row accepts or returns a secret value, human-managed secrets
+  (`source = "human"`) are never seeded, and worker panes reach only the
+  read-only, lease-fenced `lotan vault probe`.
 - `bd` is the only work queue. The scheduler keeps no second backlog.
 - Every shell-out to `bd`, `git`, `gh`, or a multiplexer goes through
   `internal/process`, except the two bypasses named in `Runner`'s doc comment.

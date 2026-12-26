@@ -1032,7 +1032,10 @@ type DeployRunner struct {
 	// OnRegression, when set, hands a failed post-deploy verification to the
 	// defects flow, which files the forward-fix bead.
 	OnRegression func(ctx context.Context, hubRepoID string, soak hubstore.DeploySoak, reason string)
-	Now          func() time.Time
+	// Preflight, when set, returns repo-level Vault pre-flight specs to merge
+	// additively with the adapter's declarative preflight_vault checks.
+	Preflight func(hubRepoID string) []hubdeploy.VaultPreflightSpec
+	Now       func() time.Time
 }
 
 func (d *DeployRunner) now() time.Time {
@@ -1229,19 +1232,80 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 	}
 	// details.Files is capped; the blast matches cover every file.
 	changed := append(slices.Clone(details.Files), details.Matches...)
+	var preflight []hubdeploy.VaultPreflightSpec
+	if d.Preflight != nil {
+		preflight = d.Preflight(repo)
+	}
 	res, err := d.Executor.Execute(ctx, hubdeploy.Request{
 		Adapter: adapter, HubRepoID: repo, Bead: bead, ChangedFiles: changed,
 		DeployHold: rt.DeployHold, Approval: state,
 		BlanketAuth: useBlanket, BlanketGrantID: grantID,
-		DeploySHA: details.Commit,
+		DeploySHA: details.Commit, PreflightVault: preflight,
+		RecheckAuth: func(rctx context.Context) (bool, bool, error) {
+			freshRT, rerr := releaseTrain(rctx, d.Trains, repo)
+			if rerr != nil {
+				decidedBy, grantID = "", ""
+				return false, false, fmt.Errorf("reading the release train: %w", rerr)
+			}
+			if freshRT.DeployHold || held {
+				decidedBy, grantID = "", ""
+				return true, false, nil
+			}
+			if !useBlanket {
+				return false, false, nil
+			}
+			stillActive := false
+			releaseHeld := false
+			if d.DeployAuth != nil {
+				auth, aerr := d.DeployAuth.GetDeployAuth(rctx, repo)
+				if aerr != nil && !errors.Is(aerr, hubstore.ErrNotFound) {
+					decidedBy, grantID = "", ""
+					return false, false, fmt.Errorf("reading deploy authorization: %w", aerr)
+				}
+				if aerr == nil && auth.ActiveAt(d.now()) {
+					switch {
+					case freshRT.ReleaseHold:
+						releaseHeld = true
+					case !releaseOwnerHeld(rctx, d.DeployAuth, repo):
+						stillActive = true
+						grantID = auth.GrantID
+					}
+				}
+			}
+			if !stillActive {
+				decidedBy, grantID = "", ""
+				if state != hubdeploy.ApprovalApproved {
+					switch {
+					case details.Dangerous:
+						return false, false, fmt.Errorf("%w: the card's blast radius is dangerous and no person or active blanket grant approved it", hubdeploy.ErrApprovalRequired)
+					case isBlanketSettled(card, e.Facts):
+						why := "is no longer active"
+						if releaseHeld {
+							why = "does not apply: release_hold is set"
+						}
+						return false, false, fmt.Errorf("%w: blanket deploy authorization %s", hubdeploy.ErrApprovalRequired, why)
+					}
+				}
+			}
+			return false, stillActive, nil
+		},
 	})
 	err = withRefusal(err)
 	d.audit(ctx, repo, bead, adapter, cardID, decidedBy, grantID, res, err)
 	if err != nil {
+		var wakes []supervisorflows.WakeException
 		if deployRefused(err) {
-			return true, fail(err.Error())
+			wakes = fail(err.Error())
+		} else {
+			wakes = failProd(err.Error())
 		}
-		return true, failProd(err.Error())
+		var pfErr *hubdeploy.VaultPreflightError
+		if errors.As(err, &pfErr) && len(pfErr.Results) > 0 {
+			wakes[0].Facts["preflight"] = pfErr.Results
+		} else if len(res.Preflight) > 0 {
+			wakes[0].Facts["preflight"] = res.Preflight
+		}
+		return true, wakes
 	}
 	if d.PostDeploy != nil {
 		post, perr := d.PostDeploy.Run(ctx, hubserver.PostDeployRequest{
@@ -1279,7 +1343,8 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 // so production was never touched.
 func deployRefused(err error) bool {
 	return errors.Is(err, hubdeploy.ErrDeployHold) || errors.Is(err, hubdeploy.ErrApprovalRequired) ||
-		errors.Is(err, hubdeploy.ErrUnknownAdapter) || errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch)
+		errors.Is(err, hubdeploy.ErrUnknownAdapter) || errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch) ||
+		errors.Is(err, hubdeploy.ErrVaultPreflightFailed)
 }
 
 // StagingRequest names one release candidate to deploy to Ring 0b staging.
@@ -1325,8 +1390,9 @@ func (d *DeployRunner) RunStaging(ctx context.Context, req StagingRequest) (hubd
 	if err != nil {
 		return hubdeploy.Result{}, fmt.Errorf("staging: reading the release train: %w", err)
 	}
+	held := rt.DeployHold
 	bead := "release-plan:" + req.PlanID
-	if !rt.DeployHold && d.VerifyCommit != nil {
+	if !held && d.VerifyCommit != nil {
 		// As in run: the commit check may wait on git, so the hold is read
 		// again after it, right before the command.
 		if err := d.verifyCommit(ctx, req.HubRepoID, req.HeadSHA); err != nil {
@@ -1336,14 +1402,27 @@ func (d *DeployRunner) RunStaging(ctx context.Context, req StagingRequest) (hubd
 		if rt, err = releaseTrain(ctx, d.Trains, req.HubRepoID); err != nil {
 			return hubdeploy.Result{}, fmt.Errorf("staging: reading the release train: %w", err)
 		}
+		rt.DeployHold = rt.DeployHold || held
 	}
 	state := hubdeploy.ApprovalNone
 	if req.Approved {
 		state = hubdeploy.ApprovalApproved
 	}
+	var preflight []hubdeploy.VaultPreflightSpec
+	if d.Preflight != nil {
+		preflight = d.Preflight(req.HubRepoID)
+	}
 	res, err := d.Executor.Execute(ctx, hubdeploy.Request{
 		Adapter: req.Adapter, HubRepoID: req.HubRepoID, Bead: bead,
 		DeployHold: rt.DeployHold, Approval: state, DeploySHA: req.HeadSHA,
+		PreflightVault: preflight,
+		RecheckAuth: func(rctx context.Context) (bool, bool, error) {
+			freshRT, rerr := releaseTrain(rctx, d.Trains, req.HubRepoID)
+			if rerr != nil {
+				return false, false, fmt.Errorf("staging: reading the release train: %w", rerr)
+			}
+			return freshRT.DeployHold || held, false, nil
+		},
 	})
 	d.auditStaging(ctx, req, bead, res, err)
 	return res, err
@@ -1368,7 +1447,8 @@ func (d *DeployRunner) auditStaging(ctx context.Context, req StagingRequest, bea
 	outcome, reason := hubstore.AuditOK, ""
 	switch {
 	case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired),
-		errors.Is(err, hubdeploy.ErrUnknownAdapter), errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch):
+		errors.Is(err, hubdeploy.ErrUnknownAdapter), errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch),
+		errors.Is(err, hubdeploy.ErrVaultPreflightFailed):
 		outcome, reason = hubstore.AuditDenied, err.Error()
 	case err != nil:
 		outcome, reason = hubstore.AuditFailed, err.Error()
@@ -1535,7 +1615,8 @@ func (d *DeployRunner) audit(ctx context.Context, repo, bead, adapter, cardID, d
 	outcome, reason := hubstore.AuditOK, ""
 	switch {
 	case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired),
-		errors.Is(err, hubdeploy.ErrUnknownAdapter), errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch):
+		errors.Is(err, hubdeploy.ErrUnknownAdapter), errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch),
+		errors.Is(err, hubdeploy.ErrVaultPreflightFailed):
 		outcome, reason = hubstore.AuditDenied, err.Error()
 	case err != nil:
 		outcome, reason = hubstore.AuditFailed, err.Error()
@@ -1549,6 +1630,9 @@ func (d *DeployRunner) audit(ctx context.Context, repo, bead, adapter, cardID, d
 	}
 	if grantID != "" {
 		detailMap["grantId"] = grantID
+	}
+	if len(res.Preflight) > 0 {
+		detailMap["preflight"] = res.Preflight
 	}
 	detail, _ := json.Marshal(detailMap)
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)

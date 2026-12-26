@@ -113,6 +113,9 @@ message ConnectRequest {
     LeaseRenew lease_renew = 10;
     // Final outcome of a lease.
     LeaseReport lease_report = 11;
+    // A sandboxed worker's lease-bound, read-only Vault probe, relayed by its
+    // host loop. It carries no secret value.
+    VaultProbeRequest vault_probe = 12;
   }
 }
 
@@ -136,10 +139,88 @@ message ConnectResponse {
     AbortLease abort_lease = 7;
     // The repository's current deploy authorization state.
     DeployAuthState deploy_auth_state = 8;
-    // The fleet's current version target. Number 9 belongs to a planned
-    // message (vault_probe_result).
+    // The outcome of a VaultProbeRequest. It carries no secret value.
+    VaultProbeResponse vault_probe_result = 9;
+    // The fleet's current version target.
     FleetTarget fleet_target = 10;
   }
+}
+
+// VaultProbeRequest asks the hub whether a secret exists in Vault, scoped to
+// the repository of a lease the worker holds. The hub only reads metadata and
+// key names; no secret value is ever requested or returned. A worker has no
+// seed message.
+message VaultProbeRequest {
+  // Correlates the VaultProbeResponse; unique per stream.
+  string request_id = 1;
+  // Lease the probe is made under; the hub scopes the probe to the lease's
+  // repository.
+  string lease_id = 2;
+  // Fencing token of lease_id, stamped by the host loop from its own record of
+  // the lease, never taken from the sandbox.
+  uint32 fencing_token = 3;
+  // Id of a registered secret in the hub's Vault registry; empty when mount
+  // and path name the secret directly.
+  string secret_id = 4;
+  // Vault KV mount of the secret.
+  string mount = 5;
+  // Path of the secret under the mount.
+  string path = 6;
+  // Whether to check that every key of required_keys is present.
+  bool check_keys = 7;
+  // Key names the secret must hold, checked when check_keys is set.
+  repeated string required_keys = 8;
+  // Vault policy of the reader whose access to the secret is checked; empty
+  // skips the reader check.
+  string reader_policy = 9;
+  // Vault auth role of the reader, resolved to its policies when
+  // reader_policy is empty.
+  string reader_auth_role = 10;
+  // Auth mount of reader_auth_role.
+  string reader_auth_mount = 11;
+}
+
+// VaultProbeResponse is the outcome of one VaultProbeRequest. It holds key
+// names and booleans only, never a secret value.
+message VaultProbeResponse {
+  // The request_id of the VaultProbeRequest answered.
+  string request_id = 1;
+  // Failure class; ERROR_CODE_UNSPECIFIED when the probe completed.
+  ErrorCode error_code = 2;
+  // Human-readable detail of a failure.
+  string error_message = 3;
+  // One of present, missing, policy-denied or reader-missing.
+  string verdict = 4;
+  // Vault KV mount that was probed.
+  string mount = 5;
+  // Path that was probed under the mount.
+  string path = 6;
+  // Whether the secret exists.
+  bool secret_exists = 7;
+  // Current version of the secret; 0 when it does not exist.
+  int32 current_version = 8;
+  // Whether the required keys were checked.
+  bool keys_checked = 9;
+  // Names of the keys the secret holds, when keys were checked.
+  repeated string keys = 10;
+  // Required keys the secret does not hold.
+  repeated string missing_keys = 11;
+  // Whether the reader's access was checked.
+  bool reader_checked = 12;
+  // Whether the reader's policy or auth role exists.
+  bool reader_exists = 13;
+  // Whether the reader's policies allow reading the secret.
+  bool reader_allowed = 14;
+  // Policies evaluated for the reader.
+  repeated string evaluated_policies = 15;
+  // Policies of the reader that do not exist.
+  repeated string missing_policies = 16;
+  // Why the reader's policies could not be evaluated, when they could not.
+  string eval_error = 17;
+  // Human-readable explanation of the verdict.
+  string detail = 18;
+  // Where the probe's inputs came from, for example the registry entry.
+  string source = 19;
 }
 
 // DeployAuthState is a hub-managed repository's deploy authorization as

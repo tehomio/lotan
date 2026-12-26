@@ -907,3 +907,62 @@ func TestHubWorkerParksALeasedRunAndReportsParked(t *testing.T) {
 		}
 	})
 }
+
+func TestHubWorkerHeldLeaseDirsTracksStartedRestoredAndEndedLeases(t *testing.T) {
+	w, hw, _ := newWorkerWorld(t)
+	hw.Lease(lease("lease-1", "tevel-h1"))
+	w.tick()
+
+	wantDir := worker.HeldLeaseDir{
+		LeaseID:      "lease-1",
+		FencingToken: 3,
+		RunID:        "tevel-h1",
+		RunDir:       w.S.Config.RunDir("tevel-h1"),
+	}
+	if got := hw.HeldLeaseDirs(); !slices.Equal(got, []worker.HeldLeaseDir{wantDir}) {
+		t.Fatalf("HeldLeaseDirs after start = %+v, want [%+v]", got, wantDir)
+	}
+
+	// A restarted HubWorker restores the lease's run directory from active runs.
+	restarted := NewHubWorker()
+	w.S.UseHubWorker(restarted)
+	w.tick()
+	if got := restarted.HeldLeaseDirs(); !slices.Equal(got, []worker.HeldLeaseDir{wantDir}) {
+		t.Fatalf("HeldLeaseDirs after restart = %+v, want [%+v]", got, wantDir)
+	}
+
+	// Aborting the lease removes it from HeldLeaseDirs immediately.
+	restarted.Abort(&hubpb.AbortLease{LeaseId: "lease-1", FencingToken: 3, Reason: "expired"})
+	if got := restarted.HeldLeaseDirs(); len(got) != 0 {
+		t.Fatalf("HeldLeaseDirs after abort = %+v, want empty", got)
+	}
+}
+
+func TestRemoveRunVaultFilesRemovesVaultProbeIPCFiles(t *testing.T) {
+	runDir := t.TempDir()
+	for _, name := range []string{
+		vaultTokenPrefix + "abc",
+		"vault-probe-req-0123456789abcdef.json",
+		"vault-probe-req-0123456789abcdef.json.inflight",
+		"vault-probe-resp-0123456789abcdef.json",
+		".vault-probe-req-0123456789abcdef.tmp",
+		".vault-probe-resp-0123456789abcdef.tmp",
+		"journal.jsonl",
+	} {
+		if err := os.WriteFile(filepath.Join(runDir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	RemoveRunVaultFiles(runDir)
+	entries, err := os.ReadDir(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	if !slices.Equal(left, []string{"journal.jsonl"}) {
+		t.Fatalf("files left after RemoveRunVaultFiles = %v, want [journal.jsonl]", left)
+	}
+}

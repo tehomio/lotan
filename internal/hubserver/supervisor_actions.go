@@ -284,6 +284,11 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 		writeError(w, http.StatusBadRequest, "bad-request", "invalid JSON body: "+err.Error())
 		return false
 	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "bad-request", "invalid JSON body: trailing data after JSON value")
+		return false
+	}
 	return true
 }
 
@@ -2560,6 +2565,9 @@ type deployRequest struct {
 	// last healthy soak's commit.
 	DeploySHA   string `json:"deploySha"`
 	PreviousSHA string `json:"previousSha"`
+	// PreflightVault adds per-request Vault pre-flight checks on top of any
+	// adapter- and repo-level declarative checks.
+	PreflightVault []hubdeploy.VaultPreflightSpec `json:"preflightVault,omitempty"`
 }
 
 type deployResponse struct {
@@ -2578,6 +2586,9 @@ type deployResponse struct {
 	// PostDeploy is the adapter's post-deploy verification and soak, set when
 	// the adapter declares a verify_command or a soak_window.
 	PostDeploy *postDeployView `json:"postDeploy,omitempty"`
+	// Preflight carries the non-secret Vault pre-flight results when pre-flight
+	// ran for this deploy.
+	Preflight []hubdeploy.VaultPreflightResult `json:"preflight,omitempty"`
 }
 
 func newDeployResponse(res hubdeploy.Result, approvalID string) deployResponse {
@@ -2585,6 +2596,7 @@ func newDeployResponse(res hubdeploy.Result, approvalID string) deployResponse {
 		Adapter: res.Adapter, ExitCode: res.ExitCode, TimedOut: res.TimedOut, Stdout: res.Stdout, Stderr: res.Stderr,
 		Truncated: res.Truncated, DurationMs: res.Duration.Milliseconds(), Dangerous: res.BlastRadius.Dangerous,
 		BlastPaths: res.BlastRadius.Matches, BlastReason: res.BlastRadius.Callout, ApprovalID: approvalID,
+		Preflight: res.Preflight,
 	}
 }
 
@@ -2731,6 +2743,12 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if body.DeploySHA != "" && !hubcloseout.IsValidCommitSHA(body.DeploySHA) {
 		writeError(w, http.StatusBadRequest, "bad-request", "deploySha must be a 7-40 hex commit SHA")
 		return
+	}
+	for i, spec := range body.PreflightVault {
+		if err := spec.Validate(); err != nil {
+			writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("preflightVault[%d]: %v", i, err))
+			return
+		}
 	}
 	if s.opts.Deployer == nil {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "no deploy executor is configured on this hub")
@@ -2923,9 +2941,14 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		detail["blanketRefused"] = "release_hold is set"
 		blanket = nil
 	}
+	var repoPreflight []hubdeploy.VaultPreflightSpec
+	if s.opts.RepoPreflightVault != nil {
+		repoPreflight = s.opts.RepoPreflightVault(repo)
+	}
 	req := hubdeploy.Request{
 		Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID, ChangedFiles: body.ChangedFiles,
 		DeployHold: rt.DeployHold, Approval: state, DeploySHA: commit, PreviousDeploySHA: body.PreviousSHA,
+		PreflightVault: hubdeploy.MergePreflightSpecs(repoPreflight, body.PreflightVault),
 	}
 	if blanket != nil {
 		req.BlanketAuth, req.BlanketGrantID = true, blanket.GrantID
@@ -2933,12 +2956,86 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			detail["decidedBy"], detail["grantId"] = supervisorflows.DeployDecidedByBlanket, blanket.GrantID
 		}
 	}
+	// When Vault pre-flight runs, re-read live release ownership, deploy_hold,
+	// release_hold, and blanket grant right after pre-flight and before token
+	// mint / adapter exec. Recheck may only take authority away.
+	req.RecheckAuth = func(rctx context.Context) (bool, bool, error) {
+		clearBlanket := func() {
+			blanket = nil
+			delete(detail, "decidedBy")
+			delete(detail, "grantId")
+		}
+		if !isAdmin(r) {
+			owner, oerr := st.GetReleaseOwner(rctx, repo.HubRepoID)
+			switch {
+			case errors.Is(oerr, hubstore.ErrNotFound):
+			case oerr != nil:
+				clearBlanket()
+				return false, false, fmt.Errorf("%w: %w", errDeployRecheckOwnerUnreadable, oerr)
+			case owner.OwnerRole == RoleAdmin && !isReleaseOwner(r.Context(), owner):
+				clearBlanket()
+				return false, false, &deployRecheckOwnerConflictError{owner: owner}
+			}
+		}
+		freshRT, rerr := releaseTrain(rctx, st, repo.HubRepoID)
+		if rerr != nil {
+			clearBlanket()
+			return false, false, fmt.Errorf("%w: %w", errDeployRecheckInternal, rerr)
+		}
+		if held.DeployHold && !freshRT.DeployHold {
+			freshRT = held
+		}
+		rt = freshRT
+		if rt.DeployHold {
+			clearBlanket()
+			return true, false, nil
+		}
+		if blanket == nil {
+			return false, false, nil
+		}
+		freshBlanket, berr := s.liveBlanketGrant(rctx, st, repo.HubRepoID, rejected)
+		if berr != nil {
+			clearBlanket()
+			return false, false, fmt.Errorf("%w: %w", errDeployRecheckInternal, berr)
+		}
+		switch {
+		case freshBlanket == nil:
+			clearBlanket()
+			return false, false, nil
+		case rt.ReleaseHold:
+			detail["blanketRefused"] = "release_hold is set"
+			clearBlanket()
+			return false, false, nil
+		}
+		blanket = freshBlanket
+		detail["grantId"] = blanket.GrantID
+		return false, true, nil
+	}
 	res, err := s.opts.Deployer.Execute(r.Context(), req)
-	if detail["decidedBy"] == supervisorflows.DeployDecidedByBlanket && body.BeadID != "" && (err == nil || errors.As(err, new(*hubdeploy.FailedError))) {
+	if detail["decidedBy"] == supervisorflows.DeployDecidedByBlanket && blanket != nil && body.BeadID != "" && (err == nil || errors.As(err, new(*hubdeploy.FailedError))) {
 		s.attestBlanketDeploy(r.Context(), repo, body, approval, *blanket, res)
 	}
-	var failed *hubdeploy.FailedError
+	var (
+		failed        *hubdeploy.FailedError
+		pfErr         *hubdeploy.VaultPreflightError
+		ownerConflict *deployRecheckOwnerConflictError
+	)
 	switch {
+	case errors.Is(err, errDeployRecheckInternal):
+		s.failInternal(w, r, ev, err)
+		return
+	case errors.Is(err, errDeployRecheckOwnerUnreadable):
+		s.log.Warn("release owner record unreadable", "repo", repo.HubRepoID, "err", err)
+		s.fail(w, r, ev, http.StatusServiceUnavailable, "unavailable", "release owner record is unreadable")
+		return
+	case errors.As(err, &ownerConflict):
+		msg := fmt.Sprintf("release for %s is owned by %s", repo.HubRepoID, ownerConflict.owner.OwnerName)
+		if ownerConflict.owner.Note != "" {
+			msg += " (" + ownerConflict.owner.Note + ")"
+		}
+		detail["ownerName"] = ownerConflict.owner.OwnerName
+		s.deny(w, r, ev, http.StatusConflict, codeReleaseOwnedByOther, msg)
+		return
 	case errors.Is(err, hubdeploy.ErrDeployHold):
 		msg := "deploy_hold is set for " + repo.HubRepoID
 		if rt.HoldReason != "" {
@@ -2954,6 +3051,22 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, hubdeploy.ErrApprovalRequired):
 		s.deployNeedsApproval(w, r, st, repo, ev, body, commit, target, approval, found && !blanketSettled, res, err)
+		return
+	case errors.Is(err, hubdeploy.ErrVaultPreflightFailed):
+		var results []hubdeploy.VaultPreflightResult
+		if errors.As(err, &pfErr) {
+			results = pfErr.Results
+		}
+		if len(results) > 0 {
+			detail["preflight"] = results
+		}
+		ev.Outcome, ev.Reason = AuditDenied, err.Error()
+		s.auditBestEffort(r, ev)
+		writeJSON(w, http.StatusConflict, struct {
+			Error     string                           `json:"error"`
+			Message   string                           `json:"message"`
+			Preflight []hubdeploy.VaultPreflightResult `json:"preflight,omitempty"`
+		}{"vault-preflight-failed", err.Error(), results})
 		return
 	case errors.As(err, &failed):
 		detail["exitCode"], detail["timedOut"] = failed.Result.ExitCode, failed.Result.TimedOut
@@ -3012,8 +3125,8 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if body.BeadID != "" {
 		if bw, berr := s.beadWriter(repo); berr == nil {
 			msg := fmt.Sprintf("lotan-server deployed adapter %s (%s)", body.Adapter, res.Duration.Round(time.Second))
-			if detail["decidedBy"] == supervisorflows.DeployDecidedByBlanket {
-				msg += fmt.Sprintf(" under blanket deploy authorization (grant %s)", req.BlanketGrantID)
+			if detail["decidedBy"] == supervisorflows.DeployDecidedByBlanket && blanket != nil {
+				msg += fmt.Sprintf(" under blanket deploy authorization (grant %s)", blanket.GrantID)
 			}
 			if nerr := bw.Note(body.BeadID, msg); nerr != nil {
 				s.log.Warn("deploy bead note failed", "bead", body.BeadID, "err", nerr)
@@ -3022,6 +3135,29 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
 	s.succeed(w, r, ev, http.StatusOK, out)
+}
+
+// errDeployRecheckInternal wraps a store read error from post-preflight auth
+// recheck so handleDeploy answers HTTP 500 via failInternal without echoing
+// database error text.
+var errDeployRecheckInternal = errors.New("deploy auth recheck internal error")
+
+// errDeployRecheckOwnerUnreadable wraps a release-owner read error for a
+// non-admin caller during post-preflight auth recheck (HTTP 503).
+var errDeployRecheckOwnerUnreadable = errors.New("release owner record is unreadable")
+
+// deployRecheckOwnerConflictError records that an admin took release ownership
+// during Vault pre-flight while a non-admin caller was deploying (HTTP 409).
+type deployRecheckOwnerConflictError struct {
+	owner hubstore.ReleaseOwner
+}
+
+func (e *deployRecheckOwnerConflictError) Error() string {
+	msg := fmt.Sprintf("release is owned by %s", e.owner.OwnerName)
+	if e.owner.Note != "" {
+		msg += " (" + e.owner.Note + ")"
+	}
+	return msg
 }
 
 // blanketSettledCard reports whether a is a deploy card the deploy flow

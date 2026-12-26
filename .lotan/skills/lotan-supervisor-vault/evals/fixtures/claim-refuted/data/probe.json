@@ -1,0 +1,15 @@
+{
+  "verdict": "present",
+  "mount": "kv",
+  "path": "jellyfin/rffmpeg-ssh",
+  "secretExists": true,
+  "currentVersion": 3,
+  "source": "mechanical",
+  "keysChecked": true,
+  "keysOk": true,
+  "keys": ["private_key", "public_key"],
+  "readerChecked": true,
+  "readerExists": true,
+  "readerAllowed": true,
+  "evaluatedPolicies": ["vso-jellyfin"]
+}
