@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { HarnessApi, HarnessContext } from "../src/adapter.ts";
-import { estimateContextTokens, estimateMessageTokens, readStateSummary, registerSupervisorContext, STATE_SUMMARY_MAX_BYTES } from "../src/supervisor-context.ts";
+import { estimateContextTokens, estimateMessageTokens, readStateSummary, registerSupervisorContext, STATE_SUMMARY_MAX_BYTES, trimThresholds } from "../src/supervisor-context.ts";
 
 type Msg = Record<string, unknown>;
 type Handler = (ev: unknown, ctx: HarnessContext) => unknown;
@@ -54,6 +54,10 @@ test("without LOTAN_SUPERVISOR_RUNTIME=1 compaction proceeds and context is unto
 
 test("supervisor runtime cancels built-in compaction", () => {
   assert.deepEqual(setup({ LOTAN_SUPERVISOR_RUNTIME: "1" }).compact(), { cancel: true });
+});
+
+test("trimThresholds derives target as 70% when only high is set below the default target", () => {
+  assert.deepEqual(trimThresholds({ LOTAN_SUPERVISOR_TRIM_HIGH_TOKENS: "90000" }), { high: 90000, target: 63000 });
 });
 
 const withUsage = (m: Msg, totalTokens: number): Msg => ({ ...m, usage: { input: totalTokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens } });

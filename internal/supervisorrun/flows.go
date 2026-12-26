@@ -172,8 +172,11 @@ func (r *Runner) onFlowResult(res flowResult) {
 			Source: "flow:" + res.name,
 			// Only the flow-chosen kind rides outside the envelope: every
 			// other field can carry external text and stays framed.
-			Summary: fmt.Sprintf("%s exception (%s)", e.Kind, e.Severity),
-			Detail:  e.Prompt(),
+			Summary:  fmt.Sprintf("%s exception (%s)", e.Kind, e.Severity),
+			Detail:   e.Prompt(),
+			flow:     res.name,
+			kind:     e.Kind,
+			dedupKey: e.DedupKey,
 		}
 		if id := seeded[i].ID; id != "" && slices.ContainsFunc(state.Escalations, func(x EscalationRecord) bool { return x.ID == id }) {
 			// The id is hex-safe, so it may ride outside the envelope.
@@ -182,13 +185,13 @@ func (r *Runner) onFlowResult(res flowResult) {
 				w.Summary += " [worsened]"
 			}
 		}
-		r.pending = append(r.pending, w)
+		r.enqueueWake(w)
 		r.notify(w)
 	}
 	if res.err != nil && res.trigger == supervisorflows.TriggerExplicit {
 		// The operator asked for this run; silence would hide that it failed.
 		w := Wake{Source: "operator", Summary: fmt.Sprintf("explicit run of flow %s failed: %s", res.name, errText)}
-		r.pending = append(r.pending, w)
+		r.enqueueWake(w)
 		r.notify(w)
 	}
 	if res.name == supervisorflows.DeployFlowName {
@@ -260,6 +263,6 @@ func (r *Runner) controlFlow(action string) {
 
 func (r *Runner) operatorWake(summary string) {
 	w := Wake{Source: "operator", Summary: summary}
-	r.pending = append(r.pending, w)
+	r.enqueueWake(w)
 	r.notify(w)
 }

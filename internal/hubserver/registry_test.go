@@ -3,6 +3,7 @@ package hubserver
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -159,6 +160,46 @@ func TestRegistrySupervisorLifecycle(t *testing.T) {
 	// Explicit removal of unknown supervisor returns ErrSupervisorNotFound.
 	if err := reg.RemoveSupervisor("missing"); !errors.Is(err, ErrSupervisorNotFound) {
 		t.Fatalf("RemoveSupervisor(missing) = %v, want ErrSupervisorNotFound", err)
+	}
+}
+
+func TestRegistryManagedSupervisorDegradedStatus(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)}
+	reg := NewRegistry(30*time.Second, time.Hour, clock.now)
+	reg.SetSupervisorTimeouts(5*time.Minute, 30*time.Minute)
+
+	reg.ConnectSupervisorAs("sup-1", "arinn-desktop", "supervisor", nil, nil)
+	if err := reg.SetSupervisorRuntime("sup-1", &hubpb.SupervisorRuntimeState{
+		SupervisorId:   "sup-1",
+		Degraded:       true,
+		DegradedReason: "session recycle loop: 3 consecutive sessions recycled within 10m0s without completing a wake",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	list := reg.Supervisors().GetSupervisors()
+	if len(list) != 1 || list[0].GetStatus() != hubpb.SupervisorStatus_SUPERVISOR_STATUS_DEGRADED ||
+		!strings.Contains(list[0].GetDegradedReason(), "recycle loop") {
+		t.Fatalf("Supervisors while degraded = %v, want DEGRADED with reason", list)
+	}
+
+	// Silence past stale threshold must report STALE, not DEGRADED.
+	clock.t = clock.t.Add(6 * time.Minute)
+	list = reg.Supervisors().GetSupervisors()
+	if len(list) != 1 || list[0].GetStatus() != hubpb.SupervisorStatus_SUPERVISOR_STATUS_STALE || list[0].GetDegradedReason() != "" {
+		t.Fatalf("Supervisors after silence = %v, want STALE with empty reason", list)
+	}
+
+	// Recovering clears degraded and reports LIVE again.
+	if err := reg.SetSupervisorRuntime("sup-1", &hubpb.SupervisorRuntimeState{
+		SupervisorId: "sup-1",
+		Degraded:     false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	list = reg.Supervisors().GetSupervisors()
+	if len(list) != 1 || list[0].GetStatus() != hubpb.SupervisorStatus_SUPERVISOR_STATUS_LIVE || list[0].GetDegradedReason() != "" {
+		t.Fatalf("Supervisors after recovery = %v, want LIVE with empty reason", list)
 	}
 }
 

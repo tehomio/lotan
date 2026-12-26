@@ -126,10 +126,10 @@ type SupervisorRuntime struct {
 	// (default empty: derived from Model, see PromptCommand).
 	InteractivePromptCommand StringList `toml:"interactive_prompt_command"`
 	// TrimHighTokens is the context size that triggers trimming, 20000..400000
-	// (default 70000).
+	// (default 200000).
 	TrimHighTokens int `toml:"trim_high_tokens"`
 	// TrimTargetTokens is the size trimming reduces to; it must be below
-	// TrimHighTokens (default 48000).
+	// TrimHighTokens (default 140000).
 	TrimTargetTokens int `toml:"trim_target_tokens"`
 	// IdleRecycleMinutes recycles an idle harness after this many minutes;
 	// 0 disables it, otherwise non-negative (default 45).
@@ -396,7 +396,7 @@ func (r SupervisorRuntime) PromptCommand() []string {
 
 // DefaultSupervisorRuntime returns the built-in [supervisor.runtime] defaults:
 // the agy ACP harness with its built-in model and interactive-prompt model,
-// interactive prompt panes on, trimming between 48000 and 70000 tokens, idle
+// interactive prompt panes on, trimming between 140000 and 200000 tokens, idle
 // recycle after 45 minutes, a 10-minute status cadence, and the deprecated duplicate
 // switches off (the authoritative ones are [supervisor.vault] and
 // [supervisor.host_hygiene]).
@@ -409,8 +409,8 @@ func DefaultSupervisorRuntime() SupervisorRuntime {
 		InteractivePromptModel: DefaultSupervisorAgyPromptModel,
 		// InteractivePromptEnabled defaults on (the field comment says so).
 		InteractivePromptEnabled: true,
-		TrimHighTokens:           70000,
-		TrimTargetTokens:         48000,
+		TrimHighTokens:           200000,
+		TrimTargetTokens:         140000,
 		IdleRecycleMinutes:       45,
 		StatusIntervalSec:        600,
 
@@ -1557,6 +1557,7 @@ type supervisorDefinedKeys struct {
 	runtimeCommand     bool
 	runtimeModel       bool
 	runtimePromptModel bool
+	runtimeTrimTarget  bool
 }
 
 // observe records the keys the layer md (read from path) sets, and writes one
@@ -1569,6 +1570,7 @@ func (k *supervisorDefinedKeys) observe(md toml.MetaData, path string) {
 	k.runtimeCommand = k.runtimeCommand || md.IsDefined("supervisor", "runtime", "command")
 	k.runtimeModel = k.runtimeModel || md.IsDefined("supervisor", "runtime", "model")
 	k.runtimePromptModel = k.runtimePromptModel || md.IsDefined("supervisor", "runtime", "interactive_prompt_model")
+	k.runtimeTrimTarget = k.runtimeTrimTarget || md.IsDefined("supervisor", "runtime", "trim_target_tokens")
 	for _, d := range []struct {
 		key, replacement string
 		seen             *bool
@@ -1617,6 +1619,9 @@ func reconcileSupervisorRuntime(r *SupervisorRuntime, seen supervisorDefinedKeys
 		if r.Harness == SupervisorHarnessAgy {
 			r.InteractivePromptModel = DefaultSupervisorAgyPromptModel
 		}
+	}
+	if !seen.runtimeTrimTarget && r.TrimHighTokens > 0 && r.TrimTargetTokens >= r.TrimHighTokens {
+		r.TrimTargetTokens = r.TrimHighTokens * 7 / 10
 	}
 }
 
