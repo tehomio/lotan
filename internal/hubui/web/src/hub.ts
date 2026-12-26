@@ -223,7 +223,8 @@ export const isSupervisorLive = (s: SupervisorInfo | undefined) => s?.status ===
 
 export const isSupervisorDegraded = (s: SupervisorInfo | undefined) => s?.status === "SUPERVISOR_STATUS_DEGRADED";
 
-export const isSupervisorStale = (s: SupervisorInfo | undefined) => s?.status === "SUPERVISOR_STATUS_STALE";
+export const isSupervisorStale = (s: SupervisorInfo | undefined) =>
+  Boolean(s) && !isSupervisorLive(s) && !isSupervisorDegraded(s);
 
 /** Whether a connected supervisor authenticated with an admin token instead of a scoped supervisor token. */
 export const isSupervisorAdminToken = (s: SupervisorInfo | undefined) =>

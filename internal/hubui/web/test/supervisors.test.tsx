@@ -1659,6 +1659,7 @@ describe("Supervisors", () => {
               degradedReason: reason,
             }),
             supervisor({ supervisorId: "sup-stale", host: "stale-box", status: "SUPERVISOR_STATUS_STALE" }),
+            supervisor({ supervisorId: "sup-unspec", host: "unspec-box", status: "SUPERVISOR_STATUS_UNSPECIFIED" }),
           ],
         })}
       >
@@ -1666,7 +1667,7 @@ describe("Supervisors", () => {
       </HubContext.Provider>,
     );
 
-    expect(screen.getByText(/1 stale supervisor can be deleted\./)).toBeTruthy();
+    expect(screen.getByText(/2 stale supervisors can be deleted\./)).toBeTruthy();
 
     const liveCard = screen.getByRole("article", { name: "live-box" });
     expect(within(liveCard).getByText("live")).toBeTruthy();
@@ -1681,6 +1682,10 @@ describe("Supervisors", () => {
     const staleCard = screen.getByRole("article", { name: "stale-box" });
     expect(within(staleCard).getByText("stale")).toBeTruthy();
     expect(within(staleCard).getByRole("button", { name: "Delete supervisor stale-box" })).toBeTruthy();
+
+    const unspecCard = screen.getByRole("article", { name: "unspec-box" });
+    expect(within(unspecCard).getByText("stale")).toBeTruthy();
+    expect(within(unspecCard).getByRole("button", { name: "Delete supervisor unspec-box" })).toBeTruthy();
 
     // Without any stale supervisors, degraded alone never triggers the stale-can-be-deleted hint.
     rerender(
