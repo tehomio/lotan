@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -77,10 +78,16 @@ type PRSummary struct {
 	HeadSHA string
 	// BaseSHA is the head commit of BaseRef as the forge last reported it.
 	BaseSHA string
-	Title   string
-	Body    string
-	Author  string
-	Labels  []string
+	// HeadRepo is the "owner/name" full name of the repository that holds
+	// HeadRef when the forge reported it (empty when unknown or a deleted fork).
+	HeadRepo string
+	// BaseRepo is the "owner/name" full name of the PR's base repository when
+	// the forge reported it.
+	BaseRepo string
+	Title    string
+	Body     string
+	Author   string
+	Labels   []string
 	// Mergeable is "MERGEABLE", "CONFLICTING" or "UNKNOWN".
 	Mergeable string
 	// MergeStateStatus is "CLEAN", "BEHIND", "BLOCKED", "DIRTY", ...
@@ -96,6 +103,15 @@ type PRSummary struct {
 	URL        string
 	// MergedAt is when the pull request was merged, zero when not merged or omitted.
 	MergedAt time.Time
+}
+
+// HeadInBaseRepo reports whether the forge confirmed that HeadRef lives in the
+// pull request's base repository (not a fork). Missing or unknown repository
+// metadata returns false (fail closed).
+func (p PRSummary) HeadInBaseRepo() bool {
+	head := strings.TrimSpace(p.HeadRepo)
+	base := strings.TrimSpace(p.BaseRepo)
+	return head != "" && base != "" && strings.EqualFold(head, base)
 }
 
 // ReleaseAsset is one file attached to a release.

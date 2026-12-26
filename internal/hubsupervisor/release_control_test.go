@@ -2458,4 +2458,34 @@ func TestReleaseControlFluxPRTriggersChecksOnce(t *testing.T) {
 			t.Fatalf("empty commits while admin owns release = %d, want 0", g.f.count("empty-commit "))
 		}
 	})
+
+	t.Run("fork or unknown head repository skips CreateEmptyCommit and waits", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			headRepo string
+		}{
+			{name: "fork", headRepo: "external-fork/tevel"},
+			{name: "unknown_or_deleted_fork", headRepo: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				g, run := setupRollout(t, tagOnlyControl, "", false)
+				g.f.setPR(rcTevel, rcFluxPR, func(p *fakeRCPR) {
+					p.pr.HeadRepo = tc.headRepo
+				})
+				g.tick(t)
+				g.clk.t = g.clk.t.Add(2 * hubsupervisor.ReleaseFluxChecksGrace)
+				g.tick(t)
+				if g.f.count("empty-commit ") != 0 {
+					t.Fatalf("empty commits for %s = %d, want 0", tc.name, g.f.count("empty-commit "))
+				}
+				stp := g.steps(t, run.RunID, 1)[string(releasecontrol.StepRollout)]
+				if stp.Status == hubstore.ReleaseStepFailed {
+					t.Fatalf("StepRollout failed on %s PR: %s", tc.name, stp.DetailJSON)
+				}
+				if !strings.Contains(stp.DetailJSON, "fork or unknown repository") {
+					t.Fatalf("StepRollout detail = %s, want clear fork/unknown skip reason", stp.DetailJSON)
+				}
+			})
+		}
+	})
 }

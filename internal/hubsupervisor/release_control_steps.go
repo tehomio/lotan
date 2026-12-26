@@ -1437,6 +1437,10 @@ func (r *rcRun) mergeRolloutPR(repo hubstore.Repo, tag string, s *rcStep) bool {
 			s.detail.FluxChecksTriggeredPR != n &&
 			s.detail.MergeSince != nil && strings.EqualFold(s.detail.MergeHead, pr.HeadSHA) &&
 			r.now.Sub(*s.detail.MergeSince) >= ReleaseFluxChecksGrace {
+			if !pr.HeadInBaseRepo() {
+				r.wait(s, fmt.Sprintf("rollout %s#%d head branch is from a fork or unknown repository; skipping empty commit trigger and waiting for green checks at %s", repo.HubRepoID, n, shortSHA(pr.HeadSHA)))
+				return false
+			}
 			if r.personSaysNo(s, repo) {
 				return false
 			}

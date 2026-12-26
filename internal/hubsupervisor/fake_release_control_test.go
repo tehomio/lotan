@@ -89,6 +89,12 @@ func (f *fakeRCForge) addPR(repo string, pr supervisorforge.PRSummary, files ...
 	if f.prs[repo] == nil {
 		f.prs[repo] = map[int]*fakeRCPR{}
 	}
+	if pr.BaseRepo == "" {
+		pr.BaseRepo = repo
+	}
+	if pr.HeadRepo == "" {
+		pr.HeadRepo = repo
+	}
 	f.prs[repo][pr.Number] = &fakeRCPR{pr: pr, files: files}
 }
 

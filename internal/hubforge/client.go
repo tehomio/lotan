@@ -739,12 +739,18 @@ type prWire struct {
 		Name string `json:"name"`
 	} `json:"labels"`
 	Head struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"head"`
 	Base struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"base"`
 }
 
@@ -983,6 +989,12 @@ func (c *Client) GetPR(ctx context.Context, repo hubstore.Repo, number int) (sup
 		Number: w.Number, HeadRef: w.Head.Ref, BaseRef: w.Base.Ref, HeadSHA: w.Head.SHA, BaseSHA: w.Base.SHA,
 		Title: w.Title, Body: w.Body, Labels: w.labelNames(), Draft: w.Draft, URL: w.HTMLURL,
 	}
+	if w.Head.Repo != nil {
+		pr.HeadRepo = strings.TrimSpace(w.Head.Repo.FullName)
+	}
+	if w.Base.Repo != nil {
+		pr.BaseRepo = strings.TrimSpace(w.Base.Repo.FullName)
+	}
 	if w.User != nil {
 		pr.Author = w.User.Login
 	}
@@ -1029,6 +1041,12 @@ func (c *Client) listOpenPRSummaries(ctx context.Context, ref repoRef, authors, 
 		pr := supervisorforge.PRSummary{
 			Number: w.Number, HeadRef: w.Head.Ref, BaseRef: w.Base.Ref, HeadSHA: w.Head.SHA, BaseSHA: w.Base.SHA,
 			Title: w.Title, Body: w.Body, Labels: w.labelNames(), Draft: w.Draft, URL: w.HTMLURL,
+		}
+		if w.Head.Repo != nil {
+			pr.HeadRepo = strings.TrimSpace(w.Head.Repo.FullName)
+		}
+		if w.Base.Repo != nil {
+			pr.BaseRepo = strings.TrimSpace(w.Base.Repo.FullName)
 		}
 		if w.User != nil {
 			pr.Author = w.User.Login

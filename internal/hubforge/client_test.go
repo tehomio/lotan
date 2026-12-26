@@ -2506,3 +2506,48 @@ func TestPRFilesIncludesPreviousFilenameAndRunAttempt(t *testing.T) {
 		t.Fatalf("runs = %+v, want 1 run with RunAttempt=3", runs)
 	}
 }
+
+func TestGetPRAndListOpenPRSummariesPopulateHeadAndBaseRepo(t *testing.T) {
+	ctx := context.Background()
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/pulls/10", http.StatusOK, map[string]any{
+		"number": 10, "state": "open", "title": "same repo", "html_url": "https://github.com/tehomio/lotan/pull/10",
+		"head": map[string]any{"ref": "flux", "sha": sha40, "repo": map[string]any{"full_name": "tehomio/lotan"}},
+		"base": map[string]any{"ref": "main", "sha": sha40, "repo": map[string]any{"full_name": "tehomio/lotan"}},
+	})
+	g.json("GET /repos/tehomio/lotan/commits/"+sha40+"/check-runs", http.StatusOK, map[string]any{"check_runs": []any{}})
+	g.json("GET /repos/tehomio/lotan/commits/"+sha40+"/status", http.StatusOK, map[string]any{"state": "pending", "statuses": []any{}})
+	g.json("GET /repos/tehomio/lotan/actions/runs", http.StatusOK, map[string]any{"workflow_runs": []any{}})
+	g.json("GET /repos/tehomio/lotan/pulls", http.StatusOK, []map[string]any{
+		{
+			"number": 11, "state": "open", "title": "fork pr", "html_url": "https://github.com/tehomio/lotan/pull/11",
+			"head": map[string]any{"ref": "flux", "sha": sha40, "repo": map[string]any{"full_name": "attacker/lotan"}},
+			"base": map[string]any{"ref": "main", "sha": sha40, "repo": map[string]any{"full_name": "tehomio/lotan"}},
+		},
+		{
+			"number": 12, "state": "open", "title": "deleted fork pr", "html_url": "https://github.com/tehomio/lotan/pull/12",
+			"head": map[string]any{"ref": "flux", "sha": sha40, "repo": nil},
+			"base": map[string]any{"ref": "main", "sha": sha40, "repo": map[string]any{"full_name": "tehomio/lotan"}},
+		},
+	})
+	c := newTestClient(t, g)
+
+	pr10, _, _, err := c.GetPR(ctx, repoLotan, 10)
+	if err != nil {
+		t.Fatalf("GetPR(10): %v", err)
+	}
+	if !pr10.HeadInBaseRepo() || pr10.HeadRepo != "tehomio/lotan" || pr10.BaseRepo != "tehomio/lotan" {
+		t.Fatalf("pr10 = (%q, %q, same=%v), want same-repo tehomio/lotan", pr10.HeadRepo, pr10.BaseRepo, pr10.HeadInBaseRepo())
+	}
+
+	prs, err := c.ListOpenPRSummaries(ctx, repoLotan)
+	if err != nil || len(prs) != 2 {
+		t.Fatalf("ListOpenPRSummaries = (%+v, %v), want 2 PRs", prs, err)
+	}
+	if prs[0].HeadInBaseRepo() || prs[0].HeadRepo != "attacker/lotan" || prs[0].BaseRepo != "tehomio/lotan" {
+		t.Fatalf("fork pr11 = (%q, %q, same=%v), want fork false", prs[0].HeadRepo, prs[0].BaseRepo, prs[0].HeadInBaseRepo())
+	}
+	if prs[1].HeadInBaseRepo() || prs[1].HeadRepo != "" || prs[1].BaseRepo != "tehomio/lotan" {
+		t.Fatalf("deleted-fork pr12 = (%q, %q, same=%v), want empty head repo and false", prs[1].HeadRepo, prs[1].BaseRepo, prs[1].HeadInBaseRepo())
+	}
+}

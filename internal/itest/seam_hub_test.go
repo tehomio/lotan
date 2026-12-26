@@ -1477,6 +1477,8 @@ type fakeGitHub struct {
 	heads    int
 	// mainSHA is main's head; "" is forgeBaseSHA.
 	mainSHA string
+	// repoFullName is the owner/name reported in head.repo and base.repo; "" defaults to "org/app".
+	repoFullName string
 	// ext serves the routes a scenario mounts beyond these (mount).
 	ext *http.ServeMux
 
@@ -1646,11 +1648,13 @@ func (g *fakeGitHub) wire(p forgePR) map[string]any {
 	for _, l := range p.Labels {
 		labels = append(labels, map[string]any{"name": l})
 	}
+	repo := cmp.Or(g.repoFullName, "org/app")
 	out := map[string]any{
 		"number": p.Number, "title": p.Title, "body": p.Body, "state": "open", "draft": false,
-		"html_url": "https://github.example/org/app/pull/" + strconv.Itoa(p.Number),
+		"html_url": "https://github.example/" + repo + "/pull/" + strconv.Itoa(p.Number),
 		"user":     map[string]any{"login": cmp.Or(p.Author, "dev")}, "labels": labels,
-		"head": map[string]any{"ref": p.Ref, "sha": p.SHA}, "base": map[string]any{"ref": "main", "sha": cmp.Or(p.BaseSHA, g.mainSHA, forgeBaseSHA)},
+		"head":      map[string]any{"ref": p.Ref, "sha": p.SHA, "repo": map[string]any{"full_name": repo}},
+		"base":      map[string]any{"ref": "main", "sha": cmp.Or(p.BaseSHA, g.mainSHA, forgeBaseSHA), "repo": map[string]any{"full_name": repo}},
 		"mergeable": state != "dirty", "mergeable_state": state,
 	}
 	if p.Merged {

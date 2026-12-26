@@ -99,6 +99,7 @@ func newReleaseForge(t testing.TB, pub *rsa.PublicKey, prs, gitopsPRs []forgePR,
 		rpConfig:     `{"packages":{".":{"changelog-path":"CHANGELOG.md"}}}`,
 		artifactZips: map[int64][]byte{},
 	}
+	f.gitops.repoFullName = gitopsRepo
 	ext := http.NewServeMux()
 	ext.HandleFunc("GET /repos/org/app/releases/tags/{tag}", f.app.authed(f.release))
 	ext.HandleFunc("POST /repos/org/app/actions/workflows/{wf}/dispatches", f.app.authed(f.dispatch))
