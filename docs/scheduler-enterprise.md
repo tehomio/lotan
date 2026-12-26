@@ -443,7 +443,10 @@ through. Its layers resolve in this order (`internal/lifecycleconfig`): core
 scope, or the checkout in `tehomio/lotan`), then
 `~/.lotan/overlay/lifecycle.toml`, then optional committed
 `.agents/lifecycle.toml`, then `~/.lotan/overlay/repos/<key>/lifecycle.toml`,
-then the bead's `gate:*` and `handoff:*` labels. `deploy_adapter` is local-only
+then the bead's `gate:*` and `handoff:*` labels. A `renovate-fix` bead is never
+claimed under a merge: with no `gate:*` label the scheduler claims it as
+`gate:ready-pr`, and one labelled `gate:merged-pr` is refused at claim (local
+and hub-lease runs alike). `deploy_adapter` is local-only
 in user lifecycle layers (`"deploy"`, or the legacy alias
 `".agents/overlay/deploy"` with a warning; resolves to `<RepoLayerDir>/deploy`,
 which must be a directory; warned and ignored if committed). The two user files
