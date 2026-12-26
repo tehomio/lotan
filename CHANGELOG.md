@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.28.2](https://github.com/tehomio/lotan/compare/v0.28.1...v0.28.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **hub:** let release control qualify the release PR and start Flux's rollout checks itself ([#889](https://github.com/tehomio/lotan/issues/889)) ([f7d9d62](https://github.com/tehomio/lotan/commit/f7d9d62386e7697bb1342d71f1bd4fb3a02291d0))
+* **supervisor:** stop start-up recycle loop, persist pending wakes and report degraded status ([#896](https://github.com/tehomio/lotan/issues/896)) ([2ff2124](https://github.com/tehomio/lotan/commit/2ff2124846e7e2d241a3ae8712b80a14cbe446a3))
+
 ## [0.28.1](https://github.com/tehomio/lotan/compare/v0.28.0...v0.28.1) (2026-12-26)
 
 
