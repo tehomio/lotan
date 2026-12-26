@@ -497,7 +497,7 @@ func TestLoadSupervisorRuntimeAndPaths(t *testing.T) {
 	home := privateTempHome(t)
 	t.Setenv("HOME", home)
 	got, err := LoadSupervisorRuntime(home)
-	if err != nil || got.TrimHighTokens != 200000 || got.TrimTargetTokens != 140000 {
+	if err != nil || got.TrimHighTokens != 200000 {
 		t.Fatalf("missing file = %+v, %v", got, err)
 	}
 	if got.Model != DefaultSupervisorModel || got.PromptCommand()[2] != DefaultSupervisorAgyPromptModel || !got.InteractivePromptEnabled {

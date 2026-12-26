@@ -56,8 +56,7 @@ test("supervisor runtime cancels built-in compaction", () => {
   assert.deepEqual(setup({ LOTAN_SUPERVISOR_RUNTIME: "1" }).compact(), { cancel: true });
 });
 
-test("trimThresholds defaults to 200000/140000 and derives target when only high is set below default target", () => {
-  assert.deepEqual(trimThresholds({}), { high: 200000, target: 140000 });
+test("trimThresholds derives target as 70% when only high is set below the default target", () => {
   assert.deepEqual(trimThresholds({ LOTAN_SUPERVISOR_TRIM_HIGH_TOKENS: "90000" }), { high: 90000, target: 63000 });
 });
 

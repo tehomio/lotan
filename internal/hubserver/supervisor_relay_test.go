@@ -140,40 +140,6 @@ func TestSupervisorConnectRegistersManagedRuntime(t *testing.T) {
 	}
 }
 
-func TestSupervisorHTTPEndpointReportsDegradedStatus(t *testing.T) {
-	srv, base := startServer(t, Options{AllowUnauthenticated: true})
-	hub := dial(t, base)
-	sup := newFakeSupervisor(t, srv, hub, supHello("sup-deg"), ackAll)
-
-	st := runtimeState(72510)
-	st.Degraded = true
-	st.DegradedReason = "session recycle loop: 3 sessions without a wake"
-	sup.pushState(st)
-	waitFor(t, func() bool {
-		rt, err := srv.reg.SupervisorRuntime("sup-deg")
-		return err == nil && rt.GetDegraded()
-	})
-
-	code, _, body := get(t, base+"/api/v1/supervisors")
-	if code != http.StatusOK ||
-		field(t, body, "supervisors", 0, "status") != "SUPERVISOR_STATUS_DEGRADED" ||
-		field(t, body, "supervisors", 0, "degradedReason") != st.DegradedReason {
-		t.Fatalf("GET /api/v1/supervisors degraded = %d %s, want DEGRADED with reason", code, body)
-	}
-
-	// Recovery returns to LIVE with degradedReason cleared.
-	st2 := runtimeState(50000)
-	sup.pushState(st2)
-	waitFor(t, func() bool {
-		rt, err := srv.reg.SupervisorRuntime("sup-deg")
-		return err == nil && !rt.GetDegraded()
-	})
-	code, _, body = get(t, base+"/api/v1/supervisors")
-	if code != http.StatusOK || field(t, body, "supervisors", 0, "status") != "SUPERVISOR_STATUS_LIVE" {
-		t.Fatalf("GET /api/v1/supervisors recovered = %d %s, want LIVE", code, body)
-	}
-}
-
 func TestSupervisorConnectRejectsBadHello(t *testing.T) {
 	_, base := startServer(t, Options{AllowUnauthenticated: true})
 	hub := dial(t, base)

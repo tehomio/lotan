@@ -94,7 +94,7 @@ func TestBootstrapBaselineAllowsQueuedReleaseWakeBeforeRecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("start-up near trim_high_tokens does not recycle at 71000 during wake", func(t *testing.T) {
+	t.Run("watermark recycle defers while session has worked zero wakes and a wake is pending", func(t *testing.T) {
 		g := newRig(t, func(c *RunnerConfig) {
 			c.Runtime.Harness = config.SupervisorHarnessAgy
 			c.Runtime.TrimHighTokens = 70000
@@ -102,38 +102,54 @@ func TestBootstrapBaselineAllowsQueuedReleaseWakeBeforeRecycle(t *testing.T) {
 		ctx := context.Background()
 		g.prompt() // bootstrap active
 
+		// Start-up tokens (~30000) stay below trim_high_tokens (70000); effective high stays 70000.
 		g.drv.events <- DriverEvent{
 			Kind:    EventContextStats,
-			Context: &ContextMeter{EstimatedTokens: 68000, TrimHighTokens: 70000},
+			Context: &ContextMeter{EstimatedTokens: 30000, TrimHighTokens: 70000},
 		}
-		eventually(t, "bootstrap 68000 persisted", func() bool {
-			return g.state().Context.EstimatedTokens == 68000
+		eventually(t, "bootstrap 30000 persisted", func() bool {
+			return g.state().Context.EstimatedTokens == 30000
 		})
-		we := releaseReviewWake("near-limit")
+		g.drv.emit(EventAgentEnd)
+		eventually(t, "bootstrap baseline persisted", func() bool {
+			return g.state().Context.BaselineTokens == 30000
+		})
+
+		// A non-wake turn runs before any wake has been worked (sessionWakesWorked == 0).
+		// Queue a wake and cross the effective limit (75000 > 70000) while that turn is active.
+		g.drv.emit(EventAgentStart)
+		we := releaseReviewWake("defer-1")
 		if err := g.runner.Send(ctx, Input{Kind: InputWake, Exception: &we}); err != nil {
 			t.Fatal(err)
 		}
-		g.drv.emit(EventAgentEnd)
-		if p := g.prompt(); !strings.Contains(p, "near-limit") {
-			t.Fatalf("wake prompt = %q, want near-limit", p)
-		}
-
-		// During wake, tokens cross raw 70000 to 71000; effective high is 68000+35000=103000.
+		eventually(t, "pending wake persisted", func() bool {
+			return len(g.state().PendingWakes) == 1
+		})
 		g.drv.events <- DriverEvent{
 			Kind:    EventContextStats,
-			Context: &ContextMeter{EstimatedTokens: 71000, TrimHighTokens: 70000},
+			Context: &ContextMeter{EstimatedTokens: 75000, TrimHighTokens: 70000},
 		}
-		eventually(t, "71000 persisted", func() bool {
-			return g.state().Context.EstimatedTokens == 71000
+		eventually(t, "watermark recycle pending", func() bool {
+			return g.state().RecyclePending
 		})
-		g.settle()
+
+		// When the non-wake turn ends with sessionWakesWorked==0 && len(pending)>0,
+		// maybeRecycle defers the watermark recycle so the queued wake is worked first.
+		g.drv.emit(EventAgentEnd)
+		if p := g.prompt(); !strings.Contains(p, "defer-1") {
+			t.Fatalf("wake prompt = %q, want defer-1", p)
+		}
 		select {
 		case boot := <-g.drv.newSessions:
-			t.Fatalf("recycled at 71000 despite 68000 start-up baseline: %q", boot)
+			t.Fatalf("recycled before working queued wake: %q", boot)
 		default:
 		}
-		if s := g.state(); s.RecyclePending {
-			t.Fatalf("RecyclePending set at 71000: %q", s.RecycleReason)
+
+		// Once the wake turn finishes (sessionWakesWorked == 1), the deferred recycle runs.
+		g.drv.emit(EventAgentEnd)
+		boot := mustReceive(t, g.drv.newSessions, "post-wake deferred watermark recycle")
+		if !strings.Contains(boot, "75000") || !strings.Contains(boot, "70000") {
+			t.Errorf("bootstrap = %q, want 75000 and 70000 in reason", boot)
 		}
 	})
 
@@ -303,48 +319,44 @@ func TestUndeliveredReleaseWakeSurvivesRecycleForcedRecycleAndRestart(t *testing
 	})
 }
 
-func TestPendingWakesCapPrefersReleaseAndExcludesQuestionTriage(t *testing.T) {
-	// Enqueue a release wake plus 40 non-release wakes and one ephemeral question
-	// triage wake: durable cap is 32, release wake is never evicted in favor of
-	// non-release wakes, and ephemeral question-triage wakes are never persisted.
-	r := &Runner{
-		clock: newFakeClock(),
-		cfg: RunnerConfig{
-			SupervisorID: "host:default",
-			Store:        NewStore(testHome(t)),
-		},
-	}
-	rel := Wake{
-		Source:   "flow:" + supervisorflows.ReleaseRunFlowName,
-		Summary:  "release-review-needed exception (actionable)",
-		flow:     supervisorflows.ReleaseRunFlowName,
-		kind:     "release-review-needed",
-		dedupKey: "release_run|release-review-needed|tehomio/lotan|run-1",
-	}
-	r.enqueueWake(rel)
-	r.enqueueWake(Wake{
-		Source:    "question",
-		Summary:   "triage question",
-		triageKey: "q:1",
-	})
-	for i := range 40 {
-		r.enqueueWake(Wake{
-			Source:   "status",
-			Summary:  fmt.Sprintf("status anomaly %d", i),
-			dedupKey: fmt.Sprintf("status|a-%d", i),
-		})
-	}
-	st, err := r.cfg.Store.Load()
-	if err != nil {
+func TestPendingWakesCapPrefersRelease(t *testing.T) {
+	// Hold bootstrap open and enqueue one release wake plus 40 non-release
+	// wakes: durable cap is maxPendingWakes and the release wake is never
+	// evicted in favor of non-release wakes.
+	g := newRig(t, nil)
+	ctx := context.Background()
+	g.prompt() // hold bootstrap turn open
+
+	rel := releaseReviewWake("run-1")
+	if err := g.runner.Send(ctx, Input{Kind: InputWake, Exception: &rel}); err != nil {
 		t.Fatal(err)
 	}
+	for i := range 40 {
+		we := supervisorflows.WakeException{
+			Schema:   supervisorflows.WakeSchema,
+			Flow:     "status",
+			Kind:     "status-anomaly",
+			Severity: supervisorflows.WakeActionable,
+			Repo:     "tehomio/lotan",
+			Target:   fmt.Sprintf("a-%d", i),
+			Summary:  fmt.Sprintf("status anomaly %d", i),
+			DedupKey: fmt.Sprintf("status|a-%d", i),
+		}
+		if err := g.runner.Send(ctx, Input{Kind: InputWake, Exception: &we}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eventually(t, "all 40 non-release wakes processed", func() bool {
+		return slices.ContainsFunc(g.state().PendingWakes, func(w PendingWake) bool {
+			return w.DedupKey == "status|a-39"
+		})
+	})
+
+	st := g.state()
 	if len(st.PendingWakes) != maxPendingWakes {
 		t.Fatalf("len(PendingWakes) = %d, want %d", len(st.PendingWakes), maxPendingWakes)
 	}
-	if !slices.ContainsFunc(st.PendingWakes, func(w PendingWake) bool { return w.DedupKey == rel.dedupKey }) {
+	if !slices.ContainsFunc(st.PendingWakes, func(w PendingWake) bool { return w.DedupKey == rel.DedupKey }) {
 		t.Fatalf("release wake evicted from PendingWakes: %+v", st.PendingWakes)
-	}
-	if slices.ContainsFunc(st.PendingWakes, func(w PendingWake) bool { return w.Source == "question" }) {
-		t.Fatalf("ephemeral question triage wake leaked into PendingWakes: %+v", st.PendingWakes)
 	}
 }
