@@ -221,9 +221,14 @@ export const isLive = (c: ClientInfo | undefined) => c?.status === "CLIENT_STATU
 
 export const isSupervisorLive = (s: SupervisorInfo | undefined) => s?.status === "SUPERVISOR_STATUS_LIVE";
 
-/** Whether a live, connected supervisor authenticated with an admin token instead of a scoped supervisor token. */
+export const isSupervisorDegraded = (s: SupervisorInfo | undefined) => s?.status === "SUPERVISOR_STATUS_DEGRADED";
+
+export const isSupervisorStale = (s: SupervisorInfo | undefined) =>
+  Boolean(s) && !isSupervisorLive(s) && !isSupervisorDegraded(s);
+
+/** Whether a connected supervisor authenticated with an admin token instead of a scoped supervisor token. */
 export const isSupervisorAdminToken = (s: SupervisorInfo | undefined) =>
-  Boolean(s && isSupervisorLive(s) && s.managedRuntime !== false && s.credentialRole === "admin");
+  Boolean(s && (isSupervisorLive(s) || isSupervisorDegraded(s)) && s.managedRuntime !== false && s.credentialRole === "admin");
 
 const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases", "release-train", "approvals", "defects", "release-prs", "release-pipeline", "release-runs", "devops", "security", "deploy-auth"] as const;
 
