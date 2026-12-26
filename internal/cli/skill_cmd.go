@@ -282,8 +282,12 @@ is shared by every worktree and survives worktree removal: eval run publishes
 each run skill's verified evidence to it, and prepare backfills it from its
 reuse sources.
 eval run --parallel runs up to 8 trials at once; --max-cost-usd
-stops starting trials and judgments once spend reaches the cap, or at the
-first call it cannot price, and exits 1 with unstarted trials missing.
+estimates cost before starting (from evidence-store history, repriced token
+history, or a staged-bytes price floor; reused skills count $0) and refuses
+(exit 2, nothing written, no model called) when the cap cannot cover it,
+or proceeds with a warning when the model is unknown/unpriced and stops
+starting trials and judgments once spend reaches the cap (or at the first
+call it cannot price), exiting 1 with unstarted trials missing.
 eval score of a suite passes only when every skill has no invalid or missing
 trial, a with_skill pass rate of 1 and no reject verdict; a reused skill is
 re-verified against tamper and reported as reused with its source suite and

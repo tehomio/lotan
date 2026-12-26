@@ -129,10 +129,21 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
   skill runs again. `--no-reuse` forces a full run and skips the store.
   Reused skills run no trial and spend nothing against the cap.
 - `run` refuses without `--approve-model-run` (exit `2`). `--parallel N`
-  (`1..8`, default `1`) bounds concurrent trials. `--max-cost-usd F` fails
-  closed: spend is priced from Pi usage and `internal/pricing`, an unpriced
-  model stops the run, and at the cap no further trial starts
-  (`budget_exceeded: true`, exit `1`; unstarted trials score as `missing`).
+  (`1..8`, default `1`) bounds concurrent trials. `--max-cost-usd F` estimates
+  cost before starting (reused skills count `$0`; `--judge-only` counts `0`
+  trials and prices judgments with `--judge-model`) along the cold-start ladder
+  `skill-history` → `model-history` → `token-history` (stored token counts
+  repriced for the target model) → `price-floor` (staged prompt + skill +
+  catalog bytes/4 plus a minimal output floor, with a warning that multi-turn
+  cost may be higher) → `unknown` (only when the model is unknown or unpriced,
+  proceeding with a warning that the cap is enforced during the run only). When
+  the known estimate exceeds `--max-cost-usd`, `run` refuses with exit `2`
+  before creating `records/` or calling any model. During execution,
+  `--max-cost-usd` fails closed: spend is priced from Pi usage and
+  `internal/pricing`, an unpriced model stops the run, and at the cap no
+  further trial starts (`budget_exceeded: true`, exit `1`; unstarted trials
+  score as `missing`). Both single-skill and suite run summaries include
+  `estimated_cost_usd` (omitted when zero/unknown) and `estimate_basis`.
 - `score` verifies every `plan_sha256` (tamper exits `2`) and passes (exit `0`,
   `passed: true`) only with zero invalid and missing trials, `with_skill` pass
   rate `1.0` for every skill, and no `reject` verdict. It re-checks reused

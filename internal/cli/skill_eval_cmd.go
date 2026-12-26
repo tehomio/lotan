@@ -275,7 +275,7 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	f.fs.DurationVar(&timeout, "timeout", skilleval.DefaultTimeout, "per-trial timeout")
 	f.fs.BoolVar(&judgeOnly, "judge-only", false, "judge the records of an earlier run instead of running trials")
 	f.fs.IntVar(&parallel, "parallel", 1, fmt.Sprintf("trials run at once (1..%d)", skilleval.MaxParallel))
-	f.fs.Float64Var(&maxCost, "max-cost-usd", 0, "stop starting trials and judgments once the run has spent this many US dollars (0: uncapped)")
+	f.fs.Float64Var(&maxCost, "max-cost-usd", 0, "refuse before starting if the estimated cost exceeds this cap, and stop starting trials and judgments once spend reaches it (0: uncapped)")
 	f.fs.BoolVar(&unsafeNoSandbox, "unsafe-no-sandbox", false, "run trials and code graders without OS sandboxing")
 	if code, ok := evalParse(f, argv, []requiredFlag{{"plan", &plan}}, stdout, stderr); !ok {
 		return code
@@ -313,11 +313,9 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		ApproveModelRun: approve, Runner: newTrialRunner(pi, keys, hostDir, unsafeNoSandbox), Model: model, JudgeModel: judgeModel,
 		Timeout: timeout, JudgeOnly: judgeOnly, Parallel: parallel, MaxCostUSD: maxCost, Progress: stderr,
 		RunnerVersion: evalRunnerVersion(), UnsafeNoSandbox: unsafeNoSandbox, Credentials: evalCredentials(keyEnv, hostDir),
+		EvidenceStore: evalEvidenceStore(plan, true),
 	}
 	if isSuite {
-		if !judgeOnly {
-			ro.EvidenceStore = evalEvidenceStore(plan, true)
-		}
 		sum, err := skilleval.RunSuite(ctx, plan, ro)
 		if err != nil {
 			return admissionError(stderr, err)
@@ -334,11 +332,7 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	if err != nil {
 		return admissionError(stderr, err)
 	}
-	text := fmt.Sprintf("%d trials, %d invalid, %d judged, %d judge invalid\n", sum.Trials, sum.Invalid, sum.Judged, sum.JudgeInvalid)
-	if sum.BudgetExceeded {
-		text += fmt.Sprintf("budget exceeded: %s; unstarted trials are missing\n", sum.BudgetReason)
-	}
-	if !evalEmit(f.json(opts), sum, text, stdout, stderr) {
+	if !evalEmit(f.json(opts), sum, sum.Text(), stdout, stderr) {
 		return exitError
 	}
 	if sum.Failed() {

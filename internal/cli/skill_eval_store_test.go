@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/skilleval"
@@ -147,5 +149,43 @@ func TestSkillEvalEvidenceStoreOutlivesAWorktree(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(private); len(entries) != 0 {
 		t.Errorf("a git-backed run wrote to the private root: %v", entries)
+	}
+}
+
+type panicTrialRunner struct{}
+
+func (panicTrialRunner) Run(context.Context, skilleval.TrialSpec) (skilleval.TrialOutput, error) {
+	panic("trial runner must not be called on pre-run refusal")
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
+func TestSkillEvalRunRefusesWhenMaxCostBelowPreRunEstimate(t *testing.T) {
+	t.Cleanup(func(old func(string, map[string]string, string, bool) skilleval.Runner, s func(string, bool) string) func() {
+		return func() { newTrialRunner, evalEvidenceStore = old, s }
+	}(newTrialRunner, evalEvidenceStore))
+	newTrialRunner = func(string, map[string]string, string, bool) skilleval.Runner {
+		return panicTrialRunner{}
+	}
+	store := t.TempDir()
+	evalEvidenceStore = func(string, bool) string { return store }
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		".lotan/skills/demo.md":               "---\nname: demo\ndescription: " + skillDesc + "\n---\n" + skillBody,
+		".lotan/skills/demo/evals/evals.json": `{"schema_version":1,"skill":"demo","evals":[{"id":"c1","mode":"loaded","prompt":"Go.","expect":{"outcome":{"contains":["DONE"]}}}]}`,
+	})
+	suite := filepath.Join(t.TempDir(), "suite")
+	if code, _, errs := runCapture(t, "skill", "eval", "prepare", "--all", "--root", root, "--out", suite); code != exitOK {
+		t.Fatalf("prepare: code=%d err=%q", code, errs)
+	}
+	code, out, errs := runCapture(t, "skill", "eval", "run", "--plan", suite, "--approve-model-run",
+		"--model", "anthropic/claude-opus-5-5", "--max-cost-usd", "0.00001")
+	if code != exitUsage || out != "" || !strings.Contains(errs, "estimated $") || !strings.Contains(errs, "exceeds --max-cost-usd") {
+		t.Fatalf("refused run: code=%d out=%q err=%q; want exit %d naming estimate and --max-cost-usd", code, out, errs, exitUsage)
+	}
+	if _, err := os.Stat(filepath.Join(suite, "skills", "demo", "records")); err == nil {
+		t.Fatal("refused run created records/")
 	}
 }
