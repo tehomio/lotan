@@ -154,7 +154,10 @@ func TestReleaseRunVerbsPostWhatTheHubRoutesExpect(t *testing.T) {
 		{"soak fail", []string{"soak", "fail", "--reason", "drains stalled"}, base + `/soak Bearer ` + releaseRunTestAdminTok + ` {"action":"fail","reason":"drains stalled"}`},
 		{"review", []string{"review", "--pr", "7", "--head", strings.ToUpper(releaseRunTestHead), "--verdict", "fail", "--findings", "gate reads data the other side edits"},
 			base + `/reviews Bearer ` + releaseRunTestAdminTok + ` {"findings":"gate reads data the other side edits","headSha":"` + releaseRunTestHead + `","pr":7,"verdict":"fail"}`},
+		{"rerun-failed-jobs", []string{"rerun-failed-jobs", "--workflow-run", "9876543210", "--reason", "rc_qualify raced with tag publish"},
+			base + `/rerun-failed-jobs Bearer ` + releaseRunTestAdminTok + ` {"reason":"rc_qualify raced with tag publish","workflowRunId":9876543210}`},
 		{"resume retry", []string{"resume", "--retry", "--note", "fixes merged"}, base + `/resume Bearer ` + releaseRunTestAdminTok + ` {"note":"fixes merged","retry":true}`},
+		{"resume reason alias", []string{"resume", "--reason", "main_ci green now"}, base + `/resume Bearer ` + releaseRunTestAdminTok + ` {"note":"main_ci green now"}`},
 		{"cancel", []string{"cancel", "--reason", "wrong plan"}, base + `/cancel Bearer ` + releaseRunTestAdminTok + ` {"reason":"wrong plan"}`},
 		{"unfreeze", []string{"unfreeze", "--reason", "run cancelled after the incident"}, base + `/unfreeze Bearer ` + releaseRunTestAdminTok + ` {"reason":"run cancelled after the incident"}`},
 		{"confirm the waiting step", []string{"confirm", "--note", "ran it"}, base + `/steps/s2/confirm Bearer ` + releaseRunTestAdminTok + ` {"note":"ran it"}`},
@@ -208,12 +211,19 @@ func TestReleaseRunRefusesBadInputBeforeAnyHubCallAndWordsHubRefusals(t *testing
 		hub.status, hub.errBody = status, body
 	}
 	refuse(http.StatusForbidden, `{"error":"forbidden","message":"admin token required"}`)
-	code, _, errOut := runCapture(t, "release", "run", "resume", "--hub-repo", "tehomio/lotan")
-	if code != exitHubRefused || !strings.Contains(errOut, "needs an admin token") {
-		t.Fatalf("supervisor resume = %d %q, want a hub refusal naming the admin token", code, errOut)
+	for _, verbArgs := range [][]string{
+		{"resume", "--retry"},
+		{"cancel"},
+		{"unfreeze"},
+		{"confirm", "--step", "s2"},
+	} {
+		code, _, errOut := runCapture(t, append([]string{"release", "run"}, append(verbArgs, "--hub-repo", "tehomio/lotan")...)...)
+		if code != exitHubRefused || !strings.Contains(errOut, "needs an admin token") {
+			t.Fatalf("supervisor %v = %d %q, want a hub refusal naming the admin token", verbArgs, code, errOut)
+		}
 	}
 	refuse(http.StatusConflict, `{"error":"release-owned-by-other","message":"an admin owns the release"}`)
-	code, _, errOut = runCapture(t, "release", "run", "soak", "fail", "--reason", "r", "--hub-repo", "tehomio/lotan")
+	code, _, errOut := runCapture(t, "release", "run", "soak", "fail", "--reason", "r", "--hub-repo", "tehomio/lotan")
 	if code != exitHubRefused || !strings.Contains(errOut, "release-owned-by-other") || !strings.Contains(errOut, "do not retry") {
 		t.Fatalf("owned soak = %d %q, want the owner refusal with its hint", code, errOut)
 	}
@@ -313,5 +323,104 @@ func TestReleaseRunAttachSendsThePlansControlDocumentWithTheSupervisorToken(t *t
 	code, _, errOut = runCapture(t, "release", "run", "attach", "--plan", "plan-1", "--control-file", controlFile, "--hub-repo", "tehomio/lotan")
 	if code != exitHubRefused || !strings.Contains(errOut, "cancels the run") {
 		t.Fatalf("attach after approval = %d %q, want a refusal saying how to change approved contents", code, errOut)
+	}
+}
+
+func TestReleaseRunRerunFailedJobsAndSupervisorResume(t *testing.T) {
+	hub := startReleaseRunHub(t, true)
+	hub.list = `{"controlEnabled":true,"runs":[{"runId":"run-2","state":"retrying"}]}`
+
+	// Bad input is refused with exit 2 before any hub request.
+	for _, args := range [][]string{
+		{"rerun-failed-jobs"},
+		{"rerun-failed-jobs", "--workflow-run", "0", "--reason", "flake"},
+		{"rerun-failed-jobs", "--workflow-run", "-5", "--reason", "flake"},
+		{"rerun-failed-jobs", "--workflow-run", "42"},
+		{"rerun-failed-jobs", "--workflow-run", "42", "--reason", "   "},
+		{"resume", "--note", "a", "--reason", "b"},
+	} {
+		code, _, errOut := runCapture(t, append([]string{"release", "run"}, append(args, "--hub-repo", "tehomio/lotan")...)...)
+		if code != exitUsage {
+			t.Fatalf("release run %v = %d stderr=%q, want %d", args, code, errOut, exitUsage)
+		}
+	}
+	if n := hub.count(); n != 0 {
+		t.Fatalf("hub saw %d requests for refused input, want none", n)
+	}
+
+	const base = "POST " + releaseRunTestRepoPath + "/run-2"
+
+	// Supervisor rerun-failed-jobs uses the supervisor token and posts workflowRunId + reason.
+	code, out, errOut := runCapture(t, "release", "run", "rerun-failed-jobs",
+		"--workflow-run", "9876543210", "--reason", "transient race", "--hub-repo", "tehomio/lotan", "--json")
+	if code != exitOK {
+		t.Fatalf("rerun-failed-jobs exit=%d stderr=%s", code, errOut)
+	}
+	wantRerun := base + `/rerun-failed-jobs Bearer ` + releaseRunTestSupTok + ` {"reason":"transient race","workflowRunId":9876543210}`
+	if got := hub.last(); got != wantRerun {
+		t.Fatalf("request = %q, want %q", got, wantRerun)
+	}
+	if !strings.Contains(out, `"schema":"lotan.release.run/v1"`) || !strings.Contains(errOut, "you are not the release owner") {
+		t.Fatalf("stdout=%q stderr=%q, want run document and warning", out, errOut)
+	}
+
+	// Supervisor resume without --retry uses the supervisor token and maps --reason to body "note".
+	code, out, errOut = runCapture(t, "release", "run", "resume",
+		"--reason", "main_ci at abc is green now", "--hub-repo", "tehomio/lotan", "--json")
+	if code != exitOK {
+		t.Fatalf("supervisor resume exit=%d stderr=%s", code, errOut)
+	}
+	wantResume := base + `/resume Bearer ` + releaseRunTestSupTok + ` {"note":"main_ci at abc is green now"}`
+	if got := hub.last(); got != wantResume {
+		t.Fatalf("request = %q, want %q", got, wantResume)
+	}
+	if !strings.Contains(out, `"schema":"lotan.release.run/v1"`) {
+		t.Fatalf("stdout=%q, want run document", out)
+	}
+
+	refuse := func(status int, body string) {
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		hub.status, hub.errBody = status, body
+	}
+
+	// Supervisor resume without --retry surfaces 403/409/400 refusals verbatim without the stale admin-token hint.
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		wantSub string
+	}{
+		{"403 wrong state", http.StatusForbidden, `{"error":"release-run-supervisor-denied","message":"release run run-2 is in state soaking (supervisor may resume only from retrying or needs_human)"}`, "supervisor may resume only from retrying or needs_human"},
+		{"409 gate not green", http.StatusConflict, `{"error":"release-run-gate-not-green","message":"main_ci at abc is still failing"}`, "main_ci at abc is still failing"},
+		{"400 missing reason", http.StatusBadRequest, `{"error":"bad-request","message":"reason is required"}`, "reason is required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refuse(tc.status, tc.body)
+			code, _, errOut := runCapture(t, "release", "run", "resume", "--reason", "checking", "--hub-repo", "tehomio/lotan")
+			if code != exitHubRefused || !strings.Contains(errOut, tc.wantSub) {
+				t.Fatalf("resume %s = %d %q, want %q", tc.name, code, errOut, tc.wantSub)
+			}
+			if strings.Contains(errOut, "needs an admin token") {
+				t.Fatalf("resume without --retry should not append stale admin-token hint: %q", errOut)
+			}
+		})
+	}
+
+	// Supervisor rerun-failed-jobs surfaces hub refusals verbatim.
+	refuse(http.StatusConflict, `{"error":"release-run-rerun-exhausted","message":"attempt 1 already reran workflow run 9876543210"}`)
+	code, _, errOut = runCapture(t, "release", "run", "rerun-failed-jobs",
+		"--workflow-run", "9876543210", "--reason", "try again", "--hub-repo", "tehomio/lotan")
+	if code != exitHubRefused || !strings.Contains(errOut, "release-run-rerun-exhausted") || !strings.Contains(errOut, "attempt 1 already reran workflow run 9876543210") {
+		t.Fatalf("rerun refusal = %d %q, want verbatim refusal", code, errOut)
+	}
+	if strings.Contains(errOut, "needs an admin token") {
+		t.Fatalf("rerun-failed-jobs should not append admin-token hint: %q", errOut)
+	}
+
+	// Usage text documents rerun-failed-jobs and resume --reason.
+	code, out, _ = runCapture(t, "release", "run", "--help")
+	if code != exitOK || !strings.Contains(out, "rerun-failed-jobs --workflow-run ID --reason TEXT") || !strings.Contains(out, "--reason TEXT") {
+		t.Fatalf("help = %d %q, want rerun-failed-jobs and --reason in usage", code, out)
 	}
 }
