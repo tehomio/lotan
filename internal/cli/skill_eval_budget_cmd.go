@@ -146,10 +146,11 @@ type epicBudgetGate struct {
 	maxCost   float64
 	stderr    io.Writer
 
-	tracker   evalbudget.Tracker
-	epic      string
-	holdID    string
-	hasBudget bool
+	tracker     evalbudget.Tracker
+	epic        string
+	holdID      string
+	hasBudget   bool
+	returnedCap float64
 }
 
 func newEpicBudgetGate(ctx context.Context, opts options, beadID, plan string, maxCost float64, stderr io.Writer) *epicBudgetGate {
@@ -210,7 +211,7 @@ func (g *epicBudgetGate) beforeSpend(est skilleval.Estimate) (float64, error) {
 		}
 		stStore := store.New(cfg, questionClock)
 		journalPath := stStore.JournalPath(journalRunID)
-		question := formatEpicBudgetQuestion(epic, g.beadID, g.suiteName, st, est)
+		question := formatEpicBudgetQuestion(epic, g.beadID, g.suiteName, st, est, g.maxCost)
 		questionID, err := worker.AskAdminOnly(journalPath, journalRunID, question, events.ActorWorker, []string{"approve", "decline"}, questionClock)
 		if err != nil {
 			return 0, err
@@ -243,14 +244,25 @@ func (g *epicBudgetGate) beforeSpend(est skilleval.Estimate) (float64, error) {
 	}
 	g.tracker, g.epic, g.holdID, g.hasBudget = tracker, epic, holdID, true
 	if remaining > 0 {
+		g.returnedCap = remaining
 		return remaining, nil
 	}
 	return 0, nil
 }
 
+func (g *epicBudgetGate) formatBudgetReason(exceeded bool, reason string) string {
+	if g == nil || !exceeded || !g.hasBudget || g.returnedCap <= 0 {
+		return reason
+	}
+	if g.maxCost > 0 && g.maxCost <= g.returnedCap {
+		return reason
+	}
+	return strings.ReplaceAll(reason, "--max-cost-usd", fmt.Sprintf("epic %s remaining budget", g.epic))
+}
+
 func approveAmount(est skilleval.Estimate, remaining, maxCost float64) float64 {
 	if est.Known {
-		if remaining+est.USD <= 0 {
+		if remaining < 0 {
 			return est.USD - remaining
 		}
 		return est.USD
@@ -295,14 +307,18 @@ func (g *epicBudgetGate) summary(stderr io.Writer) *epicBudgetSummary {
 	}
 }
 
-func formatEpicBudgetQuestion(epic, beadID, suiteName string, st evalbudget.ScopeStatus, est skilleval.Estimate) string {
+func formatEpicBudgetQuestion(epic, beadID, suiteName string, st evalbudget.ScopeStatus, est skilleval.Estimate, maxCost float64) string {
 	estStr := "unknown"
 	if est.Known {
 		estStr = fmt.Sprintf("$%.4f", est.USD)
 	}
+	uncappedNote := ""
+	if !est.Known && maxCost == 0 {
+		uncappedNote = " Warning: --max-cost-usd is unset, so approving will run UNCAPPED."
+	}
 	return fmt.Sprintf(
-		"Epic %s eval budget would be exceeded for suite %s (bead %s): estimated %s, spent $%.4f, held $%.4f, budget $%.4f, remaining $%.4f. Approve spending beyond the epic budget?",
-		epic, suiteName, beadID, estStr, st.SpentUSD, st.HeldUSD, st.BudgetUSD, st.RemainingUSD,
+		"Epic %s eval budget would be exceeded for suite %s (bead %s): estimated %s, spent $%.4f, held $%.4f, budget $%.4f, remaining $%.4f.%s Approve spending beyond the epic budget?",
+		epic, suiteName, beadID, estStr, st.SpentUSD, st.HeldUSD, st.BudgetUSD, st.RemainingUSD, uncappedNote,
 	)
 }
 

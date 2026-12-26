@@ -349,6 +349,7 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		if err != nil {
 			return admissionError(stderr, err)
 		}
+		sum.BudgetReason = gate.formatBudgetReason(sum.BudgetExceeded, sum.BudgetReason)
 		gate.settle(actualCost, stderr)
 		eb := gate.summary(stderr)
 		payload := struct {
@@ -368,6 +369,7 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	if err != nil {
 		return admissionError(stderr, err)
 	}
+	sum.BudgetReason = gate.formatBudgetReason(sum.BudgetExceeded, sum.BudgetReason)
 	gate.settle(actualCost, stderr)
 	eb := gate.summary(stderr)
 	payload := struct {

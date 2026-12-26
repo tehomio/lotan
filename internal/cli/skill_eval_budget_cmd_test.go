@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -120,34 +121,57 @@ func seedDemoHistory(t *testing.T, root string) {
 	}
 }
 
+type journalQuestion struct {
+	qid       string
+	text      string
+	adminOnly bool
+	opts      []string
+	err       error
+}
+
 // waitForJournalQuestion polls journalPath until an input.requested event
-// appears, returning its question_id, question text, admin_only flag, and options.
-func waitForJournalQuestion(t *testing.T, journalPath string) (qid, text string, adminOnly bool, opts []string) {
-	t.Helper()
+// appears, returning its details or an error on timeout.
+func waitForJournalQuestion(journalPath string) journalQuestion {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		entries, err := journal.Read(journalPath)
 		if err == nil {
 			for _, e := range entries {
 				if e.Event == events.InputRequested {
-					qid, _ = e.Data["question_id"].(string)
-					text, _ = e.Data["question"].(string)
-					adminOnly, _ = e.Data[events.InputRequestedAdminOnlyKey].(bool)
+					var q journalQuestion
+					q.qid, _ = e.Data["question_id"].(string)
+					q.text, _ = e.Data["question"].(string)
+					q.adminOnly, _ = e.Data[events.InputRequestedAdminOnlyKey].(bool)
 					if rawOpts, ok := e.Data["options"].([]any); ok {
 						for _, o := range rawOpts {
 							if s, ok := o.(string); ok {
-								opts = append(opts, s)
+								q.opts = append(q.opts, s)
 							}
 						}
 					}
-					return qid, text, adminOnly, opts
+					return q
 				}
 			}
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for input.requested in %s", journalPath)
-	return "", "", false, nil
+	return journalQuestion{err: fmt.Errorf("timed out waiting for input.requested in %s", journalPath)}
+}
+
+// answerJournalQuestionAsync waits for an input.requested event in journalPath,
+// answers it as a human, and sends the question (or error) over the returned channel.
+func answerJournalQuestionAsync(journalPath, runID, answer string) <-chan journalQuestion {
+	ch := make(chan journalQuestion, 1)
+	go func() {
+		q := waitForJournalQuestion(journalPath)
+		if q.err == nil {
+			if err := worker.Answer(journalPath, runID, q.qid, answer, events.ActorHuman, nil); err != nil {
+				q.err = fmt.Errorf("worker.Answer: %w", err)
+			}
+		}
+		ch <- q
+	}()
+	return ch
 }
 
 func assertNearUSD(t *testing.T, label string, got, want float64) {
@@ -189,28 +213,23 @@ func TestSkillEvalRunEpicBudgetOverBudget(t *testing.T) {
 		t.Setenv(worker.EnvRun, "B")
 		journalPath := filepath.Join(stateDir, "runs", "B", "journal.jsonl")
 
-		answered := make(chan struct{})
-		go func() {
-			defer close(answered)
-			qid, text, adminOnly, opts := waitForJournalQuestion(t, journalPath)
-			if !adminOnly {
-				t.Errorf("question admin_only = false, want true")
-			}
-			for _, want := range []string{"Epic E eval budget", "over-approve", "$8.0000", "$0.0000", "$10.0000", "$5.0000"} {
-				if !strings.Contains(text, want) {
-					t.Errorf("question %q missing %q", text, want)
-				}
-			}
-			if len(opts) != 2 || opts[0] != "approve" || opts[1] != "decline" {
-				t.Errorf("options = %v, want [approve decline]", opts)
-			}
-			if err := worker.Answer(journalPath, "B", qid, "approve", events.ActorHuman, nil); err != nil {
-				t.Errorf("worker.Answer: %v", err)
-			}
-		}()
-
+		qCh := answerJournalQuestionAsync(journalPath, "B", "approve")
 		code, out, errs := runCapture(t, "skill", "eval", "run", "--json", "--plan", suite, "--approve-model-run", "--model", "acme/m")
-		<-answered
+		q := <-qCh
+		if q.err != nil {
+			t.Fatal(q.err)
+		}
+		if !q.adminOnly {
+			t.Errorf("question admin_only = false, want true")
+		}
+		for _, want := range []string{"Epic E eval budget", "over-approve", "$8.0000", "$0.0000", "$10.0000", "$5.0000"} {
+			if !strings.Contains(q.text, want) {
+				t.Errorf("question %q missing %q", q.text, want)
+			}
+		}
+		if len(q.opts) != 2 || q.opts[0] != "approve" || q.opts[1] != "decline" {
+			t.Errorf("options = %v, want [approve decline]", q.opts)
+		}
 		if code != exitOK {
 			t.Fatalf("approved run: code=%d out=%q err=%q", code, out, errs)
 		}
@@ -263,17 +282,11 @@ func TestSkillEvalRunEpicBudgetOverBudget(t *testing.T) {
 		t.Setenv(worker.EnvRun, "B")
 		journalPath := filepath.Join(stateDir, "runs", "B", "journal.jsonl")
 
-		answered := make(chan struct{})
-		go func() {
-			defer close(answered)
-			qid, _, _, _ := waitForJournalQuestion(t, journalPath)
-			if err := worker.Answer(journalPath, "B", qid, "decline", events.ActorHuman, nil); err != nil {
-				t.Errorf("worker.Answer: %v", err)
-			}
-		}()
-
+		qCh := answerJournalQuestionAsync(journalPath, "B", "decline")
 		code, out, errs := runCapture(t, "skill", "eval", "run", "--plan", suite, "--approve-model-run", "--model", "acme/m")
-		<-answered
+		if q := <-qCh; q.err != nil {
+			t.Fatal(q.err)
+		}
 		if code != exitUsage || out != "" {
 			t.Fatalf("declined run: code=%d out=%q err=%q; want exit %d", code, out, errs, exitUsage)
 		}
@@ -341,26 +354,21 @@ func TestSkillEvalRunEpicBudgetOverBudget(t *testing.T) {
 		t.Setenv(worker.EnvRun, "B-unk")
 		journalPath := filepath.Join(stateDir, "runs", "B-unk", "journal.jsonl")
 
-		answered := make(chan struct{})
-		go func() {
-			defer close(answered)
-			qid, text, adminOnly, _ := waitForJournalQuestion(t, journalPath)
-			if !adminOnly {
-				t.Errorf("question admin_only = false, want true")
-			}
-			for _, want := range []string{"Epic E-unk eval budget", "over-unknown", "estimated unknown"} {
-				if !strings.Contains(text, want) {
-					t.Errorf("question %q missing %q", text, want)
-				}
-			}
-			if err := worker.Answer(journalPath, "B-unk", qid, "approve", events.ActorHuman, nil); err != nil {
-				t.Errorf("worker.Answer: %v", err)
-			}
-		}()
-
+		qCh := answerJournalQuestionAsync(journalPath, "B-unk", "approve")
 		code, out, errs := runCapture(t, "skill", "eval", "run", "--json", "--plan", suite,
 			"--approve-model-run", "--model", "unpriced/m", "--max-cost-usd", "7")
-		<-answered
+		q := <-qCh
+		if q.err != nil {
+			t.Fatal(q.err)
+		}
+		if !q.adminOnly {
+			t.Errorf("question admin_only = false, want true")
+		}
+		for _, want := range []string{"Epic E-unk eval budget", "over-unknown", "estimated unknown"} {
+			if !strings.Contains(q.text, want) {
+				t.Errorf("question %q missing %q", q.text, want)
+			}
+		}
 		// Unpriced model with a positive cap halts after trial 1 with budget_exceeded (exitLintFindings)
 		// and settles the hold.
 		if code != exitLintFindings {
@@ -393,6 +401,70 @@ func TestSkillEvalRunEpicBudgetOverBudget(t *testing.T) {
 		// Remaining was -$2.00 with max-cost $7.00 -> approve $9.00 (deficit + cap), hold $7.00.
 		assertNearUSD(t, "approveUSD", approveUSD, 9)
 		assertNearUSD(t, "holdUSD", holdUSD, 7)
+		assertNearUSD(t, "HeldUSD", st.HeldUSD, 0)
+	})
+
+	t.Run("already overspent epic approves deficit plus estimate so cap covers estimate", func(t *testing.T) {
+		tracker := beads.NewFake()
+		tracker.Records["E-neg"] = beads.Bead("E-neg", "Epic", beads.WithField("issue_type", "epic"))
+		tracker.Records["B-neg"] = beads.Bead("B-neg", "Child", beads.WithField("parent", "E-neg"))
+		if err := evalbudget.SetBudget(tracker, "E-neg", 10); err != nil {
+			t.Fatal(err)
+		}
+		// Settle $10.30 against a $10.00 budget -> remaining is -$0.30.
+		h, err := evalbudget.Hold(tracker, "E-neg", "B-prior", "prior-suite", 10.3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := evalbudget.Settle(tracker, "E-neg", h, "B-prior", "prior-suite", 10.3); err != nil {
+			t.Fatal(err)
+		}
+
+		// Seed $5.00/trial (30_000 input = $3 + 10_000 output = $2) -> 2-trial suite estimates $10.00.
+		runner := &budgetTestRunner{provider: "acme", model: "m", inputTokens: 30_000, outputTokens: 10_000}
+		repo, stateDir, _ := setupBudgetEvalEnv(t, tracker, runner)
+		seedDemoHistory(t, repo)
+		// Run actual trials at $4.90/trial ($9.80 total): completes under cap=$10.00,
+		// would be cut off under the buggy cap=$9.70 (remaining -0.3 + approve 10.0).
+		runner.inputTokens = 29_000
+		runner.calls.Store(0)
+
+		suite := prepareDemoSuite(t, repo, "over-neg", 1, true)
+		t.Setenv(worker.EnvRun, "B-neg")
+		journalPath := filepath.Join(stateDir, "runs", "B-neg", "journal.jsonl")
+
+		qCh := answerJournalQuestionAsync(journalPath, "B-neg", "approve")
+		code, out, errs := runCapture(t, "skill", "eval", "run", "--json", "--plan", suite, "--approve-model-run", "--model", "acme/m")
+		if q := <-qCh; q.err != nil {
+			t.Fatal(q.err)
+		}
+		if code != exitOK {
+			t.Fatalf("overspent approved run: code=%d out=%q err=%q", code, out, errs)
+		}
+		doc := decode(t, out)
+		estUSD := doc["estimated_cost_usd"].(float64)
+		capUSD := doc["max_cost_usd"].(float64)
+		assertNearUSD(t, "estimated_cost_usd", estUSD, 10)
+		if capUSD < estUSD {
+			t.Fatalf("max_cost_usd = %.4f < estimated_cost_usd %.4f", capUSD, estUSD)
+		}
+		assertNearUSD(t, "max_cost_usd", capUSD, 10)
+
+		st, err := evalbudget.Status(tracker, "E-neg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var approveUSD float64
+		var sawApprove bool
+		for _, e := range st.Entries {
+			if e.Bead == "B-neg" && e.Suite == "over-neg" && e.Kind == evalbudget.KindApprove {
+				sawApprove, approveUSD = true, e.USD
+			}
+		}
+		if !sawApprove {
+			t.Fatalf("missing approve entry for B-neg/over-neg; entries=%+v", st.Entries)
+		}
+		assertNearUSD(t, "approveUSD", approveUSD, 10.3)
 		assertNearUSD(t, "HeldUSD", st.HeldUSD, 0)
 	})
 }
@@ -442,6 +514,9 @@ func TestSkillEvalRunEpicBudgetWithinAndCapTightening(t *testing.T) {
 	doc2 := decode(t, out)
 	if doc2["budget_exceeded"] != true {
 		t.Fatalf("B2 budget_exceeded = %v, want true", doc2["budget_exceeded"])
+	}
+	if reason, _ := doc2["budget_reason"].(string); !strings.Contains(reason, "epic E remaining budget") {
+		t.Fatalf("B2 budget_reason = %q, want it to name epic E remaining budget", reason)
 	}
 	st, err := evalbudget.Status(tracker, "E")
 	if err != nil {
