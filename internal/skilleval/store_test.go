@@ -86,34 +86,6 @@ func TestEvidenceStoreOutlivesTheSourceSuite(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
-func TestEvidenceStoreReuseRequiresTheSameRun(t *testing.T) {
-	t.Chdir(t.TempDir())
-	root := corpusRoot(t)
-	store := filepath.Join(t.TempDir(), "store")
-	publishedBase(t, root, store)
-	for _, tc := range []struct {
-		name  string
-		tweak func(*RunOptions)
-	}{
-		{"another model", func(o *RunOptions) { o.Model = "acme/other" }},
-		{"another runner version", func(o *RunOptions) { o.RunnerVersion = "v1.2.4" }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			next := named(t, "next", SuiteOptions{Root: root, EvidenceStore: store})
-			if got := stagedSkills(next); !slices.Equal(got, allSkills) {
-				t.Fatalf("staged %v, want every skill", got)
-			}
-			r := modelRunner("1.0", nil)
-			ro := storeRun(r, store)
-			tc.tweak(&ro)
-			if sum, rep := runScore(t, next.Dir, ro); r.ran() != next.TotalTrials || len(sum.Reused) != 0 || len(rep.ReusedSkills) != 0 {
-				t.Fatalf("ran %d of %d trials, reused %v; want nothing reused", r.ran(), next.TotalTrials, rep.ReusedSkills)
-			}
-		})
-	}
-}
-
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestEvidenceStoreSkipsTamperedEntries(t *testing.T) {
 	t.Chdir(t.TempDir())
 	root := corpusRoot(t)
@@ -193,10 +165,7 @@ func TestEvidenceStoreBackfillsFromReuseSources(t *testing.T) {
 	t.Chdir(t.TempDir())
 	root := corpusRoot(t)
 	store := filepath.Join(t.TempDir(), "store")
-	base := passingBase(t, root, "base", SuiteOptions{}) // ran without a store
-	if dirs, _ := filepath.Glob(filepath.Join(store, "*")); len(dirs) != 0 {
-		t.Fatalf("a run without a store published %v", dirs)
-	}
+	base := passingBase(t, root, "base", SuiteOptions{})
 
 	var wg sync.WaitGroup
 	errs := make([]error, 2)

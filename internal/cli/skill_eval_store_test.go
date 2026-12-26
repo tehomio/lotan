@@ -8,8 +8,51 @@ import (
 	"github.com/tehomio/lotan/internal/skilleval"
 )
 
+func clearGitEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
+func TestResolveEvalEvidenceStore(t *testing.T) {
+	clearGitEnv(t)
+	repoA := t.TempDir()
+	runGitCmd(t, repoA, "init", "-q")
+	commonA := runGitCmd(t, repoA, "rev-parse", "--path-format=absolute", "--git-common-dir")
+
+	repoB := t.TempDir()
+	runGitCmd(t, repoB, "init", "-q")
+	commonB := runGitCmd(t, repoB, "rev-parse", "--path-format=absolute", "--git-common-dir")
+
+	outside := t.TempDir()
+	private := t.TempDir()
+	privFn := func() (string, error) { return private, nil }
+
+	for _, tc := range []struct {
+		name     string
+		dir, cwd string
+		want     string
+	}{
+		{"dir in git takes precedence over cwd", repoA, repoB, filepath.Join(commonA, "lotan", "eval-evidence")},
+		{"dir outside git falls back to cwd in git", outside, repoB, filepath.Join(commonB, "lotan", "eval-evidence")},
+		{"neither in git falls back to private root", outside, outside, filepath.Join(private, "eval-evidence")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveEvalEvidenceStore(tc.dir, tc.cwd, privFn); got != tc.want {
+				t.Fatalf("resolveEvalEvidenceStore(%q, %q) = %q, want %q", tc.dir, tc.cwd, got, tc.want)
+			}
+		})
+	}
+}
+
 // @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestSkillEvalEvidenceStoreOutlivesAWorktree(t *testing.T) {
+	clearGitEnv(t)
 	t.Cleanup(func(old func(string, map[string]string, string, bool) skilleval.Runner, v string, s func(string, bool) string) func() {
 		return func() { newTrialRunner, version, evalEvidenceStore = old, v, s }
 	}(newTrialRunner, version, evalEvidenceStore))
