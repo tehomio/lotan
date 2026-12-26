@@ -1405,10 +1405,16 @@ unavailable instead of running the agent unsandboxed.
   (`ReleasePipelineManager.SyncMainQualification`), reading workflow runs, jobs,
   and the bounded `rc-sandbox-report` zip artifact (`lotan-rc-sandbox-report.json`,
   4 MiB zip / 2 MiB entry limits, symlink and path-traversal checks) without
-  requiring hub credentials in GitHub Actions. Ingestion never overwrites a
-  waived row, and `ReleaseController` reconciles a newly synced plan through
-  `Host.ReconcileReleaseQualification` under the `release-pipeline` flow slot
-  (returning immediately when another pipeline pass already holds the slot). Layer 1's advisory
+  requiring hub credentials in GitHub Actions. Ingestion records `run_attempt`
+  on the readiness document and never overwrites a waived row or downgrades a
+  recorded pass on re-run. It re-reads a higher attempt of the same run ID and
+  treats a queued or running higher attempt after a recorded failure as pending.
+  Only `hubforge.ErrArtifactNotFound` or an unparsable report defaults
+  `database_rollback` to `unproven`; other artifact read errors fail the sync so
+  the next pass retries. `ReleaseController` reconciles a newly synced plan
+  through `Host.ReconcileReleaseQualification` under the `release-pipeline` flow
+  slot (returning immediately when another pipeline pass already holds the
+  slot). Layer 1's advisory
   `pg_downgrade` stage runs `v(N-1)`, the RC, `v(N-1)` and the RC on one
   Postgres database and checks that no row is lost. Only a pass sets the
   sandbox report's `database_rollback` to `proven`; a failure leaves it
@@ -1495,7 +1501,10 @@ unavailable instead of running the agent unsandboxed.
   `FluxChecksTriggeredSHA`) and pushes at most one empty commit via
   `hubforge.Client.CreateEmptyCommit` (GitHub Git Data API, fast-forward
   `force: false`) to trigger `pull_request` workflows; a conflict
-  (`hubforge.ErrCommitConflict`) or forge error waits instead of failing. A rollout and an operator step are deploys: while `deploy_hold`
+  (`hubforge.ErrCommitConflict`) or forge error waits instead of failing. It
+  pushes this commit only when the PR's head branch lives in the rollout
+  repository (`supervisorforge.PRSummary.HeadInBaseRepo`, failing closed when
+  unknown). Otherwise it skips the trigger and waits with a reason. A rollout and an operator step are deploys: while `deploy_hold`
   is set (or cannot be read) on the released repository or the one the step
   acts through, the run merges no rollout PR and dispatches no operator job,
   and waits; a rollout already merged is still verified, and its rollback
