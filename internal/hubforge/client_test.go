@@ -1469,6 +1469,104 @@ func TestCloseoutMarkReadyUsesTheGraphQLNodeAndScrubsErrors(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Head-pinned ready-for-review transition in `internal/hubforge`
+func TestMarkPRReadyRefusesInvalidInputsWithoutHTTP(t *testing.T) {
+	g := newFakeGitHub(t)
+	c := newTestClient(t, g)
+	ctx := context.Background()
+	for name, err := range map[string]error{
+		"zero number": c.MarkPRReady(ctx, repoLotan, 0, sha40),
+		"empty sha":   c.MarkPRReady(ctx, repoLotan, 7, ""),
+		"short sha":   c.MarkPRReady(ctx, repoLotan, 7, "abcdef"),
+		"non-hex sha": c.MarkPRReady(ctx, repoLotan, 7, "zzzzzzzz"),
+	} {
+		if err == nil {
+			t.Errorf("%s: MarkPRReady was not refused", name)
+		}
+	}
+	if g.count() != 0 {
+		t.Errorf("%d requests reached GitHub", g.count())
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Head-pinned ready-for-review transition in `internal/hubforge`
+func TestMarkPRReadyDraftAndAlreadyReady(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/pulls/20", 200, map[string]any{
+		"number":  20,
+		"draft":   true,
+		"node_id": "PR_node20",
+		"head":    map[string]any{"sha": sha40},
+	})
+	g.json("GET /repos/tehomio/lotan/pulls/21", 200, map[string]any{
+		"number":  21,
+		"draft":   false,
+		"node_id": "PR_node21",
+		"head":    map[string]any{"sha": sha40},
+	})
+	g.json("POST /graphql", 200, map[string]any{"data": map[string]any{}})
+
+	prs := newTestClient(t, g).PullRequests()
+	if err := prs.MarkPRReady(context.Background(), repoLotan, 20, strings.ToUpper(sha40)); err != nil {
+		t.Fatalf("draft MarkPRReady = %v", err)
+	}
+	gql := g.find("POST /graphql")
+	if len(gql) != 1 || !strings.Contains(gql[0].body, "markPullRequestReadyForReview") || !strings.Contains(gql[0].body, `"id":"PR_node20"`) {
+		t.Fatalf("graphql requests = %+v", gql)
+	}
+
+	if err := prs.MarkPRReady(context.Background(), repoLotan, 21, sha40); err != nil {
+		t.Fatalf("already-ready MarkPRReady = %v", err)
+	}
+	if len(g.find("POST /graphql")) != 1 {
+		t.Errorf("already-ready PR triggered a GraphQL mutation: %+v", g.find("POST /graphql"))
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Head-pinned ready-for-review transition in `internal/hubforge`
+func TestMarkPRReadyHeadMismatchRefusesBeforeNoOp(t *testing.T) {
+	otherSHA := strings.Repeat("b", 40)
+	for _, draft := range []bool{true, false} {
+		name := "draft"
+		if !draft {
+			name = "already-ready"
+		}
+		t.Run(name, func(t *testing.T) {
+			g := newFakeGitHub(t)
+			g.json("GET /repos/tehomio/lotan/pulls/22", 200, map[string]any{
+				"number":  22,
+				"draft":   draft,
+				"node_id": "PR_node22",
+				"head":    map[string]any{"sha": otherSHA},
+			})
+			g.json("POST /graphql", 200, map[string]any{"data": map[string]any{}})
+
+			err := newTestClient(t, g).PullRequests().MarkPRReady(context.Background(), repoLotan, 22, sha40)
+			if !errors.Is(err, supervisorforge.ErrMarkReadyHeadMismatch) {
+				t.Fatalf("err = %v, want ErrMarkReadyHeadMismatch", err)
+			}
+			if len(g.find("POST /graphql")) != 0 {
+				t.Errorf("head mismatch triggered GraphQL mutation: %+v", g.find("POST /graphql"))
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Head-pinned ready-for-review transition in `internal/hubforge`
+func TestMarkPRReadyRefusesDisallowedRepoWithoutHTTP(t *testing.T) {
+	g := newFakeGitHub(t)
+	mint, _ := mintHandler("ghs_" + strings.Repeat("1", 30))
+	g.handle("POST /app/installations/99/access_tokens", mint)
+	c := newAppClient(t, g, "lotan")
+	out := hubstore.Repo{RepoName: "tehomio/zaphon"}
+	if err := c.MarkPRReady(context.Background(), out, 1, sha40); !errors.Is(err, ErrRepoNotAllowed) {
+		t.Fatalf("err = %v, want ErrRepoNotAllowed", err)
+	}
+	if g.count() != 0 {
+		t.Errorf("%d requests for a disallowed repository", g.count())
+	}
+}
+
 func TestCloseoutCreatePRRequestShapeAndValidation(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.json("POST /repos/tehomio/lotan/pulls", http.StatusCreated, map[string]any{"number": 77, "html_url": "https://github.com/tehomio/lotan/pull/77"})

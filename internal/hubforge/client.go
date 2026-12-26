@@ -1574,16 +1574,40 @@ func (c *Client) MarkReady(ctx context.Context, repo hubstore.Repo, number int) 
 	if err != nil {
 		return err
 	}
-	return c.markReady(ctx, ref, int64(number))
+	return c.markReady(ctx, ref, int64(number), "")
 }
 
-func (c *Client) markReady(ctx context.Context, ref repoRef, number int64) error {
+// MarkPRReady takes draft pull request number out of draft (GraphQL
+// markPullRequestReadyForReview) only while its head still matches
+// expectedHeadSHA. The head check runs before the already-ready no-op, so a
+// moved head always returns supervisorforge.ErrMarkReadyHeadMismatch without
+// invoking GraphQL. Note that GitHub's markPullRequestReadyForReview mutation
+// accepts only pullRequestId, leaving a narrow TOCTOU window between the REST
+// head check and the mutation.
+func (c *Client) MarkPRReady(ctx context.Context, repo hubstore.Repo, number int, expectedHeadSHA string) error {
+	if err := checkNumber(number); err != nil {
+		return err
+	}
+	if !isHexSHA(expectedHeadSHA) {
+		return errors.New("hubforge: mark-ready refused: expected head SHA is not a commit id")
+	}
+	ref, err := c.resolve(repo)
+	if err != nil {
+		return err
+	}
+	return c.markReady(ctx, ref, int64(number), expectedHeadSHA)
+}
+
+func (c *Client) markReady(ctx context.Context, ref repoRef, number int64, expectedHeadSHA string) error {
 	if number <= 0 {
 		return fmt.Errorf("hubforge: pull request number %d is not positive", number)
 	}
 	var w prWire
 	if err := c.do(ctx, http.MethodGet, c.repoPath(ref, "/pulls/"+strconv.FormatInt(number, 10)), nil, nil, &w); err != nil {
 		return err
+	}
+	if expectedHeadSHA != "" && !strings.EqualFold(w.Head.SHA, expectedHeadSHA) {
+		return fmt.Errorf("%w: head is %q, expected %q", supervisorforge.ErrMarkReadyHeadMismatch, w.Head.SHA, expectedHeadSHA)
 	}
 	if !w.Draft {
 		return nil
@@ -2207,6 +2231,12 @@ func (a *PullRequestsAdapter) UpdateBranch(ctx context.Context, repo hubstore.Re
 	return a.c.UpdateBranch(ctx, repo, number, expectedHeadSHA)
 }
 
+// MarkPRReady marks pull request number ready for review while its head still
+// matches expectedHeadSHA.
+func (a *PullRequestsAdapter) MarkPRReady(ctx context.Context, repo hubstore.Repo, number int, expectedHeadSHA string) error {
+	return a.c.MarkPRReady(ctx, repo, number, expectedHeadSHA)
+}
+
 // GetPR reads one pull request, hydrated when open; see Client.GetPR.
 func (a *PullRequestsAdapter) GetPR(ctx context.Context, repo hubstore.Repo, number int) (supervisorforge.PRSummary, string, bool, error) {
 	return a.c.GetPR(ctx, repo, number)
@@ -2505,7 +2535,7 @@ func (f *forgeAdapter) CreatePullRequest(opts forge.CreatePROptions) (*model.Pul
 // MarkReady takes a draft pull request out of draft. REST cannot do this, so
 // it uses the GraphQL mutation; a pull request already ready is a no-op.
 func (f *forgeAdapter) MarkReady(number int64) error {
-	return f.c.markReady(context.Background(), f.ref, number)
+	return f.c.markReady(context.Background(), f.ref, number, "")
 }
 
 // ApplyReviewMetadata requests reviewers and teams (org/team slugs) and adds
