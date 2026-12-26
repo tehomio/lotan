@@ -822,9 +822,9 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			case p.Role == RoleWorker:
-				if seg, ok := apiSegments(r); ok && humanOnlyRoute(r.Method, seg) {
-					// A worker reaching for a human-only action is audited
-					// like a supervisor's attempt.
+				if seg, ok := apiSegments(r); ok && (humanOnlyRoute(r.Method, seg) || releaseSteeringRoute(seg)) {
+					// A worker reaching for a human-only or release-steering
+					// action is audited like a supervisor's attempt.
 					hubRepoID := ""
 					if len(seg) >= 4 && seg[2] == "repos" {
 						hubRepoID = seg[3]
@@ -1203,6 +1203,14 @@ func humanOnlyRoute(method string, seg []string) bool {
 		return method == http.MethodPost && len(seg) == 6 && seg[4] == "defects" && seg[5] == "resume"
 	}
 	return false
+}
+
+// releaseSteeringRoute reports whether path segments match a supervisor-scoped
+// release-run steering route (/resume or /rerun-failed-jobs). Worker attempts
+// on these routes are audited as denied api.request rows like human-only routes.
+func releaseSteeringRoute(seg []string) bool {
+	return len(seg) == 7 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "repos" &&
+		seg[4] == "release-runs" && (seg[6] == "resume" || seg[6] == "rerun-failed-jobs")
 }
 
 // supervisorRoute reports whether the path segments are on the supervisor

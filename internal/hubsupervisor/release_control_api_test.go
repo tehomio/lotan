@@ -387,19 +387,30 @@ func TestReleaseRunAPIResumeAndRerunFailedJobsRefusalMappingAndAudit(t *testing.
 		t.Fatalf("supervisor resume while red = %d %v, want 409 %s", code, body, hubsupervisor.CodeReleaseRunGateNotGreen)
 	}
 
-	// 2. Supervisor resume with retry=true -> 403 release-run-supervisor-denied.
-	code, body = rcCall(t, http.MethodPost, runURL+"/resume", supTok, `{"retry":true,"reason":"want retry"}`)
-	if code != http.StatusForbidden || body["error"] != hubsupervisor.CodeReleaseRunSupervisorDenied {
-		t.Fatalf("supervisor resume retry=true = %d %v, want 403 %s", code, body, hubsupervisor.CodeReleaseRunSupervisorDenied)
+	// 2. Controller-raised denial mapped through routeRefusal -> 403 release-run-supervisor-denied:
+	// supervisor resume of a needs_human run whose failed step is rollout (not main_ci/qualification).
+	nhRun, err := g.st.CreateReleaseRun(ctx, hubstore.ReleaseRun{
+		PlanID: run.PlanID, HubRepoID: repoID, Attempt: 1, State: hubstore.ReleaseRunNeedsHuman,
+		ControlJSON: lotanControl, ControlDigest: run.ControlDigest,
+		CreatedAt: g.clk.now(), UpdatedAt: g.clk.now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.st.CreateReleaseStep(ctx, hubstore.ReleaseStep{
+		RunID: nhRun.RunID, Attempt: 1, Seq: 1, Kind: string(releasecontrol.StepRollout),
+		TargetRepo: repoID, Status: hubstore.ReleaseStepFailed, DetailJSON: `{}`,
+		CreatedAt: g.clk.now(), UpdatedAt: g.clk.now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	nhRunURL := base + "/api/v1/repos/" + repoID + "/release-runs/" + nhRun.RunID
+	code, body = rcCall(t, http.MethodPost, nhRunURL+"/resume", supTok, `{"reason":"rollout looks ok"}`)
+	if code != http.StatusForbidden || body["error"] != hubsupervisor.CodeReleaseRunSupervisorDenied || !strings.Contains(body["message"].(string), "rollout") {
+		t.Fatalf("supervisor resume needs_human failed rollout = %d %v, want 403 %s naming rollout", code, body, hubsupervisor.CodeReleaseRunSupervisorDenied)
 	}
 
-	// 3. Supervisor resume without reason -> 400 bad-request (audited).
-	code, body = rcCall(t, http.MethodPost, runURL+"/resume", supTok, `{}`)
-	if code != http.StatusBadRequest || body["error"] != "bad-request" {
-		t.Fatalf("supervisor resume empty reason = %d %v, want 400 bad-request", code, body)
-	}
-
-	// 4. Rerun with mismatched workflow run id -> 409 release-run-workflow-mismatch.
+	// 3. Rerun with mismatched workflow run id -> 409 release-run-workflow-mismatch.
 	code, body = rcCall(t, http.MethodPost, runURL+"/rerun-failed-jobs", supTok, `{"workflowRunId":9999,"reason":"wrong run"}`)
 	if code != http.StatusConflict || body["error"] != hubsupervisor.CodeReleaseRunWorkflowMismatch || !strings.Contains(body["message"].(string), "9999") {
 		t.Fatalf("rerun mismatched workflow = %d %v, want 409 %s", code, body, hubsupervisor.CodeReleaseRunWorkflowMismatch)
@@ -433,15 +444,5 @@ func TestReleaseRunAPIResumeAndRerunFailedJobsRefusalMappingAndAudit(t *testing.
 	}
 	if got := g.run(t, run.RunID).State; got != hubstore.ReleaseRunMerging {
 		t.Fatalf("run state after supervisor resume = %s, want merging", got)
-	}
-
-	// Verify audit trail captured both supervisor reason and refusal detail.
-	rerunRows, err := g.st.ListAudit(ctx, hubstore.AuditFilter{Action: "release_run.rerun_failed_jobs"})
-	if err != nil || len(rerunRows) != 3 {
-		t.Fatalf("rerun audit rows = %+v (%v), want 3", rerunRows, err)
-	}
-	resumeRows, err := g.st.ListAudit(ctx, hubstore.AuditFilter{Action: "release_run.resume"})
-	if err != nil || len(resumeRows) != 5 {
-		t.Fatalf("resume audit rows = %+v (%v), want 5", resumeRows, err)
 	}
 }

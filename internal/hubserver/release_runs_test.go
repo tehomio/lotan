@@ -729,20 +729,24 @@ func TestReleaseRunSupervisorResumeAndRerunFailedJobsMatrixAndAudit(t *testing.T
 
 	// --- Supervisor resume matrix ---
 	// 1. retry=true -> 403 audited with reason + refusal detail.
-	if code, body := apiJSON(t, http.MethodPost, runURL+"/resume", sup, `{"retry":true,"reason":"want retry"}`); code != http.StatusForbidden || body["error"] != codeReleaseRunSupervisorDenied {
-		t.Fatalf("supervisor resume retry=true = %d %v, want 403 %s", code, body, codeReleaseRunSupervisorDenied)
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/resume", sup, `{"retry":true,"reason":"want retry"}`); code != http.StatusForbidden || body["error"] != codeReleaseRunSupervisorDenied || body["message"] != "supervisor may not resume with retry=true" {
+		t.Fatalf("supervisor resume retry=true = %d %v, want 403 %s with refusal message", code, body, codeReleaseRunSupervisorDenied)
 	}
 	// 2. missing reason -> 400 audited.
 	if code, body := apiJSON(t, http.MethodPost, runURL+"/resume", sup, `{}`); code != http.StatusBadRequest || body["error"] != "bad-request" {
 		t.Fatalf("supervisor resume empty reason = %d %v, want 400 bad-request", code, body)
 	}
 	// 3. wrong state (soaking) -> 403 audited with reason + refusal detail.
-	if code, body := apiJSON(t, http.MethodPost, soakingURL+"/resume", sup, `{"reason":"gate green"}`); code != http.StatusForbidden || body["error"] != codeReleaseRunSupervisorDenied {
-		t.Fatalf("supervisor resume soaking = %d %v, want 403 %s", code, body, codeReleaseRunSupervisorDenied)
+	wantSoakingMsg := "release run " + soakingRun.RunID + " is in state soaking (supervisor may resume only from retrying or needs_human)"
+	if code, body := apiJSON(t, http.MethodPost, soakingURL+"/resume", sup, `{"reason":"gate green"}`); code != http.StatusForbidden || body["error"] != codeReleaseRunSupervisorDenied || body["message"] != wantSoakingMsg {
+		t.Fatalf("supervisor resume soaking = %d %v, want 403 %s with message %q", code, body, codeReleaseRunSupervisorDenied, wantSoakingMsg)
 	}
-	// 4. wrong repo -> 403.
+	// 4. wrong repo -> 403; worker -> 403 (audited as api.request).
 	if code, _ := apiJSON(t, http.MethodPost, runURL+"/resume", otherSup, `{"reason":"gate green"}`); code != http.StatusForbidden {
 		t.Fatalf("foreign supervisor resume = %d, want 403", code)
+	}
+	if code, _ := apiJSON(t, http.MethodPost, runURL+"/resume", worker, `{"reason":"gate green"}`); code != http.StatusForbidden {
+		t.Fatalf("worker resume = %d, want 403", code)
 	}
 	// 5. controller refusal (409) -> verbatim message in body and audit detail.refusal, supervisor reason in ev.Reason.
 	runs.mu.Lock()
@@ -770,14 +774,22 @@ func TestReleaseRunSupervisorResumeAndRerunFailedJobsMatrixAndAudit(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(resumeRows) < 7 {
-		t.Fatalf("resume audit rows = %d, want at least 7 (4 denials + 3 allows)", len(resumeRows))
+	if len(resumeRows) != 7 {
+		t.Fatalf("resume audit rows = %d, want 7 (4 denials + 3 allows): %+v", len(resumeRows), resumeRows)
 	}
+	foundRetryRefusal := false
+	foundWrongStateRefusal := false
 	foundGateRefusal := false
 	foundSupOK := false
 	for _, row := range resumeRows {
 		var detail map[string]any
 		_ = json.Unmarshal([]byte(row.DetailJSON), &detail)
+		if row.Outcome == AuditDenied && row.Reason == "want retry" && detail["refusal"] == "supervisor may not resume with retry=true" {
+			foundRetryRefusal = true
+		}
+		if row.Outcome == AuditDenied && row.Reason == "gate green" && detail["refusal"] == wantSoakingMsg {
+			foundWrongStateRefusal = true
+		}
 		if row.Outcome == AuditDenied && row.Reason == "checked ci" && detail["refusal"] == "main_ci is not green at failed commit abc1234" {
 			foundGateRefusal = true
 		}
@@ -785,8 +797,8 @@ func TestReleaseRunSupervisorResumeAndRerunFailedJobsMatrixAndAudit(t *testing.T
 			foundSupOK = true
 		}
 	}
-	if !foundGateRefusal {
-		t.Fatalf("resume audit missing denied row with supervisor reason + detail.refusal: %+v", resumeRows)
+	if !foundRetryRefusal || !foundWrongStateRefusal || !foundGateRefusal {
+		t.Fatalf("resume audit missing denied rows (retry=%v wrongState=%v gate=%v): %+v", foundRetryRefusal, foundWrongStateRefusal, foundGateRefusal, resumeRows)
 	}
 	if !foundSupOK {
 		t.Fatalf("resume audit missing ok row for supervisor with reason: %+v", resumeRows)
@@ -851,5 +863,27 @@ func TestReleaseRunSupervisorResumeAndRerunFailedJobsMatrixAndAudit(t *testing.T
 	}
 	if !foundRerunRefusal || !foundRerunOK {
 		t.Fatalf("rerun-failed-jobs audit missing expected refusal/ok rows: %+v", rerunRows)
+	}
+
+	// Worker attempts on release steering routes must write denied api.request audit rows.
+	reqRows, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: "api.request"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundWorkerResume := false
+	foundWorkerRerun := false
+	for _, row := range reqRows {
+		if row.Outcome != AuditDenied || row.ActorName != "worker-app" || row.ActorRole != RoleWorker || row.HubRepoID != actionRepo {
+			continue
+		}
+		if strings.HasSuffix(row.Target, "/resume") {
+			foundWorkerResume = true
+		}
+		if strings.HasSuffix(row.Target, "/rerun-failed-jobs") {
+			foundWorkerRerun = true
+		}
+	}
+	if !foundWorkerResume || !foundWorkerRerun {
+		t.Fatalf("worker steering api.request audit missing (resume=%v rerun=%v): %+v", foundWorkerResume, foundWorkerRerun, reqRows)
 	}
 }

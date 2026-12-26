@@ -119,9 +119,6 @@ func TestAReleaseRunsSev1ClosesOnceAPersonResumesItAndItReleases(t *testing.T) {
 	if card.SuggestedAction != supervisorflows.OwnerDecisionAction || card.Recommendation == "" {
 		t.Fatalf("needsHuman card = %+v, want suggested_action=%q and non-empty recommendation", card, supervisorflows.OwnerDecisionAction)
 	}
-	if strings.Contains(card.Summary, "()") {
-		t.Fatalf("needsHuman card summary = %q, must not contain empty ()", card.Summary)
-	}
 	x.sup.answer(card.ID, "I look at main CI")
 
 	// While the run still needs the human, later passes keep the card.
@@ -464,5 +461,28 @@ func TestNeedsHumanCardWithNoStopsHasNoEmptyParens(t *testing.T) {
 	}
 	if open[0].SuggestedAction != supervisorflows.OwnerDecisionAction || open[0].Recommendation == "" {
 		t.Fatalf("needs-human card = %+v, want owner-decision and recommendation", open[0])
+	}
+}
+
+func TestNotApprovableCardCarriesOwnerDecisionAndRecommendation(t *testing.T) {
+	ctx := context.Background()
+	control := strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"tf/vault-prod","after":"merge"}],"databaseRollback"`, 1)
+	g := newRCRig(t, control)
+	if _, err := g.c.AttachControl(ctx, repoID, rcPlan, []byte(g.control), supActor); err != nil {
+		t.Fatal(err)
+	}
+	// Drop the configured operator target so bindApproval's CheckApprovable fails.
+	g.pol.OperatorTargets = nil
+	x := newRCHost(t, g)
+	x.pass()
+	open := x.open(hubsupervisor.WakeReleaseNeedsHuman)
+	if len(open) != 1 {
+		t.Fatalf("open needs-human escalations = %+v, want 1", open)
+	}
+	if !strings.Contains(open[0].Summary, "cannot be approved") {
+		t.Fatalf("not-approvable summary = %q, want 'cannot be approved'", open[0].Summary)
+	}
+	if open[0].SuggestedAction != supervisorflows.OwnerDecisionAction || open[0].Recommendation == "" {
+		t.Fatalf("not-approvable card = %+v, want owner-decision and recommendation", open[0])
 	}
 }
