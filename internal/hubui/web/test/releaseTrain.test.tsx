@@ -666,5 +666,14 @@ describe("Supervisors server approvals and audit log", () => {
       hub_repo_id: "org/app",
       action: "deploy.exec",
     });
+
+    fireEvent.change(screen.getByLabelText("Filter by action"), { target: { value: "release_run.rerun_failed_jobs" } });
+    await waitFor(() => {
+      const rerunUrl = fetchMock.mock.calls.map(([u]) => u).filter((u) => u.startsWith("/api/v1/audit")).at(-1)!;
+      expect(Object.fromEntries(new URLSearchParams(rerunUrl.split("?")[1]))).toEqual({
+        hub_repo_id: "org/app",
+        action: "release_run.rerun_failed_jobs",
+      });
+    });
   });
 });

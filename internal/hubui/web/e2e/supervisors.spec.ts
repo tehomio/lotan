@@ -16,6 +16,7 @@ import {
   expect,
   expectAccessible,
   isMobile,
+  ownerDecisionEscalation,
   question,
   releasePR,
   replayEscalations,
@@ -844,10 +845,10 @@ test.describe("sev1 needs you and the digest", () => {
     await page.goto("/");
 
     // The singular hint carries the count of one; screens.test.tsx asserts the KPI value itself.
-    await expect(page.getByRole("region", { name: "Fleet summary" }).getByText("sev1 incident, act now")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Fleet summary" }).getByText("incident or decision, act now")).toBeVisible();
     const nav = page.getByRole("navigation", { name: "Primary" });
     if (!isMobile(testInfo)) {
-      await expect(nav.getByRole("link", { name: /^Supervisors/ })).toHaveText("Supervisors1 sev1 escalation needs you");
+      await expect(nav.getByRole("link", { name: /^Supervisors/ })).toHaveText("Supervisors1 escalation needs you");
     }
 
     const panel = page.getByRole("region", { name: /^Needs you/ });
@@ -929,6 +930,46 @@ test.describe("sev1 needs you and the digest", () => {
     await needs.scrollIntoViewIfNeeded();
     await expectAccessible(page, testInfo, "supervisor-needs-you-worse");
     await snapViewport(page, testInfo, "supervisor-needs-you-worse");
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  test("shows a sev2 owner decision alongside a sev1 alert with Decision needed badge and no empty At risk", async ({ page, hub }, testInfo) => {
+    workstation(hub);
+    const decision = ownerDecisionEscalation();
+    const state = runtime({ pendingApprovals: [], escalations: [sev1Escalation(), decision] });
+    hub.supervisors[0] = {
+      ...hub.supervisors[0],
+      host: "arinn-desktop",
+      openEscalations: 2,
+      needsYouEscalations: 2,
+      digestEscalations: 0,
+    };
+    hub.stream(EVENTS, [{ event: "snapshot", data: state }]);
+    hub.runtimes["sup-1"] = state;
+
+    await page.goto("/");
+    const overviewNeeds = page.getByRole("region", { name: /^Needs you/ });
+    const qOverview = overviewNeeds.getByRole("article", { name: "Approve $15 model run budget for skill eval?" });
+    await expect(qOverview).toBeVisible();
+    await expect(qOverview.getByText("Decision needed")).toBeVisible();
+    await expect(qOverview.getByText(/^sev1$/i)).toHaveCount(0);
+    await expect(qOverview.getByText("Not stated yet.")).toHaveCount(0);
+    await expect(overviewNeeds.getByRole("article", { name: "Disk scsi2 is failing in pool leviathan" }).getByText("sev1")).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "overview-needs-you-decision");
+    await snap(page, testInfo, "overview-needs-you-decision");
+
+    await page.goto("/supervisors/sup-1");
+    const detailNeeds = page.getByRole("region", { name: /^Needs you/ });
+    const qDetail = detailNeeds.getByRole("article", { name: "Approve $15 model run budget for skill eval?" });
+    await expect(qDetail).toBeVisible();
+    await expect(qDetail.getByText("Decision needed")).toBeVisible();
+    await expect(qDetail.getByText(/^sev1$/i)).toHaveCount(0);
+    await expect(qDetail.getByText("Not stated yet.")).toHaveCount(0);
+    await expect(qDetail).toContainText("Reply with an owner decision.");
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisor-needs-you-decision");
+    await snapViewport(page, testInfo, "supervisor-needs-you-decision");
   });
 
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately

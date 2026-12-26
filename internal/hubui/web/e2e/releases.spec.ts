@@ -384,6 +384,8 @@ test.describe("release approvals", () => {
 
     await page.getByRole("combobox", { name: "Filter by action" }).selectOption("release_qual.waive");
     await expect.poll(() => audits.at(-1)).toBe("release_qual.waive");
+    await page.getByRole("combobox", { name: "Filter by action" }).selectOption("release_run.rerun_failed_jobs");
+    await expect.poll(() => audits.at(-1)).toBe("release_run.rerun_failed_jobs");
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "release-approvals");
     await snap(page, testInfo, "release-approvals");
