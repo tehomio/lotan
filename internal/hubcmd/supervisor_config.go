@@ -137,6 +137,9 @@ type RepoOverride struct {
 	Closeout   hubsupervisor.CloseoutRepoPolicy
 	Renovate   *hubsupervisor.RenovateRepoOverride
 	Deploy     RepoDeployOverride
+	// Vault is the trusted [repos."<id>".vault] mount defaults and prefix
+	// allowlists; nil when absent.
+	Vault *hubvault.RepoVaultPolicy
 	// DevOps is the raw [repos."owner/repo".devops] table: committable
 	// lifecycle [devops] SLO keys layered over the repository's own
 	// .agents/lifecycle.toml (validated by
@@ -201,6 +204,7 @@ type RepoDeployOverride struct {
 	Enabled         *bool
 	RequireApproval *bool
 	Adapter         string
+	PreflightVault  []hubdeploy.VaultPreflightSpec
 }
 
 // SupervisorConfig is the validated, trusted server-side --supervisor-config.
@@ -208,6 +212,12 @@ type RepoDeployOverride struct {
 type SupervisorConfig struct {
 	// Vault is the server's Vault client; nil without a [vault] table.
 	Vault *hubvault.Client
+	// VaultPolicy is the validated Vault probe/seed policy resolver; nil
+	// without a [vault] table.
+	VaultPolicy *hubvault.PolicyResolver
+	// VaultPolicyConfig is the validated configuration VaultPolicy was built
+	// from (non-secret metadata used for /vault/status); zero without [vault].
+	VaultPolicyConfig hubvault.VaultPolicyConfig
 	// WorkerPolicy resolves the per-lease worker Vault policy; nil when no
 	// worker policy is configured.
 	WorkerPolicy hubvault.PolicyFunc
@@ -494,16 +504,64 @@ type guardrailsTable struct {
 }
 
 type vaultTable struct {
-	Address        string            `toml:"address"`
-	Namespace      string            `toml:"namespace"`
-	TokenFile      string            `toml:"token_file"`
-	CACert         string            `toml:"ca_cert"`
-	CAPath         string            `toml:"ca_path"`
-	Timeout        string            `toml:"timeout"`
-	RenewInterval  string            `toml:"renew_interval"`
-	WorkerPolicy   string            `toml:"worker_policy"`
-	WorkerPolicies map[string]string `toml:"worker_policies"`
-	LeaseTokenTTL  string            `toml:"lease_token_ttl"`
+	Address          string                      `toml:"address"`
+	Namespace        string                      `toml:"namespace"`
+	TokenFile        string                      `toml:"token_file"`
+	CACert           string                      `toml:"ca_cert"`
+	CAPath           string                      `toml:"ca_path"`
+	Timeout          string                      `toml:"timeout"`
+	RenewInterval    string                      `toml:"renew_interval"`
+	WorkerPolicy     string                      `toml:"worker_policy"`
+	WorkerPolicies   map[string]string           `toml:"worker_policies"`
+	LeaseTokenTTL    string                      `toml:"lease_token_ttl"`
+	ProbePolicy      string                      `toml:"probe_policy"`
+	SeedPolicy       string                      `toml:"seed_policy"`
+	ProbeTTL         string                      `toml:"probe_ttl"`
+	SeedTTL          string                      `toml:"seed_ttl"`
+	DefaultMount     string                      `toml:"default_mount"`
+	DefaultAuthMount string                      `toml:"default_auth_mount"`
+	Secrets          map[string]vaultSecretTable `toml:"secrets"`
+}
+
+type vaultSecretTable struct {
+	Repos           []string                       `toml:"repos"`
+	Source          string                         `toml:"source"`
+	Mount           string                         `toml:"mount"`
+	Path            string                         `toml:"path"`
+	ReaderPolicy    string                         `toml:"reader_policy"`
+	ReaderAuthRole  string                         `toml:"reader_auth_role"`
+	ReaderAuthMount string                         `toml:"reader_auth_mount"`
+	RequiredKeys    []string                       `toml:"required_keys"`
+	Generator       string                         `toml:"generator"`
+	Encoding        string                         `toml:"encoding"`
+	Length          int                            `toml:"length"`
+	BcryptCost      int                            `toml:"bcrypt_cost"`
+	Comment         string                         `toml:"comment"`
+	PrivateKeyField string                         `toml:"private_key_field"`
+	PublicKeyField  string                         `toml:"public_key_field"`
+	ValueField      string                         `toml:"value_field"`
+	PasswordField   string                         `toml:"password_field"`
+	HashField       string                         `toml:"hash_field"`
+	Keys            map[string]vaultSecretKeyTable `toml:"keys"`
+}
+
+type vaultSecretKeyTable struct {
+	Generator string `toml:"generator"`
+	Encoding  string `toml:"encoding"`
+	Length    int    `toml:"length"`
+}
+
+type preflightVaultTable struct {
+	SecretID           string   `toml:"secret_id"`
+	Mount              string   `toml:"mount"`
+	Path               string   `toml:"path"`
+	CheckKeys          bool     `toml:"check_keys"`
+	RequiredKeys       []string `toml:"required_keys"`
+	ReaderPolicy       string   `toml:"reader_policy"`
+	ReaderAuthRole     string   `toml:"reader_auth_role"`
+	ReaderAuthMount    string   `toml:"reader_auth_mount"`
+	AutoSeedMechanical bool     `toml:"auto_seed_mechanical"`
+	SeedMode           string   `toml:"seed_mode"`
 }
 
 // forgeTable is the [forge] table: exactly one credential mode (the GitHub
@@ -625,7 +683,8 @@ type adapterTable struct {
 	SoakWindow      string            `toml:"soak_window"`
 	// SoakErrorThreshold is a pointer so an explicit value <= 0 is refused
 	// rather than read as unset.
-	SoakErrorThreshold *int `toml:"soak_error_threshold"`
+	SoakErrorThreshold *int                  `toml:"soak_error_threshold"`
+	PreflightVault     []preflightVaultTable `toml:"preflight_vault"`
 }
 
 // defectsTable is the server's [defects] table: the breaker, retention and
@@ -660,12 +719,20 @@ type repoTable struct {
 	Closeout        *repoCloseoutTable        `toml:"closeout"`
 	Renovate        *repoRenovateTable        `toml:"renovate"`
 	Deploy          *repoDeployTable          `toml:"deploy"`
+	Vault           *repoVaultTable           `toml:"vault"`
 	Acceptance      *repoAcceptanceTable      `toml:"acceptance"`
 	Release         *repoReleaseTable         `toml:"release"`
 	ReleasePipeline *repoReleasePipelineTable `toml:"release_pipeline"`
 	ReleaseControl  *repoReleaseControlTable  `toml:"release_control"`
 	DevOps          map[string]any            `toml:"devops"`
 	Security        *repoSecurityTable        `toml:"security"`
+}
+
+type repoVaultTable struct {
+	DefaultMount     string   `toml:"default_mount"`
+	DefaultAuthMount string   `toml:"default_auth_mount"`
+	ProbePrefixes    []string `toml:"probe_prefixes"`
+	SeedPrefixes     []string `toml:"seed_prefixes"`
 }
 
 // repoReleaseControlTable is the [repos."<id>".release_control] table.
@@ -865,9 +932,10 @@ type repoRenovateTable struct {
 }
 
 type repoDeployTable struct {
-	Enabled         *bool  `toml:"enabled"`
-	RequireApproval *bool  `toml:"require_approval"`
-	Adapter         string `toml:"adapter"`
+	Enabled         *bool                 `toml:"enabled"`
+	RequireApproval *bool                 `toml:"require_approval"`
+	Adapter         string                `toml:"adapter"`
+	PreflightVault  []preflightVaultTable `toml:"preflight_vault"`
 }
 
 type flowTable struct {
@@ -994,6 +1062,16 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 		if err := cfg.applyRepos(raw.Repos); err != nil {
 			return SupervisorConfig{}, err
 		}
+	}
+	if raw.Vault != nil {
+		resolver, err := hubvault.NewPolicyResolver(cfg.VaultPolicyConfig)
+		if err != nil {
+			return SupervisorConfig{}, fmt.Errorf("vault: %w", err)
+		}
+		cfg.VaultPolicy = resolver
+	}
+	if err := cfg.validatePreflightVault(); err != nil {
+		return SupervisorConfig{}, err
 	}
 	rt := raw.ReleaseTrain
 	cfg.ReleaseWatch = rt.Watch
@@ -1188,6 +1266,74 @@ func (c *SupervisorConfig) applyVault(v vaultTable) error {
 			return def
 		}
 	}
+	vpc := hubvault.VaultPolicyConfig{
+		ProbePolicy:      v.ProbePolicy,
+		SeedPolicy:       v.SeedPolicy,
+		DefaultMount:     v.DefaultMount,
+		DefaultAuthMount: v.DefaultAuthMount,
+	}
+	if v.ProbePolicy != "" {
+		if err := checkPolicyName("vault.probe_policy", v.ProbePolicy); err != nil {
+			return err
+		}
+	}
+	if v.SeedPolicy != "" {
+		if err := checkPolicyName("vault.seed_policy", v.SeedPolicy); err != nil {
+			return err
+		}
+	}
+	if v.ProbeTTL != "" {
+		if vpc.ProbeTTL, err = parsePositiveDuration("vault.probe_ttl", v.ProbeTTL); err != nil {
+			return err
+		}
+	}
+	if v.SeedTTL != "" {
+		if vpc.SeedTTL, err = parsePositiveDuration("vault.seed_ttl", v.SeedTTL); err != nil {
+			return err
+		}
+	}
+	if len(v.Secrets) > 0 {
+		vpc.Secrets = make(map[string]hubvault.SecretSpec, len(v.Secrets))
+		for _, id := range slices.Sorted(maps.Keys(v.Secrets)) {
+			st := v.Secrets[id]
+			var keys map[string]hubvault.KeyGeneratorSpec
+			if len(st.Keys) > 0 {
+				keys = make(map[string]hubvault.KeyGeneratorSpec, len(st.Keys))
+				for k, kt := range st.Keys {
+					keys[k] = hubvault.KeyGeneratorSpec{
+						Generator: hubvault.GeneratorKind(kt.Generator),
+						Encoding:  kt.Encoding,
+						Length:    kt.Length,
+					}
+				}
+			}
+			vpc.Secrets[id] = hubvault.SecretSpec{
+				ID:              id,
+				Repos:           slices.Clone(st.Repos),
+				Source:          hubvault.SecretSource(st.Source),
+				Mount:           st.Mount,
+				Path:            st.Path,
+				ReaderPolicy:    st.ReaderPolicy,
+				ReaderAuthRole:  st.ReaderAuthRole,
+				ReaderAuthMount: st.ReaderAuthMount,
+				RequiredKeys:    slices.Clone(st.RequiredKeys),
+				Generator: hubvault.SecretGeneratorSpec{
+					Generator:       hubvault.GeneratorKind(st.Generator),
+					Encoding:        st.Encoding,
+					Length:          st.Length,
+					BcryptCost:      st.BcryptCost,
+					Comment:         st.Comment,
+					PrivateKeyField: st.PrivateKeyField,
+					PublicKeyField:  st.PublicKeyField,
+					ValueField:      st.ValueField,
+					PasswordField:   st.PasswordField,
+					HashField:       st.HashField,
+					Keys:            keys,
+				},
+			}
+		}
+	}
+	c.VaultPolicyConfig = vpc
 	c.VaultFlow = true
 	return nil
 }
@@ -1241,6 +1387,7 @@ func parseAdapters(raw map[string]adapterTable, haveVault bool) (map[string]hubd
 		ac := hubdeploy.DeployAdapterConfig{
 			Command: a.Command, RequireApproval: a.RequireApproval, VaultPolicy: strings.TrimSpace(a.VaultPolicy),
 			BlastPatterns: a.BlastPatterns, Env: a.Env,
+			PreflightVault: toPreflightVaultSpecs(a.PreflightVault),
 		}
 		if a.Timeout != "" {
 			var err error
@@ -2148,6 +2295,21 @@ func (c *SupervisorConfig) applyRepos(raw map[string]repoTable) error {
 				Enabled:         rt.Deploy.Enabled,
 				RequireApproval: rt.Deploy.RequireApproval,
 				Adapter:         rt.Deploy.Adapter,
+				PreflightVault:  toPreflightVaultSpecs(rt.Deploy.PreflightVault),
+			}
+		}
+		if rt.Vault != nil {
+			rp, err := parseRepoVault(prefix+".vault", *rt.Vault, c.Vault != nil)
+			if err != nil {
+				return err
+			}
+			ov.Vault = &rp
+			if c.VaultPolicyConfig.Repos == nil {
+				c.VaultPolicyConfig.Repos = make(map[string]hubvault.RepoVaultPolicy)
+			}
+			c.VaultPolicyConfig.Repos[norm] = rp
+			if trimmed := strings.TrimSpace(name); trimmed != norm {
+				c.VaultPolicyConfig.Repos[trimmed] = rp
 			}
 		}
 		if rt.Acceptance != nil {
@@ -2877,4 +3039,136 @@ func parseRepoSecurity(prefix string, raw repoSecurityTable, guard config.Guardr
 		AuditIntervalDays: raw.AuditIntervalDays,
 		Guardrails:        guard,
 	}, nil
+}
+
+func toPreflightVaultSpecs(raw []preflightVaultTable) []hubdeploy.VaultPreflightSpec {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]hubdeploy.VaultPreflightSpec, len(raw))
+	for i, r := range raw {
+		out[i] = hubdeploy.VaultPreflightSpec{
+			SecretID:           r.SecretID,
+			Mount:              r.Mount,
+			Path:               r.Path,
+			CheckKeys:          r.CheckKeys,
+			RequiredKeys:       slices.Clone(r.RequiredKeys),
+			ReaderPolicy:       r.ReaderPolicy,
+			ReaderAuthRole:     r.ReaderAuthRole,
+			ReaderAuthMount:    r.ReaderAuthMount,
+			AutoSeedMechanical: r.AutoSeedMechanical,
+			SeedMode:           r.SeedMode,
+		}
+	}
+	return out
+}
+
+func parseRepoVault(prefix string, raw repoVaultTable, haveVault bool) (hubvault.RepoVaultPolicy, error) {
+	if raw.DefaultMount != "" {
+		if err := hubvault.ValidateVaultMount(raw.DefaultMount); err != nil {
+			return hubvault.RepoVaultPolicy{}, fmt.Errorf("%s.default_mount: %w", prefix, err)
+		}
+	}
+	if raw.DefaultAuthMount != "" {
+		if err := hubvault.ValidateVaultMount(raw.DefaultAuthMount); err != nil {
+			return hubvault.RepoVaultPolicy{}, fmt.Errorf("%s.default_auth_mount: %w", prefix, err)
+		}
+	}
+	for _, p := range raw.ProbePrefixes {
+		if err := hubvault.ValidateVaultPrefix(p); err != nil {
+			return hubvault.RepoVaultPolicy{}, fmt.Errorf("%s.probe_prefixes: %w", prefix, err)
+		}
+	}
+	for _, p := range raw.SeedPrefixes {
+		if err := hubvault.ValidateVaultPrefix(p); err != nil {
+			return hubvault.RepoVaultPolicy{}, fmt.Errorf("%s.seed_prefixes: %w", prefix, err)
+		}
+	}
+	if !haveVault {
+		return hubvault.RepoVaultPolicy{}, fmt.Errorf("%s: requires a [vault] table", prefix)
+	}
+	return hubvault.RepoVaultPolicy{
+		DefaultMount:     raw.DefaultMount,
+		DefaultAuthMount: raw.DefaultAuthMount,
+		ProbePrefixes:    slices.Clone(raw.ProbePrefixes),
+		SeedPrefixes:     slices.Clone(raw.SeedPrefixes),
+	}, nil
+}
+
+func (c SupervisorConfig) validatePreflightVault() error {
+	haveVault := c.Vault != nil && c.VaultPolicy != nil
+	for _, name := range slices.Sorted(maps.Keys(c.Adapters)) {
+		ac := c.Adapters[name]
+		for i, spec := range ac.PreflightVault {
+			key := fmt.Sprintf("deploy.adapters.%s.preflight_vault[%d]", name, i)
+			if err := validatePreflightVaultSpec(key, spec, haveVault, c.VaultPolicy); err != nil {
+				return err
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Repos)) {
+		ov := c.Repos[name]
+		for i, spec := range ov.Deploy.PreflightVault {
+			key := fmt.Sprintf("repos.%s.deploy.preflight_vault[%d]", name, i)
+			if err := validatePreflightVaultSpec(key, spec, haveVault, c.VaultPolicy); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validatePreflightVaultSpec(key string, spec hubdeploy.VaultPreflightSpec, haveVault bool, resolver *hubvault.PolicyResolver) error {
+	if !haveVault {
+		return fmt.Errorf("%s: preflight_vault requires a [vault] table", key)
+	}
+	if err := spec.Validate(); err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	if spec.SecretID != "" {
+		reg, ok := resolver.LookupSecret(spec.SecretID)
+		if !ok {
+			return fmt.Errorf("%s: unknown secret_id %q (not declared in [vault.secrets])", key, spec.SecretID)
+		}
+		if spec.Mount != "" && spec.Mount != reg.Mount {
+			return fmt.Errorf("%s: mount %q does not match [vault.secrets.%q] mount %q", key, spec.Mount, spec.SecretID, reg.Mount)
+		}
+		if spec.Path != "" && spec.Path != reg.Path {
+			return fmt.Errorf("%s: path %q does not match [vault.secrets.%q] path %q", key, spec.Path, spec.SecretID, reg.Path)
+		}
+	} else if spec.AutoSeedMechanical && spec.SeedMode == hubvault.SeedModeAddMissingKeys {
+		return fmt.Errorf("%s: auto_seed_mechanical with seed_mode=%q requires a registered secret_id", key, hubvault.SeedModeAddMissingKeys)
+	}
+	if spec.Mount != "" {
+		if err := hubvault.ValidateVaultMount(spec.Mount); err != nil {
+			return fmt.Errorf("%s.mount: %w", key, err)
+		}
+	}
+	if spec.Path != "" {
+		if err := hubvault.ValidateVaultPath(spec.Path); err != nil {
+			return fmt.Errorf("%s.path: %w", key, err)
+		}
+	}
+	for _, k := range spec.RequiredKeys {
+		if err := hubvault.ValidateVaultKeyName(k); err != nil {
+			return fmt.Errorf("%s.required_keys: %w", key, err)
+		}
+	}
+	if spec.ReaderPolicy != "" {
+		if err := checkPolicyName(key+".reader_policy", spec.ReaderPolicy); err != nil {
+			return err
+		}
+	}
+	if spec.ReaderAuthRole != "" {
+		if strings.Contains(spec.ReaderAuthRole, "/") || strings.Contains(spec.ReaderAuthRole, "..") ||
+			strings.ContainsFunc(spec.ReaderAuthRole, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+			return fmt.Errorf("%s.reader_auth_role: invalid auth role name", key)
+		}
+	}
+	if spec.ReaderAuthMount != "" {
+		if err := hubvault.ValidateVaultMount(spec.ReaderAuthMount); err != nil {
+			return fmt.Errorf("%s.reader_auth_mount: %w", key, err)
+		}
+	}
+	return nil
 }

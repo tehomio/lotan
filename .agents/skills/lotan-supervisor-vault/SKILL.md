@@ -1,6 +1,6 @@
 ---
 name: "lotan-supervisor-vault"
-description: "Verify Vault claims and failures for lotan-supervisor through a read-only metadata-only subagent, then answer, file a fix bead or escalate; lotan-server owns its Vault token and per-lease tokens, so the supervisor never holds a token or reads a secret. Not for direct model invocation, repos not using Vault, or secret retrieval; load only when lotan supervisor vault --json reports active true."
+description: "Diagnose and triage Vault pre-flight, secret, and policy failures for lotan-supervisor through server-mediated lotan supervisor vault status|probe|seed verbs, seeding missing mechanical secrets, filing prereq beads for reader-missing/policy-denied, and escalating human secrets or interactive auth. Not for direct model invocation, repos not using Vault, or reading secret values; load only when lotan supervisor vault --json reports active true."
 disable-model-invocation: true
 ---
 

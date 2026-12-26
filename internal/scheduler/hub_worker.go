@@ -29,6 +29,7 @@ import (
 	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/sessiontrace"
 	"github.com/tehomio/lotan/internal/store"
+	"github.com/tehomio/lotan/internal/worker"
 	"github.com/tehomio/lotan/internal/worktrees"
 )
 
@@ -126,6 +127,7 @@ type hubLease struct {
 	fencing  uint32
 	beadID   string
 	runID    string
+	runDir   string
 	workflow string
 	// acked is whether LeaseAck{accepted: true} was queued; before it, an end
 	// of the lease is a refusal, after it a LeaseReport.
@@ -290,6 +292,29 @@ func (h *HubWorker) RenewIDs() []string {
 	return ids
 }
 
+// HeldLeaseDirs returns the run directory and authoritative fencing token of
+// every lease the worker currently holds, sorted by lease id.
+func (h *HubWorker) HeldLeaseDirs() []worker.HeldLeaseDir {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]worker.HeldLeaseDir, 0, len(h.leases))
+	for _, l := range h.leases {
+		if l.runDir == "" {
+			continue
+		}
+		out = append(out, worker.HeldLeaseDir{
+			LeaseID:      l.id,
+			FencingToken: l.fencing,
+			RunID:        l.runID,
+			RunDir:       l.runDir,
+		})
+	}
+	slices.SortFunc(out, func(a, b worker.HeldLeaseDir) int {
+		return strings.Compare(a.LeaseID, b.LeaseID)
+	})
+	return out
+}
+
 // TakeOutbox removes and returns the queued LeaseAck and LeaseReport
 // messages, oldest first.
 func (h *HubWorker) TakeOutbox() []*hubpb.ConnectRequest {
@@ -383,7 +408,7 @@ func (h *HubWorker) refuse(l *hubpb.DispatchLease, reason string) {
 // holdLease records a lease the worker is about to start, before any tracker
 // call its start can make, so the Beads decorator routes them to the hub. It
 // reports false, holding nothing, when the hub already aborted the lease.
-func (h *HubWorker) holdLease(l *hubpb.DispatchLease, runID, vaultFile string) bool {
+func (h *HubWorker) holdLease(l *hubpb.DispatchLease, runID, runDir, vaultFile string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if i := slices.Index(h.aborted, l.GetLeaseId()); i >= 0 {
@@ -391,7 +416,7 @@ func (h *HubWorker) holdLease(l *hubpb.DispatchLease, runID, vaultFile string) b
 		return false
 	}
 	workflow, _ := leaseWorkflow(l.GetWorkflow())
-	h.leases[l.GetLeaseId()] = &hubLease{id: l.GetLeaseId(), fencing: l.GetFencingToken(), beadID: l.GetBeadId(), runID: runID, workflow: workflow, vaultFile: vaultFile}
+	h.leases[l.GetLeaseId()] = &hubLease{id: l.GetLeaseId(), fencing: l.GetFencingToken(), beadID: l.GetBeadId(), runID: runID, runDir: runDir, workflow: workflow, vaultFile: vaultFile}
 	delete(h.fenced, l.GetBeadId())
 	return true
 }
@@ -731,7 +756,7 @@ func (s *Scheduler) restoreLeases(full model.Board, report *TickReport) {
 		if _, done := ended[id]; id == "" || done {
 			continue
 		}
-		s.hubWorker.restore(hubLease{id: id, fencing: fencing, beadID: run.BeadID, runID: run.RunID, workflow: run.Workflow})
+		s.hubWorker.restore(hubLease{id: id, fencing: fencing, beadID: run.BeadID, runID: run.RunID, runDir: s.Config.RunDir(run.RunID), workflow: run.Workflow})
 	}
 }
 
@@ -1052,7 +1077,7 @@ func (s *Scheduler) startLease(l *hubpb.DispatchLease, t *leaseTick, report *Tic
 		return false, nil
 	}
 	vaultFile := vault.file()
-	if !s.hubWorker.holdLease(l, runID, vaultFile) {
+	if !s.hubWorker.holdLease(l, runID, s.Config.RunDir(runID), vaultFile) {
 		s.removeLeaseVault(vaultFile)
 		report.Add(LeaseAbortedKind, runID, "lotan-server aborted the lease before it started")
 		return false, nil
@@ -1202,8 +1227,8 @@ func (s *Scheduler) removeLeaseVault(path string) {
 	}
 }
 
-// RemoveRunVaultFiles removes every Vault token file left in runDir, so none
-// is stranded in the archive.
+// RemoveRunVaultFiles removes every Vault token file and Vault probe IPC file
+// left in runDir, so none is stranded in the archive.
 func RemoveRunVaultFiles(runDir string) {
 	entries, err := os.ReadDir(runDir)
 	if err != nil {
@@ -1214,4 +1239,5 @@ func RemoveRunVaultFiles(runDir string) {
 			_ = os.Remove(filepath.Join(runDir, e.Name()))
 		}
 	}
+	worker.RemoveVaultProbeFiles(runDir)
 }

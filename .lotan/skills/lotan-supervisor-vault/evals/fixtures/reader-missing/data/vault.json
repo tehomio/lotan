@@ -1,0 +1,8 @@
+{
+  "schema": "lotan.supervisor.vault/v1",
+  "scope": "repo",
+  "enabled": true,
+  "active": true,
+  "skill": ".lotan/skills/lotan-supervisor-vault.md",
+  "escalate_interactive_auth": true
+}

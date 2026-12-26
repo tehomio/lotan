@@ -62,11 +62,11 @@ approved card when approval is required.**
    not reach it. Approval decisions are never yours.
 2. **Request the run.** `lotan supervisor deploy run --hub-repo R --adapter A
    [--bead ID] [--changed-file PATH] [--approval CARD_ID] [--deploy-sha SHA]
-   --json`. Pass `--approval CARD_ID` when an approved card exists; else pass
-   `--deploy-sha SHA` (JSON field `deploySha`) using the default-branch merge
-   commit from `gh pr view N --json mergeCommit,baseRefName` — never an ad-hoc
-   request without a verified default-branch commit or approved card. The hub
-   answers:
+   [--preflight-secret ID]... [--preflight-auto-seed] --json`. Pass `--approval
+   CARD_ID` when an approved card exists; else pass `--deploy-sha SHA` (JSON
+   field `deploySha`) using the default-branch merge commit from `gh pr view N
+   --json mergeCommit,baseRefName` — never an ad-hoc request without a verified
+   default-branch commit or approved card. The hub answers:
    - success: report the verification summary from its reply;
    - `409 commit-not-on-default-branch`: final refusal — stop, report that the
      commit is not on `origin/<default branch>` and must defer until merged, and
@@ -74,6 +74,13 @@ approved card when approval is required.**
    - `409 deploy-hold` or `409 approval-required`: stop, report the code, and
      escalate with the `approvalId` it names (check `lotan supervisor
      release-train status --hub-repo R --json` for a hold);
+   - `409 vault-preflight-failed`: carries non-secret `preflight` verdicts; do
+     not blind-retry the deploy — triage via
+     [`lotan-supervisor-vault`](./lotan-supervisor-vault.md) (`missing` +
+     `mechanical` -> `lotan supervisor vault seed` + re-probe `present`;
+     `missing` + `human` -> block and escalate; `reader-missing`/`policy-denied`
+     -> block/defer deploy, file or link a prerequisite infra/policy bead,
+     escalate only if human apply or external secret is required);
    - `502 deploy-failed`: do not retry; judge it as below.
 3. **Clean up dependents.** After success, confirm the deploy bead is closed
    with `lotan supervisor bead close --hub-repo R --reason TEXT BEAD_ID --json`
@@ -84,7 +91,21 @@ approved card when approval is required.**
 ## Judge a failed deploy
 
 A `deploy-failed` wake (or `502 deploy-failed`) arrives with a seeded `[escalation
-<id>]` in `triaging` state. Spawn the isolated read-only diagnostic subagent
+<id>]` in `triaging` state. If `facts.preflight` is present, triage the Vault
+pre-flight verdicts via [`lotan-supervisor-vault`](./lotan-supervisor-vault.md)
+before any other step:
+- `reader-missing` or `policy-denied`: never blind-retry the deploy; file or
+  link a deduped prerequisite infra/policy bead (`bead create --hub-repo R
+  --type bug ... --dedup-key "fix-for:<deploy-bead>:<slug>" --fixes-bead
+  <deploy-bead> --drain --json` + `bead update --hub-repo R --dep <fix>:blocks
+  --note T --release T <deploy-bead>`), `escalation park <id>`, and escalate
+  only if a human apply or external secret is required.
+- `missing` + `human`: `escalation update --diagnosis ... --recommendation ...
+  --escalate <id>` (never seed a human secret).
+- `missing` + `mechanical`: seed via `lotan supervisor vault seed` + re-probe
+  `present` via `lotan supervisor vault probe`.
+
+Otherwise spawn the isolated read-only diagnostic subagent
 (`capable` tier) from the [diagnostic subagent
 brief](./lotan-supervisor/references/diagnostic-subagent.md) for the bounded
 output, probe and rollout state (`kubectl get|describe|logs`, telemetry MCPs,
@@ -132,6 +153,9 @@ human.
 - Never start a second deploy request for the same target while one is live.
 - A failed probe, verification or rollback: verify with the read-only subagent,
   then take the fix-bead or escalation path; never blind-retry a deploy.
+- Never blind-retry a deploy on `409 vault-preflight-failed` or a
+  `deploy-failed` wake carrying `reader-missing` or `policy-denied` in
+  `facts.preflight`; triage via `lotan-supervisor-vault`.
 - A deploy touching secrets, a security policy change or a destructive
   infrastructure action follows the `never_unattended` guardrails: surface it to
   the human, never auto-approve.

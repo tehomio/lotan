@@ -381,7 +381,7 @@ func admissionActor() string {
 const admissionRootUsage = "usage: " + config.Program + ` [-h] [--repo REPO] [--config CONFIG]
                [--state-dir STATE_DIR] [--json] [--session SESSION]
                [--multiplexer MULTIPLEXER]
-               {tick,loop,serve,attach,status,compact,worker,report,pr,done,blocked,exhausted,refresh-hold,brief,molecule,focus,drain,pause,fallback,tiers,ask,answer,questions,adopt,release,archive,config,init,verify,doctor,update,tracker,adherence,baseline,devops,worktrees,disk,activate,skill,persona,context,standards,supervisor,security,bench,spec,import,repo,service,up,down,defect,rollback}
+               {tick,loop,serve,attach,status,compact,worker,vault,report,pr,done,blocked,exhausted,refresh-hold,brief,molecule,focus,drain,pause,fallback,tiers,ask,answer,questions,adopt,release,archive,config,init,verify,doctor,update,tracker,adherence,baseline,devops,worktrees,disk,activate,skill,persona,context,standards,supervisor,security,bench,spec,import,repo,service,up,down,defect,rollback}
                ...
 `
 

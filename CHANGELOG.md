@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.28.0](https://github.com/tehomio/lotan/compare/v0.27.3...v0.28.0) (2026-12-25)
+
+
+### Features
+
+* **p129y:** [epic] Hub-mediated Vault pre-flight probes & autonomous mechanical secret seeding (hub-vault-preflight-seeding) ([#875](https://github.com/tehomio/lotan/issues/875)) ([8b43ac0](https://github.com/tehomio/lotan/commit/8b43ac04beadf23be6c13aabe1be5a962b9979f7))
+
 ## [0.27.3](https://github.com/tehomio/lotan/compare/v0.27.2...v0.27.3) (2026-12-25)
 
 
