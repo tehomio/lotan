@@ -33,8 +33,8 @@ export const SUPERVISOR_RUNTIME_ENV = "LOTAN_SUPERVISOR_RUNTIME";
 export const SUPERVISOR_STATE_FILE_ENV = "LOTAN_SUPERVISOR_STATE_FILE";
 export const SUPERVISOR_TRIM_HIGH_ENV = "LOTAN_SUPERVISOR_TRIM_HIGH_TOKENS";
 export const SUPERVISOR_TRIM_TARGET_ENV = "LOTAN_SUPERVISOR_TRIM_TARGET_TOKENS";
-export const DEFAULT_TRIM_HIGH_TOKENS = 70000;
-export const DEFAULT_TRIM_TARGET_TOKENS = 48000;
+export const DEFAULT_TRIM_HIGH_TOKENS = 200000;
+export const DEFAULT_TRIM_TARGET_TOKENS = 140000;
 export const STATE_SUMMARY_MAX_BYTES = 4096;
 const STATE_FILE_MAX_BYTES = 1024 * 1024;
 const STATE_SUMMARY_HEADER = "[supervisor runtime state]\n";
@@ -76,7 +76,8 @@ function positiveInt(v: string | undefined): number | undefined {
 /** The watermarks from env; invalid values or target >= high fall back to the defaults. */
 export function trimThresholds(env: Record<string, string | undefined>): TrimThresholds {
   const high = positiveInt(env[SUPERVISOR_TRIM_HIGH_ENV]) ?? DEFAULT_TRIM_HIGH_TOKENS;
-  const target = positiveInt(env[SUPERVISOR_TRIM_TARGET_ENV]) ?? DEFAULT_TRIM_TARGET_TOKENS;
+  const explicitTarget = positiveInt(env[SUPERVISOR_TRIM_TARGET_ENV]);
+  const target = explicitTarget ?? (DEFAULT_TRIM_TARGET_TOKENS < high ? DEFAULT_TRIM_TARGET_TOKENS : Math.floor((high * 7) / 10));
   return target < high ? { high, target } : { high: DEFAULT_TRIM_HIGH_TOKENS, target: DEFAULT_TRIM_TARGET_TOKENS };
 }
 

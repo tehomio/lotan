@@ -337,6 +337,25 @@ func TestDiscoverSameHostHeadlessBoundBackendIsNoFallback(t *testing.T) {
 	}
 }
 
+func TestDiscoverSameHostIncludesDegradedSupervisor(t *testing.T) {
+	home := testHome(t)
+	srv, _, _ := hubServer(t, http.StatusOK, &hubpb.SupervisorList{Supervisors: []*hubpb.SupervisorInfo{
+		hubInfo("box:live", testHost, "local", "t1", hubpb.SupervisorStatus_SUPERVISOR_STATUS_LIVE),
+		hubInfo("box:degraded", testHost, "local", "t2", hubpb.SupervisorStatus_SUPERVISOR_STATUS_DEGRADED),
+		hubInfo("box:stale", testHost, "local", "t3", hubpb.SupervisorStatus_SUPERVISOR_STATUS_STALE),
+	}})
+	server, _ := serverFor(t, home, true)
+	d := DiscoverSameHost(context.Background(), DiscoverOptions{
+		Home: home, LocalHost: testHost, Now: testNow, Server: server, HubURL: srv.URL,
+	})
+	if len(d.Warnings) != 0 {
+		t.Fatalf("warnings = %v", d.Warnings)
+	}
+	if got := ids(d.Entries); !equalStrings(got, []string{"box:degraded", "box:live"}) {
+		t.Fatalf("entries = %v, want [box:degraded box:live] (degraded kept, stale excluded)", got)
+	}
+}
+
 func TestDiscoverSameHostHubFailureIsNonFatalAndDisabledHubIsNotAsked(t *testing.T) {
 	home := testHome(t)
 	if err := UpsertRegistry(home, localEntry("box:a", testNow), testNow); err != nil {

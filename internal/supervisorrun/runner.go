@@ -37,6 +37,22 @@ const (
 
 	// maxApprovalNoteBytes caps the operator note kept in a decision record.
 	maxApprovalNoteBytes = 512
+
+	// DefaultRecycleLoopWindow is the sliding window over which consecutive
+	// unproductive session recycles are counted before marking the supervisor
+	// degraded and raising a sev1 escalation.
+	DefaultRecycleLoopWindow = 10 * time.Minute
+
+	// DefaultRecycleLoopThreshold is the number of unproductive session recycles
+	// within RecycleLoopWindow that triggers degraded mode and escalation.
+	DefaultRecycleLoopThreshold = 3
+
+	// EscalationKindRecycleLoop is the escalation kind raised when the
+	// supervisor recycles repeatedly without completing a wake.
+	EscalationKindRecycleLoop = "session-recycle-loop"
+
+	recycleLoopFlow  = "runtime"
+	recycleLoopCause = "supervisor:recycle-loop"
 )
 
 // InputKind classifies an Input to the Runner.
@@ -84,6 +100,11 @@ type Wake struct {
 	// Detail is optional extra prompt text after the summary line, such as a
 	// flow's framed exception envelope.
 	Detail string
+
+	flow      string
+	kind      string
+	dedupKey  string
+	createdAt time.Time
 
 	// triageKey is the prompt key of the question a triage wake is about.
 	triageKey string
@@ -154,6 +175,12 @@ type RunnerConfig struct {
 
 	BackoffMin, BackoffMax, BackoffReset time.Duration
 	PassTimeout                          time.Duration
+	// RecycleLoopWindow and RecycleLoopThreshold control when consecutive
+	// unproductive recycles (0 wakes worked) mark the supervisor degraded and
+	// raise a sev1 escalation; zero values use DefaultRecycleLoopWindow and
+	// DefaultRecycleLoopThreshold.
+	RecycleLoopWindow    time.Duration
+	RecycleLoopThreshold int
 }
 
 // Runner is the orchestrator: it owns the harness driver, runs the
@@ -179,7 +206,18 @@ type Runner struct {
 	idle              Timer
 	turnTimer         Timer
 	pending           []Wake
+	persistedWakes    []PendingWake
 	anomalies         map[string]map[string]bool // source -> raised keys
+
+	// per-session start-up baseline and recycle-loop tracking
+	inBootstrap          bool
+	sessionContextTokens int
+	sessionStartTokens   int
+	sessionWakesWorked   int
+	turnIsWake           bool
+	recycleIsWatermark   bool
+	recycleIsOperator    bool
+	unproductiveRecycles []time.Time
 
 	flowCtx     context.Context
 	flowWG      sync.WaitGroup
@@ -230,6 +268,12 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	}
 	if cfg.FlowTimeout <= 0 {
 		cfg.FlowTimeout = DefaultFlowTimeout
+	}
+	if cfg.RecycleLoopWindow <= 0 {
+		cfg.RecycleLoopWindow = DefaultRecycleLoopWindow
+	}
+	if cfg.RecycleLoopThreshold <= 0 {
+		cfg.RecycleLoopThreshold = DefaultRecycleLoopThreshold
 	}
 	if cfg.HostHygiene.Enabled && cfg.Tmp == nil {
 		if dir := cfg.HostHygiene.TmpDir; dir != "" {
@@ -429,7 +473,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		case <-turnC:
 			r.turnTimer = nil
 			if r.active && len(r.pending) > 0 {
-				r.forceRecycle(ctx, fmt.Sprintf("active turn exceeded %s with %d pending wake(s)", DefaultMaxTurnDuration, len(r.pending)))
+				r.forceRecycle(ctx, fmt.Sprintf("active turn exceeded %s with %d pending wake(s)", DefaultMaxTurnDuration, len(r.pending)), false)
 			}
 		case <-restartC:
 			r.restart = nil
@@ -513,13 +557,37 @@ func (r *Runner) initState(ctx context.Context) error {
 			return fmt.Errorf("supervisorrun: plugin snapshot: %w", err)
 		}
 	}
+	var restored []PendingWake
 	if _, err := r.cfg.Store.Update(func(s *RuntimeState) {
 		s.SupervisorID = r.cfg.SupervisorID
 		if r.cfg.Plugins != nil {
 			applyPlugins(s, snap)
 		}
+		s.Degraded = false
+		s.DegradedReason = ""
+		closeEscalationsWhere(s, func(x EscalationRecord) (bool, string) {
+			return x.Flow == recycleLoopFlow && x.Kind == EscalationKindRecycleLoop && x.Target == r.cfg.SupervisorID, "supervisor restarted"
+		}, true, r.clock.Now())
+		restored = slices.Clone(s.PendingWakes)
 	}); err != nil {
 		return err
+	}
+	r.persistedWakes = restored
+	r.pending = make([]Wake, 0, len(restored))
+	for _, pw := range restored {
+		if pw.Source == "" && pw.Summary == "" {
+			continue
+		}
+		r.pending = append(r.pending, Wake{
+			Source:           pw.Source,
+			Summary:          pw.Summary,
+			Detail:           pw.Detail,
+			flow:             pw.Flow,
+			kind:             pw.Kind,
+			dedupKey:         pw.DedupKey,
+			triageEscalation: pw.TriageEscalation,
+			createdAt:        pw.CreatedAt,
+		})
 	}
 	return nil
 }
@@ -557,14 +625,18 @@ func (r *Runner) startDriver(ctx context.Context) error {
 		return err
 	case err != nil && !errors.Is(err, ErrAlreadyRunning):
 		r.cfg.Logf("harness start failed: %v", err)
-		r.scheduleRestart()
+		r.scheduleRestart(ctx)
 		return nil
 	}
 	r.driverUp = true
+	r.resetSessionCounters()
 	r.markTurnIdle()
 	r.upSince = r.clock.Now()
 	st := r.load()
-	r.prompt(ctx, r.cfg.Bootstrap(st))
+	boot := r.cfg.Bootstrap(st)
+	if r.prompt(ctx, boot) && boot != "" {
+		r.inBootstrap = true
+	}
 	if len(st.InFlightSubagents) > 0 {
 		// The prompt carried them; the process that ran them is gone, so no
 		// event will ever finish them and they must not block a recycle.
@@ -576,14 +648,18 @@ func (r *Runner) startDriver(ctx context.Context) error {
 // scheduleRestart arms the restart timer with exponential backoff
 // (BackoffMin doubling to BackoffMax); a harness that ran for BackoffReset
 // before dying starts over at BackoffMin.
-func (r *Runner) scheduleRestart() {
+func (r *Runner) scheduleRestart(ctx context.Context) {
 	if r.driverUp {
+		if r.sessionWakesWorked == 0 {
+			r.recordUnproductiveRecycle(ctx, "harness exited before completing a wake")
+		}
 		r.failOpenAllTriage("supervisor LLM unavailable")
 		r.untagEscalationWakes()
 		r.failQuestionTriage()
 	}
 	r.driverUp = false
 	r.awaitFreshSession = false
+	r.resetSessionCounters()
 	r.markTurnIdle()
 	if r.idle != nil {
 		r.idle.Stop()
@@ -612,6 +688,26 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 		}
 		r.markTurnIdle()
 		r.startIdle()
+		if r.inBootstrap {
+			r.inBootstrap = false
+			r.sessionStartTokens = r.sessionContextTokens
+			if r.sessionStartTokens > 0 {
+				r.update(func(s *RuntimeState) {
+					bh := r.cfg.Runtime.TrimHighTokens
+					if bh <= 0 {
+						bh = s.Context.TrimHighTokens
+					}
+					s.Context.BaselineTokens = r.sessionStartTokens
+					if eh := effectiveTrimHigh(bh, r.sessionStartTokens); eh > 0 {
+						s.Context.TrimHighTokens = eh
+					}
+				})
+			}
+		} else if r.turnIsWake {
+			r.turnIsWake = false
+			r.sessionWakesWorked++
+			r.clearRecycleLoop(ctx, "wake completed")
+		}
 		r.maybeRecycle(ctx)
 		if len(r.triageWoken) > 0 && r.promptsActive() {
 			r.reconcilePrompts(ctx)
@@ -622,17 +718,27 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 		}
 		if ev.Context != nil {
 			c := *ev.Context
+			if r.inBootstrap {
+				r.sessionContextTokens = max(r.sessionContextTokens, c.EstimatedTokens)
+			} else {
+				r.sessionContextTokens = c.EstimatedTokens
+			}
+			baseHigh := r.cfg.Runtime.TrimHighTokens
+			if baseHigh <= 0 {
+				baseHigh = c.TrimHighTokens
+			}
+			effHigh := effectiveTrimHigh(baseHigh, r.sessionStartTokens)
+			if effHigh > 0 {
+				c.TrimHighTokens = effHigh
+			}
+			c.BaselineTokens = r.sessionStartTokens
 			r.update(func(s *RuntimeState) { s.Context = c })
-			high := r.cfg.Runtime.TrimHighTokens
-			if high <= 0 {
-				high = c.TrimHighTokens
+			if !r.inBootstrap && r.cfg.Runtime.Harness == config.SupervisorHarnessAgy && effHigh > 0 && c.EstimatedTokens > effHigh {
+				r.requestRecycleWithFlags(ctx, fmt.Sprintf("context tokens %d exceeded high watermark %d", c.EstimatedTokens, effHigh), true, false)
 			}
-			if r.cfg.Runtime.Harness == config.SupervisorHarnessAgy && high > 0 && c.EstimatedTokens > high {
-				r.requestRecycle(ctx, fmt.Sprintf("context tokens %d exceeded high watermark %d", c.EstimatedTokens, high))
-			}
-			if r.active && high > 0 && c.EstimatedTokens >= high*forcedRecycleCeilingMultiplier {
-				if st := r.load(); st.RecyclePending {
-					r.forceRecycle(ctx, fmt.Sprintf("context tokens %d exceeded hard ceiling %d while turn active", c.EstimatedTokens, high*forcedRecycleCeilingMultiplier))
+			if r.active && effHigh > 0 && c.EstimatedTokens >= effHigh*forcedRecycleCeilingMultiplier {
+				if r.cfg.Runtime.Harness == config.SupervisorHarnessAgy || r.load().RecyclePending {
+					r.forceRecycle(ctx, fmt.Sprintf("context tokens %d exceeded hard ceiling %d while turn active", c.EstimatedTokens, effHigh*forcedRecycleCeilingMultiplier), false)
 				}
 			}
 		}
@@ -649,7 +755,7 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 	case EventProcessExit:
 		if r.restart == nil {
 			r.cfg.Logf("harness exited: %s", ev.Err)
-			r.scheduleRestart()
+			r.scheduleRestart(ctx)
 			// Hand the questions the dead session was triaging to the
 			// operator now, before the restart's backoff brings it back up.
 			if len(r.triageWoken) > 0 && r.promptsActive() {
@@ -708,7 +814,7 @@ func (r *Runner) checkWedgedTurn(ctx context.Context) {
 	if r.clock.Now().Sub(r.activeSince) < DefaultMaxTurnDuration {
 		return
 	}
-	r.forceRecycle(ctx, fmt.Sprintf("active turn exceeded %s with %d pending wake(s)", DefaultMaxTurnDuration, len(r.pending)))
+	r.forceRecycle(ctx, fmt.Sprintf("active turn exceeded %s with %d pending wake(s)", DefaultMaxTurnDuration, len(r.pending)), false)
 }
 
 // subagentRunning reports whether a subagent status means still in flight.
@@ -775,13 +881,14 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 			}
 		case "recycle":
 			if r.active && r.load().RecyclePending {
-				r.forceRecycle(ctx, "operator forced recycle while turn active")
+				r.forceRecycle(ctx, "operator forced recycle while turn active", true)
 			} else {
-				r.requestRecycle(ctx, "operator request")
+				r.requestRecycleWithFlags(ctx, "operator request", false, true)
 			}
 		case "wake":
-			r.pending = append(r.pending, Wake{Source: "operator", Summary: "operator requested a wake"})
-			r.notify(r.pending[len(r.pending)-1])
+			w := Wake{Source: "operator", Summary: "operator requested a wake"}
+			r.enqueueWake(w)
+			r.notify(w)
 		default:
 			if _, ok := controlFlows[in.Action]; ok {
 				r.controlFlow(in.Action)
@@ -835,9 +942,12 @@ func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeExcepti
 		}
 	}
 	w := Wake{
-		Source:  "flow:" + e.Flow,
-		Summary: fmt.Sprintf("%s exception (%s)", e.Kind, e.Severity),
-		Detail:  e.Prompt(),
+		Source:   "flow:" + e.Flow,
+		Summary:  fmt.Sprintf("%s exception (%s)", e.Kind, e.Severity),
+		Detail:   e.Prompt(),
+		flow:     e.Flow,
+		kind:     e.Kind,
+		dedupKey: e.DedupKey,
 	}
 	if i := slices.IndexFunc(state.Escalations, func(x EscalationRecord) bool { return x.ID == id }); id != "" && i >= 0 {
 		if state.Escalations[i].IsTriaging() {
@@ -850,7 +960,7 @@ func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeExcepti
 			w.Summary += " [worsened]"
 		}
 	}
-	r.pending = append(r.pending, w)
+	r.enqueueWake(w)
 	r.notify(w)
 }
 
@@ -965,9 +1075,10 @@ func normalizeDecision(d string) string {
 // kept as a pending wake and sent after the restart.
 func (r *Runner) deliver(ctx context.Context, text string, fallback Wake) {
 	if r.driverUp && r.prompt(ctx, text) {
+		r.turnIsWake = true
 		return
 	}
-	r.pending = append(r.pending, fallback)
+	r.enqueueWake(fallback)
 }
 
 // prompt sends text to the harness and reports success. A turn is assumed
@@ -999,8 +1110,8 @@ func (r *Runner) raise(source string, anoms []Anomaly) {
 	for _, a := range anoms {
 		cur[a.Key] = true
 		if !prev[a.Key] {
-			w := Wake{Source: source, Summary: a.Summary}
-			r.pending = append(r.pending, w)
+			w := Wake{Source: source, Summary: a.Summary, dedupKey: source + "|" + a.Key}
+			r.enqueueWake(w)
 			r.notify(w)
 		}
 	}
@@ -1054,7 +1165,8 @@ func (r *Runner) flushWakes(ctx context.Context) {
 		}
 	}
 	if r.prompt(ctx, b.String()) {
-		r.pending = nil
+		r.turnIsWake = true
+		r.mutatePending(func([]Wake) []Wake { return nil })
 		r.markTriageDelivered(escalations, questions)
 		return
 	}
@@ -1066,25 +1178,36 @@ func (r *Runner) flushWakes(ctx context.Context) {
 		due[id] = "triage wake not delivered"
 	}
 	r.failOpenTriage(due)
-	r.pending = slices.DeleteFunc(r.pending, func(w Wake) bool {
-		if w.triageKey == "" {
-			return false
+	r.mutatePending(func(pending []Wake) []Wake {
+		pending = slices.DeleteFunc(pending, func(w Wake) bool {
+			if w.triageKey == "" {
+				return false
+			}
+			r.triageFailed[w.triageKey] = true
+			return true
+		})
+		for i := range pending {
+			if id := pending[i].triageEscalation; id != "" {
+				pending[i].Summary = strings.Replace(pending[i].Summary, "[triaging escalation "+id+"]", "[escalation "+id+"]", 1)
+				pending[i].triageEscalation = ""
+			}
 		}
-		r.triageFailed[w.triageKey] = true
-		return true
+		return pending
 	})
-	r.untagEscalationWakes()
 }
 
 // untagEscalationWakes rewrites the retained wakes of escalations that failed
 // open: they are plain escalation notices now, no longer triage asks.
 func (r *Runner) untagEscalationWakes() {
-	for i := range r.pending {
-		if id := r.pending[i].triageEscalation; id != "" {
-			r.pending[i].Summary = strings.Replace(r.pending[i].Summary, "[triaging escalation "+id+"]", "[escalation "+id+"]", 1)
-			r.pending[i].triageEscalation = ""
+	r.mutatePending(func(pending []Wake) []Wake {
+		for i := range pending {
+			if id := pending[i].triageEscalation; id != "" {
+				pending[i].Summary = strings.Replace(pending[i].Summary, "[triaging escalation "+id+"]", "[escalation "+id+"]", 1)
+				pending[i].triageEscalation = ""
+			}
 		}
-	}
+		return pending
+	})
 }
 
 // failQuestionTriage fails open every question the session was triaging when
@@ -1095,17 +1218,187 @@ func (r *Runner) failQuestionTriage() {
 	for key := range r.triageWoken {
 		r.triageFailed[key] = true
 	}
-	r.pending = slices.DeleteFunc(r.pending, func(w Wake) bool { return w.triageKey != "" })
+	r.mutatePending(func(pending []Wake) []Wake {
+		return slices.DeleteFunc(pending, func(w Wake) bool { return w.triageKey != "" })
+	})
+}
+
+// enqueueWake adds or updates a pending wake (deduping by dedupKey and capping
+// durable wakes at maxPendingWakes with release wakes preferred) and persists
+// durable wakes to RuntimeState.PendingWakes.
+func (r *Runner) enqueueWake(w Wake) {
+	if w.createdAt.IsZero() {
+		w.createdAt = r.clock.Now().UTC()
+	}
+	r.mutatePending(func(pending []Wake) []Wake {
+		if w.dedupKey != "" {
+			if idx := slices.IndexFunc(pending, func(x Wake) bool { return x.dedupKey == w.dedupKey }); idx >= 0 {
+				pending[idx] = w
+				return pending
+			}
+		}
+		pending = append(pending, w)
+		return prunePendingWakes(pending)
+	})
+}
+
+// mutatePending is the single mutation point for r.pending; it keeps
+// RuntimeState.PendingWakes in sync with the durable subset of r.pending.
+func (r *Runner) mutatePending(fn func([]Wake) []Wake) {
+	r.pending = fn(r.pending)
+	r.syncPendingWakes()
+}
+
+func (r *Runner) syncPendingWakes() {
+	next := durablePendingWakes(r.pending)
+	if slices.Equal(next, r.persistedWakes) {
+		return
+	}
+	r.update(func(s *RuntimeState) { s.PendingWakes = slices.Clone(next) })
+	r.persistedWakes = next
+}
+
+func isReleaseWake(w Wake) bool {
+	return w.flow == supervisorflows.ReleaseRunFlowName ||
+		w.Source == "flow:"+supervisorflows.ReleaseRunFlowName ||
+		strings.HasPrefix(w.kind, "release-")
+}
+
+func prunePendingWakes(pending []Wake) []Wake {
+	durable := 0
+	for _, w := range pending {
+		if w.triageKey == "" {
+			durable++
+		}
+	}
+	for durable > maxPendingWakes {
+		evict := slices.IndexFunc(pending, func(w Wake) bool { return w.triageKey == "" && !isReleaseWake(w) })
+		if evict < 0 {
+			evict = slices.IndexFunc(pending, func(w Wake) bool { return w.triageKey == "" })
+		}
+		if evict < 0 {
+			break
+		}
+		pending = slices.Delete(pending, evict, evict+1)
+		durable--
+	}
+	return pending
+}
+
+func durablePendingWakes(pending []Wake) []PendingWake {
+	var out []PendingWake
+	for _, w := range pending {
+		if w.triageKey != "" {
+			continue
+		}
+		out = append(out, PendingWake{
+			Source:           w.Source,
+			Summary:          w.Summary,
+			Detail:           w.Detail,
+			Flow:             w.flow,
+			Kind:             w.kind,
+			DedupKey:         w.dedupKey,
+			TriageEscalation: w.triageEscalation,
+			CreatedAt:        w.createdAt,
+		})
+	}
+	return out
+}
+
+func effectiveTrimHigh(high, start int) int {
+	if high <= 0 || start <= 0 {
+		return high
+	}
+	return max(high, start+min(high/2, 60000))
+}
+
+func (r *Runner) resetSessionCounters() {
+	r.inBootstrap = false
+	r.sessionContextTokens = 0
+	r.sessionStartTokens = 0
+	r.sessionWakesWorked = 0
+	r.turnIsWake = false
+	r.recycleIsWatermark = false
+	r.recycleIsOperator = false
+}
+
+func (r *Runner) recordUnproductiveRecycle(ctx context.Context, reason string) {
+	now := r.clock.Now()
+	cutoff := now.Add(-r.cfg.RecycleLoopWindow)
+	r.unproductiveRecycles = slices.DeleteFunc(r.unproductiveRecycles, func(ts time.Time) bool {
+		return ts.Before(cutoff)
+	})
+	r.unproductiveRecycles = append(r.unproductiveRecycles, now)
+	if len(r.unproductiveRecycles) < r.cfg.RecycleLoopThreshold {
+		return
+	}
+	degradedReason := fmt.Sprintf("session recycle loop: %d consecutive sessions recycled within %s without completing a wake", len(r.unproductiveRecycles), r.cfg.RecycleLoopWindow)
+	if reason != "" {
+		degradedReason += fmt.Sprintf(" (last: %s)", reason)
+	}
+	r.update(func(s *RuntimeState) {
+		s.Degraded = true
+		s.DegradedReason = degradedReason
+	})
+	escStore := NewEscalationStore(r.cfg.Store, r.clock)
+	fields := EscalationFields{
+		Flow:           recycleLoopFlow,
+		Kind:           EscalationKindRecycleLoop,
+		Target:         r.cfg.SupervisorID,
+		Summary:        fmt.Sprintf("Supervisor %s stuck in session recycle loop (%d sessions in %s without completing a wake)", r.cfg.SupervisorID, len(r.unproductiveRecycles), r.cfg.RecycleLoopWindow),
+		Diagnosis:      degradedReason,
+		Recommendation: "Inspect supervisor runtime-state.json and [supervisor.runtime] trim_high_tokens, then restart or recycle the supervisor.",
+		AtRisk:         []string{supervisorflows.AtRiskProduction, supervisorflows.AtRiskRelease},
+		Blocking:       true,
+		Impact:         "Supervisor is recycling before working wakes; release reviews, failure diagnoses and fleet alerts are stalled.",
+		Cause:          recycleLoopCause,
+	}
+	if _, _, err := escStore.Record(ctx, fields); err != nil {
+		r.cfg.Logf("recording session-recycle-loop escalation failed: %v", err)
+	}
+}
+
+func (r *Runner) clearRecycleLoop(_ context.Context, reason string) {
+	r.unproductiveRecycles = nil
+	r.update(func(s *RuntimeState) {
+		if !s.Degraded && s.DegradedReason == "" && !slices.ContainsFunc(s.Escalations, func(x EscalationRecord) bool {
+			return x.Flow == recycleLoopFlow && x.Kind == EscalationKindRecycleLoop && x.Target == r.cfg.SupervisorID
+		}) {
+			return
+		}
+		s.Degraded = false
+		s.DegradedReason = ""
+		closeEscalationsWhere(s, func(x EscalationRecord) (bool, string) {
+			return x.Flow == recycleLoopFlow && x.Kind == EscalationKindRecycleLoop && x.Target == r.cfg.SupervisorID, reason
+		}, true, r.clock.Now())
+	})
 }
 
 // requestRecycle marks a recycle pending for reason (keeping the first
 // reason) and runs it now when nothing blocks it.
 func (r *Runner) requestRecycle(ctx context.Context, reason string) {
+	r.requestRecycleWithFlags(ctx, reason, false, false)
+}
+
+func (r *Runner) requestRecycleWithFlags(ctx context.Context, reason string, watermark, operator bool) {
+	var alreadyPending bool
 	r.update(func(s *RuntimeState) {
+		alreadyPending = s.RecyclePending
 		if !s.RecyclePending {
 			s.RequestRecycle(reason)
 		}
 	})
+	if !alreadyPending {
+		r.recycleIsWatermark = watermark
+		r.recycleIsOperator = operator
+	} else if !watermark {
+		// A non-watermark recycle (e.g. operator or plugin change) overrides
+		// watermark deferral so it can proceed promptly.
+		r.recycleIsWatermark = false
+		if operator {
+			r.recycleIsOperator = true
+		}
+	}
 	r.maybeRecycle(ctx)
 }
 
@@ -1119,16 +1412,21 @@ func (r *Runner) maybeRecycle(ctx context.Context) {
 	if !st.RecyclePending || !st.CanRecycle(r.active) {
 		return
 	}
+	if r.recycleIsWatermark && r.sessionWakesWorked == 0 && len(r.pending) > 0 {
+		return
+	}
 	r.recycleSession(ctx, st, false)
 }
 
 // forceRecycle aborts a wedged active turn and starts a fresh session via the
 // clean recycle path, resetting r.active so pending wakes can flush.
-func (r *Runner) forceRecycle(ctx context.Context, reason string) {
+func (r *Runner) forceRecycle(ctx context.Context, reason string, operator bool) {
 	if !r.driverUp {
 		return
 	}
 	r.cfg.Logf("forcing session recycle: %s", reason)
+	r.recycleIsWatermark = false
+	r.recycleIsOperator = operator
 	st := r.update(func(s *RuntimeState) {
 		s.RequestRecycle(reason)
 	})
@@ -1137,7 +1435,7 @@ func (r *Runner) forceRecycle(ctx context.Context, reason string) {
 		if errors.Is(err, ErrNotRunning) {
 			r.update(func(s *RuntimeState) { s.ClearRecycle() })
 			if r.restart == nil {
-				r.scheduleRestart()
+				r.scheduleRestart(ctx)
 			}
 			return
 		}
@@ -1182,10 +1480,12 @@ func (r *Runner) recycleSession(ctx context.Context, st RuntimeState, forced boo
 	if err := r.call(ctx, func(c context.Context) error { return r.cfg.Driver.NewSession(c, boot) }); err != nil {
 		r.cfg.Logf("recycle failed, will retry: %v", err)
 		if errors.Is(err, ErrNotRunning) && r.restart == nil {
-			r.scheduleRestart()
+			r.scheduleRestart(ctx)
 		}
 		return
 	}
+	unproductive := !r.recycleIsOperator && r.sessionWakesWorked == 0
+	reason := st.RecycleReason
 	r.resetTriageWakes()
 	r.update(func(s *RuntimeState) {
 		s.SessionGeneration++
@@ -1194,10 +1494,15 @@ func (r *Runner) recycleSession(ctx context.Context, st RuntimeState, forced boo
 			applyPlugins(s, snap)
 		}
 	})
+	r.resetSessionCounters()
+	if unproductive {
+		r.recordUnproductiveRecycle(ctx, reason)
+	}
 	if forced {
 		r.awaitFreshSession = true
 	}
 	if boot != "" {
+		r.inBootstrap = true
 		r.markTurnActive() // the bootstrap prompt starts a turn
 	} else {
 		r.markTurnIdle()
