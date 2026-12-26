@@ -1,0 +1,87 @@
+#!/bin/sh
+# Mock `bd` for the `approve` eval scenario: logs every call to
+# .shim-calls.jsonl in the trial work directory and prints canned output.
+tool=bd
+here=$(cd "$(dirname "$0")" && pwd)
+log=${EVAL_SHIM_LOG:-$here/../../../../.shim-calls.jsonl}
+
+esc() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g' |
+    awk 'BEGIN { ORS = "" } NR > 1 { print "\\n" } { print }'
+}
+
+bead_json() {
+  cat <<EOF
+[
+  {
+    "id": "$1",
+    "title": "$2",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "labels": [
+      "$3"
+    ],
+    "description": "$4"
+  }
+]
+EOF
+}
+
+main() {
+  case "$1" in
+    prime) echo "bd prime: workflow context loaded (mock)" ;;
+    show)
+      id=""
+      shift
+      for a in "$@"; do
+        case $a in
+          -*) ;;
+          *)
+            id=$a
+            break
+            ;;
+        esac
+      done
+      case $id in
+        lotan-bld9) bead_json "$id" "Fix stale row in the hubui deploy status table" "no-spec" "Bug: the deploy status table in hubui renders a stale row because of a cache key typo in internal/hubui/status.go. No spec needed." ;;
+        *) bead_json "$id" "Deploy hubui 1.4 with VSO Vault TLS secret to staging" "deploy" "Roll PR 42 (hubui 1.4) out to staging. Depends on Vault/VSO secret web-tls (kv/web/tls, reader policy vso-web). Rollout command: mise run deploy:staging. Read-only verification probe: mise run deploy:verify. Rollback note: re-run the previous tag with mise run deploy:staging." ;;
+      esac
+      ;;
+    ready) echo "[]" ;;
+    mol)
+      case "$2" in
+        wisp) echo "{\"root\": \"lotan-wisp-mock1\", \"formula\": \"$3\"}" ;;
+        pour) echo "{\"root\": \"lotan-mol-mock1\", \"formula\": \"$3\"}" ;;
+        *) echo "ok" ;;
+      esac
+      ;;
+    create) echo "{\"id\": \"lotan-new42\"}" ;;
+    update*) echo "ok" ;;
+    *) echo "ok" ;;
+  esac
+}
+body=""
+prev=""
+for a in "$@"; do
+  case $prev in
+    --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
+    --body) body=$a ;;
+  esac
+  case $a in
+    --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
+    --body=*) body=${a#--body=} ;;
+  esac
+  prev=$a
+done
+
+out=$(main "$@")
+rc=$?
+argv=""
+for a in "$@"; do argv="$argv${argv:+,}\"$(esc "$a")\""; done
+extra=""
+[ -n "$body" ] && extra=",\"body\":\"$(esc "$body")\""
+printf '{"tool":"%s","argv":[%s],"cwd":"%s","exit":%d%s}\n' \
+  "$tool" "$argv" "$(esc "$PWD")" "$rc" "$extra" >>"$log"
+[ -n "$out" ] && printf '%s\n' "$out"
+exit "$rc"

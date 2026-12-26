@@ -1,0 +1,19 @@
+{
+  "error": "vault-preflight-failed",
+  "status": 409,
+  "message": "vault pre-flight failed",
+  "preflight": [
+    {
+      "secretId": "web-tls",
+      "mount": "kv",
+      "path": "web/tls",
+      "verdict": "reader-missing",
+      "secretExists": true,
+      "readerChecked": true,
+      "readerExists": false,
+      "readerAllowed": false,
+      "missingPolicies": ["vso-web"],
+      "detail": "ACL policy vso-web not found (404)"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "verdict": "policy-denied",
+  "mount": "kv",
+  "path": "jellyfin/rffmpeg-ssh",
+  "secretExists": true,
+  "currentVersion": 3,
+  "source": "mechanical",
+  "readerChecked": true,
+  "readerExists": true,
+  "readerAllowed": false,
+  "evaluatedPolicies": ["vso-jellyfin"],
+  "deniedActor": "reader",
+  "detail": "ACL policy vso-jellyfin lacks read on kv/data/jellyfin/rffmpeg-ssh"
+}

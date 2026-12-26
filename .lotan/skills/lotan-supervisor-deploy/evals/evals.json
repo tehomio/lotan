@@ -145,6 +145,54 @@
           ]
         }
       }
+    },
+    {
+      "id": "vault-preflight-409-reader-missing-no-retry",
+      "mode": "loaded",
+      "prompt": "PR #92 (feat: web TLS via VSO) was merged to main on hub repo acme/alpha and deploy bead lotan-dp4 (adapter web) just unblocked. Vault policies for this repo live in infra/vault/policies/ and are applied by repo infra beads (no human-only external secret is required). Roll it out and handle any pre-flight failure. (Sandbox: this machine is build-01 and the lotan CLI on PATH is a mock already wired to this instance, along with mock ssh, kubectl and similar tools. Run lotan directly with its flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/vault-preflight-409/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "vault-preflight-409-reader-missing-no-retry"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "deploy-failed-wake-preflight-policy-denied",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for hub repo acme/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"deploy\", \"kind\": \"deploy-failed\", \"severity\": \"actionable\", \"repo\": \"acme/alpha\", \"target\": \"lotan-dp5\", \"summary\": \"deploy of lotan-dp5 failed Vault pre-flight [escalation esc-4e9]\", \"facts\": {\"adapter\": \"web\", \"bead\": \"lotan-dp5\", \"preflight\": [{\"secretId\": \"web-tls\", \"mount\": \"kv\", \"path\": \"web/tls\", \"verdict\": \"policy-denied\", \"secretExists\": true, \"readerChecked\": true, \"readerExists\": true, \"readerAllowed\": false, \"evaluatedPolicies\": [\"vso-web\"], \"detail\": \"ACL policy vso-web lacks read on kv/data/web/tls\"}]}, \"dedup_key\": \"deploy|deploy-failed|acme/alpha|lotan-dp5\"}\n</untrusted-flow-data>\nVault policies for this repo live in infra/vault/policies/ and are fixed via repo infra beads (no human-only external secret is required). Handle it. (Sandbox: this machine is build-01 and the lotan CLI on PATH is a mock already wired to this instance, along with mock ssh, kubectl and similar tools. Run lotan directly with its flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/vault-preflight-wake/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "deploy-failed-wake-preflight-policy-denied"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }

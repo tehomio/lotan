@@ -37,6 +37,12 @@ case "$cmdline" in
     fi
     ;;
   *" supervisor deploy "*) emit deploy.json ;;
+  *" supervisor vault status "*) echo '{"reachable":true,"initialized":true,"sealed":false,"tokenValid":true,"tokenTtlSeconds":3600}' ;;
+  *" supervisor vault probe "*)
+    if [ -n "$data" ] && [ -f "$data/vault-probe.json" ]; then emit vault-probe.json
+    else echo '{"verdict":"present","mount":"kv","path":"web/tls","secretExists":true,"currentVersion":1}'; fi ;;
+  *" supervisor vault seed "*) echo '{"mount":"kv","path":"web/tls","mode":"create-only","version":1,"noop":false}' ;;
+  *" supervisor bead list "*) echo '{"beads":[]}' ;;
   *" supervisor bead show "*) emit bd-show.json ;;
   *" supervisor bead close "*) echo '{"id":"lotan-dp1","status":"closed"}' ;;
   *" supervisor bead create "*) echo '{"bead":{"id":"lotan-fix1","status":"open","drained":true}}' ;;

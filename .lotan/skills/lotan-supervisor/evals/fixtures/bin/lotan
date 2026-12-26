@@ -52,6 +52,9 @@ case "$cmdline" in
   *" supervisor bead update "*) echo '{"id":"updated","status":"open"}' ;;
   *" supervisor branch reset "*) echo '{"error":"reset-cap-reached"}' >&2; exit 1 ;;
   *" supervisor clear-exhausted "* | *" supervisor kill-pane "* | *" supervisor drain add "*) echo "ok" ;;
+  *" supervisor vault status "*) echo '{"reachable":true,"initialized":true,"sealed":false,"tokenValid":true,"tokenTtlSeconds":3600}' ;;
+  *" supervisor vault probe "*) echo '{"verdict":"present","mount":"kv","path":"app/config","secretExists":true,"currentVersion":1}' ;;
+  *" supervisor vault seed "*) echo '{"mount":"kv","path":"app/config","mode":"create-only","version":1,"noop":false}' ;;
   *" release owner take "* | *" release owner return "*) echo '{"error":"forbidden","message":"admin role required"}' >&2; exit 1 ;;
   *" release owner "*)
     if [ -f "$data/release-owner.json" ]; then emit release-owner.json; else echo '{"schema":"lotan.release.owner/v1","hubRepoId":"acme/alpha","ownerRole":"supervisor","ownerName":"supervisor","prs":[],"epics":[],"generation":0}'; fi ;;
