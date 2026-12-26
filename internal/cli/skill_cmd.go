@@ -269,13 +269,18 @@ skills carrying their advertised siblings as catalog) that eval run and eval
 score detect. --affected drops every skill whose content is identical to
 origin/main, whatever the ref; when nothing is left the suite is empty, and
 run and score pass it with no model call. Corpus prepare stages, per skill,
-the newest earlier passing result (0 invalid, 0 missing; from --reuse-from
-suites, default every .lotan/eval-runs/*/ suite) whose skill package,
+the newest earlier passing result (0 invalid, 0 missing; from the evidence
+store plus --reuse-from suites, default every .lotan/eval-runs/*/ suite)
+whose skill package,
 sandbox inputs, cases, trial count and catalog descriptions are identical;
 eval run reuses it only when the model (explicit --model or the harness's
 resolved default model), judge model, harness and runner versions, sandbox
 mode, timeout and credential source also match, and runs every other skill in
-full. --no-reuse forces a full run.
+full. --no-reuse forces a full run. The evidence store,
+<git-common-dir>/lotan/eval-evidence (outside git ~/.lotan/eval-evidence),
+is shared by every worktree and survives worktree removal: eval run publishes
+each run skill's verified evidence to it, and prepare backfills it from its
+reuse sources.
 eval run --parallel runs up to 8 trials at once; --max-cost-usd
 stops starting trials and judgments once spend reaches the cap, or at the
 first call it cannot price, and exits 1 with unstarted trials missing.

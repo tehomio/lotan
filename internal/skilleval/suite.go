@@ -68,6 +68,10 @@ type SuiteOptions struct {
 	// from; empty is every .lotan/eval-runs/*/ suite under the working
 	// directory.
 	ReuseFrom []string
+	// EvidenceStore is the durable evidence store prepare also stages reuse
+	// candidates from and backfills with every verifiable reuse source; ""
+	// is none. NoReuse skips it.
+	EvidenceStore string
 	// Now is the clock for the default suite name; nil is time.Now.
 	Now func() time.Time
 }
@@ -166,7 +170,10 @@ func PrepareSuite(opts SuiteOptions) (SuitePrepareResult, error) {
 	suite := SuitePlan{Schema: SuiteSchema, Mode: mode, Filter: opts.Filters, AffectedRef: opts.Affected, Repeats: opts.Repeats,
 		MainRef: sel.mainRef, MainCommit: sel.mainCommit, ExcludedIdenticalToMain: sel.excluded, Skills: []SuiteSkillEntry{}}
 	suite.Commit, suite.Dirty = headState(root)
-	var sources []reuseSource
+	var (
+		sources []reuseSource
+		store   string
+	)
 	if !opts.NoReuse {
 		dirs := opts.ReuseFrom
 		if len(dirs) == 0 {
@@ -184,6 +191,7 @@ func PrepareSuite(opts SuiteOptions) (SuitePrepareResult, error) {
 			}
 		}
 		sources = loadReuseSources(abs)
+		store = opts.EvidenceStore
 	}
 	plans := make([]staged, len(selected))
 	for i, s := range selected {
@@ -203,11 +211,12 @@ func PrepareSuite(opts SuiteOptions) (SuitePrepareResult, error) {
 		suite.TotalCases += res.Cases
 		suite.TotalTrials += res.Trials
 	}
+	ingestSources(store, sources)
 	out, err := planDir(PrepareOptions{Out: opts.Out, Now: opts.Now}, "suite")
 	if err != nil {
 		return SuitePrepareResult{}, err
 	}
-	if err := writeSuite(out, &suite, plans, sources); err != nil {
+	if err := writeSuite(out, &suite, plans, sources, store); err != nil {
 		_ = os.RemoveAll(out)
 		return SuitePrepareResult{}, fmt.Errorf("skill eval prepare: %w", err)
 	}
@@ -418,8 +427,8 @@ func suiteCatalog(s corpusSkill, corpus []corpusSkill, shared []skillPackage, ex
 }
 
 // writeSuite writes every child plan, stages reuse candidates from
-// sources, then writes suite.json with their digests.
-func writeSuite(out string, suite *SuitePlan, plans []staged, sources []reuseSource) error {
+// sources and the evidence store, then writes suite.json with their digests.
+func writeSuite(out string, suite *SuitePlan, plans []staged, sources []reuseSource, store string) error {
 	if err := mkdirPrivate(out); err != nil {
 		return err
 	}
@@ -440,7 +449,7 @@ func writeSuite(out string, suite *SuitePlan, plans []staged, sources []reuseSou
 		}
 		e.PlanSHA256 = sum
 	}
-	if err := stageReuse(out, suite, sources); err != nil {
+	if err := stageReuse(out, suite, sources, store); err != nil {
 		return err
 	}
 	return writePrivateJSON(filepath.Join(out, suiteFile), suite)
@@ -674,14 +683,18 @@ func RunSuite(ctx context.Context, suiteDir string, opts RunOptions) (SuiteRunSu
 		}
 		man.Decisions = append(man.Decisions, d)
 	}
+	published := run[:0:0]
 	for _, u := range run {
 		if werr := writeRunManifest(u, suiteDir, suite, id, completed); werr != nil {
 			errs = append(errs, fmt.Errorf("skill eval run: %w", werr))
+			continue
 		}
+		published = append(published, u)
 	}
 	if werr := writePrivateJSON(filepath.Join(suiteDir, runManifestFile), man); werr != nil {
 		errs = append(errs, fmt.Errorf("skill eval run: %w", werr))
 	}
+	publishRun(opts.EvidenceStore, id, published, entries, opts)
 	return sum, errors.Join(append([]error{err}, errs...)...)
 }
 

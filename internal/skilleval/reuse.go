@@ -560,27 +560,29 @@ func loadReuseSources(dirs []string) []reuseSource {
 }
 
 // findCandidate is the newest earlier child plan (or earlier reused copy,
-// keeping its original provenance) that passes checkCandidate for e.
-func findCandidate(sources []reuseSource, e SuiteSkillEntry, key string) (string, *RunManifest) {
+// keeping its original provenance), from the source suites or the evidence
+// store's entries for key, that passes checkCandidate for e.
+func findCandidate(sources []reuseSource, store string, e SuiteSkillEntry, key string) (string, *RunManifest) {
 	var (
 		best     string
 		bestM    *RunManifest
 		bestTime time.Time
 	)
+	var dirs []string
 	for _, src := range sources {
 		d, ok := src.run.decision(e.Name)
 		if !ok {
 			continue
 		}
-		var dir string
 		switch d.Decision {
 		case DecisionRun:
-			dir = filepath.Join(src.dir, suiteSkills, e.Name)
+			dirs = append(dirs, filepath.Join(src.dir, suiteSkills, e.Name))
 		case DecisionReused:
-			dir = filepath.Join(src.dir, suiteReused, e.Name)
-		default:
-			continue
+			dirs = append(dirs, filepath.Join(src.dir, suiteReused, e.Name))
 		}
+	}
+	dirs = append(dirs, storeEntries(store, e.Name, key)...)
+	for _, dir := range dirs {
 		m, err := checkCandidate(dir, e, key)
 		if err != nil {
 			continue
@@ -647,11 +649,12 @@ func copyEvidence(src, dst string) error {
 }
 
 // stageReuse copies, for every suite skill, the newest earlier passing
-// child plan whose reuse key equals the fresh child's under reused/<name>/
-// and records it as the entry's reuse candidate. The fresh child stays
-// staged, so a run that cannot reuse it falls back at no cost.
-func stageReuse(out string, suite *SuitePlan, sources []reuseSource) error {
-	if len(sources) == 0 {
+// child plan (from sources or the evidence store) whose reuse key equals the
+// fresh child's under reused/<name>/ and records it as the entry's reuse
+// candidate. The fresh child stays staged, so a run that cannot reuse it
+// falls back at no cost.
+func stageReuse(out string, suite *SuitePlan, sources []reuseSource, store string) error {
+	if len(sources) == 0 && store == "" {
 		return nil
 	}
 	for i := range suite.Skills {
@@ -660,7 +663,7 @@ func stageReuse(out string, suite *SuitePlan, sources []reuseSource) error {
 		if err != nil {
 			continue
 		}
-		src, m := findCandidate(sources, *e, key)
+		src, m := findCandidate(sources, store, *e, key)
 		if m == nil {
 			continue
 		}

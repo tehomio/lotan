@@ -103,9 +103,18 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
   `suite.json` (`lotan.skill.eval.suite/v1`) with a frozen `plan_sha256` per
   child plan.
 - **Reuse is the default** in corpus mode. `prepare` stages, per skill, the
-  newest earlier passing result with an identical reuse key from
-  `.lotan/eval-runs/*/` (or repeatable `--reuse-from <suite-dir>`), and always
-  stages the fresh child plan too. Only a skill that passed with `0` invalid
+  newest earlier passing result with an identical reuse key from the
+  evidence store and `.lotan/eval-runs/*/` (or repeatable
+  `--reuse-from <suite-dir>`, which adds to the store rather than replacing
+  it), and always stages the fresh child plan too. The evidence store is
+  `<git-common-dir>/lotan/eval-evidence/` (outside git,
+  `~/.lotan/eval-evidence/`): every worktree of a repository shares it and it
+  survives worktree removal. `run` publishes every run skill's verified
+  evidence to it (passing or not; a non-passing result never replaces a
+  passing one, and a publish failure is only a warning), and `prepare`
+  backfills it from every verifiable reuse source. An entry is keyed by skill,
+  reuse key and run identity and re-verified like any other source; a
+  tampered entry is silently not a candidate. Only a skill that passed with `0` invalid
   and `0` missing trials and identical inputs is reused: its package (body,
   frontmatter, references, evals, fixtures, graders), the sandbox `inputs/`
   (including `bin/` shims), the case and rubric digests, the trial counts, the
@@ -117,8 +126,8 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
   cases, never only the failing case. Any doubt (a missing or unparsable record
   or manifest, a digest mismatch, an unknown harness or runner version such as
   a dirty dev build, an unresolvable default model, mixed models) means the
-  skill runs again. `--no-reuse` forces a full run. Reused skills run no trial
-  and spend nothing against the cap.
+  skill runs again. `--no-reuse` forces a full run and skips the store.
+  Reused skills run no trial and spend nothing against the cap.
 - `run` refuses without `--approve-model-run` (exit `2`). `--parallel N`
   (`1..8`, default `1`) bounds concurrent trials. `--max-cost-usd F` fails
   closed: spend is priced from Pi usage and `internal/pricing`, an unpriced

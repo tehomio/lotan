@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/evalcore"
+	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/skilleval"
 )
 
@@ -36,6 +38,36 @@ const (
 // this entrypoint asks for it (a test swaps the factory for a runner without).
 var newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string, unsafeNoSandbox bool) skilleval.Runner {
 	return &skilleval.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir, EnableSubreaper: true, UnsafeNoSandbox: unsafeNoSandbox}
+}
+
+// evalEvidenceStore resolves the default skill eval evidence store for a
+// directory (with the working directory as a git fallback when cwdFallback).
+// TestMain swaps it so no test writes to the host repository's git dir or
+// the real $HOME.
+var evalEvidenceStore = func(dir string, cwdFallback bool) string {
+	cwd := ""
+	if cwdFallback {
+		cwd, _ = os.Getwd()
+	}
+	return resolveEvalEvidenceStore(dir, cwd, fspath.PrivateRoot)
+}
+
+// resolveEvalEvidenceStore is <git-common-dir>/lotan/eval-evidence of the
+// repository holding dir, else of the one holding cwd (when set), else
+// <private root>/eval-evidence; "" when none resolves.
+func resolveEvalEvidenceStore(dir, cwd string, privateRoot func() (string, error)) string {
+	for _, d := range []string{dir, cwd} {
+		if d == "" {
+			continue
+		}
+		if store, ok := skilleval.GitEvidenceStore(d); ok {
+			return store
+		}
+	}
+	if root, err := privateRoot(); err == nil && root != "" {
+		return filepath.Join(root, "eval-evidence")
+	}
+	return ""
 }
 
 // evalHostLogin decides whether an approved run borrows the local Pi login.
@@ -171,6 +203,13 @@ func runEvalPrepare(argv []string, opts options, stdout, stderr io.Writer) int {
 	}
 	if corpus {
 		suite.Catalog, suite.Out, suite.Repeats = o.Catalog, o.Out, o.Repeats
+		if !suite.NoReuse {
+			root := suite.Root
+			if root == "" {
+				root = "."
+			}
+			suite.EvidenceStore = evalEvidenceStore(root, false)
+		}
 		res, err := skilleval.PrepareSuite(suite)
 		if err != nil {
 			return admissionError(stderr, err)
@@ -276,6 +315,9 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		RunnerVersion: evalRunnerVersion(), UnsafeNoSandbox: unsafeNoSandbox, Credentials: evalCredentials(keyEnv, hostDir),
 	}
 	if isSuite {
+		if !judgeOnly {
+			ro.EvidenceStore = evalEvidenceStore(plan, true)
+		}
 		sum, err := skilleval.RunSuite(ctx, plan, ro)
 		if err != nil {
 			return admissionError(stderr, err)

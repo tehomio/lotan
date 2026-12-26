@@ -110,6 +110,9 @@ func TestMain(m *testing.M) {
 	}
 	_ = os.Setenv("HERDR_SOCKET_PATH", filepath.Join(herdrDir, "absent", "herdr.sock"))
 	zellijRunner = unscriptedZellijRunner{}
+	// No skill eval test publishes to or reads from the host repository's
+	// evidence store (its git common dir) unless it asks to.
+	evalEvidenceStore = func(string, bool) string { return "" }
 	code := m.Run()
 	removeLotanBinary()
 	_ = os.RemoveAll(state)

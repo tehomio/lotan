@@ -73,6 +73,10 @@ type RunOptions struct {
 	// (key-env variable names, the host login, or none) without any value;
 	// empty is unknown and reuses nothing.
 	Credentials string
+	// EvidenceStore is the durable evidence store a suite run publishes
+	// every run skill's verified evidence to, passing or not; "" is none.
+	// A publish failure is a progress warning, never a run error.
+	EvidenceStore string
 }
 
 // MaxParallel caps RunOptions.Parallel.
