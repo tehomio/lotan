@@ -271,6 +271,9 @@ func testIncidentActionQueries(t *testing.T, s Store) {
 		act("a4", "succeeded", t0.Add(30*time.Minute)),
 		act("a5", "failed", t0.Add(40*time.Minute)),
 		act("a6", "aborted", t0.Add(50*time.Minute)),
+		// Newest row and inside the queried window, yet not an attempt: it must
+		// not count, become the latest attempt, or break the failure streak.
+		act("a7", "cooldown_blocked", t0.Add(52*time.Minute)),
 	} {
 		if err := s.UpsertIncidentAction(ctx, a); err != nil {
 			t.Fatalf("UpsertIncidentAction(%s): %v", a.ActionID, err)
@@ -621,25 +624,33 @@ func testIncidentRepoDelete(t *testing.T, s Store) {
 			t.Fatal(err)
 		}
 	}
+	// Capture incident IDs before the delete so the post-delete counts query
+	// the deleted repo's rows directly rather than whatever incidents survive.
+	ids := map[string]string{}
+	for _, repo := range []string{"o/r", "o/keep"} {
+		in, err := s.ListIncidents(ctx, IncidentFilter{HubRepoID: repo})
+		if err != nil || len(in) != 1 {
+			t.Fatalf("ListIncidents(%s) = %+v, %v; want 1", repo, in, err)
+		}
+		ids[repo] = in[0].IncidentID
+	}
 	if err := s.DeleteRepo(ctx, "o/r"); err != nil {
 		t.Fatal(err)
 	}
-	counts := func(repo string) (inc, ev, act, chk, note int) {
+	counts := func(repo, incidentID string) (inc, ev, act, chk, note int) {
 		in, _ := s.ListIncidents(ctx, IncidentFilter{HubRepoID: repo})
 		inc = len(in)
-		for _, i := range in {
-			e, _ := s.ListIncidentEvents(ctx, i.IncidentID, 0)
-			ev += len(e)
-		}
-		a, _ := s.ListIncidentActions(ctx, IncidentActionFilter{HubRepoID: repo})
+		e, _ := s.ListIncidentEvents(ctx, incidentID, 0)
+		ev = len(e)
+		a, _ := s.ListIncidentActions(ctx, IncidentActionFilter{IncidentID: incidentID})
 		c, _ := s.ListIncidentChecks(ctx, repo, "", 0)
 		n, _ := s.ListNotifications(ctx, NotificationFilter{HubRepoID: repo})
 		return inc, ev, len(a), len(c), len(n)
 	}
-	if inc, ev, act, chk, note := counts("o/r"); inc+ev+act+chk+note != 0 {
+	if inc, ev, act, chk, note := counts("o/r", ids["o/r"]); inc+ev+act+chk+note != 0 {
 		t.Fatalf("deleted repo left incidents=%d events=%d actions=%d checks=%d notifications=%d", inc, ev, act, chk, note)
 	}
-	if inc, ev, act, chk, note := counts("o/keep"); inc != 1 || ev != 1 || act != 1 || chk != 1 || note != 1 {
+	if inc, ev, act, chk, note := counts("o/keep", ids["o/keep"]); inc != 1 || ev != 1 || act != 1 || chk != 1 || note != 1 {
 		t.Fatalf("other repo lost rows: incidents=%d events=%d actions=%d checks=%d notifications=%d", inc, ev, act, chk, note)
 	}
 }
