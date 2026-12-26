@@ -29,10 +29,12 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
@@ -365,13 +367,17 @@ func TestServeRefusesAnInvalidSupervisorConfigWithAUsageError(t *testing.T) {
 	t.Run("invalid document", func(t *testing.T) {
 		privateHome(t)
 		setServerEnv(t, envListen, "127.0.0.1:0")
+		dbPath := filepath.Join(t.TempDir(), "should-not-open.sqlite")
 		var stderr bytes.Buffer
-		args := []string{"serve", "--supervisor-config", writeSupervisorConfig(t, "[release_train]\nwatch = true\nbogus = 1\n")}
+		args := []string{"serve", "--db-dsn", dbPath, "--supervisor-config", writeSupervisorConfig(t, "[release_train]\nwatch = true\nbogus = 1\n")}
 		if code := run(context.Background(), args, io.Discard, &stderr, nil); code != 2 {
 			t.Fatalf("serve = %d, want 2 (stderr %q)", code, stderr.String())
 		}
 		if !strings.Contains(stderr.String(), "supervisor-config") {
 			t.Fatalf("stderr %q does not name --supervisor-config", stderr.String())
+		}
+		if _, err := os.Stat(dbPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("hub store %s should not be opened on exit 2 (stat err = %v)", dbPath, err)
 		}
 	})
 	t.Run("missing file", func(t *testing.T) {
@@ -1422,6 +1428,71 @@ auto_file_fix_bead = false
 	}
 }
 
+func TestSupervisorHostReleasePipelineFailsClosedWhenForgeIsNil(t *testing.T) {
+	ctx := context.Background()
+	st, err := hubstore.Open(ctx, hubstore.Config{Driver: DBDriverSQLite, DSN: filepath.Join(t.TempDir(), "hub.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/app", RepoName: "org/app", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+
+	sup, err := ParseSupervisorConfig(`
+[release_pipeline]
+enabled = true
+require_attestation_for_release_pr = true
+
+[repos."org/app".release_pipeline]
+archetype = "versioned-artifact"
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := hubserver.New(hubserver.Options{Store: st, AuthToken: "admin-tok"})
+	host, err := supervisorHost(sup, supervisorHostDeps{
+		Forge: nil, Store: st, Server: srv, Changes: srv.Registry(),
+		Mirrors: &hubcloseout.Mirrors{Dir: t.TempDir()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		mainSHA = "1111111111111111111111111111111111111111"
+		relSHA  = "2222222222222222222222222222222222222222"
+	)
+	now := time.Now().UTC()
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-promoting-1", HubRepoID: "org/app", Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindPatch, State: hubstore.ReleasePlanPromoting,
+		RCHeadSHA: mainSHA, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+		HubRepoID: "org/app", PRNumber: 12, HeadRef: "release-please--branches--main", BaseRef: "main",
+		HeadSHA: relSHA, BaseSHA: mainSHA, State: hubstore.ReleasePRReleased,
+		Version: "1.2.3", BumpKind: hubstore.ReleasePRBumpPatch,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// With deps.Forge == nil, ReleasePipelineManager.Forge must remain an untyped
+	// nil (no nil-pointer panic on base-commit verification) and fail closed.
+	if err := host.SyncReleasePipeline(ctx); err != nil {
+		t.Fatalf("SyncReleasePipeline = %v", err)
+	}
+	plan, err := st.GetReleasePlan(ctx, "plan-promoting-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.State != hubstore.ReleasePlanPromoting {
+		t.Fatalf("plan.State = %q, want %q (must fail closed without forge)", plan.State, hubstore.ReleasePlanPromoting)
+	}
+}
+
 func TestServeWiresReleasePipelineSoakFailureFreezeCallback(t *testing.T) {
 	clearForgeEnv(t)
 	ctx := context.Background()
@@ -1669,5 +1740,237 @@ enabled = true
 	code, body = api(t, http.MethodPost, base+"/release-steps/nope/claim", admin, `{"nonce":"n"}`)
 	if code != http.StatusUnauthorized {
 		t.Fatalf("POST claim with a hub token = %d (%s), want 401 from the OIDC verifier", code, body)
+	}
+}
+
+func TestServeWiresVaultServiceAndDeployPreflight(t *testing.T) {
+	privateHome(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	vaultSrv := newFakeVault(t)
+
+	// Create a bare git remote with one commit on main so POST /deploy's commit check passes.
+	remote := filepath.Join(dir, "remote.git")
+	work := filepath.Join(dir, "work")
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "--bare", "--initial-branch=main", remote)
+	runGit("init", "--initial-branch=main", work)
+	writeFile(t, filepath.Join(work, "README.md"), "hello\n")
+	runGit("-C", work, "add", "README.md")
+	runGit("-C", work, "commit", "-m", "init")
+	runGit("-C", work, "remote", "add", "origin", remote)
+	runGit("-C", work, "push", "-u", "origin", "main")
+	headSHA := runGit("-C", work, "rev-parse", "HEAD")
+
+	dbPath := filepath.Join(dir, "hub.sqlite")
+	st, err := hubstore.Open(ctx, hubstore.Config{Driver: hubstore.DriverSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "repo-1", RepoName: "Org/App", GitRemoteURL: remote, DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	marker := filepath.Join(dir, "deployed")
+	adapterScript := filepath.Join(dir, "deploy.sh")
+	if err := os.WriteFile(adapterScript, []byte("#!/bin/sh\necho ok > '"+marker+"'\n"), 0o700); err != nil { //nolint:gosec // test deploy script
+		t.Fatal(err)
+	}
+
+	vaultSrv.kvVer["app/deleted"] = 1
+	vaultSrv.kvDeleted["app/deleted"] = true
+
+	tokFile := writeFile(t, filepath.Join(dir, "vault-token"), "hvs.server-broker-token\n")
+	cfgDoc := fmt.Sprintf(`
+[vault]
+address = %q
+token_file = %q
+probe_policy = "lotan-probe"
+seed_policy = "lotan-seed"
+probe_ttl = "30s"
+seed_ttl = "30s"
+default_mount = "kv"
+
+[vault.secrets."app-key"]
+repos = ["org/app"]
+source = "mechanical"
+path = "app/key"
+generator = "random"
+encoding = "hex"
+length = 32
+required_keys = ["value"]
+
+[vault.secrets."ext-api"]
+repos = ["org/app"]
+source = "human"
+path = "app/ext-api"
+required_keys = ["api_token"]
+
+[vault.secrets."deleted-key"]
+repos = ["org/app"]
+source = "mechanical"
+path = "app/deleted"
+generator = "random"
+encoding = "hex"
+length = 32
+required_keys = ["value"]
+
+[repos."org/app".vault]
+probe_prefixes = ["kv/app/"]
+seed_prefixes = ["kv/app/"]
+
+[deploy.adapters.rollout]
+command = [%q]
+
+[[deploy.adapters.rollout.preflight_vault]]
+secret_id = "app-key"
+auto_seed_mechanical = true
+seed_mode = "create-only"
+`, vaultSrv.srv.URL, tokFile, adapterScript)
+
+	cfgPath := writeSupervisorConfig(t, cfgDoc)
+	var stderr lockedBuffer
+	addr := startServe(t, &stderr, "--db-dsn", dbPath, "--supervisor-config", cfgPath)
+	admin, err := hubserver.ReadToken(config.DefaultServerTokenFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "http://" + addr + "/api/v1"
+
+	// 1. GET /vault/status returns health + repo-scoped non-secret registry summary.
+	code, body := api(t, http.MethodGet, base+"/repos/repo-1/vault/status", admin, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /vault/status = %d (%s), want 200", code, body)
+	}
+	var stResp hubserver.VaultStatus
+	if err := json.Unmarshal([]byte(body), &stResp); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if !stResp.Reachable || !stResp.TokenValid || stResp.DefaultMount != "kv" || len(stResp.Secrets) != 3 {
+		t.Fatalf("unexpected VaultStatus: %+v", stResp)
+	}
+
+	// 2. POST /vault/probe reports missing before seeding.
+	code, body = api(t, http.MethodPost, base+"/repos/repo-1/vault/probe", admin, `{"secretId":"app-key"}`)
+	if code != http.StatusOK || !strings.Contains(body, `"verdict":"missing"`) {
+		t.Fatalf("POST /vault/probe = %d (%s), want 200 verdict=missing", code, body)
+	}
+
+	// 3. POST /vault/seed refuses source="human" even under seed_prefixes.
+	code, body = api(t, http.MethodPost, base+"/repos/repo-1/vault/seed", admin, `{"secretId":"ext-api"}`)
+	if code != http.StatusForbidden || !strings.Contains(body, "human-secret-denied") {
+		t.Fatalf("POST /vault/seed(human) = %d (%s), want 403 human-secret-denied", code, body)
+	}
+
+	// 4. POST /deploy with an extra missing human pre-flight spec auto-seeds the
+	// adapter's mechanical secret, refuses the human secret, fails closed with
+	// 409 vault-preflight-failed, and never executes the deploy adapter.
+	deployReq := fmt.Sprintf(`{"adapter":"rollout","deploySha":%q,"preflightVault":[{"secretId":"ext-api","autoSeedMechanical":true}]}`, headSHA)
+	code, body = api(t, http.MethodPost, base+"/repos/repo-1/deploy", admin, deployReq)
+	if code != http.StatusConflict || !strings.Contains(body, "vault-preflight-failed") {
+		t.Fatalf("POST /deploy (missing human secret) = %d (%s), want 409 vault-preflight-failed", code, body)
+	}
+	var pfErrResp struct {
+		Error     string                           `json:"error"`
+		Preflight []hubdeploy.VaultPreflightResult `json:"preflight"`
+	}
+	if err := json.Unmarshal([]byte(body), &pfErrResp); err != nil {
+		t.Fatalf("decode 409 deploy body: %v", err)
+	}
+	if len(pfErrResp.Preflight) != 2 {
+		t.Fatalf("len(preflight) = %d (%+v), want 2", len(pfErrResp.Preflight), pfErrResp.Preflight)
+	}
+	if pfErrResp.Preflight[0].Verdict != hubvault.VerdictPresent || !pfErrResp.Preflight[0].Seeded || pfErrResp.Preflight[0].SeedVersion != 1 {
+		t.Fatalf("mechanical preflight result = %+v, want present + seeded v1", pfErrResp.Preflight[0])
+	}
+	if pfErrResp.Preflight[1].Verdict != hubvault.VerdictMissing || pfErrResp.Preflight[1].Seeded {
+		t.Fatalf("human preflight result = %+v, want missing + not seeded", pfErrResp.Preflight[1])
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("deploy adapter marker stat err = %v, want os.ErrNotExist on failed pre-flight", err)
+	}
+
+	// 4b. POST /deploy with a destroyed mechanical secret and add-missing-keys
+	// auto-seed fails closed with ErrSecretDeleted and audits vault.seed as AuditDenied.
+	deletedDeployReq := fmt.Sprintf(`{"adapter":"rollout","deploySha":%q,"preflightVault":[{"secretId":"deleted-key","autoSeedMechanical":true,"seedMode":"add-missing-keys"}]}`, headSHA)
+	code, body = api(t, http.MethodPost, base+"/repos/repo-1/deploy", admin, deletedDeployReq)
+	if code == http.StatusOK {
+		t.Fatalf("POST /deploy (destroyed mechanical secret) = %d (%s), want non-200 failure", code, body)
+	}
+
+	// 5. POST /deploy with only the adapter's mechanical pre-flight (now seeded)
+	// passes pre-flight and runs the deploy adapter.
+	code, body = api(t, http.MethodPost, base+"/repos/repo-1/deploy", admin, fmt.Sprintf(`{"adapter":"rollout","deploySha":%q}`, headSHA))
+	if code != http.StatusOK {
+		t.Fatalf("POST /deploy (mechanical secret present) = %d (%s), want 200", code, body)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("deploy adapter did not run after pre-flight passed: %v", err)
+	}
+
+	// 6. Verify audit rows recorded vault.probe, vault.seed (ok + denied), and
+	// deploy.exec with zero secret values echoed in audit or server logs.
+	auditCode, auditBody := api(t, http.MethodGet, base+"/audit?hub_repo_id=repo-1&limit=50", admin, "")
+	if auditCode != http.StatusOK {
+		t.Fatalf("GET /audit = %d (%s), want 200", auditCode, auditBody)
+	}
+	var auditResp struct {
+		Entries []struct {
+			Action  string `json:"action"`
+			Target  string `json:"target"`
+			Outcome string `json:"outcome"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal([]byte(auditBody), &auditResp); err != nil {
+		t.Fatalf("decode audit: %v", err)
+	}
+	var sawProbe, sawSeedOK, sawSeedDenied, sawDeletedSeedDenied, sawDeployDenied, sawDeployOK bool
+	for _, e := range auditResp.Entries {
+		switch {
+		case e.Action == "vault.probe" && e.Outcome == hubstore.AuditOK:
+			sawProbe = true
+		case e.Action == "vault.seed" && e.Outcome == hubstore.AuditOK:
+			sawSeedOK = true
+		case e.Action == "vault.seed" && e.Target == "deleted-key" && e.Outcome == hubstore.AuditDenied:
+			sawDeletedSeedDenied = true
+		case e.Action == "vault.seed" && e.Outcome == hubstore.AuditDenied:
+			sawSeedDenied = true
+		case e.Action == "deploy.exec" && e.Outcome == hubstore.AuditDenied:
+			sawDeployDenied = true
+		case e.Action == "deploy.exec" && e.Outcome == hubstore.AuditOK:
+			sawDeployOK = true
+		}
+	}
+	if !sawProbe || !sawSeedOK || !sawSeedDenied || !sawDeletedSeedDenied || !sawDeployDenied || !sawDeployOK {
+		t.Fatalf("audit rows missing expected actions: probe=%v seedOK=%v seedDenied=%v deletedSeedDenied=%v deployDenied=%v deployOK=%v",
+			sawProbe, sawSeedOK, sawSeedDenied, sawDeletedSeedDenied, sawDeployDenied, sawDeployOK)
+	}
+	secretVals := vaultSrv.writtenValues()
+	if len(secretVals) == 0 {
+		t.Fatal("expected fake Vault to record seeded secret value")
+	}
+	for _, sv := range secretVals {
+		if strings.Contains(auditBody, sv) {
+			t.Fatal("audit response leaked secret value")
+		}
+		if strings.Contains(stderr.String(), sv) {
+			t.Fatal("server stderr leaked secret value")
+		}
 	}
 }

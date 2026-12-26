@@ -950,7 +950,12 @@ func TestAgyContextWatermarkDefersRecycleUntilDrain(t *testing.T) {
 			c.Runtime.Harness = config.SupervisorHarnessAgy
 			c.Runtime.TrimHighTokens = 70000
 		})
-		g.prompt() // bootstrap turn is active
+		g.prompt() // bootstrap turn settles before a work turn exceeds watermark
+		g.drv.emit(EventAgentEnd)
+		if err := g.runner.Send(context.Background(), Input{Kind: InputMessage, Text: "check fleet"}); err != nil {
+			t.Fatal(err)
+		}
+		g.prompt() // work turn is active
 
 		g.drv.events <- DriverEvent{
 			Kind:         EventSubagentState,

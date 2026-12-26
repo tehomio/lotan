@@ -10,6 +10,7 @@
   `LOTAN_SPAWN` change pane-provider detection. Run it under
   `env -u LOTAN_JOURNAL -u LOTAN_SPAWN`.
 - Keep test fakes in `fake*.go` files referenced only by `_test.go`.
+- Start test servers (`vault server -dev`, Postgres, ...) only with a temporary `HOME`; start `vault` only with `-dev-no-store-token`; never touch `~/.vault-token`.
 - A fresh test `HOME` resolves the private root to `~/.lotan`. Place home
   fixtures via `layout.PrivateRoot` or `config.ServerConfigPath(home)`, not a
   literal `~/.lotan`, or a layout-created `~/.lotan` silently hides them.

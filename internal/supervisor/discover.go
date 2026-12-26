@@ -200,7 +200,8 @@ func hubSupervisors(ctx context.Context, o DiscoverOptions) ([]Entry, error) {
 	}
 	var out []Entry
 	for _, s := range list.GetSupervisors() {
-		if s.GetStatus() != hubpb.SupervisorStatus_SUPERVISOR_STATUS_LIVE {
+		if s.GetStatus() != hubpb.SupervisorStatus_SUPERVISOR_STATUS_LIVE &&
+			s.GetStatus() != hubpb.SupervisorStatus_SUPERVISOR_STATUS_DEGRADED {
 			continue
 		}
 		seen, _ := time.Parse(time.RFC3339, s.GetLastSeen())

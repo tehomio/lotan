@@ -6,8 +6,9 @@ package itest_test
 // API projection, server-hosted supervisor flows, two-phase epic closeout,
 // release-train gate and branch sync, the epic acceptance gate, escaped-defect
 // ingest, soak rollback and circuit breakers, the agentic release pipeline,
-// and blanket deploy authorization and its worker mirror
-// (IT-HUB-01..04, 06, 09..18, 20). Every
+// and blanket deploy authorization and its worker mirror, and hub-mediated
+// Vault pre-flight, mechanical seeding, and lease-bound worker probes
+// (IT-HUB-01..04, 06, 09..20). Every
 // scenario runs the compiled lotan-server over a real SQLite hub store and
 // compiled lotan loops, stubbing only the external edges: the shared Dolt
 // tracker the hub dispatches from (DoltServer, seam_hub_dolt_test.go), bd, hc,
@@ -1432,6 +1433,8 @@ type forgePR struct {
 	Title  string
 	Ref    string
 	SHA    string
+	// BaseSHA is base.sha of the pull request; "" defaults to g.mainSHA (or forgeBaseSHA).
+	BaseSHA string
 	// Merged marks it merged at MergeSHA. Closed marks it closed without merging.
 	Merged   bool
 	Closed   bool
@@ -1474,6 +1477,8 @@ type fakeGitHub struct {
 	heads    int
 	// mainSHA is main's head; "" is forgeBaseSHA.
 	mainSHA string
+	// repoFullName is the owner/name reported in head.repo and base.repo; "" defaults to "org/app".
+	repoFullName string
 	// ext serves the routes a scenario mounts beyond these (mount).
 	ext *http.ServeMux
 
@@ -1482,7 +1487,8 @@ type fakeGitHub struct {
 	actions []fakeActionsRun
 }
 
-// mount serves the routes of ext that the fake does not serve itself.
+// mount installs ext ahead of the fake's built-in routes, so ext can both add
+// endpoints and override built-in ones.
 func (g *fakeGitHub) mount(ext *http.ServeMux) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1559,7 +1565,17 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 	m.HandleFunc("GET /repos/org/app/commits/{sha}/status", g.authed(func(w http.ResponseWriter, _ *http.Request) {
 		g.json(w, http.StatusOK, map[string]any{"state": "success", "statuses": []any{}})
 	}))
+	m.HandleFunc("GET /repos/org/app/contents/{path...}", g.authed(func(w http.ResponseWriter, _ *http.Request) {
+		g.json(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+	}))
+	m.HandleFunc("GET /repos/org/app/actions/workflows/{wf}/runs", g.authed(func(w http.ResponseWriter, _ *http.Request) {
+		g.json(w, http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}})
+	}))
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		g.record(r.Method + " " + r.URL.Path + " (unhandled)")
+		http.NotFound(w, r)
+	})
+	g.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		ext := g.ext
 		g.mu.Unlock()
@@ -1569,10 +1585,8 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 				return
 			}
 		}
-		g.record(r.Method + " " + r.URL.Path + " (unhandled)")
-		http.NotFound(w, r)
-	})
-	g.Server = httptest.NewServer(m)
+		m.ServeHTTP(w, r)
+	}))
 	t.Cleanup(g.Close)
 	return g
 }
@@ -1634,11 +1648,13 @@ func (g *fakeGitHub) wire(p forgePR) map[string]any {
 	for _, l := range p.Labels {
 		labels = append(labels, map[string]any{"name": l})
 	}
+	repo := cmp.Or(g.repoFullName, "org/app")
 	out := map[string]any{
 		"number": p.Number, "title": p.Title, "body": p.Body, "state": "open", "draft": false,
-		"html_url": "https://github.example/org/app/pull/" + strconv.Itoa(p.Number),
+		"html_url": "https://github.example/" + repo + "/pull/" + strconv.Itoa(p.Number),
 		"user":     map[string]any{"login": cmp.Or(p.Author, "dev")}, "labels": labels,
-		"head": map[string]any{"ref": p.Ref, "sha": p.SHA}, "base": map[string]any{"ref": "main", "sha": forgeBaseSHA},
+		"head":      map[string]any{"ref": p.Ref, "sha": p.SHA, "repo": map[string]any{"full_name": repo}},
+		"base":      map[string]any{"ref": "main", "sha": cmp.Or(p.BaseSHA, g.mainSHA, forgeBaseSHA), "repo": map[string]any{"full_name": repo}},
 		"mergeable": state != "dirty", "mergeable_state": state,
 	}
 	if p.Merged {
@@ -7374,5 +7390,925 @@ timeout = "10s"
 	e.ReadShimState("gh", &ranGh)
 	if len(ranGh.Calls) != 0 {
 		t.Errorf("lotan-server ran gh %d times: %v", len(ranGh.Calls), ranGh.Calls)
+	}
+}
+
+// ---- IT-HUB-19 --------------------------------------------------------------
+
+type itVaultMintedToken struct {
+	token    string
+	accessor string
+	policies []string
+}
+
+type itVaultKVEntry struct {
+	version int
+	data    map[string]any
+}
+
+// fakeVaultIT is a loopback Vault HTTP server for IT-HUB-19 supporting health,
+// broker token lookup/renew, ephemeral child token create/revoke, KV-v2
+// metadata/data with CAS, ACL policy reads, and auth role reads.
+type fakeVaultIT struct {
+	*httptest.Server
+	brokerToken string
+
+	mu           sync.Mutex
+	minted       []itVaultMintedToken
+	revoked      map[string]bool
+	opTokensUsed []string
+	kv           map[string]*itVaultKVEntry
+	aclPolicies  map[string]string
+	authRoles    map[string]map[string]any
+	denyPaths    map[string]bool
+	secrets      []string
+}
+
+func newFakeVaultIT(t *testing.T, brokerToken string) *fakeVaultIT {
+	t.Helper()
+	v := &fakeVaultIT{
+		brokerToken: brokerToken,
+		revoked:     map[string]bool{},
+		kv:          map[string]*itVaultKVEntry{},
+		aclPolicies: map[string]string{},
+		authRoles:   map[string]map[string]any{},
+		denyPaths:   map[string]bool{},
+	}
+	v.Server = httptest.NewServer(http.HandlerFunc(v.serve))
+	t.Cleanup(v.Close)
+	return v
+}
+
+func (v *fakeVaultIT) setDenyPath(urlPath string, deny bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !deny {
+		delete(v.denyPaths, urlPath)
+		return
+	}
+	v.denyPaths[urlPath] = true
+}
+
+func (v *fakeVaultIT) setPolicy(name, hcl string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if hcl == "" {
+		delete(v.aclPolicies, name)
+		return
+	}
+	v.aclPolicies[name] = hcl
+}
+
+func (v *fakeVaultIT) setAuthRole(authMount, role string, policies []string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	key := authMount + "/" + role
+	if policies == nil {
+		delete(v.authRoles, key)
+		return
+	}
+	v.authRoles[key] = map[string]any{"token_policies": policies}
+}
+
+func (v *fakeVaultIT) seedKV(coord string, data map[string]any) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	copied := make(map[string]any, len(data))
+	for k, val := range data {
+		copied[k] = val
+		if s, ok := val.(string); ok && len(s) >= 8 {
+			v.secrets = append(v.secrets, s)
+		}
+	}
+	v.kv[coord] = &itVaultKVEntry{version: 1, data: copied}
+}
+
+func (v *fakeVaultIT) readKV(coord string) (int, map[string]any) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	e, ok := v.kv[coord]
+	if !ok {
+		return 0, nil
+	}
+	out := make(map[string]any, len(e.data))
+	for k, val := range e.data {
+		out[k] = val
+	}
+	return e.version, out
+}
+
+func (v *fakeVaultIT) secretValues() []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	out := slices.Clone(v.secrets)
+	out = append(out, v.brokerToken)
+	for _, m := range v.minted {
+		out = append(out, m.token)
+	}
+	return out
+}
+
+func (v *fakeVaultIT) ephemeralStats() (minted []itVaultMintedToken, revoked map[string]bool, opTokensUsed []string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	minted = slices.Clone(v.minted)
+	revoked = make(map[string]bool, len(v.revoked))
+	for k, val := range v.revoked {
+		revoked[k] = val
+	}
+	opTokensUsed = slices.Clone(v.opTokensUsed)
+	return minted, revoked, opTokensUsed
+}
+
+func (v *fakeVaultIT) authorizedLocked(tok string) bool {
+	if tok == v.brokerToken {
+		return true
+	}
+	for _, m := range v.minted {
+		if m.token == tok && !v.revoked[m.accessor] {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *fakeVaultIT) serve(w http.ResponseWriter, r *http.Request) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	if r.URL.Path == "/v1/sys/health" {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"initialized":true,"sealed":false,"version":"1.18.0"}`)
+		return
+	}
+
+	tok := r.Header.Get("X-Vault-Token")
+	if !v.authorizedLocked(tok) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"errors":["permission denied"]}`)
+		return
+	}
+
+	var body map[string]any
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	switch r.URL.Path {
+	case "/v1/auth/token/lookup-self":
+		_, _ = io.WriteString(w, `{"data":{"renewable":true,"ttl":3600,"policies":["lotan-broker"]}}`)
+		return
+	case "/v1/auth/token/renew-self":
+		_, _ = io.WriteString(w, `{"auth":{"lease_duration":3600,"renewable":true}}`)
+		return
+	case "/v1/auth/token/create":
+		if tok != v.brokerToken {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"errors":["permission denied"]}`)
+			return
+		}
+		var pols []string
+		if rawPols, ok := body["policies"].([]any); ok {
+			for _, p := range rawPols {
+				if s, ok := p.(string); ok {
+					pols = append(pols, s)
+				}
+			}
+		}
+		n := len(v.minted) + 1
+		m := itVaultMintedToken{
+			token:    fmt.Sprintf("hvs.itest-ephemeral-%d", n),
+			accessor: fmt.Sprintf("acc-itest-%d", n),
+			policies: pols,
+		}
+		v.minted = append(v.minted, m)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"auth": map[string]any{
+				"client_token":   m.token,
+				"accessor":       m.accessor,
+				"lease_duration": 60,
+				"renewable":      false,
+			},
+		})
+		return
+	case "/v1/auth/token/revoke-accessor":
+		acc, _ := body["accessor"].(string)
+		for _, m := range v.minted {
+			if m.accessor == acc {
+				v.revoked[acc] = true
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"errors":["invalid accessor"]}`)
+		return
+	}
+
+	v.opTokensUsed = append(v.opTokensUsed, tok)
+	if v.denyPaths[r.URL.Path] {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"errors":["permission denied"]}`)
+		return
+	}
+
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/sys/internal/ui/mounts/"); ok && r.Method == http.MethodGet {
+		mount := rest
+		if m, _, cut := strings.Cut(rest, "/metadata/"); cut {
+			mount = m
+		} else if m, _, cut := strings.Cut(rest, "/data/"); cut {
+			mount = m
+		} else if m, _, cut := strings.Cut(rest, "/"); cut {
+			mount = m
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"path":    mount + "/",
+				"type":    "kv",
+				"options": map[string]string{"version": "2"},
+			},
+		})
+		return
+	}
+
+	if polName, ok := strings.CutPrefix(r.URL.Path, "/v1/sys/policies/acl/"); ok && r.Method == http.MethodGet {
+		raw, exists := v.aclPolicies[polName]
+		if !exists {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{"name": polName, "policy": raw},
+		})
+		return
+	}
+
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/auth/"); ok && r.Method == http.MethodGet {
+		if authMount, role, ok := strings.Cut(rest, "/role/"); ok {
+			roleData, exists := v.authRoles[authMount+"/"+role]
+			if !exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": roleData})
+			return
+		}
+	}
+
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/"); ok {
+		if mount, secretPath, ok := strings.Cut(rest, "/metadata/"); ok && r.Method == http.MethodGet {
+			sec, exists := v.kv[mount+"/"+secretPath]
+			if !exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"current_version": sec.version,
+					"versions": map[string]any{
+						strconv.Itoa(sec.version): map[string]any{"destroyed": false, "deletion_time": ""},
+					},
+				},
+			})
+			return
+		}
+		if mount, secretPath, ok := strings.Cut(rest, "/data/"); ok {
+			coord := mount + "/" + secretPath
+			switch r.Method {
+			case http.MethodGet:
+				sec, exists := v.kv[coord]
+				if !exists {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": map[string]any{
+						"data":     sec.data,
+						"metadata": map[string]any{"version": sec.version, "destroyed": false, "deletion_time": ""},
+					},
+				})
+				return
+			case http.MethodPost:
+				curVer := 0
+				if sec, exists := v.kv[coord]; exists {
+					curVer = sec.version
+				}
+				if opts, ok := body["options"].(map[string]any); ok {
+					if casRaw, ok := opts["cas"].(float64); ok && int(casRaw) != curVer {
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = io.WriteString(w, `{"errors":["check-and-set parameter did not match the current version"]}`)
+						return
+					}
+				}
+				dataIn, _ := body["data"].(map[string]any)
+				copied := make(map[string]any, len(dataIn))
+				for k, val := range dataIn {
+					copied[k] = val
+					if s, ok := val.(string); ok && len(s) >= 8 {
+						// Do not flag SSH public keys as secret values.
+						if !strings.HasPrefix(s, "ssh-ed25519 ") {
+							v.secrets = append(v.secrets, s)
+						}
+					}
+				}
+				newVer := curVer + 1
+				v.kv[coord] = &itVaultKVEntry{version: newVer, data: copied}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"version": newVer}})
+				return
+			}
+		}
+	}
+
+	w.WriteHeader(http.StatusNotFound)
+}
+
+// hubVaultAgent writes its LOTAN_HUB_LEASE and run directory into dir and holds
+// its pane until finish-1 appears, so the scenario can exercise real run-dir
+// Vault probe IPC against a live worker lease.
+func hubVaultAgent(e *Env, dir, bead string) string {
+	e.t.Helper()
+	path := filepath.Join(dir, "pi")
+	writeFile(e.t, path, fmt.Sprintf(`#!/bin/sh
+dir=%s
+printf '%%s' "$LOTAN_HUB_LEASE" > "$dir/lease.tmp" && mv "$dir/lease.tmp" "$dir/lease"
+printf '%%s' "$(dirname "$LOTAN_JOURNAL")" > "$dir/rundir.tmp" && mv "$dir/rundir.tmp" "$dir/rundir"
+echo "start" >> "$dir/starts"
+while [ ! -e "$dir/finish-1" ]; do sleep 0.05; done
+bd close %s
+`, shellQuote(dir), shellQuote(bead)), 0o755)
+	return path
+}
+
+// TestITHub19VaultPreflightSeedingAndWorkerProbe exercises the end-to-end
+// hub-mediated Vault pre-flight, mechanical seeding, deploy pre-flight, and
+// lease-bound worker probe IPC seams across compiled lotan-server, compiled
+// lotan CLI, SQLite hubstore, and a loopback fake Vault HTTP server.
+func TestITHub19VaultPreflightSeedingAndWorkerProbe(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-19",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-mediated Vault diagnostics and ephemeral policy tokens",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Immutable server-generated mechanical secret seeding with CAS",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Fail-closed `hubdeploy` Vault pre-flight before adapter execution",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Lease-bound worker gRPC Vault probe on `HubService.Connect`",
+			"openspec/specs/lotan/cli/spec.md#Server-backed `lotan supervisor vault status|probe|seed` and deploy pre-flight flags",
+			"openspec/specs/lotan/cli/spec.md#Worker-scoped read-only `lotan vault probe` CLI command",
+			"openspec/specs/lotan/worker/spec.md#Lease-bound run-directory Vault probe IPC for sandboxed worker panes",
+		},
+	})
+
+	e := NewEnv(t)
+	brokerToken := "hvs.itest-broker-" + strings.Repeat("B7", 12)
+	fv := newFakeVaultIT(t, brokerToken)
+	brokerTokenFile := filepath.Join(e.Root, "vault-broker.token")
+	writeFile(t, brokerTokenFile, brokerToken+"\n", 0o600)
+
+	deployLog := filepath.Join(e.Root, "deploy.log")
+	deployScript := filepath.Join(e.Root, "deploy-adapter")
+	writeFile(t, deployScript, "#!/bin/sh\nprintf 'deployed\\n' >> \"$1\"\n", 0o700)
+	deployRuns := func() int {
+		out, _ := os.ReadFile(deployLog)
+		return strings.Count(string(out), "deployed\n")
+	}
+
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf(`[vault]
+address = %q
+token_file = %q
+probe_policy = "lotan-vault-probe"
+seed_policy = "lotan-vault-seed"
+probe_ttl = "30s"
+seed_ttl = "30s"
+default_mount = "kv"
+default_auth_mount = "kubernetes"
+
+[vault.secrets."app-ssh"]
+repos = ["org/app"]
+source = "mechanical"
+mount = "kv"
+path = "app/rffmpeg-ssh"
+reader_auth_role = "vso-app"
+reader_auth_mount = "kubernetes"
+generator = "ssh-ed25519"
+comment = "lotan-itest-ssh"
+required_keys = ["private_key", "public_key"]
+
+[vault.secrets."app-multi"]
+repos = ["org/app"]
+source = "mechanical"
+mount = "kv"
+path = "app/multi"
+[vault.secrets."app-multi".keys.existing_key]
+generator = "random"
+encoding = "hex"
+length = 32
+[vault.secrets."app-multi".keys.missing_key]
+generator = "uuid"
+
+[vault.secrets."app-human"]
+repos = ["org/app"]
+source = "human"
+mount = "kv"
+path = "app/human-api"
+required_keys = ["api_key"]
+
+[vault.secrets."deploy-mech"]
+repos = ["org/app"]
+source = "mechanical"
+mount = "kv"
+path = "app/deploy-token"
+reader_auth_role = "vso-deploy-role"
+reader_auth_mount = "kubernetes"
+reader_policy = "VSO-Deploy"
+generator = "random"
+encoding = "hex"
+length = 32
+required_keys = ["value"]
+
+[repos."org/app".vault]
+default_mount = "kv"
+default_auth_mount = "kubernetes"
+probe_prefixes = ["kv/app/"]
+seed_prefixes = ["kv/app/"]
+
+[deploy]
+default_adapter = "marker-strict"
+
+[deploy.adapters.marker-strict]
+command = [%q, %q]
+timeout = "30s"
+require_approval = false
+
+[[deploy.adapters.marker-strict.preflight_vault]]
+secret_id = "deploy-mech"
+check_keys = true
+auto_seed_mechanical = false
+
+[deploy.adapters.marker-autoseed]
+command = [%q, %q]
+timeout = "30s"
+require_approval = false
+
+[[deploy.adapters.marker-autoseed.preflight_vault]]
+secret_id = "deploy-mech"
+check_keys = true
+auto_seed_mechanical = true
+`, fv.URL, brokerTokenFile, deployScript, deployLog, deployScript, deployLog), 0o600)
+
+	p := 1
+	dolt := StartDolt(t, DoltIssue{ID: hubRun, Title: "vault probe worker bead", Priority: 1})
+	e.InstallShim("bd", &BdState{Actor: "itest", EnforceActor: true, Beads: []BdBead{{Record: beads.Record{
+		ID: hubRun, Title: "vault probe worker bead", Status: beads.StatusInProgress, IssueType: "task", Priority: &p,
+	}, Assignee: "lotan-hub"}}})
+	repos := forgeHubRepos(e, dolt, e.Origin)
+	mainSHA := e.Git("--git-dir", e.Origin, "rev-parse", "main")
+
+	s := e.StartServer("--strict-worker-auth", "--repos-config", repos, "--supervisor-config", supCfg, "--dispatch-interval", "100ms")
+	waitHubRepo(t, s)
+
+	supToken := mintToken(t, s, "sup-vault", "supervisor", hubRepoName)
+	supTokenFile := filepath.Join(e.Root, "sup-vault.token")
+	writeFile(t, supTokenFile, supToken+"\n", 0o600)
+
+	workerToken := mintWorkerToken(t, s, "w-vault", hubRepoName)
+	workerTokenFile := filepath.Join(e.Root, "worker-vault.token")
+	writeFile(t, workerTokenFile, workerToken+"\n", 0o600)
+
+	agentDir := filepath.Join(e.Root, "agent")
+	hubLoop{
+		e:             e,
+		Address:       s.Addr,
+		TokenFile:     workerTokenFile,
+		Worker:        true,
+		Dolt:          dolt,
+		MaxPanes:      1,
+		WorkerCommand: []string{hubVaultAgent(e, agentDir, hubRun)},
+	}.configure()
+	installLifecycle(e)
+
+	// Collect CLI/HTTP outputs for the end-to-end zero-echo check.
+	outputs := map[string]string{}
+
+	// (a) Supervisor vault status|probe|seed, verdicts, ephemeral tokens, CAS, add-missing-keys, human 403, zero echo.
+	t.Run("supervisor_vault_status_probe_seed", func(t *testing.T) {
+		e.Setenv("LOTAN_SUPERVISOR_RUNTIME", "1")
+		e.Setenv("LOTAN_HUB_SUPERVISOR_TOKEN_FILE", supTokenFile)
+		defer func() {
+			e.Setenv("LOTAN_SUPERVISOR_RUNTIME", "")
+			e.Setenv("LOTAN_HUB_SUPERVISOR_TOKEN_FILE", "")
+		}()
+
+		// 1. status
+		res := e.Lotan(ctx, "supervisor", "vault", "status", "--hub-repo", hubRepoName, "--json")
+		if res.Code != 0 {
+			t.Fatalf("supervisor vault status exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+		}
+		outputs["vault-status"] = res.Stdout
+		var st struct {
+			Reachable     bool     `json:"reachable"`
+			Initialized   bool     `json:"initialized"`
+			Sealed        bool     `json:"sealed"`
+			TokenValid    bool     `json:"tokenValid"`
+			ProbePrefixes []string `json:"probePrefixes"`
+			SeedPrefixes  []string `json:"seedPrefixes"`
+		}
+		decodeJSON(t, "supervisor vault status", res.Stdout, &st)
+		if !st.Reachable || !st.Initialized || st.Sealed || !st.TokenValid {
+			t.Errorf("vault status = %+v, want reachable/initialized/unsealed/tokenValid", st)
+		}
+		if !slices.Contains(st.ProbePrefixes, "kv/app/") || !slices.Contains(st.SeedPrefixes, "kv/app/") {
+			t.Errorf("vault status prefixes = probe:%v seed:%v, want kv/app/", st.ProbePrefixes, st.SeedPrefixes)
+		}
+
+		type probeView struct {
+			Verdict       string   `json:"verdict"`
+			SecretExists  bool     `json:"secretExists"`
+			Keys          []string `json:"keys"`
+			MissingKeys   []string `json:"missingKeys"`
+			ReaderChecked bool     `json:"readerChecked"`
+			ReaderAllowed bool     `json:"readerAllowed"`
+		}
+		probeCLI := func(name string, args ...string) probeView {
+			t.Helper()
+			r := e.Lotan(ctx, append([]string{"supervisor", "vault", "probe", "--hub-repo", hubRepoName, "--json"}, args...)...)
+			if r.Code != 0 {
+				t.Fatalf("supervisor vault probe (%s) exit %d\nstdout: %s\nstderr: %s", name, r.Code, r.Stdout, r.Stderr)
+			}
+			outputs["probe-"+name] = r.Stdout
+			var v probeView
+			decodeJSON(t, "probe "+name, r.Stdout, &v)
+			return v
+		}
+
+		// 2. reader-missing (auth role vso-app not created yet)
+		if v := probeCLI("reader-missing", "--secret-id", "app-ssh", "--check-keys"); v.Verdict != "reader-missing" {
+			t.Errorf("probe without reader auth role = %+v, want verdict reader-missing", v)
+		}
+
+		// 3. policy-denied (auth role points to policy that omits read on kv/data/app/rffmpeg-ssh)
+		fv.setAuthRole("kubernetes", "vso-app", []string{"vso-app-pol"})
+		fv.setPolicy("vso-app-pol", `path "kv/data/other/*" { capabilities = ["read"] }`)
+		if v := probeCLI("policy-denied", "--secret-id", "app-ssh", "--check-keys"); v.Verdict != "policy-denied" {
+			t.Errorf("probe with denying policy = %+v, want verdict policy-denied", v)
+		}
+
+		// 4. missing (policy allows read, but secret has not been seeded yet)
+		fv.setPolicy("vso-app-pol", `path "kv/data/app/rffmpeg-ssh" { capabilities = ["read"] }`)
+		if v := probeCLI("missing", "--secret-id", "app-ssh", "--check-keys"); v.Verdict != "missing" || v.SecretExists {
+			t.Errorf("probe before seed = %+v, want verdict missing, secretExists=false", v)
+		}
+
+		// 5. seed create-only (201) -> returns publicKey + SHA256 fingerprint, zero private key
+		seedRes := e.Lotan(ctx, "supervisor", "vault", "seed", "--hub-repo", hubRepoName, "--secret-id", "app-ssh", "--json")
+		if seedRes.Code != 0 {
+			t.Fatalf("supervisor vault seed app-ssh exit %d\nstdout: %s\nstderr: %s", seedRes.Code, seedRes.Stdout, seedRes.Stderr)
+		}
+		outputs["seed-ssh"] = seedRes.Stdout
+		var seeded struct {
+			Version     int    `json:"version"`
+			Mode        string `json:"mode"`
+			PublicKey   string `json:"publicKey"`
+			Fingerprint string `json:"fingerprint"`
+		}
+		decodeJSON(t, "seed app-ssh", seedRes.Stdout, &seeded)
+		if seeded.Version != 1 || !strings.HasPrefix(seeded.PublicKey, "ssh-ed25519 ") || !strings.HasPrefix(seeded.Fingerprint, "SHA256:") {
+			t.Errorf("seed app-ssh = %+v, want version=1, ssh-ed25519 publicKey, SHA256 fingerprint", seeded)
+		}
+
+		// 6. second create-only seed -> 409 already-exists
+		code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/vault/seed", supToken, map[string]any{"secretId": "app-ssh"})
+		outputs["seed-ssh-conflict"] = string(body)
+		if code != http.StatusConflict || !strings.Contains(string(body), "already-exists") {
+			t.Errorf("second create-only seed = %d %s, want 409 already-exists", code, body)
+		}
+
+		// 7. present (secret + required keys + reader ACL all satisfied)
+		v := probeCLI("present", "--secret-id", "app-ssh", "--check-keys")
+		if v.Verdict != "present" || !v.SecretExists || !slices.Equal(v.Keys, []string{"private_key", "public_key"}) {
+			t.Errorf("probe after seed = %+v, want present with keys [private_key public_key]", v)
+		}
+
+		// 7b. request-level mixed-case readerPolicy matches Vault's lowercased role policy and ACL
+		code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/vault/probe", supToken, map[string]any{
+			"secretId":     "app-ssh",
+			"checkKeys":    true,
+			"readerPolicy": "VSO-App-Pol",
+		})
+		outputs["probe-mixed-case-reader-policy"] = string(body)
+		if code != http.StatusOK {
+			t.Errorf("probe with mixed-case readerPolicy = %d %s, want 200", code, body)
+		} else {
+			var mv probeView
+			decodeJSON(t, "probe mixed-case readerPolicy", string(body), &mv)
+			if mv.Verdict != "present" || !mv.SecretExists || !mv.ReaderChecked || !mv.ReaderAllowed {
+				t.Errorf("probe with mixed-case readerPolicy = %+v, want verdict=present secretExists=true readerChecked=true readerAllowed=true", mv)
+			}
+		}
+
+		// 8. opt-in add-missing-keys preserves existing key and adds only missing key
+		origVal := "preserve-existing-" + strings.Repeat("Z9", 8)
+		fv.seedKV("kv/app/multi", map[string]any{"existing_key": origVal})
+		addRes := e.Lotan(ctx, "supervisor", "vault", "seed", "--hub-repo", hubRepoName, "--secret-id", "app-multi", "--mode", "add-missing-keys", "--json")
+		if addRes.Code != 0 {
+			t.Fatalf("seed app-multi add-missing-keys exit %d\nstdout: %s\nstderr: %s", addRes.Code, addRes.Stdout, addRes.Stderr)
+		}
+		outputs["seed-multi"] = addRes.Stdout
+		ver, kvData := fv.readKV("kv/app/multi")
+		if ver != 2 || kvData["existing_key"] != origVal || kvData["missing_key"] == "" {
+			t.Errorf("kv/app/multi after add-missing-keys = ver=%d data=%v, want ver=2 preserving existing_key and adding missing_key", ver, kvData)
+		}
+
+		// 9. source="human" refused 403 even under seed_prefixes = ["kv/app/"]
+		code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/vault/seed", supToken, map[string]any{"secretId": "app-human"})
+		outputs["seed-human-denied"] = string(body)
+		if code != http.StatusForbidden || !strings.Contains(string(body), "human-secret-denied") {
+			t.Errorf("seed human secret = %d %s, want 403 human-secret-denied", code, body)
+		}
+		if ver, _ := fv.readKV("kv/app/human-api"); ver != 0 {
+			t.Errorf("human secret was written to Vault (version %d), want 0", ver)
+		}
+
+		// 9b. Vault 403 during seeding maps to 403 policy-denied (not 502 vault-error) with zero writes.
+		fv.setDenyPath("/v1/kv/data/app/policy-denied-seed", true)
+		code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/vault/seed", supToken, map[string]any{
+			"mount":     "kv",
+			"path":      "app/policy-denied-seed",
+			"generator": "uuid",
+		})
+		outputs["seed-vault-policy-denied"] = string(body)
+		if code != http.StatusForbidden || !strings.Contains(string(body), "policy-denied") {
+			t.Errorf("seed with Vault 403 = %d %s, want 403 policy-denied", code, body)
+		}
+		if ver, _ := fv.readKV("kv/app/policy-denied-seed"); ver != 0 {
+			t.Errorf("policy-denied seed wrote to Vault (version %d), want 0", ver)
+		}
+		fv.setDenyPath("/v1/kv/data/app/policy-denied-seed", false)
+
+		// 10. ephemeral probe_policy and seed_policy tokens minted, used, and revoked
+		minted, revoked, opTokens := fv.ephemeralStats()
+		var sawProbePol, sawSeedPol bool
+		for _, m := range minted {
+			if slices.Contains(m.policies, "lotan-vault-probe") {
+				sawProbePol = true
+			}
+			if slices.Contains(m.policies, "lotan-vault-seed") {
+				sawSeedPol = true
+			}
+			if !revoked[m.accessor] {
+				t.Errorf("ephemeral token %s (%v) was not revoked", m.accessor, m.policies)
+			}
+		}
+		if !sawProbePol || !sawSeedPol {
+			t.Errorf("ephemeral minted policies: probe=%t seed=%t, want both true (%+v)", sawProbePol, sawSeedPol, minted)
+		}
+		for _, tok := range opTokens {
+			if tok == brokerToken {
+				t.Errorf("Vault operation used broker token instead of ephemeral child token")
+			}
+		}
+	})
+
+	// (b) Deploy pre-flight: fail-closed 409 vault-preflight-failed with zero adapter runs,
+	// then opt-in auto_seed_mechanical=true seeding and adapter execution 200.
+	t.Run("deploy_preflight_fail_closed_and_auto_seed", func(t *testing.T) {
+		e.Setenv("LOTAN_SUPERVISOR_RUNTIME", "1")
+		e.Setenv("LOTAN_HUB_SUPERVISOR_TOKEN_FILE", supTokenFile)
+		defer func() {
+			e.Setenv("LOTAN_SUPERVISOR_RUNTIME", "")
+			e.Setenv("LOTAN_HUB_SUPERVISOR_TOKEN_FILE", "")
+		}()
+
+		// 1. Auth role binds lowercased "vso-deploy" matching config reader_policy="VSO-Deploy",
+		//    but ACL policy is missing -> 409 vault-preflight-failed (reader-missing), zero adapter runs.
+		fv.setAuthRole("kubernetes", "vso-deploy-role", []string{"vso-deploy"})
+		code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", supToken, map[string]any{
+			"adapter":   "marker-strict",
+			"deploySha": mainSHA,
+		})
+		outputs["deploy-reader-missing"] = string(body)
+		if code != http.StatusConflict || !strings.Contains(string(body), "vault-preflight-failed") || !strings.Contains(string(body), "reader-missing") {
+			t.Errorf("deploy with reader-missing = %d %s, want 409 vault-preflight-failed (reader-missing)", code, body)
+		}
+		if deployRuns() != 0 {
+			t.Fatalf("deploy adapter executed %d times after reader-missing pre-flight, want 0", deployRuns())
+		}
+
+		// 2. Reader policy denies read -> 409 vault-preflight-failed (policy-denied), zero adapter runs.
+		fv.setPolicy("vso-deploy", `path "kv/data/other/*" { capabilities = ["read"] }`)
+		code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", supToken, map[string]any{
+			"adapter":   "marker-strict",
+			"deploySha": mainSHA,
+		})
+		outputs["deploy-policy-denied"] = string(body)
+		if code != http.StatusConflict || !strings.Contains(string(body), "vault-preflight-failed") || !strings.Contains(string(body), "policy-denied") {
+			t.Errorf("deploy with policy-denied = %d %s, want 409 vault-preflight-failed (policy-denied)", code, body)
+		}
+		if deployRuns() != 0 {
+			t.Fatalf("deploy adapter executed %d times after policy-denied pre-flight, want 0", deployRuns())
+		}
+
+		// 3. Policy allows read, secret is missing, auto_seed_mechanical=false -> CLI fails closed, zero adapter runs.
+		fv.setPolicy("vso-deploy", `path "kv/data/app/deploy-token" { capabilities = ["read"] }`)
+		res := e.Lotan(ctx, "supervisor", "deploy", "run", "--hub-repo", hubRepoName, "--adapter", "marker-strict", "--deploy-sha", mainSHA, "--json")
+		outputs["deploy-strict-missing"] = res.Stdout + "\n" + res.Stderr
+		if res.Code == 0 || !strings.Contains(res.Stderr+res.Stdout, "vault-preflight-failed") {
+			t.Errorf("supervisor deploy run (auto_seed=false) = exit %d stdout=%s stderr=%s, want non-zero vault-preflight-failed", res.Code, res.Stdout, res.Stderr)
+		}
+		if deployRuns() != 0 {
+			t.Fatalf("deploy adapter executed %d times after missing pre-flight, want 0", deployRuns())
+		}
+
+		// 4. Opt-in auto_seed_mechanical=true -> seeds deploy-mech, verifies present, runs adapter (200).
+		res = e.Lotan(ctx, "supervisor", "deploy", "run", "--hub-repo", hubRepoName, "--adapter", "marker-autoseed", "--deploy-sha", mainSHA, "--json")
+		outputs["deploy-autoseed-ok"] = res.Stdout
+		if res.Code != 0 {
+			t.Fatalf("supervisor deploy run (auto_seed=true) exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+		}
+		if deployRuns() != 1 {
+			t.Errorf("deploy adapter ran %d times after auto_seed_mechanical=true, want 1", deployRuns())
+		}
+		if ver, data := fv.readKV("kv/app/deploy-token"); ver != 1 || data["value"] == "" {
+			t.Errorf("kv/app/deploy-token after auto-seed = ver=%d data=%v, want ver=1 with value", ver, data)
+		}
+	})
+
+	// (c) Worker `lotan vault probe` over real worker-mode Connect stream + run-dir IPC:
+	// succeeds for a live lease with zero secret values, refuses a forged lease, and
+	// stops relaying probes once a lease is aborted.
+	t.Run("worker_vault_probe_ipc_live_and_fenced", func(t *testing.T) {
+		loop := hubLoop{e: e}.start("lotan loop (worker)")
+		waitClient(t, s, "the worker to register", func(c *hubpb.ClientInfo) bool {
+			return c.GetMode() == "worker" && c.GetRepoName() == hubRepoName
+		})
+
+		if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/drains", s.Token, &hubpb.HubDrainAddRequest{BeadId: hubRun}); code != http.StatusCreated {
+			t.Fatalf("POST %s/drains = %d %s, want 201", hubRepoPath, code, body)
+		}
+		liveLease := leaseWith(t, s, hubRun, 1, "active", "")
+		var runDir, paneLease string
+		WaitFor(t, hubWait, "the worker pane to record its lease and run dir", func() bool {
+			lb, err1 := os.ReadFile(filepath.Join(agentDir, "lease"))
+			rb, err2 := os.ReadFile(filepath.Join(agentDir, "rundir"))
+			if err1 != nil || err2 != nil || len(lb) == 0 || len(rb) == 0 {
+				return false
+			}
+			paneLease = strings.TrimSpace(string(lb))
+			runDir = strings.TrimSpace(string(rb))
+			return true
+		})
+		if paneLease != liveLease.GetLeaseId() {
+			t.Fatalf("pane lease = %q, want live lease %q", paneLease, liveLease.GetLeaseId())
+		}
+
+		// 1. Live lease probe over run-dir IPC -> Connect -> lotan-server -> fake Vault.
+		e.Setenv("LOTAN_HUB_LEASE", liveLease.GetLeaseId())
+		res := e.Lotan(ctx, "vault", "probe", "--secret-id", "app-ssh", "--check-keys", "--run", runDir, "--json")
+		outputs["worker-probe-live"] = res.Stdout
+		if res.Code != 0 {
+			t.Fatalf("worker lotan vault probe (live lease) exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+		}
+		var workerResp struct {
+			ErrorCode string `json:"error_code"`
+			Result    struct {
+				Verdict      string   `json:"verdict"`
+				SecretExists bool     `json:"secret_exists"`
+				Keys         []string `json:"keys"`
+			} `json:"result"`
+		}
+		decodeJSON(t, "worker vault probe", res.Stdout, &workerResp)
+		if workerResp.ErrorCode != "" || workerResp.Result.Verdict != "present" || !workerResp.Result.SecretExists ||
+			!slices.Equal(workerResp.Result.Keys, []string{"private_key", "public_key"}) {
+			t.Errorf("worker vault probe = %+v, want verdict=present keys=[private_key public_key]", workerResp)
+		}
+
+		// 2. Forged lease ID in run-dir IPC -> refused with error_code="refused".
+		e.Setenv("LOTAN_HUB_LEASE", "forged-lease-id")
+		forgedRes := e.Lotan(ctx, "vault", "probe", "--secret-id", "app-ssh", "--run", runDir, "--timeout", "5s", "--json")
+		outputs["worker-probe-forged"] = forgedRes.Stdout + "\n" + forgedRes.Stderr
+		if forgedRes.Code == 0 {
+			t.Errorf("worker lotan vault probe with forged lease succeeded: stdout=%s", forgedRes.Stdout)
+		}
+		var forgedResp struct {
+			ErrorCode    string `json:"error_code"`
+			ErrorMessage string `json:"error_message"`
+		}
+		decodeJSON(t, "forged worker vault probe", forgedRes.Stdout, &forgedResp)
+		if forgedResp.ErrorCode != "refused" || !strings.Contains(forgedRes.Stderr, "refused") {
+			t.Errorf("forged worker vault probe = %+v stderr=%q, want error_code=refused and stderr containing refused", forgedResp, forgedRes.Stderr)
+		}
+
+		// 3. Aborted lease is replaced by fencing=2 in HubWorker.HeldLeaseDirs; probing with
+		// the stale aborted lease ID is refused locally by the worker (error_code="refused")
+		// and never relayed to lotan-server (server-side gRPC lease fencing is covered by
+		// TestWorkerVaultProbeLeaseFencingAndNonBlockingStream).
+		abortPath := "/api/v1/leases/" + liveLease.GetLeaseId() + "/abort"
+		if code, body := hubCall(t, s, http.MethodPost, abortPath, s.Token, &hubpb.LeaseAbortRequest{Reason: "itest stale lease"}); code/100 != 2 {
+			t.Fatalf("POST %s = %d %s, want 2xx", abortPath, code, body)
+		}
+		leaseWith(t, s, hubRun, 1, "aborted", "itest stale lease")
+		WaitFor(t, hubWait, "the worker to journal the aborted lease", func() bool {
+			return strings.Contains(loop.Output(), "lease-aborted")
+		})
+		lease2 := leaseWith(t, s, hubRun, 2, "active", "")
+		WaitFor(t, hubWait, "the worker pane to start the replacement lease", func() bool {
+			lb, err := os.ReadFile(filepath.Join(agentDir, "lease"))
+			return err == nil && strings.TrimSpace(string(lb)) == lease2.GetLeaseId()
+		})
+		countWorkerProbeAudit := func() int {
+			code, raw := hubCall(t, s, http.MethodGet, "/api/v1/audit?action=vault.probe&limit=500", s.Token, nil)
+			if code != http.StatusOK {
+				t.Fatalf("GET /api/v1/audit?action=vault.probe = %d %s, want 200", code, raw)
+			}
+			var doc struct {
+				Entries []struct {
+					ActorRole string `json:"actorRole"`
+					Action    string `json:"action"`
+				} `json:"entries"`
+			}
+			decodeJSON(t, "worker vault.probe audit", string(raw), &doc)
+			n := 0
+			for _, row := range doc.Entries {
+				if row.Action == "vault.probe" && row.ActorRole == "worker" {
+					n++
+				}
+			}
+			return n
+		}
+		mintedBefore, _, opsBefore := fv.ephemeralStats()
+		workerAuditBefore := countWorkerProbeAudit()
+
+		e.Setenv("LOTAN_HUB_LEASE", liveLease.GetLeaseId())
+		staleRes := e.Lotan(ctx, "vault", "probe", "--secret-id", "app-ssh", "--run", runDir, "--timeout", "5s", "--json")
+		e.Setenv("LOTAN_HUB_LEASE", "")
+		outputs["worker-probe-stale"] = staleRes.Stdout + "\n" + staleRes.Stderr
+		if staleRes.Code == 0 {
+			t.Errorf("worker lotan vault probe with stale aborted lease succeeded: stdout=%s", staleRes.Stdout)
+		}
+		var staleResp struct {
+			ErrorCode    string `json:"error_code"`
+			ErrorMessage string `json:"error_message"`
+		}
+		decodeJSON(t, "stale worker vault probe", staleRes.Stdout, &staleResp)
+		if staleResp.ErrorCode != "refused" || !strings.Contains(staleRes.Stderr, "refused") {
+			t.Errorf("stale worker vault probe = %+v stderr=%q, want error_code=refused and stderr containing refused", staleResp, staleRes.Stderr)
+		}
+		mintedAfter, _, opsAfter := fv.ephemeralStats()
+		if len(mintedAfter) != len(mintedBefore) || len(opsAfter) != len(opsBefore) {
+			t.Errorf("stale-lease probe touched Vault: minted %d->%d ops %d->%d, want no new calls", len(mintedBefore), len(mintedAfter), len(opsBefore), len(opsAfter))
+		}
+		if workerAuditAfter := countWorkerProbeAudit(); workerAuditAfter != workerAuditBefore {
+			t.Errorf("stale-lease probe recorded worker vault.probe audit row: %d->%d, want unchanged", workerAuditBefore, workerAuditAfter)
+		}
+	})
+
+	// Zero secret values anywhere in CLI stdout, HTTP responses, GET /api/v1/audit, or server logs.
+	code, auditRaw := hubCall(t, s, http.MethodGet, "/api/v1/audit?limit=500", s.Token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/v1/audit = %d %s, want 200", code, auditRaw)
+	}
+	outputs["audit"] = string(auditRaw)
+	outputs["server-log"] = s.Output()
+
+	// Verify expected audit rows exist (vault.probe by supervisor & worker, vault.seed ok & policy-denied, denied deploy.exec).
+	var auditDoc struct {
+		Entries []struct {
+			ActorRole string `json:"actorRole"`
+			Action    string `json:"action"`
+			Target    string `json:"target"`
+			Outcome   string `json:"outcome"`
+		} `json:"entries"`
+	}
+	decodeJSON(t, "hub audit", string(auditRaw), &auditDoc)
+	var sawSupProbe, sawWorkerProbe, sawSeed, sawDeniedSeed, sawDeniedDeploy bool
+	for _, row := range auditDoc.Entries {
+		switch {
+		case row.Action == "vault.probe" && row.ActorRole == "supervisor":
+			sawSupProbe = true
+		case row.Action == "vault.probe" && row.ActorRole == "worker":
+			sawWorkerProbe = true
+		case row.Action == "vault.seed" && row.Outcome == "ok":
+			sawSeed = true
+		case row.Action == "vault.seed" && row.Outcome == "denied" && row.Target == "kv/app/policy-denied-seed":
+			sawDeniedSeed = true
+		case row.Action == "deploy.exec" && row.Outcome == "denied":
+			sawDeniedDeploy = true
+		}
+	}
+	if !sawSupProbe || !sawWorkerProbe || !sawSeed || !sawDeniedSeed || !sawDeniedDeploy {
+		t.Errorf("GET /api/v1/audit missing expected rows: supervisor vault.probe=%t worker vault.probe=%t vault.seed ok=%t vault.seed policy-denied=%t denied deploy.exec=%t",
+			sawSupProbe, sawWorkerProbe, sawSeed, sawDeniedSeed, sawDeniedDeploy)
+	}
+	for _, secret := range fv.secretValues() {
+		if secret == "" {
+			continue
+		}
+		for where, text := range outputs {
+			if strings.Contains(text, secret) {
+				t.Errorf("zero-echo violation: %s contains secret value", where)
+			}
+		}
 	}
 }

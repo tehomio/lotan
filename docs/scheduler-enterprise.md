@@ -700,6 +700,18 @@ allow_credential_paths = []                # masked credentials to re-expose rea
 - `lotan loop`, `serve` and `attach` print one stderr warning when a consumer
   repository runs with no sandbox (`backend` unset or `none`). The source
   repository and sandboxed repositories stay silent.
+- **Worker run-directory Vault probe IPC.** In hub-worker mode (`$LOTAN_HUB_LEASE`),
+  sandboxed worker panes never gain network access to `lotan-server` and never
+  see hub or Vault tokens. Instead, `lotan vault probe` writes an atomic `0600`
+  request file (`vault-probe-req-<id>.json`, max 16 KiB) inside its own
+  `StateRunDir`; the host `lotan loop` verifies `lease_id` matches the run
+  directory's held lease (refusing mismatches locally without contacting the
+  hub), stamps `fencing_token`, relays `VaultProbeRequest` over
+  `HubService.Connect`, and writes `vault-probe-resp-<id>.json` atomically.
+  Leftover files are removed after delivery and cleaned up on archival via
+  `RemoveRunVaultFiles`. `lotan vault probe` requires `$LOTAN_HUB_LEASE` (exit
+  `1` outside a hub-leased run), emits zero secret values, and refuses
+  non-probe subcommands such as `lotan vault seed` with exit `2`.
 
 ## Notifications
 
@@ -831,6 +843,19 @@ ranges above; a `[supervisor.vault]` `address` that is not an `https://` (or loo
 carries control characters or uses `~user`; a `tmp_dir` that is neither absolute nor `~/...`; a `source_repo` or
 skill path with `~user` or control characters; a `tag_prefix` that is not a valid git
 ref prefix; and any unknown key under `[supervisor.<name>]`.
+
+In hub mode, `lotan supervisor vault status|probe|seed` (`--hub-repo`, `--json`)
+and `lotan supervisor deploy run --preflight-secret ... [--preflight-auto-seed]`
+call `lotan-server`'s `/api/v1/repos/{repoId}/vault/*` and `/deploy` endpoints
+without touching local `vault` binaries or token files and with zero secret
+echo, while bare `lotan supervisor vault [--json]` keeps its local
+`lotan.supervisor.vault/v1` plugin output. Hub-leased worker panes use
+`lotan vault probe --json`, which reports a stable `reason` field on refusals
+(`not-configured`, `path-not-allowed`, `unavailable`, `refused`, `invalid`,
+`unsupported`). See
+[Hub-mediated Vault pre-flight, mechanical seeding, and worker probes](./scheduler-web.md#hub-mediated-vault-pre-flight-mechanical-seeding-and-worker-probes)
+for KV-v2/expiry/seeding semantics, emergency pre-flight bypass during a Vault
+outage, and `0.27.2` rollback config compatibility.
 
 **Deterministic flows.** `lotan supervisor run` also runs eight Go flows (`closeout`,
 `renovate`, `unblock`, `self_release`, `alerts`, `deploy`, `defects`, `security`) for the plugins that are
@@ -1308,8 +1333,8 @@ model = "gemini-4-neon-high"         # the harness's default; "" passes no model
 interactive_prompt_enabled = true    # prompt panes for pending questions and approvals
 interactive_prompt_model = "gemini-4-hydrogen-low"  # prompt-pane model; "" passes no --model
 interactive_prompt_command = []      # agent argv; empty derives it from the harness
-trim_high_tokens = 70000             # 20000..400000
-trim_target_tokens = 48000           # must be below trim_high_tokens
+trim_high_tokens = 200000            # 20000..400000
+trim_target_tokens = 140000          # must be below trim_high_tokens (derived as 70% when omitted)
 idle_recycle_minutes = 45            # 0 disables idle recycle
 status_interval_sec = 600            # 60..86400
 tmp_cleanup_enabled = false          # DEPRECATED: use [supervisor.host_hygiene] enabled
@@ -1351,21 +1376,35 @@ under `pi` an unset or empty value falls back to `model`. A non-empty
 `interactive_prompt_command` is used verbatim (see
 [Interactive prompt panes](#interactive-prompt-panes)).
 
-**Context watermark and clean recycle.** Neither harness has an on-demand
-context trim command, so `/trim` is a no-op; under `agy` the watermark drives a
-recycle.
-The runner watches the context size the harness reports (the ACP
-`usage_update`); when it exceeds `trim_high_tokens` it schedules a clean
-recycle, which waits until the active turn, every in-flight subagent and every
-pending approval have cleared, then closes the session, opens a fresh one with
-the model applied and re-hydrates it from `runtime-state.json`. If a turn stays
-wedged active while a recycle is pending and context reaches `2 ×
-trim_high_tokens`, or if an active turn exceeds 15 minutes with pending wakes
-queued, the runner forces an abort (`session/cancel`) — dropping any steers
-queued into the wedged turn — and opens a fresh session so queued wakes flush
-instead of starving. Under `pi` the
-Lotan extension windows the context in place above `trim_high_tokens` instead
-(down to `trim_target_tokens`) and the runner never recycles for size. Idle recycle and plugin-skill
+**Context watermark, clean recycle, and recycle-loop guard.** Neither harness
+has an on-demand context trim command, so `/trim` is a no-op; under `agy` the
+watermark drives a recycle. The runner watches the context size the harness
+reports (the ACP `usage_update`) and measures the session's start-up baseline
+when the bootstrap turn ends (`context.baseline_tokens`). The effective high
+watermark is `max(trim_high_tokens, baseline + min(trim_high_tokens/2, 60000))`
+(recorded as `context.trim_high_tokens`), so start-up skill/state reading alone
+never recycles a fresh session before it works waiting wakes. Soft watermark
+recycles are suppressed during bootstrap and deferred when 0 wakes have been
+worked while wakes are queued; once context exceeds the effective watermark on
+a work turn, the runner schedules a clean recycle, which waits until the active
+turn, every in-flight subagent and every pending approval have cleared, then
+closes the session, opens a fresh one with the model applied and re-hydrates it
+from `runtime-state.json`. Undelivered wakes (capped at 32, preferring release
+wakes on eviction) are persisted in `runtime-state.json` (`pending_wakes`) so
+they survive clean recycles, forced recycles, and runner restarts until
+delivered. If an active turn (including bootstrap) reaches `2 ×` the effective
+high watermark, or exceeds 15 minutes with pending wakes queued, the runner
+forces an abort (`session/cancel`) — dropping any steers queued into the wedged
+turn — and opens a fresh session so queued wakes flush instead of starving. If
+3 consecutive unproductive recycles or restarts (forced/watermark recycles,
+harness crashes or failed starts, or idle/plugin recycles with wakes waiting)
+occur within 10 minutes without completing a wake, the runner marks itself
+degraded (`degraded` /
+`degraded_reason`), raises a sev1 `session-recycle-loop` escalation, and the
+hub reports `SUPERVISOR_STATUS_DEGRADED` instead of `SUPERVISOR_STATUS_LIVE`
+(clearing once a wake finishes). Under `pi` the Lotan extension windows the
+context in place above `trim_high_tokens` instead (down to `trim_target_tokens`)
+and the runner never recycles for size. Idle recycle and plugin-skill
 fingerprint changes use the same deferred recycle path.
 
 The last three keys are deprecated duplicates of `[supervisor.host_hygiene] enabled`,

@@ -12,6 +12,9 @@ import (
 // ReadinessSchemaV1 is the schema id of a release readiness attestation.
 const ReadinessSchemaV1 = "lotan.release.readiness/v1"
 
+// SandboxReportSchemaV1 is the schema id of a lotan-rc-sandbox.sh report.
+const SandboxReportSchemaV1 = "lotan.release.sandbox/v1"
+
 // Qualification statuses (hub_release_qualifications.status).
 const (
 	StatusQueued     = "queued"
@@ -42,6 +45,9 @@ type Readiness struct {
 	GoldenTierA      string  `json:"golden_tier_a"`
 	GoldenTierB      string  `json:"golden_tier_b"`
 	GoldenCostUSD    float64 `json:"golden_cost_usd,omitempty"`
+	DatabaseRollback string  `json:"database_rollback,omitempty"`
+	WorkflowRunID    int64   `json:"workflow_run_id,omitempty"`
+	RunAttempt       int     `json:"run_attempt,omitempty"`
 	// Verdict is StatusPassed or StatusFailed.
 	Verdict string `json:"verdict"`
 }
@@ -66,6 +72,73 @@ func ParseReadiness(raw []byte) (Readiness, error) {
 		return Readiness{}, errors.New("readiness document cycle must be >= 1")
 	case r.Verdict != StatusPassed && r.Verdict != StatusFailed:
 		return Readiness{}, fmt.Errorf("readiness verdict %q, want %q or %q", r.Verdict, StatusPassed, StatusFailed)
+	}
+	return r, nil
+}
+
+// SandboxStage is one stage entry in a lotan.release.sandbox/v1 report.
+type SandboxStage struct {
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	DurationMS int64  `json:"duration_ms"`
+	Detail     string `json:"detail"`
+}
+
+// SandboxReport is the lotan.release.sandbox/v1 document emitted by
+// lotan-rc-sandbox.sh, along with derived fields for qualification ingestion.
+type SandboxReport struct {
+	Schema           string         `json:"schema"`
+	RCVersion        string         `json:"rc_version"`
+	HeadSHA          string         `json:"head_sha"`
+	PrevVersion      string         `json:"prev_version"`
+	Complete         bool           `json:"complete"`
+	Verdict          string         `json:"verdict"`
+	DatabaseRollback string         `json:"database_rollback"`
+	ElapsedS         int            `json:"elapsed_s"`
+	BudgetS          int            `json:"budget_s"`
+	Stages           []SandboxStage `json:"stages"`
+
+	// Derived fields populated by ParseSandboxReport.
+	RCTag       string `json:"-"`
+	GoldenTierA string `json:"-"`
+}
+
+// ParseSandboxReport decodes and validates a lotan.release.sandbox/v1 report.
+// It normalizes DatabaseRollback ("proven" iff "proven", else "unproven") and
+// derives RCTag ("v" + rc_version without duplicate prefix) and GoldenTierA
+// (from the stages[] entry named "golden_tier_a").
+func ParseSandboxReport(raw []byte) (SandboxReport, error) {
+	var r SandboxReport
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return SandboxReport{}, fmt.Errorf("invalid sandbox report: %w", err)
+	}
+	if r.Schema != SandboxReportSchemaV1 {
+		return SandboxReport{}, fmt.Errorf("sandbox report schema %q, want %q", r.Schema, SandboxReportSchemaV1)
+	}
+	r.HeadSHA = strings.TrimSpace(r.HeadSHA)
+	if r.HeadSHA == "" {
+		return SandboxReport{}, errors.New("sandbox report missing head_sha")
+	}
+	r.Verdict = strings.TrimSpace(r.Verdict)
+	switch r.Verdict {
+	case StatusPassed, StatusFailed, "partial":
+	default:
+		return SandboxReport{}, fmt.Errorf("sandbox report verdict %q, want passed, failed, or partial", r.Verdict)
+	}
+	r.RCVersion = strings.TrimSpace(r.RCVersion)
+	if r.RCVersion != "" {
+		r.RCTag = "v" + strings.TrimPrefix(r.RCVersion, "v")
+	}
+	if strings.TrimSpace(r.DatabaseRollback) == "proven" {
+		r.DatabaseRollback = "proven"
+	} else {
+		r.DatabaseRollback = "unproven"
+	}
+	for _, st := range r.Stages {
+		if st.Name == "golden_tier_a" {
+			r.GoldenTierA = strings.TrimSpace(st.Status)
+			break
+		}
 	}
 	return r, nil
 }
@@ -118,6 +191,23 @@ func NewReadinessGate(q *Qualification, headSHA string, promotionRequired, promo
 	}
 	if q != nil && AttestationSatisfied(*q, headSHA) {
 		g.AttestedHeadSHA, g.Status = q.HeadSHA, q.Status
+	}
+	return g
+}
+
+// NewBaseReadinessGate builds a releasetrain readiness gate pinned to prHeadSHA
+// when q satisfies verifiedBaseSHA (for a Release Please PR whose base commit
+// on main was qualified and whose diff was verified to touch only manifest and
+// changelog).
+func NewBaseReadinessGate(q *Qualification, prHeadSHA, verifiedBaseSHA string, promotionRequired, promotionApproved bool) *releasetrain.ReadinessGate {
+	g := &releasetrain.ReadinessGate{
+		Required:          true,
+		PromotionRequired: promotionRequired,
+		PromotionApproved: promotionApproved,
+	}
+	prHead := strings.TrimSpace(prHeadSHA)
+	if q != nil && prHead != "" && AttestationSatisfied(*q, verifiedBaseSHA) {
+		g.AttestedHeadSHA, g.Status = prHead, q.Status
 	}
 	return g
 }

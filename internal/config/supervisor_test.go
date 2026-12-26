@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -322,8 +323,8 @@ func TestStandaloneSupervisorLoadersReadOnlyTheMachineLocalFile(t *testing.T) {
 func TestSupervisorRuntimeDefaults(t *testing.T) {
 	r := mustLoad(t, "").Supervisor.Runtime
 	if r.Harness != "agy" || strings.Join(r.Command, " ") != "agy acp --dangerously-skip-permissions" ||
-		r.Model != "gemini-4-neon-high" || r.InteractivePromptModel != "gemini-4-hydrogen-low" || r.TrimHighTokens != 70000 ||
-		r.TrimTargetTokens != 48000 || r.IdleRecycleMinutes != 45 || r.StatusIntervalSec != 600 ||
+		r.Model != "gemini-4-neon-high" || r.InteractivePromptModel != "gemini-4-hydrogen-low" || r.TrimHighTokens != 200000 ||
+		r.TrimTargetTokens != 140000 || r.IdleRecycleMinutes != 45 || r.StatusIntervalSec != 600 ||
 		r.TmpCleanupEnabled || r.VaultRenewEnabled {
 		t.Fatalf("runtime defaults = %+v", r)
 	}
@@ -333,7 +334,7 @@ func TestSupervisorRuntimeDefaults(t *testing.T) {
 func TestSupervisorRuntimeRefusesOutOfBoundsNamingTheKey(t *testing.T) {
 	for _, tc := range []struct{ body, key string }{
 		{"[supervisor.runtime]\ntrim_high_tokens = 19999\n", "supervisor.runtime.trim_high_tokens"},
-		{"[supervisor.runtime]\ntrim_target_tokens = 70000\n", "supervisor.runtime.trim_target_tokens"},
+		{"[supervisor.runtime]\ntrim_target_tokens = 200000\n", "supervisor.runtime.trim_target_tokens"},
 		{"[supervisor.runtime]\nidle_recycle_minutes = -1\n", "supervisor.runtime.idle_recycle_minutes"},
 		{"[supervisor.runtime]\nstatus_interval_sec = 59\n", "supervisor.runtime.status_interval_sec"},
 		{"[supervisor.runtime]\nharness = \"zed\"\n", "supervisor.runtime.harness"},
@@ -348,6 +349,30 @@ func TestSupervisorRuntimeRefusesOutOfBoundsNamingTheKey(t *testing.T) {
 	if _, err := loadLocal(t, "[supervisor.runtime]\nharness = \"zed\"\n"); err == nil || strings.Contains(err.Error(), "zed") {
 		t.Fatalf("harness refusal must not echo the value: %v", err)
 	}
+}
+
+func TestSupervisorRuntimeDerivesTrimTargetWhenOmitted(t *testing.T) {
+	// Whenever trim_target_tokens is omitted, it is derived as 70% of the
+	// effective trim_high_tokens.
+	for _, tc := range []struct {
+		high, wantTarget int
+	}{
+		{90000, 63000},
+		{300000, 210000},
+	} {
+		cfg, err := loadLocal(t, fmt.Sprintf("[supervisor.runtime]\ntrim_high_tokens = %d\n", tc.high))
+		if err != nil {
+			t.Fatalf("loadLocal(trim_high_tokens = %d) = %v, want nil with derived target", tc.high, err)
+		}
+		r := cfg.Supervisor.Runtime
+		if r.TrimHighTokens != tc.high || r.TrimTargetTokens != tc.wantTarget {
+			t.Fatalf("derived trim thresholds for high=%d = (%d, %d), want (%d, %d)", tc.high, r.TrimHighTokens, r.TrimTargetTokens, tc.high, tc.wantTarget)
+		}
+	}
+
+	// An explicit trim_target_tokens >= trim_high_tokens is still refused.
+	_, err := loadLocal(t, "[supervisor.runtime]\ntrim_high_tokens = 90000\ntrim_target_tokens = 90000\n")
+	requireRefusalNaming(t, "explicit target>=high", err, "supervisor.runtime.trim_target_tokens")
 }
 
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.runtime]` triage SLA and ACP MCP configuration
@@ -480,7 +505,7 @@ func TestLoadSupervisorRuntimeAndPaths(t *testing.T) {
 	home := privateTempHome(t)
 	t.Setenv("HOME", home)
 	got, err := LoadSupervisorRuntime(home)
-	if err != nil || got.TrimHighTokens != 70000 {
+	if err != nil || got.TrimHighTokens != 200000 {
 		t.Fatalf("missing file = %+v, %v", got, err)
 	}
 	if got.Model != DefaultSupervisorModel || got.PromptCommand()[2] != DefaultSupervisorAgyPromptModel || !got.InteractivePromptEnabled {

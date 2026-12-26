@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/oidcrp/oidcrptest"
 	"github.com/tehomio/lotan/internal/security"
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -167,6 +168,46 @@ func TestOIDCStaleAdminMustReauthenticateToRotateACredential(t *testing.T) {
 	}
 	if calls := rot.calls(); len(calls) != 1 || calls[0].Rule != "db-pass" {
 		t.Fatalf("rotator calls = %+v, want one db-pass rotation", calls)
+	}
+}
+
+func TestOIDCStaleAdminMustReauthenticateToSeedVault(t *testing.T) {
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	var seedCalls int
+	vault := &fakeVaultService{
+		seedFn: func(context.Context, hubstore.Repo, hubvault.SeedRequest) (hubvault.SeedResult, error) {
+			seedCalls++
+			return hubvault.SeedResult{Mount: "kv", Path: "app/sec", Mode: hubvault.SeedModeCreateOnly, Version: 1}, nil
+		},
+	}
+	h := startOIDCHub(t, "", Options{AuthToken: testToken, Store: st, Vault: vault})
+	seedPath := "/api/v1/repos/" + strings.ReplaceAll(actionRepo, "/", "%2F") + "/vault/seed"
+	body := `{"secretId":"app-sec"}`
+
+	admin := h.session(hostA, boss)
+	h.clock.advance(2 * time.Hour)
+	if r, b := h.call(http.MethodPost, hostA, seedPath, body, as(admin, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeStepUpRequired) {
+		t.Fatalf("vault/seed two hours after sign-in = %d %s, want 403 %s", r.StatusCode, b, codeStepUpRequired)
+	}
+	if seedCalls != 0 {
+		t.Fatalf("vault seed called %d times for a stale OIDC admin, want 0", seedCalls)
+	}
+
+	fresh := h.session(hostA, boss)
+	if r, b := h.call(http.MethodPost, hostA, seedPath, body, as(fresh, hostA)); r.StatusCode != http.StatusCreated {
+		t.Fatalf("vault/seed after signing in again = %d %s, want 201", r.StatusCode, b)
+	}
+	if seedCalls != 1 {
+		t.Fatalf("vault seed calls = %d after fresh sign-in, want 1", seedCalls)
+	}
+
+	// Admin bearer token succeeds without OIDC reauth.
+	if r, b := h.call(http.MethodPost, hostA, seedPath, body, map[string]string{"Authorization": "Bearer " + testToken}); r.StatusCode != http.StatusCreated {
+		t.Fatalf("vault/seed with admin bearer token = %d %s, want 201", r.StatusCode, b)
+	}
+	if seedCalls != 2 {
+		t.Fatalf("vault seed calls = %d after bearer token call, want 2", seedCalls)
 	}
 }
 

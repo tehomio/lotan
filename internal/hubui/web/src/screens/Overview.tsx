@@ -26,6 +26,7 @@ import {
   isEscalationNeedsYou,
   isLive,
   isSupervisorAdminToken,
+  isSupervisorDegraded,
   isSupervisorLive,
   repoLabel,
   supervisorAttentionCount,
@@ -51,6 +52,32 @@ function LivePill({ live }: { live: boolean }) {
     <Pill tone={live ? "ok" : "neutral"}>
       <span aria-hidden="true" className={cx("size-1.5 rounded-full", live ? "bg-ok" : "border border-current")} />
       {live ? "live" : "stale"}
+    </Pill>
+  );
+}
+
+/** A 3-state supervisor status pill (live/degraded/stale) with non-color cues. */
+export function SupervisorStatusPill({ supervisor }: { supervisor: SupervisorInfo }) {
+  if (isSupervisorLive(supervisor)) {
+    return (
+      <Pill tone="ok">
+        <span aria-hidden="true" className="size-1.5 rounded-full bg-ok" />
+        live
+      </Pill>
+    );
+  }
+  if (isSupervisorDegraded(supervisor)) {
+    return (
+      <Pill tone="warn" title={supervisor.degradedReason || undefined}>
+        <TriangleAlert aria-hidden="true" className="size-3" />
+        degraded
+      </Pill>
+    );
+  }
+  return (
+    <Pill tone="neutral">
+      <span aria-hidden="true" className="size-1.5 rounded-full border border-current" />
+      stale
     </Pill>
   );
 }
@@ -168,12 +195,14 @@ function KpiStrip() {
   const live = clients.filter((c) => isLive(c)).length;
   const t = fleetTotals(clients, states);
   const liveSups = supervisors.filter((s) => isSupervisorLive(s)).length;
+  const degradedSups = supervisors.filter((s) => isSupervisorDegraded(s)).length;
   const supApprovals = supervisors.reduce((n, s) => n + (s.pendingApprovals ?? 0), 0);
   // Only sev1 escalations the hub flags as needs-you wait on a person; the
   // digest (everything else, parked and triaging included) never does.
   const needsYou = supervisorAttentionCount({ supervisors });
   const digest = supervisors.reduce((n, s) => n + (s.digestEscalations ?? 0), 0);
   const supNotes = [
+    degradedSups > 0 && `${degradedSups} degraded`,
     supApprovals > 0 && `${supApprovals} ${supApprovals === 1 ? "approval" : "approvals"}`,
     digest > 0 && `${digest} in digest`,
   ].filter(Boolean);
@@ -229,6 +258,7 @@ function KpiStrip() {
           </>
         }
         hint={supNotes.length > 0 ? supNotes.join(" · ") : "all quiet"}
+        tone={degradedSups > 0 ? "warn" : undefined}
       />
     </dl>
     </section>
@@ -242,14 +272,19 @@ function SupervisorCard({
   supervisor: SupervisorInfo;
   clientsById: Map<string, ClientInfo>;
 }) {
-  const live = isSupervisorLive(supervisor);
+  const degraded = isSupervisorDegraded(supervisor);
   const attachClient = supervisor.terminalClientId ? clientsById.get(supervisor.terminalClientId) : undefined;
   const canAttach = Boolean(supervisor.terminalClientId && supervisor.terminalId && isLive(attachClient));
   const approvals = supervisor.pendingApprovals ?? 0;
   const needsYou = supervisor.needsYouEscalations ?? 0;
   const digest = supervisor.digestEscalations ?? 0;
   return (
-    <article className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-line bg-panel p-4">
+    <article
+      className={cx(
+        "flex min-w-0 flex-col gap-1.5 rounded-lg border bg-panel p-4",
+        degraded ? "border-warn/50" : "border-line",
+      )}
+    >
       <header className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Link
@@ -259,7 +294,7 @@ function SupervisorCard({
           >
             {supervisor.host || supervisor.supervisorId}
           </Link>
-          <LivePill live={live} />
+          <SupervisorStatusPill supervisor={supervisor} />
           {isSupervisorAdminToken(supervisor) && (
             <Pill tone="warn" title="Connected with an admin token instead of a scoped supervisor token">
               <ShieldAlert aria-hidden="true" className="size-3" />
@@ -290,6 +325,12 @@ function SupervisorCard({
           </Link>
         )}
       </header>
+      {degraded && supervisor.degradedReason && (
+        <p className="m-0 flex items-start gap-1.5 text-[0.8125rem] text-warn">
+          <TriangleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+          <span className="min-w-0 break-words">{supervisor.degradedReason}</span>
+        </p>
+      )}
       {supervisor.statusText && <p className="m-0 text-sm">{supervisor.statusText}</p>}
       <p className="m-0 text-xs text-muted">
         <span className="font-mono">{supervisor.supervisorId}</span>

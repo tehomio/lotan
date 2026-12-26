@@ -819,6 +819,25 @@ func (h *Host) syncReleasePipeline(ctx context.Context) error {
 	return err
 }
 
+// ReconcileReleaseQualification applies a newly synced qualification to planID
+// under the ReleasePipelineFlowName run slot and routes any wakes it produces.
+// When a release pipeline run already holds the slot it returns nil without
+// waiting; the in-flight run or next periodic tick reconciles the plan.
+func (h *Host) ReconcileReleaseQualification(ctx context.Context, repo hubstore.Repo, planID string) error {
+	if h.o.ReleasePipeline == nil {
+		return nil
+	}
+	if !h.tryAcquire(ReleasePipelineFlowName) {
+		return nil
+	}
+	defer h.release(ReleasePipelineFlowName)
+	ctx, cancel := context.WithTimeout(ctx, DefaultRunTimeout)
+	defer cancel()
+	wakes, err := h.o.ReleasePipeline.ReconcilePlanQualification(ctx, repo, planID)
+	h.routeNormalized(ctx, ReleasePipelineFlowName, wakes)
+	return err
+}
+
 // errNoReleasePipeline is returned by the soak handlers when no release
 // pipeline is hosted.
 var errNoReleasePipeline = errors.New("hubsupervisor: the release pipeline is not hosted")

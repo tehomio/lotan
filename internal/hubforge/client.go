@@ -3,6 +3,7 @@
 package hubforge
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -55,6 +56,12 @@ const (
 	maxJSONBytes = 16 << 20
 	// maxAssetBytes bounds one downloaded release asset.
 	maxAssetBytes = 2 << 30
+	// maxArtifactZipBytes bounds one downloaded workflow artifact zip (4 MiB).
+	maxArtifactZipBytes = 4 << 20
+	// maxArtifactEntryBytes bounds one extracted workflow artifact entry (2 MiB).
+	maxArtifactEntryBytes = 2 << 20
+	// artifactListPages bounds how many pages of workflow artifacts are read.
+	artifactListPages = 4
 	// downloadTimeoutFactor scales the API timeout for asset downloads.
 	downloadTimeoutFactor = 10
 	// maxRedirects bounds an asset download's redirect chain.
@@ -732,12 +739,18 @@ type prWire struct {
 		Name string `json:"name"`
 	} `json:"labels"`
 	Head struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"head"`
 	Base struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"base"`
 }
 
@@ -976,6 +989,12 @@ func (c *Client) GetPR(ctx context.Context, repo hubstore.Repo, number int) (sup
 		Number: w.Number, HeadRef: w.Head.Ref, BaseRef: w.Base.Ref, HeadSHA: w.Head.SHA, BaseSHA: w.Base.SHA,
 		Title: w.Title, Body: w.Body, Labels: w.labelNames(), Draft: w.Draft, URL: w.HTMLURL,
 	}
+	if w.Head.Repo != nil {
+		pr.HeadRepo = strings.TrimSpace(w.Head.Repo.FullName)
+	}
+	if w.Base.Repo != nil {
+		pr.BaseRepo = strings.TrimSpace(w.Base.Repo.FullName)
+	}
 	if w.User != nil {
 		pr.Author = w.User.Login
 	}
@@ -1023,6 +1042,12 @@ func (c *Client) listOpenPRSummaries(ctx context.Context, ref repoRef, authors, 
 			Number: w.Number, HeadRef: w.Head.Ref, BaseRef: w.Base.Ref, HeadSHA: w.Head.SHA, BaseSHA: w.Base.SHA,
 			Title: w.Title, Body: w.Body, Labels: w.labelNames(), Draft: w.Draft, URL: w.HTMLURL,
 		}
+		if w.Head.Repo != nil {
+			pr.HeadRepo = strings.TrimSpace(w.Head.Repo.FullName)
+		}
+		if w.Base.Repo != nil {
+			pr.BaseRepo = strings.TrimSpace(w.Base.Repo.FullName)
+		}
 		if w.User != nil {
 			pr.Author = w.User.Login
 		}
@@ -1056,6 +1081,7 @@ type runWire struct {
 	Event      string `json:"event"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
+	RunAttempt int    `json:"run_attempt"`
 	HTMLURL    string `json:"html_url"`
 	CreatedAt  string `json:"created_at"`
 	UpdatedAt  string `json:"updated_at"`
@@ -1110,7 +1136,7 @@ func toWorkflowRuns(runs []runWire) []github.WorkflowRun {
 		updated, _ := time.Parse(time.RFC3339, r.UpdatedAt)
 		out = append(out, github.WorkflowRun{
 			DatabaseID: r.ID, WorkflowName: r.Name, HeadSHA: r.HeadSHA, HeadBranch: r.HeadBranch, Event: r.Event,
-			Status: r.Status, Conclusion: r.Conclusion, URL: r.HTMLURL, CreatedAt: created, UpdatedAt: updated,
+			Status: r.Status, Conclusion: r.Conclusion, RunAttempt: r.RunAttempt, URL: r.HTMLURL, CreatedAt: created, UpdatedAt: updated,
 		})
 	}
 	return out
@@ -1448,7 +1474,8 @@ func (c *Client) prFiles(ctx context.Context, ref repoRef, number int) ([]string
 	}
 	q := url.Values{"per_page": {strconv.Itoa(perPage)}}
 	files, err := listInto[struct {
-		Filename string `json:"filename"`
+		Filename         string `json:"filename"`
+		PreviousFilename string `json:"previous_filename"`
 	}](c, ctx, c.endpoint(c.repoPath(ref, "/pulls/"+strconv.Itoa(number)+"/files"), q), maxFilePages)
 	if err != nil {
 		return nil, err
@@ -1456,6 +1483,9 @@ func (c *Client) prFiles(ctx context.Context, ref repoRef, number int) ([]string
 	out := make([]string, 0, len(files))
 	for _, f := range files {
 		out = append(out, f.Filename)
+		if f.PreviousFilename != "" && f.PreviousFilename != f.Filename {
+			out = append(out, f.PreviousFilename)
+		}
 	}
 	return out, nil
 }
@@ -1849,6 +1879,91 @@ func (c *Client) GetFile(ctx context.Context, repo hubstore.Repo, ref, p string)
 	return &RepoFile{Path: p, Content: data, BlobSHA: out.SHA}, nil
 }
 
+// ReadRepoFile reads the file at path on ref (a branch, tag or commit) from
+// repo. A 404 Not Found is returned as (nil, false, nil); any other error
+// (including a non-file entry or server error) is returned as (nil, false, err).
+func (c *Client) ReadRepoFile(ctx context.Context, repo hubstore.Repo, ref, path string) (data []byte, found bool, err error) {
+	f, err := c.GetFile(ctx, repo, ref, path)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return f.Content, true, nil
+}
+
+// CreateEmptyCommit creates an empty commit on branch whose sole parent is
+// expectedHeadSHA (reusing its tree) and fast-forwards refs/heads/<branch>
+// with force: false. Author and committer are omitted so GitHub App commits
+// are web-flow signed. A 422 Unprocessable Entity on ref update is wrapped
+// with ErrCommitConflict.
+func (c *Client) CreateEmptyCommit(ctx context.Context, repo hubstore.Repo, branch, expectedHeadSHA, message string) (string, error) {
+	if err := checkBranch(branch); err != nil {
+		return "", err
+	}
+	if !isHexSHA(expectedHeadSHA) {
+		return "", errors.New("hubforge: empty commit refused: expected head SHA is not a commit id")
+	}
+	if strings.TrimSpace(message) == "" {
+		return "", errors.New("hubforge: commit message is empty")
+	}
+	rr, err := c.resolve(repo)
+	if err != nil {
+		return "", err
+	}
+	var parent struct {
+		Tree struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+	}
+	if err := c.do(ctx, http.MethodGet, c.repoPath(rr, "/git/commits/"+expectedHeadSHA), nil, nil, &parent); err != nil {
+		return "", err
+	}
+	if !isHexSHA(parent.Tree.SHA) {
+		return "", errors.New("hubforge: GitHub returned a commit without a valid tree id")
+	}
+	createReq := struct {
+		Message string   `json:"message"`
+		Tree    string   `json:"tree"`
+		Parents []string `json:"parents"`
+	}{
+		Message: message,
+		Tree:    parent.Tree.SHA,
+		Parents: []string{expectedHeadSHA},
+	}
+	var created struct {
+		SHA string `json:"sha"`
+	}
+	if err := c.do(ctx, http.MethodPost, c.repoPath(rr, "/git/commits"), nil, createReq, &created); err != nil {
+		return "", err
+	}
+	if !isHexSHA(created.SHA) {
+		return "", errors.New("hubforge: GitHub returned a created commit that is not a commit id")
+	}
+	patchReq := struct {
+		SHA   string `json:"sha"`
+		Force bool   `json:"force"`
+	}{
+		SHA:   created.SHA,
+		Force: false,
+	}
+	full := c.endpoint(c.repoPath(rr, "/git/refs/heads/"+escapeBranch(branch)), nil)
+	res, tok, err := c.sendRaw(ctx, http.MethodPatch, full, patchReq)
+	if err != nil {
+		return "", err
+	}
+	if res.status < 200 || res.status > 299 {
+		apiErr := newAPIError(res.status, res.body, tok)
+		if res.status == http.StatusUnprocessableEntity {
+			return "", fmt.Errorf("%w: %w", ErrCommitConflict, apiErr)
+		}
+		return "", apiErr
+	}
+	return created.SHA, nil
+}
+
 // CommitFile commits content as the whole of file p on branch with message
 // (PUT /contents/{path}) and returns the new commit's id. blobSHA is the blob
 // of the version being replaced (RepoFile.BlobSHA), so a file that changed
@@ -2150,6 +2265,189 @@ func (c *Client) downloadAsset(ctx context.Context, ref repoRef, id int64, dest 
 	return nil
 }
 
+// ErrArtifactNotFound means no non-expired workflow artifact with the requested
+// name (or no matching entry inside its zip archive) was found.
+var ErrArtifactNotFound = errors.New("hubforge: workflow artifact not found")
+
+// ReadWorkflowArtifactFile downloads the newest non-expired Actions artifact
+// named artifactName from workflow run runID and extracts entryName from its
+// zip archive. Zip downloads are bounded to 4 MiB, extracted entries to 2 MiB,
+// redirects to foreign hosts strip Authorization, and zip-slip or symlink
+// entries are rejected.
+func (c *Client) ReadWorkflowArtifactFile(ctx context.Context, repo hubstore.Repo, runID int64, artifactName, entryName string) ([]byte, error) {
+	if runID <= 0 {
+		return nil, errors.New("hubforge: workflow run id must be positive")
+	}
+	if strings.TrimSpace(artifactName) == "" {
+		return nil, errors.New("hubforge: workflow artifact name is empty")
+	}
+	if err := checkRepoPath(entryName); err != nil {
+		return nil, err
+	}
+	ref, err := c.resolve(repo)
+	if err != nil {
+		return nil, err
+	}
+	type artifactWire struct {
+		ID        int64  `json:"id"`
+		Name      string `json:"name"`
+		Expired   bool   `json:"expired"`
+		CreatedAt string `json:"created_at"`
+	}
+	q := url.Values{"per_page": {strconv.Itoa(perPage)}}
+	var chosen *artifactWire
+	var chosenAt time.Time
+	err = c.pages(ctx, c.endpoint(c.repoPath(ref, "/actions/runs/"+strconv.FormatInt(runID, 10)+"/artifacts"), q), artifactListPages, func(body []byte) error {
+		var page struct {
+			Artifacts []artifactWire `json:"artifacts"`
+		}
+		if err := decode(body, &page); err != nil {
+			return err
+		}
+		for i := range page.Artifacts {
+			a := page.Artifacts[i]
+			if a.Expired || a.Name != artifactName || a.ID <= 0 {
+				continue
+			}
+			t, _ := time.Parse(time.RFC3339, a.CreatedAt)
+			if chosen == nil || t.After(chosenAt) || (t.Equal(chosenAt) && a.ID > chosen.ID) {
+				cp := a
+				chosen = &cp
+				chosenAt = t
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if chosen == nil {
+		return nil, fmt.Errorf("%w: %s", ErrArtifactNotFound, artifactName)
+	}
+	zipBytes, err := c.downloadWorkflowArtifactZip(ctx, ref, chosen.ID)
+	if err != nil {
+		return nil, err
+	}
+	return extractArtifactZipEntry(zipBytes, artifactName, entryName)
+}
+
+func (c *Client) downloadWorkflowArtifactZip(ctx context.Context, ref repoRef, artifactID int64) ([]byte, error) {
+	if err := c.checkRateLimit(); err != nil {
+		return nil, err
+	}
+	tok, err := c.src.Token(ctx)
+	if err != nil {
+		return nil, err
+	}
+	full := c.endpoint(c.repoPath(ref, "/actions/artifacts/"+strconv.FormatInt(artifactID, 10)+"/zip"), nil)
+	var resp *http.Response
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, full, nil)
+		if err != nil {
+			return nil, scrubErr("building the artifact request", err, tok)
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("X-GitHub-Api-Version", apiVersion)
+		req.Header.Set("User-Agent", userAgent)
+		if resp, err = c.dl.Do(req); err != nil {
+			return nil, scrubErr("downloading a workflow artifact", err, tok)
+		}
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+			if inv, ok := c.src.(invalidator); ok {
+				_ = resp.Body.Close()
+				inv.Invalidate(tok)
+				if tok, err = c.src.Token(ctx); err != nil {
+					return nil, err
+				}
+				continue
+			}
+		}
+		break
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+		apiErr := newAPIError(resp.StatusCode, body, tok)
+		if isRateLimitStatus(resp.StatusCode, resp.Header, apiErr) {
+			now := c.clock()
+			wait := retryAfter(resp.Header, now)
+			c.noteRateLimit(now.Add(wait), apiErr)
+			return nil, &supervisorforge.RateLimitError{RetryAfter: wait, Err: apiErr}
+		}
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+			return nil, fmt.Errorf("%w: %w", ErrArtifactNotFound, apiErr)
+		}
+		return nil, apiErr
+	}
+	zipBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxArtifactZipBytes+1))
+	if err != nil {
+		return nil, scrubErr("reading a workflow artifact", err, tok)
+	}
+	if len(zipBytes) > maxArtifactZipBytes {
+		return nil, errors.New("hubforge: workflow artifact zip exceeds maximum size")
+	}
+	return zipBytes, nil
+}
+
+func extractArtifactZipEntry(zipBytes []byte, artifactName, entryName string) ([]byte, error) {
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		return nil, fmt.Errorf("hubforge: invalid workflow artifact zip: %w", err)
+	}
+	var target *zip.File
+	for _, f := range zr.File {
+		if f.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("hubforge: workflow artifact zip contains symlink %q", f.Name)
+		}
+		if err := checkArtifactZipEntryPath(f.Name); err != nil {
+			return nil, err
+		}
+		cleanName := strings.TrimPrefix(f.Name, "./")
+		if cleanName == entryName {
+			if f.FileInfo().IsDir() {
+				return nil, fmt.Errorf("hubforge: workflow artifact entry %q is a directory", entryName)
+			}
+			target = f
+		}
+	}
+	if target == nil {
+		return nil, fmt.Errorf("%w: entry %s in %s", ErrArtifactNotFound, entryName, artifactName)
+	}
+	if target.UncompressedSize64 > maxArtifactEntryBytes {
+		return nil, errors.New("hubforge: workflow artifact entry exceeds maximum size")
+	}
+	rc, err := target.Open()
+	if err != nil {
+		return nil, fmt.Errorf("hubforge: opening workflow artifact entry %q: %w", entryName, err)
+	}
+	defer func() { _ = rc.Close() }()
+	data, err := io.ReadAll(io.LimitReader(rc, maxArtifactEntryBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("hubforge: reading workflow artifact entry %q: %w", entryName, err)
+	}
+	if len(data) > maxArtifactEntryBytes {
+		return nil, errors.New("hubforge: workflow artifact entry exceeds maximum size")
+	}
+	return data, nil
+}
+
+func checkArtifactZipEntryPath(name string) error {
+	if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "\\") {
+		return fmt.Errorf("hubforge: unsafe workflow artifact zip entry %q", name)
+	}
+	if strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return fmt.Errorf("hubforge: unsafe workflow artifact zip entry %q", name)
+	}
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(name, "./"), "/")
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == ".." {
+			return fmt.Errorf("hubforge: unsafe workflow artifact zip entry %q", name)
+		}
+	}
+	return nil
+}
+
 // stripAuthOnForeignRedirect drops Authorization from a redirected request
 // once any hop has left the original host or scheme, and stays dropped for the
 // rest of the chain.
@@ -2235,6 +2533,16 @@ func (a *PullRequestsAdapter) ReopenPR(ctx context.Context, repo hubstore.Repo, 
 // CIState is the pessimistic CI verdict on exactly headSHA.
 func (a *PullRequestsAdapter) CIState(ctx context.Context, repo hubstore.Repo, headSHA string) (model.CiState, error) {
 	return a.c.CIState(ctx, repo, headSHA)
+}
+
+// PRFiles is the repo-relative paths pull request number changes.
+func (a *PullRequestsAdapter) PRFiles(ctx context.Context, repo hubstore.Repo, number int) ([]string, error) {
+	return a.c.PRFiles(ctx, repo, number)
+}
+
+// ReadRepoFile reads the file at path on ref from repo; a 404 is (nil, false, nil).
+func (a *PullRequestsAdapter) ReadRepoFile(ctx context.Context, repo hubstore.Repo, ref, path string) ([]byte, bool, error) {
+	return a.c.ReadRepoFile(ctx, repo, ref, path)
 }
 
 // SupervisorClient is the supervisorforge.Client for repo (for

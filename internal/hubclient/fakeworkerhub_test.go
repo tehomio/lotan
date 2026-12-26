@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 // fakeDispatchHub is an in-process HubService that records what a worker
@@ -19,10 +20,11 @@ type fakeDispatchHub struct {
 	hubpb.UnimplementedHubServiceServer
 	resp *hubpb.RegisterResponse
 
-	mu       sync.Mutex
-	received []*hubpb.ConnectRequest
-	out      chan *hubpb.ConnectResponse
-	drop     chan struct{}
+	mu           sync.Mutex
+	received     []*hubpb.ConnectRequest
+	out          chan *hubpb.ConnectResponse
+	drop         chan struct{}
+	onVaultProbe func(*hubpb.VaultProbeRequest) *hubpb.VaultProbeResponse
 }
 
 func newFakeDispatchHub(resp *hubpb.RegisterResponse) *fakeDispatchHub {
@@ -48,7 +50,13 @@ func (h *fakeDispatchHub) Connect(stream grpc.BidiStreamingServer[hubpb.ConnectR
 			}
 			h.mu.Lock()
 			h.received = append(h.received, msg)
+			cb := h.onVaultProbe
 			h.mu.Unlock()
+			if vp := msg.GetVaultProbe(); vp != nil && cb != nil {
+				if resp := cb(vp); resp != nil {
+					h.out <- &hubpb.ConnectResponse{Body: &hubpb.ConnectResponse_VaultProbeResult{VaultProbeResult: resp}}
+				}
+			}
 		}
 	}()
 	for {
@@ -100,6 +108,7 @@ type fakeWorker struct {
 	renewed  []*hubpb.LeaseRenewed
 	capacity *hubpb.WorkerCapacity
 	renew    []string
+	heldDirs []worker.HeldLeaseDir
 	outbox   []*hubpb.ConnectRequest
 	changed  chan struct{}
 }
@@ -136,6 +145,12 @@ func (w *fakeWorker) RenewIDs() []string {
 	return slices.Clone(w.renew)
 }
 
+func (w *fakeWorker) HeldLeaseDirs() []worker.HeldLeaseDir {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.heldDirs)
+}
+
 func (w *fakeWorker) TakeOutbox() []*hubpb.ConnectRequest {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -167,7 +182,7 @@ func (w *fakeWorker) queue(m *hubpb.ConnectRequest) {
 
 // runWorkerClient runs a worker-mode client against address until the test
 // ends.
-func runWorkerClient(t *testing.T, address string, w Worker, stateDir string, warns *lines) {
+func runWorkerClient(t *testing.T, address string, w Worker, stateDir string, warns *lines, opts ...func(*Options)) {
 	t.Helper()
 	o := Options{
 		Address: address,
@@ -181,6 +196,9 @@ func runWorkerClient(t *testing.T, address string, w Worker, stateDir string, wa
 		Warn:       warns.add,
 		backoffMin: 20 * time.Millisecond,
 		backoffMax: 50 * time.Millisecond,
+	}
+	for _, fn := range opts {
+		fn(&o)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
