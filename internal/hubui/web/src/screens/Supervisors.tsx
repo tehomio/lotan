@@ -3168,13 +3168,13 @@ export function AuditLog() {
           placeholder="repository (hub repo id)"
           value={repo}
           onChange={(e) => setRepo(e.target.value)}
-          className={INPUT}
+          className={cx(INPUT, "min-w-[12rem]")}
         />
         <select
           aria-label="Filter by action"
           value={action}
           onChange={(e) => setAction(e.target.value)}
-          className="h-8 rounded-md border border-line-strong bg-inset px-2.5 text-sm text-fg"
+          className="h-8 w-full max-w-full rounded-md border border-line-strong bg-inset px-2.5 text-sm text-fg sm:w-auto"
         >
           <option value="">All actions</option>
           {AUDIT_ACTIONS.map((a) => (
