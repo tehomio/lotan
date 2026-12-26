@@ -7405,6 +7405,7 @@ type fakeVaultIT struct {
 	kv           map[string]*itVaultKVEntry
 	aclPolicies  map[string]string
 	authRoles    map[string]map[string]any
+	denyPaths    map[string]bool
 	secrets      []string
 }
 
@@ -7416,10 +7417,21 @@ func newFakeVaultIT(t *testing.T, brokerToken string) *fakeVaultIT {
 		kv:          map[string]*itVaultKVEntry{},
 		aclPolicies: map[string]string{},
 		authRoles:   map[string]map[string]any{},
+		denyPaths:   map[string]bool{},
 	}
 	v.Server = httptest.NewServer(http.HandlerFunc(v.serve))
 	t.Cleanup(v.Close)
 	return v
+}
+
+func (v *fakeVaultIT) setDenyPath(urlPath string, deny bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !deny {
+		delete(v.denyPaths, urlPath)
+		return
+	}
+	v.denyPaths[urlPath] = true
 }
 
 func (v *fakeVaultIT) setPolicy(name, hcl string) {
@@ -7580,6 +7592,11 @@ func (v *fakeVaultIT) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	v.opTokensUsed = append(v.opTokensUsed, tok)
+	if v.denyPaths[r.URL.Path] {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"errors":["permission denied"]}`)
+		return
+	}
 
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/sys/internal/ui/mounts/"); ok && r.Method == http.MethodGet {
 		mount := rest
@@ -7999,6 +8016,22 @@ auto_seed_mechanical = true
 			t.Errorf("human secret was written to Vault (version %d), want 0", ver)
 		}
 
+		// 9b. Vault 403 during seeding maps to 403 policy-denied (not 502 vault-error) with zero writes.
+		fv.setDenyPath("/v1/kv/data/app/policy-denied-seed", true)
+		code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/vault/seed", supToken, map[string]any{
+			"mount":     "kv",
+			"path":      "app/policy-denied-seed",
+			"generator": "uuid",
+		})
+		outputs["seed-vault-policy-denied"] = string(body)
+		if code != http.StatusForbidden || !strings.Contains(string(body), "policy-denied") {
+			t.Errorf("seed with Vault 403 = %d %s, want 403 policy-denied", code, body)
+		}
+		if ver, _ := fv.readKV("kv/app/policy-denied-seed"); ver != 0 {
+			t.Errorf("policy-denied seed wrote to Vault (version %d), want 0", ver)
+		}
+		fv.setDenyPath("/v1/kv/data/app/policy-denied-seed", false)
+
 		// 10. ephemeral probe_policy and seed_policy tokens minted, used, and revoked
 		minted, revoked, opTokens := fv.ephemeralStats()
 		var sawProbePol, sawSeedPol bool
@@ -8224,31 +8257,34 @@ auto_seed_mechanical = true
 	outputs["audit"] = string(auditRaw)
 	outputs["server-log"] = s.Output()
 
-	// Verify expected audit rows exist (vault.probe by supervisor & worker, vault.seed, denied deploy.exec).
+	// Verify expected audit rows exist (vault.probe by supervisor & worker, vault.seed ok & policy-denied, denied deploy.exec).
 	var auditDoc struct {
 		Entries []struct {
 			ActorRole string `json:"actorRole"`
 			Action    string `json:"action"`
+			Target    string `json:"target"`
 			Outcome   string `json:"outcome"`
 		} `json:"entries"`
 	}
 	decodeJSON(t, "hub audit", string(auditRaw), &auditDoc)
-	var sawSupProbe, sawWorkerProbe, sawSeed, sawDeniedDeploy bool
+	var sawSupProbe, sawWorkerProbe, sawSeed, sawDeniedSeed, sawDeniedDeploy bool
 	for _, row := range auditDoc.Entries {
 		switch {
 		case row.Action == "vault.probe" && row.ActorRole == "supervisor":
 			sawSupProbe = true
 		case row.Action == "vault.probe" && row.ActorRole == "worker":
 			sawWorkerProbe = true
-		case row.Action == "vault.seed":
+		case row.Action == "vault.seed" && row.Outcome == "ok":
 			sawSeed = true
+		case row.Action == "vault.seed" && row.Outcome == "denied" && row.Target == "kv/app/policy-denied-seed":
+			sawDeniedSeed = true
 		case row.Action == "deploy.exec" && row.Outcome == "denied":
 			sawDeniedDeploy = true
 		}
 	}
-	if !sawSupProbe || !sawWorkerProbe || !sawSeed || !sawDeniedDeploy {
-		t.Errorf("GET /api/v1/audit missing expected rows: supervisor vault.probe=%t worker vault.probe=%t vault.seed=%t denied deploy.exec=%t",
-			sawSupProbe, sawWorkerProbe, sawSeed, sawDeniedDeploy)
+	if !sawSupProbe || !sawWorkerProbe || !sawSeed || !sawDeniedSeed || !sawDeniedDeploy {
+		t.Errorf("GET /api/v1/audit missing expected rows: supervisor vault.probe=%t worker vault.probe=%t vault.seed ok=%t vault.seed policy-denied=%t denied deploy.exec=%t",
+			sawSupProbe, sawWorkerProbe, sawSeed, sawDeniedSeed, sawDeniedDeploy)
 	}
 	for _, secret := range fv.secretValues() {
 		if secret == "" {

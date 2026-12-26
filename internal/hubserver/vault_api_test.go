@@ -187,6 +187,7 @@ func TestVaultHTTPRoutesStatusProbeSeedAndErrors(t *testing.T) {
 		{"human-secret-denied", hubvault.ErrHumanSecretDenied, http.StatusForbidden, "human-secret-denied", AuditDenied, "", ""},
 		{"path-not-allowed", hubvault.ErrPathNotAllowed, http.StatusForbidden, "path-not-allowed", AuditDenied, "", ""},
 		{"seed-mode-not-allowed", hubvault.ErrAddMissingKeysUnregistered, http.StatusForbidden, "seed-mode-not-allowed", AuditDenied, "", ""},
+		{"policy-denied", hubvault.ErrVaultPolicyDenied, http.StatusForbidden, "policy-denied", AuditDenied, "", ""},
 		{"already-exists", hubvault.ErrAlreadyExists, http.StatusConflict, "already-exists", AuditDenied, "", ""},
 		{"cas-conflict", hubvault.ErrCASConflict, http.StatusConflict, "cas-conflict", AuditDenied, "", ""},
 		{"partial-pair-exists", hubvault.ErrPartialPairExists, http.StatusConflict, "partial-pair-exists", AuditDenied, "", ""},

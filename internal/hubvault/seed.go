@@ -29,6 +29,10 @@ var (
 	// ErrSecretDeleted is returned when add-missing-keys seeding encounters a
 	// secret whose latest version is soft-deleted or destroyed.
 	ErrSecretDeleted = errors.New("hubvault: secret latest version is deleted or destroyed")
+	// ErrVaultPolicyDenied is returned when Vault rejects a seed operation with
+	// HTTP 403 (for example, seed_policy lacks mount lookup, KV-v2 read, or
+	// KV-v2 create/update capability on the target path).
+	ErrVaultPolicyDenied = errors.New("hubvault: vault policy denied")
 )
 
 // SeedRequest requests server-side mechanical secret generation and KV-v2
@@ -96,6 +100,9 @@ func (c *Client) Seed(ctx context.Context, req SeedRequest) (SeedResult, error) 
 
 	revokeWarn, err := c.withOpToken(ctx, req.OpPolicy, "seed", req.OpTTL, func(token string) error {
 		if err := c.requireKVv2Mount(ctx, mount, "data/"+req.Path, token); err != nil {
+			if errors.Is(err, errMountLookupForbidden) {
+				return fmt.Errorf("%w: sys/internal/ui/mounts: HTTP 403", ErrVaultPolicyDenied)
+			}
 			return err
 		}
 		switch mode {
@@ -177,6 +184,8 @@ func (c *Client) seedAddMissingKeys(ctx context.Context, dataURL, mount, secretP
 		}
 		return c.seedCreateOnly(ctx, dataURL, mount, secretPath, mode, spec, 0, ErrCASConflict, token)
 	case http.StatusOK:
+	case http.StatusForbidden:
+		return SeedResult{}, fmt.Errorf("%w: kv/data: HTTP 403", ErrVaultPolicyDenied)
 	default:
 		return SeedResult{}, statusError("kv/data", status)
 	}
@@ -373,6 +382,8 @@ func (c *Client) writeKVv2CAS(ctx context.Context, dataURL string, cas int, data
 			return 0, casErr
 		}
 		return 0, statusError("kv/write", status)
+	case http.StatusForbidden:
+		return 0, fmt.Errorf("%w: kv/write: HTTP 403", ErrVaultPolicyDenied)
 	default:
 		return 0, statusError("kv/write", status)
 	}
