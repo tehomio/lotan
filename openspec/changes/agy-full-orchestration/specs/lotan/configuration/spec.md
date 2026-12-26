@@ -1,25 +1,29 @@
 ## ADDED Requirements
 
-### Requirement: First-class [worker] harness = "agy" configuration and fail-closed API budget guard
-`[worker] harness` SHALL accept `"agy"` as a first-class local-only value without warning or Pi rewrite, requiring `agy acp` commands and refusing `--server`. `[antigravity] pi_failover` SHALL be local-only (bool, default `true`, refused in committed `.agents/lotan.toml` exit `2`). Configuring any positive `[usage.api_budget]` USD or token cap alongside `[worker] harness = "agy"` SHALL fail config load closed with exit `2`, naming `usage.api_budget` and `worker.harness`.
+### Requirement: Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
+`[worker] harnesses` SHALL accept an ordered local-only list from `{pi, claude, codex, agy, generic}` with per-harness `[worker.profiles.<name>]` commands (preserving scalar `harness` as a 1-element alias); `"agy"` SHALL require `agy acp` and refuse `--server`. Local-only `[antigravity] claude_review_order` (default `["agy", "pi"]`) SHALL validate as a non-empty unique subset of `{"agy", "pi"}`. Any positive `[usage.api_budget]` cap with `"agy"` in `harnesses` SHALL fail closed (exit `2`).
 
-#### Scenario: First-class `[worker] harness = "agy"` validates `agy acp` and refuses `--server`
-- **WHEN** a local layer sets `[worker] harness = "agy"` and `command = ["agy", "acp", "--dangerously-skip-permissions", "--model", "{model}", "{grants}"]`
-- **THEN** `config.Load` succeeds with `cfg.Worker.Harness == "agy"` and zero deprecation warnings, and `RequireWorkerCommand` succeeds
-- **AND** setting `command = ["agy", "acp", "--server", "{grants}"]` or `command = ["agy", "-p", "{grants}"]` fails with a configuration error naming `[worker] command`
+#### Scenario: Multi-harness `[worker] harnesses` validates per-harness profiles and refuses `--server`
+- **WHEN** a local layer sets `[worker] harnesses = ["agy", "pi"]` with `[worker.profiles.agy] command = ["agy", "acp", "--dangerously-skip-permissions", "--model", "{model}", "{grants}"]` and `[worker.profiles.pi] command = ["pi", "--model", "{model}", "{grants}"]`
+- **THEN** `config.Load` succeeds with `cfg.Worker.Harnesses == ["agy", "pi"]`, `cfg.Worker.Harness == "agy"`, and zero deprecation warnings
+- **AND** setting an `agy` command with `--server` or non-`acp` subcommand fails with a configuration error naming `[worker]`
 
-#### Scenario: Hard `[usage.api_budget]` cap with `[worker] harness = "agy"` fails closed
-- **WHEN** a local layer sets `[worker] harness = "agy"` and `[usage.api_budget] max_usd_per_day = 25.0` (or any positive USD/token cap)
-- **THEN** `config.Load` fails closed with exit code `2`, naming `usage.api_budget` and `worker.harness`
+#### Scenario: Hard `[usage.api_budget]` cap with `"agy"` in `[worker] harnesses` fails closed
+- **WHEN** a local layer includes `"agy"` in `[worker] harnesses` (or `[worker] harness = "agy"`) and sets `[usage.api_budget] max_usd_per_day = 25.0` (or any positive USD/token cap)
+- **THEN** `config.Load` fails closed with exit code `2`, naming `usage.api_budget` and `worker.harnesses`
 
-#### Scenario: Committed `[antigravity] pi_failover` is refused before decode
-- **WHEN** committed `.agents/lotan.toml` sets `[antigravity] pi_failover = false`
-- **THEN** `config.Load` refuses the committed layer before decode with exit code `2` naming `antigravity.pi_failover` and the local layer
+#### Scenario: Committed `[antigravity] claude_review_order` or `[worker.profiles.*]` is refused before decode
+- **WHEN** committed `.agents/lotan.toml` sets `[antigravity] claude_review_order = ["pi", "agy"]` or `[worker.profiles.agy]`
+- **THEN** `config.Load` refuses the committed layer before decode with exit code `2` naming the refused key and the local layer
+
+#### Scenario: Invalid `[antigravity] claude_review_order` fails closed
+- **WHEN** a local layer sets `[antigravity] claude_review_order = []` or includes an unknown/duplicate backend
+- **THEN** `config.Load` fails closed with exit code `2` naming `antigravity.claude_review_order`
 
 ## MODIFIED Requirements
 
 ### Requirement: Fleet providers are bound by the tier ladder
-When the tier ladder defines tiers, config load SHALL refuse any `[usage] auth_keys` provider unbound by the ladder (naming the layer, provider, and ladder). `"agy-gemini"` and `"agy-claude"` SHALL validate against the 4-layer `agy-tiers.toml` families (`"gemini"`, `"claude"`), and unset `auth_keys` under `[worker] harness = "agy"` SHALL default to `["agy-gemini", "agy-claude"]`. Retired `"antigravity-gemini"` SHALL be refused with migration guidance to `"google-ai-ultra"`.
+When the tier ladder defines tiers, config load SHALL refuse any `[usage] auth_keys` provider unbound by the ladder or incompatible with `[worker] harnesses`. `"agy-gemini"` and `"agy-claude"` SHALL validate against 4-layer `agy-tiers.toml`, with unset `auth_keys` defaulting to `["agy-gemini", "agy-claude"]` for `["agy"]` (or `["agy-gemini", "anthropic"]` when `["agy", "pi"]` leads with `agy`). Retired `"antigravity-gemini"` SHALL be refused with migration guidance to `"google-ai-ultra"`.
 
 #### Scenario: Unbound fleet provider refused
 - **WHEN** `auth_keys = ["anthropic", "google"]` and no tier binds `google`

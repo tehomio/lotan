@@ -19,7 +19,7 @@ lotan loop (host, deterministic outer control plane)
               ├── sandbox.Wrap (bwrap + pasta/proxy-bridge | sandbox-exec) + limits.Apply
               │     ├── ~/.gemini masked; isolated RW <StateRunDir>/agy-data as app-data-dir
               │     ├── RO staged antigravity-oauth-token-unified, installation_id, bin, builtin, plugins/lotan
-              │     └── optional RO ~/.pi/agent/auth.json when [antigravity] pi_failover = true
+              │     └── optional RO ~/.pi/agent/auth.json when "pi" in [antigravity] claude_review_order
               ├── internal/agyacp.Client (JSON-RPC 2.0 over stdin/stdout pipes into sandboxed `agy acp --process-per-session`)
               │     ├── initialize -> session/new (mcpServers: [lotan subagent mcp], systemPrompt.append) -> session/set_model -> session/prompt
               │     ├── watches <StateRunDir>/steer-*.json -> acpClient.Steer(ctx, text)
@@ -139,18 +139,22 @@ Extract the protocol engine from `internal/supervisorrun/agy_acp.go` into `inter
 ### 3. Configuration & Billing Posture (`internal/config/`, `internal/events/`)
 
 - **Provider constants (`internal/events/vocabulary.go`):** Add `ProviderAgyGemini = "agy-gemini"` and `ProviderAgyClaude = "agy-claude"` beside `ProviderGoogleAIUltra`.
-- **First-class `[worker] harness = "agy"` (`internal/config/load.go:411`, `internal/config/types.go:1389`):**
+- **Multi-harness `[worker] harnesses` list & per-harness `[worker.profiles.<name>]` (`internal/config/load.go:411`, `internal/config/types.go:410,1389`):**
+  - Mirror Lotan's existing `usage.auth_key`/`usage.auth_keys` pattern: add `Harnesses []string` (`toml:"harnesses"`) and `Profiles map[string]WorkerProfile` (`toml:"profiles"`, with `Command`, `ResearchCommand`, `AcceptanceCommand` — all local-only, refused in committed `.agents/lotan.toml`) to `config.Worker`.
   - Remove the deprecation warning and Pi-rewrite for `WorkerHarnessAgy`.
-  - `requireHarnessCommand`: accept `WorkerHarnessAgy`, requiring `argv[0]` to be `"agy"` or a literal absolute path to `agy`, `len(argv) >= 2 && argv[1] == "acp"` (refusing bare TUI or `-p` in `[worker] command`/`research_command`/`acceptance_command` with an actionable error naming `agy acp`), and refusing `--server` anywhere in the command template (since shared server attachment violates sandbox confinement).
-- **Local-only `[antigravity] pi_failover` (`internal/config/types.go:1160`, `internal/config/enterprise.go`):**
-  - Add `PiFailover bool` (`toml:"pi_failover" json:"pi_failover"`, default `true`) to `config.Antigravity`.
-  - Not in `committableKeys` -> refused before decode in committed `.agents/lotan.toml` with exit `2`.
+  - Normalize `Harnesses`: if `harnesses` is set, validate non-empty unique entries from `{pi, claude, codex, agy, generic}` and set `Harness = Harnesses[0]`; else normalize scalar `harness` to `Harnesses = []string{Harness}`. Helper `cfg.Worker.HasHarness(name)` and `cfg.Worker.CommandsFor(name)` (returns `[worker.profiles.<name>]` falling back to top-level `[worker]` commands for `Harnesses[0]`).
+  - `requireHarnessCommand` validates each configured harness's commands (for `"agy"`, requires `argv[0]` to be `"agy"` or a literal absolute path to `agy`, `len(argv) >= 2 && argv[1] == "acp"`, and refuses `--server`).
+  - Provider↔harness compatibility check: every provider in `[usage] auth_keys` MUST have at least one compatible harness in `cfg.Worker.Harnesses` (`agy-gemini`/`agy-claude` require `"agy"`; `anthropic`/`google-ai-ultra`/`openai-codex` require `"pi"`, `"claude"`, `"codex"`, or `"generic"`), else fail closed (exit `2`) naming `worker.harnesses` and `usage.auth_keys`.
+- **Local-only `[antigravity] claude_review_order` (`internal/config/types.go:1160`, `internal/config/enterprise.go`):**
+  - Add `ClaudeReviewOrder []string` (`toml:"claude_review_order" json:"claude_review_order"`, default `[]string{"agy", "pi"}`) to `config.Antigravity`, controlling cross-family Claude review backend preference (e.g., `["pi", "agy"]` for Neon-builder-on-`agy` + Claude-reviewer-on-`pi` workstations, `["agy", "pi"]` by default, or `["agy"]` for pure-`agy` fleets).
+  - Validate as a non-empty unique list whose elements are in `{"agy", "pi"}` (else exit `2`). Not in `committableKeys` -> refused before decode in committed `.agents/lotan.toml` with exit `2`.
+  - Helper `cfg.Antigravity.AllowsPiReviewFailover() bool` returns `slices.Contains(cfg.Antigravity.ClaudeReviewOrder, config.WorkerHarnessPi)`.
 - **Default `auth_keys` & tier-ladder validation (`internal/config/usage.go`, `internal/config/tiers.go`):**
-  - When `cfg.Worker.Harness == WorkerHarnessAgy` and neither `usage.auth_keys` nor `usage.auth_key` was explicitly defined in any layer, default `cfg.Usage.AuthKeys` to `[]string{events.ProviderAgyGemini, events.ProviderAgyClaude}` (and `AuthKey = events.ProviderAgyGemini`).
+  - When `cfg.Worker.Harnesses` is strictly `["agy"]` and neither `usage.auth_keys` nor `usage.auth_key` was explicitly defined in any layer, default `cfg.Usage.AuthKeys` to `[]string{events.ProviderAgyGemini, events.ProviderAgyClaude}` (and `AuthKey = events.ProviderAgyGemini`). When multiple harnesses are listed (e.g. `["agy", "pi"]`) without explicit `auth_keys`, default to `[]string{events.ProviderAgyGemini, events.ProviderAnthropic}` if `"agy"` precedes `"pi"` (or `["anthropic"]` if `"pi"` is first).
   - In `validateTierRefs` (`internal/config/tiers.go:87`): for `"agy-gemini"` or `"agy-claude"`, call `l.ValidateAgy()` and verify `"gemini"` / `"claude"` is in `l.AgyFamilies()`; keep refusing `"antigravity-gemini"` with the migration error to `"google-ai-ultra"`.
 - **Fail-closed `[usage.api_budget]` guard (`internal/config/usage.go`, `internal/config/load.go:1042`):**
   - Add `(b APIBudget) HasCaps() bool` (`MaxUSDPerRun > 0 || MaxUSDPerDay > 0 || MaxTokensPerRun > 0 || MaxTokensPerDay > 0`).
-  - In `config.Load`: if `cfg.Worker.Harness == WorkerHarnessAgy && cfg.Usage.APIBudget.HasCaps()`, return `errs.Configf` (exit `2`) naming `usage.api_budget` and `worker.harness`, explaining that `agy` operates in subscription billing mode and does not expose billed token counts.
+  - In `config.Load`: if `cfg.Worker.HasHarness(WorkerHarnessAgy) && cfg.Usage.APIBudget.HasCaps()`, return `errs.Configf` (exit `2`) naming `usage.api_budget` and `worker.harnesses`, explaining that `agy` operates in subscription billing mode and does not expose billed token counts.
 
 ---
 
@@ -241,10 +245,11 @@ Extract the protocol engine from `internal/supervisorrun/agy_acp.go` into `inter
   3. Resolve `agy` agent name: `agy-ovl-<h8>-<persona>` when an overlay agent exists under `~/.gemini/config/plugins/lotan/agents/`, else `agy-<persona>`.
   4. Read live quota snapshot read-only from `~/.lotan/usage.json` (or `$LOTAN_USAGE_FILE`) via `usage.ReadSnapshot` (non-fatal if absent; treats absent snapshot as unknown/optimistic try).
   5. Compute target family: explicit `--family` if given; else if `role == "review"` and `!noCrossFamily`, `ladder.AgyCrossFamily(parentFamily)` (default `gemini -> claude`); else `parentFamily`.
-  6. **Execution & failover chain for `targetFamily == "claude"`:**
-     - **Attempt 1 (`agy-3p`):** If snapshot `3p-*` `Allowance("claude", 1, 0)` has room (or snapshot absent), run `agy --no-server -p [--gemini-dir ...] [--app-data-dir ...] --agent <agyAgent> --model <b.Model> --effort <b.Effort> --output-format json <prompt>` (adding `--dangerously-skip-permissions` only when `role == "author"` or `qa-breaker`). If snapshot shows `3p-*` halted/exhausted, record skipped attempt (`reason: "quota-halted"`) and advance immediately. If subprocess returns HTTP 429 / `RESOURCE_EXHAUSTED` / quota exhaustion, record attempt and advance.
-     - **Attempt 2 (`pi-anthropic`):** If `[antigravity] pi_failover` is not disabled, `pi` is on `PATH`, persona has an `anthropic` Pi binding, and snapshot does not show every Pi `anthropic` account halted (>= 95%), run `pi -p --no-session --model anthropic/<b.Model> --thinking <b.Effort>` with the rendered persona prompt and `--tools` honoring `excludeTools` (no `edit`/`write` for review personas). On 429/auth-unavailable/exhaustion, record attempt and advance.
-     - **Attempt 3 (`agy-gemini` degradation):** Run `agy --no-server -p --agent <agyAgent> --model <gemini.Model> --effort <gemini.Effort> --output-format json <prompt>`, setting `cross_family: false, degraded: true`.
+  6. **Execution & configurable failover chain for `targetFamily == "claude"`:**
+     - Iterate `cfg.Antigravity.ClaudeReviewOrder` (default `["agy", "pi"]`, e.g. `["pi", "agy"]` on a Neon-builder/`pi`-reviewer workstation, or `["agy"]` for pure-`agy`):
+       - **Backend `"agy"` (`agy-3p`):** If snapshot `3p-*` `Allowance("claude", 1, 0)` has room (or snapshot absent), run `agy --no-server -p [--gemini-dir ...] [--app-data-dir ...] --agent <agyAgent> --model <b.Model> --effort <b.Effort> --output-format json <prompt>` (adding `--dangerously-skip-permissions` only when `role == "author"` or `qa-breaker`). If snapshot shows `3p-*` halted/exhausted, record skipped attempt (`reason: "quota-halted"`) and advance immediately. If subprocess returns HTTP 429 / `RESOURCE_EXHAUSTED` / quota exhaustion, record attempt and advance.
+       - **Backend `"pi"` (`pi-anthropic`):** If `pi` is on `PATH`, persona has an `anthropic` Pi binding, and snapshot does not show every Pi `anthropic` account halted (>= 95%), run `pi -p --no-session --model anthropic/<b.Model> --thinking <b.Effort>` with the rendered persona prompt and `--tools` honoring `excludeTools` (no `edit`/`write` for review personas). On 429/auth-unavailable/exhaustion, record attempt and advance.
+     - **Final degradation (`agy-gemini`):** If every configured backend in `claude_review_order` is exhausted/halted/unavailable, run `agy --no-server -p --agent <agyAgent> --model <gemini.Model> --effort <gemini.Effort> --output-format json <prompt>`, setting `cross_family: false, degraded: true`.
   7. Enforce timeout from `--timeout` else `$LOTAN_SPAWN_BUDGET_SECONDS` with `Setpgid: true` and `-pgid` kill on expiry.
   8. Emit `lotan.subagent.run/v1` JSON (or plain output text without `--json`), including `persona`, `role`, `requested_family`, `resolved_family`, `backend`, `model`, `effort`, `cross_family`, `degraded`, `attempts`, `exit_code`, and `output`.
 - **MCP server (`internal/subagent/mcp.go`):** Thin stdio JSON-RPC 2.0 MCP server (`initialize`, `tools/list`, `tools/call`) exposing one tool `lotan_run_subagent(persona, prompt, cwd?, family?, no_cross_family?, timeout_seconds?)` that delegates directly to `subagent.Run`.
@@ -257,14 +262,14 @@ Extract the protocol engine from `internal/supervisorrun/agy_acp.go` into `inter
   - Generalize `agyGeminiBuckets` to `agyBucketsForFamily(family string) []usage.AgyBucket` covering `"gemini"` (`gemini-5h`, `gemini-weekly`) and `"claude"` (`3p-5h`, `3p-weekly`).
   - Add `ObservedFamily(family string) bool` and `ObservationForFamily(family string, now time.Time) throttle.PooledObservation`; keep `Observed()` / `Observation(now)` delegating to `"gemini"`.
   - Publish `AgySample` into `~/.lotan/usage.json` whenever `a.publish` is true (including when `[worker] harness = "agy"` in subscription mode) so sandboxed `lotan subagent run` reads fresh `gemini-*` and `3p-*` buckets.
-- **`internal/cli/conduct.go:510`:** Update `observesAgyUsage(cfg)` to return `cfg.Usage.Mode != config.UsageModeAPI && (cfg.Antigravity.PublishMixedCache || cfg.Worker.Harness == config.WorkerHarnessAgy)`.
+- **`internal/cli/conduct.go:510`:** Update `observesAgyUsage(cfg)` to return `cfg.Usage.Mode != config.UsageModeAPI && (cfg.Antigravity.PublishMixedCache || cfg.Worker.HasHarness(config.WorkerHarnessAgy))`.
 - **`internal/cli/usage_wiring.go:191`:** Map:
   - `events.ProviderAgyGemini` -> `agyFleetProviderFor(k, weight, agy, "gemini", w.now)`
   - `events.ProviderAgyClaude` -> `agyFleetProviderFor(k, weight, agy, "claude", w.now)`
   - `events.ProviderGoogleAIUltra` -> `agyFleetProviderFor(k, weight, agy, "gemini", w.now)` (unchanged for Pi fleets)
-- **`internal/scheduler/panemodel.go` & `paneorchestrator.go`:**
-  - Add `s.agyHarness() bool` (`harness.For(cfg.Worker.Harness).Kind() == harness.KindAgy`).
-  - For `agy` panes, `orchestratorBinding` loads the 4-layer `tiers.Ladder` + `ValidateAgy()`, resolves Build/Acceptance via `ladder.AgyBinding(persona, family)` and Research via `ladder.AgyResearchBinding(family)`, validates Build floor via `adapters.OrchestratorFloorForAgy`, maps `"agy-gemini"` <-> `"gemini"` and `"agy-claude"` <-> `"claude"`, and feeds `ThrottleOrders` per family for admission, soft caps, hardening, and 95% forced handoffs.
+- **`internal/scheduler/panemodel.go`, `paneorchestrator.go`, `spawnpane.go`, & `mainsync.go`:**
+  - Add `s.harnessForProvider(provider string) string` selecting the first harness in `cfg.Worker.Harnesses` compatible with the headroom-chosen `provider` (`agy-gemini`/`agy-claude` -> `"agy"`; `anthropic`/`google-ai-ultra`/`openai-codex` -> first of `"pi"`, `"claude"`, `"codex"`, `"generic"`), and `cfg.Worker.CommandsFor(selectedHarness)` for that pane's command template.
+  - When `selectedHarness == config.WorkerHarnessAgy`, `orchestratorBinding` loads the 4-layer `tiers.Ladder` + `ValidateAgy()`, resolves Build/Acceptance via `ladder.AgyBinding(persona, family)` and Research via `ladder.AgyResearchBinding(family)`, validates Build floor via `adapters.OrchestratorFloorForAgy`, maps `"agy-gemini"` <-> `"gemini"` and `"agy-claude"` <-> `"claude"`, and feeds `ThrottleOrders` per family for admission, soft caps, hardening, and 95% forced handoffs. When `selectedHarness == config.WorkerHarnessPi`, the pane launches normally via Pi on the same fleet!
 
 ---
 
@@ -314,7 +319,7 @@ All new and modified canonical requirements bind directly to live Go unit or Tie
 | `openspec/specs/lotan/payload/spec.md#User-scope Gemini plugin publishes all core skills and workflows` | `internal/adapters/skill_test.go`, `internal/install/gemini_test.go` |
 | `openspec/specs/lotan/payload/spec.md#Canonical Agy persona tool names, read-only enforcement, MCP grants, and Step protocol` | `internal/adapters/render_test.go`, `internal/adapters/user_agents_test.go`, `internal/personaaudit/audit_test.go` |
 | `openspec/specs/lotan/payload/spec.md#Bundled qa-breaker review persona with audited shell-review isolation` (MODIFIED) | `internal/itest/seam_isolation_test.go` (`IT-ISO-07`, updated), `internal/personaaudit/audit_test.go` |
-| `openspec/specs/lotan/configuration/spec.md#First-class [worker] harness = "agy" configuration and fail-closed API budget guard` | `internal/config/load_test.go`, `internal/config/usage_test.go`, `internal/itest/seam_throttle_test.go` (`IT-THR-05`) |
+| `openspec/specs/lotan/configuration/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard` | `internal/config/load_test.go`, `internal/config/usage_test.go`, `internal/itest/seam_throttle_test.go` (`IT-THR-05`) |
 | `openspec/specs/lotan/configuration/spec.md#Fleet providers are bound by the tier ladder` (MODIFIED) | `internal/config/tiers_test.go` (updated), `internal/config/research_persona_test.go` (updated) |
 | `openspec/specs/lotan/worker/spec.md#Multi-harness worker execution` (MODIFIED) | `internal/harness/agy_test.go`, `internal/scheduler/panemodel_harness_test.go` (updated) |
 | `openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness` | `internal/worker/acp_runner_test.go`, `internal/worker/steer_test.go`, `internal/scheduler/agy_acp_scheduler_test.go`, `internal/itest/seam_conductor_test.go` (`IT-COND-12`) |

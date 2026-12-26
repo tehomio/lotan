@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Dual-family Agy subscription quota throttling and forced handoff
-In subscription mode, `conductor.AgyUsage` SHALL observe `gemini` (`gemini-5h`/`gemini-weekly`) and `claude` (`3p-5h`/`3p-weekly`) independently via `ObservedFamily`/`ObservationForFamily`, probing automatically when `[worker] harness = "agy"` or `publish_mixed_cache = true`, and publishing both to `~/.lotan/usage.json`. `throttle.FleetController` SHALL apply independent shares, soft caps, halts, and 95% forced handoffs per `agy-gemini` and `agy-claude` provider.
+In subscription mode, `conductor.AgyUsage` SHALL observe `gemini` (`gemini-5h`/`gemini-weekly`) and `claude` (`3p-5h`/`3p-weekly`) independently via `ObservedFamily`/`ObservationForFamily`, probing automatically when `"agy"` is in `[worker] harnesses` or `publish_mixed_cache = true`, and publishing both to `~/.lotan/usage.json`. `throttle.FleetController` SHALL apply independent shares, soft caps, halts, and 95% forced handoffs per `agy-gemini` and `agy-claude` provider.
 
 #### Scenario: `3p-5h` hitting 95% halts and hands off `agy-claude` panes while `agy-gemini` continues running
 - **WHEN** `auth_keys = ["agy-gemini", "agy-claude"]`, `gemini-5h`/`gemini-weekly` are at 30% used, and `3p-5h` reaches 96% used while panes run on both providers

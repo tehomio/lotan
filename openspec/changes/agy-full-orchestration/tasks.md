@@ -37,16 +37,16 @@
 
 ## Wave 2 — Config, Harness Adapter, OS Sandbox Confinement, & Dual-Family Throttling
 
-- [ ] **T4: First-class `[worker] harness = "agy"`, `[antigravity] pi_failover`, `agy-gemini`/`agy-claude` tier validation, and `[usage.api_budget]` fail-closed guard**
+- [ ] **T4: Multi-harness `[worker] harnesses` list & `[worker.profiles.*]`, first-class `"agy"`, `[antigravity] claude_review_order`, `agy-gemini`/`agy-claude` validation, and `[usage.api_budget]` fail-closed guard**
   - **Owner:** `mid-engineer`
   - **Depends on:** T2
   - **Files:** `internal/events/vocabulary.go`, `internal/config/types.go`, `internal/config/load.go`, `internal/config/usage.go`, `internal/config/tiers.go`, `internal/config/enterprise.go`, `internal/config/load_test.go`, `internal/config/tiers_test.go`, `internal/config/research_persona_test.go`, `internal/config/usage_test.go`
   - **Acceptance:**
     - Adds `events.ProviderAgyGemini = "agy-gemini"` and `events.ProviderAgyClaude = "agy-claude"`.
-    - Removes the `WorkerHarnessAgy` deprecation warning and Pi rewrite in `config.Load`; updates `requireHarnessCommand` to accept `agy acp` (refusing `--server` and non-`acp` commands for `agy`).
-    - Adds local-only `[antigravity] pi_failover` (bool, default `true`, refused in committed `.agents/lotan.toml`).
-    - Defaults unset `[usage] auth_keys` under `[worker] harness = "agy"` to `["agy-gemini", "agy-claude"]`; updates `validateTierRefs` to validate `"agy-gemini"`/`"agy-claude"` against `agy-tiers.toml` families `"gemini"`/`"claude"`.
-    - Adds `APIBudget.HasCaps()` and fails config load closed (exit `2`) when `[worker] harness = "agy"` is combined with any positive `[usage.api_budget]` USD/token cap.
+    - Adds local-only `[worker] harnesses` (`[]string`, scalar `[worker] harness` preserved as 1-element alias with `Harness == Harnesses[0]`) and `[worker.profiles.<name>]` (`command`, `research_command`, `acceptance_command`), removing the `WorkerHarnessAgy` deprecation warning/Pi rewrite and validating every listed harness (`agy` requires `agy acp`, refuses `--server`) plus provider↔harness compatibility against `[usage] auth_keys`.
+    - Adds local-only `[antigravity] claude_review_order` (`[]string`, default `["agy", "pi"]`, valid non-empty unique subset of `{"agy", "pi"}`, refused in committed `.agents/lotan.toml`).
+    - Defaults unset `[usage] auth_keys` under `harnesses = ["agy"]` to `["agy-gemini", "agy-claude"]` (and mixed `["agy", "pi"]` to `["agy-gemini", "anthropic"]`); updates `validateTierRefs` to validate `"agy-gemini"`/`"agy-claude"` against `agy-tiers.toml` families `"gemini"`/`"claude"`.
+    - Adds `APIBudget.HasCaps()` and fails config load closed (exit `2`) when `cfg.Worker.HasHarness(WorkerHarnessAgy)` is combined with any positive `[usage.api_budget]` USD/token cap.
     - Unit tests cover every rule and bind `@spec-ref:`; `mise run go:test` and `mise run go:lint` pass.
 
 - [ ] **T5: Implement `internal/harness/agy.go` (`agyAdapter`, `KindAgy`, and `ParseAgyACPWorkerArgv`)**
@@ -75,7 +75,7 @@
   - **Files:** `internal/conductor/agy.go`, `internal/conductor/agy_test.go`, `internal/cli/usage_wiring.go`, `internal/cli/usage_wiring_test.go`, `internal/cli/conduct.go`, `internal/cli/conduct_test.go`
   - **Acceptance:**
     - Generalizes `conductor.AgyUsage` with `ObservedFamily(family)` and `ObservationForFamily(family, now)` for both `"gemini"` (`gemini-5h`/`gemini-weekly`) and `"claude"` (`3p-5h`/`3p-weekly`), keeping `Observed()`/`Observation(now)` backwards-compatible.
-    - `observesAgyUsage(cfg)` returns true in subscription mode whenever `cfg.Antigravity.PublishMixedCache || cfg.Worker.Harness == config.WorkerHarnessAgy`.
+    - `observesAgyUsage(cfg)` returns true in subscription mode whenever `cfg.Antigravity.PublishMixedCache || cfg.Worker.HasHarness(config.WorkerHarnessAgy)`.
     - `buildUsageWiring` wires `events.ProviderAgyGemini`, `events.ProviderAgyClaude`, and `events.ProviderGoogleAIUltra` into `throttle.FleetController` independently per family.
     - Unit tests verify independent shares, caps, halts, and forced handoffs per family and bind `@spec-ref:`; `mise run go:test` and `mise run go:lint` pass.
 
@@ -86,7 +86,7 @@
   - **Depends on:** T3, T5, T6
   - **Files:** `internal/worker/worker.go`, `internal/worker/acp_runner.go`, `internal/worker/acp_runner_test.go`, `internal/worker/steer.go`, `internal/worker/steer_test.go`, `internal/cli/worker_cmd.go`, `internal/cli/worker_cmd_test.go`
   - **Acceptance:**
-    - Adds `--harness` and `--oneshot` flags to `lotan worker`; populates `SandboxSpec.AgyAppDataDir` and `AllowPiFailover`.
+    - Adds `--harness` and `--oneshot` flags to `lotan worker`; populates `SandboxSpec.AgyAppDataDir` and sets `AllowPiFailover = cfg.Antigravity.AllowsPiReviewFailover()`.
     - Drives sandboxed `agy acp --process-per-session` over stdio JSON-RPC 2.0 via `internal/agyacp` (appending `--gemini-dir`/`--app-data-dir` from `WrapResult.EnvOverrides` when present on macOS Seatbelt), injecting `lotan subagent mcp` into `session/new` `mcpServers` and `systemPrompt.append`, applying `session/set_model`, and sending the initial prompt.
     - Streams formatted logs to stdout and bounded rolling `<StateRunDir>/worker-stream.jsonl`, writes atomic `0600` `worker-acp.json` and `worker-heartbeat.json`, polls atomic `0600` `steer-*.json` -> `acpClient.Steer`, and enforces clean `Abort`/process-group teardown on `SIGINT`/`SIGTERM`.
     - Unit tests bind `@spec-ref:`; `mise run go:test`, `mise run go:test:race`, and `mise run go:lint` pass.
@@ -98,7 +98,7 @@
   - **Acceptance:**
     - Implements `internal/subagent.Run`: loads 4-layer `agy-tiers.toml` + `tiers.toml` + `adapter.toml` + overlay agent resolution (`agy-ovl-<h8>-<name>` vs `agy-<name>`) + read-only `~/.lotan/usage.json`.
     - Authoring calls run `agy --no-server -p --agent <agent> --model <m> --effort <e>`.
-    - Cross-family Claude reviews try (1) `agy --no-server -p` (`3p-*` Claude), automatically fail over on exhausted/halted/429 to (2) `pi -p` Anthropic (respecting `excludeTools`), and degrade to (3) same-family `agy` Gemini (`cross_family: false, degraded: true`) only if both Claude pools are unavailable.
+    - Cross-family Claude reviews iterate `[antigravity] claude_review_order` (default `["agy", "pi"]`, supporting `["pi", "agy"]` for Pi-first workstations and `["agy"]` for pure-`agy`), trying `agy --no-server -p` (`3p-*` Claude) and/or `pi -p` Anthropic (respecting `excludeTools`) in configured order on exhaustion/halt/429, and degrading to same-family `agy` Gemini (`cross_family: false, degraded: true`) only if every configured Claude backend is unavailable.
     - Exposes `lotan subagent run [--json]` (`lotan.subagent.run/v1`, exit `0`/`1`/`2`) and `lotan subagent mcp` (`lotan_run_subagent` stdio MCP tool); enforces `Setpgid` + timeout kill.
     - Unit tests cover all failover paths, read-only role enforcement, and MCP tool invocation; bind `@spec-ref:`; `mise run go:test` and `mise run go:lint` pass.
 
@@ -109,8 +109,8 @@
   - **Depends on:** T2, T5, T7, T8
   - **Files:** `internal/scheduler/deliver.go`, `internal/scheduler/panemodel.go`, `internal/scheduler/paneorchestrator.go`, `internal/scheduler/spawnpane.go`, `internal/scheduler/brief.go`, `internal/scheduler/refreshphase.go`, `internal/scheduler/reviewloop.go`, `internal/scheduler/throttlephase.go`, `internal/scheduler/stalls.go`, `internal/scheduler/providerhold.go`, `internal/scheduler/paneactivity.go`, `internal/scheduler/mainsync.go`, `internal/scheduler/panemodel_harness_test.go`, `internal/scheduler/paneorchestrator_test.go`, `internal/scheduler/agy_acp_scheduler_test.go`
   - **Acceptance:**
-    - `panemodel`/`paneorchestrator` resolve Build, Research, and Acceptance models/efforts from 4-layer `agy-tiers.toml` for `[worker] harness = "agy"`, apply `OrchestratorFloorForAgy`, and map `"agy-gemini"`/`"agy-claude"` to `ThrottleOrders`.
-    - `spawnpane.go` passes `--harness agy` to `lotan worker`; `mainsync.go` wraps `agy acp` via `lotan worker --oneshot` under `[worker] harness = "agy"`.
+    - `panemodel`/`paneorchestrator` dynamically select each pane's harness from `[worker] harnesses` based on headroom-chosen provider (`agy-gemini`/`agy-claude` -> `agy` with `[worker.profiles.agy]`; `anthropic`/`google-ai-ultra`/`openai-codex` -> `pi`/`claude`/`codex` with its profile), resolving Build, Research, and Acceptance models/efforts from 4-layer `agy-tiers.toml` for `agy` panes, applying `OrchestratorFloorForAgy`, and mapping `"agy-gemini"`/`"agy-claude"` to `ThrottleOrders`.
+    - `spawnpane.go` passes `--harness <selected>` to `lotan worker`; `mainsync.go` selects `Harnesses[0]`'s profile and wraps `agy acp` via `lotan worker --oneshot` when launching on `agy`.
     - `deliverPaneMessage` writes atomic `steer-*.json` when `worker-acp.json` is active across `brief.go`, `refreshphase.go`, `reviewloop.go`, and `throttlephase.go` (falling back to `Mux.WriteChars` for non-ACP panes).
     - `stalls.go`, `providerhold.go` (new `observePaneRateLimit` helper extracted from `observePaneScreen`), and `paneactivity.go` read `worker-heartbeat.json` (detecting streaming progress and structured rate limits without calling `Mux.DumpScreen` or `budget.ClassifyScreen`).
     - Unit tests cover all paths and bind `@spec-ref:`; `mise run go:test` and `mise run go:lint` pass.
@@ -133,7 +133,7 @@
   - **Files:** `internal/itest/shims_test.go`, `internal/itest/seam_conductor_test.go`, `internal/itest/seam_throttle_test.go`, `internal/itest/live/seam_sandbox_live_test.go`
   - **Acceptance:**
     - Extends `agyShim` (`shims_test.go`) for one-shot `agy --no-server -p` subagent calls with per-family 429 fault injection and `agy usage --json`.
-    - Adds `IT-COND-12` (full `agy` ACP worker spawn, subagent cross-family failover `agy-3p -> pi-anthropic -> agy-gemini`, run-dir steering brief + `lotan attach --run --steer`, heartbeat stall check, clean reap; zero `time.Sleep`).
+    - Adds `IT-COND-12` (dynamic multi-harness `harnesses = ["agy", "pi"]` spawning `agy` ACP Build/Research panes + dynamic `pi` failover when `agy-gemini` halts, `lotan subagent run` cross-family failover under both `["pi", "agy"]` and `["agy", "pi"]` orders + `agy-gemini` degradation, run-dir steering brief + `lotan attach --run --steer`, heartbeat stall check, clean reap; zero `time.Sleep`).
     - Adds `IT-THR-05` (dual-family `agy-gemini` + `agy-claude` admission, 95% `3p-5h` forced handoff via `steer-*.json`, and `[usage.api_budget]` fail-closed exit `2`).
     - Adds `agy` sandbox confinement leg to `IT-LIVE-03` (`seam_sandbox_live_test.go`).
     - `mise run go:test:it`, `mise run go:it:audit` (total Tier-1 count = 48 < 50), and `mise run go:lint` pass.
@@ -144,5 +144,5 @@
   - **Files:** `ARCHITECTURE.md`, `openspec/specs/lotan/README.md`, `docs/scheduler-enterprise.md`, `docs/scheduler-usage-throttle.md`, `.agents/docs/reference/scheduler-cli.md`
   - **Acceptance:**
     - Updates `ARCHITECTURE.md` (containers, `internal/agyacp`, `internal/subagent`, `agy` worker sandbox staging, steering IPC) and `openspec/specs/lotan/README.md` registry entries.
-    - Documents `[worker] harness = "agy"`, `lotan subagent run|mcp`, `lotan attach --run`, `[antigravity] pi_failover`, dual-family `agy-gemini`/`agy-claude` throttling, and `[usage.api_budget]` fail-closed rule in `docs/scheduler-enterprise.md`, `docs/scheduler-usage-throttle.md`, and `.agents/docs/reference/scheduler-cli.md`.
+    - Documents `[worker] harnesses`, `[worker.profiles.*]`, `lotan subagent run|mcp`, `lotan attach --run`, `[antigravity] claude_review_order`, dual-family `agy-gemini`/`agy-claude` throttling, and `[usage.api_budget]` fail-closed rule in `docs/scheduler-enterprise.md`, `docs/scheduler-usage-throttle.md`, and `.agents/docs/reference/scheduler-cli.md`.
     - `lotan spec check --all --require-every-spec --json`, `mise run go:it:audit`, `mise run go:context:lint`, and `mise run go:lint` exit `0`.
