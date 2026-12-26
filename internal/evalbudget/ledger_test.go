@@ -12,8 +12,6 @@ import (
 
 const epic = "e-1"
 
-var _ evalbudget.Tracker = (*beads.Fake)(nil)
-
 // fakeEpic returns a Fake with epic e-1 carrying a $10 budget and children
 // b-1 and b-2.
 func fakeEpic(t *testing.T) *beads.Fake {

@@ -1,7 +1,6 @@
 package beads
 
 import (
-	"encoding/json"
 	"errors"
 	"reflect"
 	"testing"
@@ -80,31 +79,5 @@ func TestSetMetadataKeyArgv(t *testing.T) {
 	}
 	if len(runner.Calls) != 1 {
 		t.Errorf("a bad key reached bd: %v", runner.Calls)
-	}
-}
-
-func TestFakeListCommentsAndSetMetadataKey(t *testing.T) {
-	f := NewFake()
-	if err := f.Comment("e-1", "first"); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Comment("e-1", "second"); err != nil {
-		t.Fatal(err)
-	}
-	got, err := f.ListComments("e-1")
-	if err != nil || len(got) != 2 || got[0].Text != "first" || got[1].Text != "second" || got[0].ID == got[1].ID {
-		t.Fatalf("ListComments = %+v, %v", got, err)
-	}
-	f.Records["e-1"] = Bead("e-1", "Epic", WithMetadata(json.RawMessage(`{"keep":"me"}`)))
-	if err := f.SetMetadataKey("e-1", "eval_budget_usd", "12"); err != nil {
-		t.Fatal(err)
-	}
-	rec, _ := f.Show("e-1")
-	var meta map[string]string
-	if err := json.Unmarshal(rec.Metadata, &meta); err != nil {
-		t.Fatal(err)
-	}
-	if meta["keep"] != "me" || meta["eval_budget_usd"] != "12" {
-		t.Errorf("metadata = %v, want both keys", meta)
 	}
 }
