@@ -51,8 +51,8 @@ func ScrubText(s string, secrets ...string) string {
 // ScrubSummary produces a single-line scrubbed summary capped at
 // MaxSummaryBytes on a valid UTF-8 rune boundary.
 func ScrubSummary(s string, secrets ...string) string {
-	s = summaryLineBreaks.Replace(s)
 	s = ScrubText(s, secrets...)
+	s = summaryLineBreaks.Replace(s)
 	s = strings.TrimSpace(s)
 	return TruncateUTF8(s, MaxSummaryBytes)
 }

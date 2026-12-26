@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"sort"
@@ -71,9 +72,16 @@ type k8sResolvedClient struct {
 
 func (p *K8sPlugin) resolveClient(ctx context.Context, endpointOverride string) (*k8sResolvedClient, error) {
 	if p.cfg.APIServer != "" || endpointOverride != "" {
-		server := strings.TrimRight(p.cfg.APIServer, "/")
-		if endpointOverride != "" {
-			server = strings.TrimRight(endpointOverride, "/")
+		cfgServer := strings.TrimRight(p.cfg.APIServer, "/")
+		server := cfgServer
+		if override := strings.TrimRight(endpointOverride, "/"); override != "" {
+			if (p.cfg.Token != "" || p.cfg.TokenFile != "") && override != cfgServer {
+				return nil, errors.New("k8s: refusing to send configured credentials to endpoint override")
+			}
+			server = override
+		}
+		if err := validateK8sAPIServerURL(server); err != nil {
+			return nil, err
 		}
 		tok := p.cfg.Token
 		if tok == "" && p.cfg.TokenFile != "" {
@@ -199,6 +207,9 @@ func loadKubeconfigClient(ctx context.Context, path string, overrideHC *http.Cli
 	if server == "" {
 		return nil, errors.New("k8s: kubeconfig has no cluster server for current context")
 	}
+	if err := validateK8sAPIServerURL(server); err != nil {
+		return nil, err
+	}
 
 	var token string
 	var certPEM, keyPEM []byte
@@ -239,6 +250,28 @@ func loadKubeconfigClient(ctx context.Context, path string, overrideHC *http.Cli
 		}
 	}
 	return &k8sResolvedClient{apiServer: server, token: token, hc: hc}, nil
+}
+
+func validateK8sAPIServerURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("k8s: invalid api_server URL %q", raw)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		host := u.Hostname()
+		if strings.EqualFold(host, "localhost") {
+			return nil
+		}
+		if ip, parseErr := netip.ParseAddr(host); parseErr == nil && ip.Unmap().IsLoopback() {
+			return nil
+		}
+		return fmt.Errorf("k8s: api_server must use https (got %q)", u.Scheme)
+	default:
+		return fmt.Errorf("k8s: unsupported api_server scheme %q", u.Scheme)
+	}
 }
 
 func buildK8sHTTPClient(caFile string, caPEM, certPEM, keyPEM []byte) (*http.Client, error) {
@@ -498,6 +531,7 @@ type k8sCRDItem struct {
 		History             []struct {
 			ChartVersion    string `json:"chartVersion"`
 			Digest          string `json:"digest"`
+			LastDeployed    string `json:"lastDeployed"`
 			LastReconciled  string `json:"lastReconciled"`
 			FirstReconciled string `json:"firstReconciled"`
 		} `json:"history"`
@@ -759,12 +793,18 @@ func extractCRDChange(kind string, item k8sCRDItem, since, until time.Time, secr
 	case "flux.kustomization", "flux.helmrelease":
 		rev = item.Status.LastAppliedRevision
 		if rev == "" && len(item.Status.History) > 0 {
-			rev = item.Status.History[0].ChartVersion
-			if item.Status.History[0].Digest != "" {
-				rev += "@" + item.Status.History[0].Digest
+			h := item.Status.History[0]
+			rev = h.ChartVersion
+			if h.Digest != "" {
+				rev += "@" + h.Digest
 			}
-			if parsed, err := time.Parse(time.RFC3339, item.Status.History[0].LastReconciled); err == nil {
-				ts = parsed.UTC()
+			for _, rawTS := range []string{h.LastDeployed, h.LastReconciled} {
+				if rawTS == "" {
+					continue
+				}
+				if parsed, err := time.Parse(time.RFC3339, rawTS); err == nil && parsed.After(ts) {
+					ts = parsed.UTC()
+				}
 			}
 		}
 		for _, c := range item.Status.Conditions {

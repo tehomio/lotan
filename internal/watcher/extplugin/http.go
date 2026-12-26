@@ -304,10 +304,10 @@ func (p *HTTPPlugin) Notify(ctx context.Context, req watcher.NotifyRequest) (wat
 
 func mergeFixedAndValidated(fixed, validated map[string]any) map[string]any {
 	out := make(map[string]any, len(fixed)+len(validated))
-	for k, v := range fixed {
+	for k, v := range validated {
 		out[k] = v
 	}
-	for k, v := range validated {
+	for k, v := range fixed {
 		out[k] = v
 	}
 	return out

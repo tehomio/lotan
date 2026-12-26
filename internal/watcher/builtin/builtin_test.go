@@ -239,6 +239,52 @@ func TestHTTPPluginProbesAndArrRemediations(t *testing.T) {
 	}
 }
 
+func TestArrManualImportPostVerifyFailsClosedOnTruncatedQueuePage(t *testing.T) {
+	ctx := context.Background()
+	dlID := "0123456789abcdef0123456789abcdef"
+	var gotPageSize string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/queue" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		gotPageSize = r.URL.Query().Get("pageSize")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"totalRecords": 1200,
+			"records": []map[string]any{{
+				"id":                    1,
+				"title":                 "Other.Release",
+				"downloadId":            "ffffffffffffffffffffffffffffffff",
+				"trackedDownloadStatus": "ok",
+				"trackedDownloadState":  "downloading",
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	plugin := builtin.NewHTTPPlugin(srv.Client())
+	res, err := plugin.PostVerify(ctx, watcher.RemediationRequest{
+		Action: "arr_manual_import",
+		AllowedParams: watcher.ParamSchema{
+			"download_id": {Type: watcher.ParamTypeString, Required: true},
+		},
+		FixedParams: map[string]any{
+			"base_url":    srv.URL,
+			"api_version": "v3",
+		},
+		Params: map[string]any{"download_id": dlID},
+	})
+	if err != nil {
+		t.Fatalf("PostVerify unexpected error: %v", err)
+	}
+	if gotPageSize != "1000" {
+		t.Fatalf("PostVerify pageSize = %q, want 1000", gotPageSize)
+	}
+	if res.Passed || res.Status != watcher.StatusError {
+		t.Fatalf("PostVerify on truncated queue page = (%+v), want Passed=false and StatusError", res)
+	}
+}
+
 func TestPromQLPluginMetricsAndCapacityRunwayProbe(t *testing.T) {
 	ctx := context.Background()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

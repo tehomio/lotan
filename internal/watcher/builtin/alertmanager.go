@@ -107,7 +107,7 @@ func (p *AlertmanagerPlugin) CheckSilence(ctx context.Context, req watcher.Silen
 		if !strings.EqualFold(s.Status.State, "active") {
 			continue
 		}
-		if tagPrefix != "" && !strings.Contains(s.Comment, tagPrefix) {
+		if tagPrefix != "" && !strings.HasPrefix(strings.TrimSpace(s.Comment), tagPrefix) {
 			continue
 		}
 		if len(req.Labels) > 0 && !matchAlertmanagerLabels(s.Matchers, req.Labels) {

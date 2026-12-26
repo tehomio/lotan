@@ -258,10 +258,11 @@ func TestExternalMCPPluginAllowlistRunnerOnlyAndFraming(t *testing.T) {
 		t.Fatal("expected disallowed MCP tool to fail closed")
 	}
 
-	// Allowed tool scrubs secret and frames output in <untrusted-flow-data>.
+	// Allowed tool scrubs secret, frames output in <untrusted-flow-data>, and
+	// fails closed (StatusError) when output is not a structured plugin response.
 	res, err := plugin.Probe(ctx, watcher.ProbeRequest{})
-	if err != nil || res.Status != watcher.StatusOK {
-		t.Fatalf("MCPPlugin.Probe = (%+v, %v)", res, err)
+	if err != nil || res.Status != watcher.StatusError {
+		t.Fatalf("MCPPlugin.Probe = (%+v, %v), want StatusError", res, err)
 	}
 	if strings.Contains(res.EvidenceJSON, "supersecret999") {
 		t.Fatalf("MCP evidence leaked secret: %s", res.EvidenceJSON)
@@ -283,5 +284,59 @@ func TestExternalMCPPluginAllowlistRunnerOnlyAndFraming(t *testing.T) {
 	}
 	if caller.lastTool != "recent_changes" {
 		t.Fatalf("expected lastTool=recent_changes, got %q", caller.lastTool)
+	}
+}
+
+func TestExternalMCPPluginFailsClosedOnUnstructuredOutput(t *testing.T) {
+	ctx := context.Background()
+	caller := &fakeMCPCaller{
+		response: `plain unstructured text: command maybe ran`,
+	}
+	plugin, err := extplugin.NewMCPPlugin(extplugin.MCPConfig{
+		Name:         "ext-mcp-unstructured",
+		Server:       "ops",
+		DefaultTool:  "run_step",
+		AllowedTools: []string{"run_step"},
+		Caller:       caller,
+	})
+	if err != nil {
+		t.Fatalf("NewMCPPlugin: %v", err)
+	}
+
+	assertFramed := func(t *testing.T, label, evJSON string) {
+		t.Helper()
+		var ev map[string]any
+		if err := json.Unmarshal([]byte(evJSON), &ev); err != nil {
+			t.Fatalf("%s unmarshal evidence: %v", label, err)
+		}
+		framed, _ := ev["framed"].(string)
+		if !strings.Contains(framed, watcher.UntrustedOpen) || strings.Count(framed, watcher.UntrustedClose) != 1 {
+			t.Fatalf("%s missing framed evidence: %q", label, framed)
+		}
+	}
+
+	pRes, err := plugin.Probe(ctx, watcher.ProbeRequest{})
+	if err != nil || pRes.Status != watcher.StatusError {
+		t.Fatalf("Probe unstructured = (%+v, %v), want StatusError", pRes, err)
+	}
+	assertFramed(t, "Probe", pRes.EvidenceJSON)
+
+	remReq := watcher.RemediationRequest{Action: "restart"}
+	for _, tc := range []struct {
+		name string
+		fn   func(context.Context, watcher.RemediationRequest) (watcher.RemediationStepResult, error)
+	}{
+		{"PreCheck", plugin.PreCheck},
+		{"Execute", plugin.Execute},
+		{"PostVerify", plugin.PostVerify},
+	} {
+		rRes, err := tc.fn(ctx, remReq)
+		if err != nil {
+			t.Fatalf("%s unexpected error: %v", tc.name, err)
+		}
+		if rRes.Passed || rRes.Status != watcher.StatusError {
+			t.Fatalf("%s unstructured = (%+v), want Passed=false and StatusError", tc.name, rRes)
+		}
+		assertFramed(t, tc.name, rRes.EvidenceJSON)
 	}
 }

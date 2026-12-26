@@ -324,6 +324,16 @@ func TestSSRFGuardBlocksPrivateLoopbackLinkLocalCGNATAndMappedV6(t *testing.T) {
 		"::ffff:10.0.0.1",
 		"::ffff:169.254.169.254",
 		"::ffff:100.64.0.1",
+		"64:ff9b::127.0.0.1",
+		"64:ff9b::169.254.169.254",
+		"2002:7f00:0001::1",
+		"2002:a9fe:a9fe::1",
+		"::127.0.0.1",
+		"::10.0.0.1",
+		"198.18.0.1",
+		"192.0.0.1",
+		"240.0.0.1",
+		"fec0::1",
 	}
 	for _, raw := range blocked {
 		ip := netip.MustParseAddr(raw)

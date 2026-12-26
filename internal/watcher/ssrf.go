@@ -15,15 +15,26 @@ import (
 var ErrSSRFBlocked = errors.New("watcher: destination address blocked by SSRF guard")
 
 var (
-	cgnatPrefix       = netip.MustParsePrefix("100.64.0.0/10")
-	thisNetworkPrefix = netip.MustParsePrefix("0.0.0.0/8")
-	ipv4Broadcast     = netip.MustParseAddr("255.255.255.255")
+	cgnatPrefix        = netip.MustParsePrefix("100.64.0.0/10")
+	thisNetworkPrefix  = netip.MustParsePrefix("0.0.0.0/8")
+	benchmarkPrefix    = netip.MustParsePrefix("198.18.0.0/15")
+	ietfProtocolPrefix = netip.MustParsePrefix("192.0.0.0/24")
+	reservedV4Prefix   = netip.MustParsePrefix("240.0.0.0/4")
+	ipv4Broadcast      = netip.MustParseAddr("255.255.255.255")
+
+	siteLocalV6Prefix = netip.MustParsePrefix("fec0::/10")
+	nat64Prefix       = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFourPrefix   = netip.MustParsePrefix("2002::/16")
+	ipv4CompatPrefix  = netip.MustParsePrefix("::/96")
 )
 
 // IsBlockedIP reports whether ip (after unmapping any IPv4-in-IPv6 address)
 // belongs to a forbidden SSRF target range: invalid, unspecified, loopback,
-// RFC1918/ULA private, link-local (169.254.0.0/16, fe80::/10), CGNAT
-// (100.64.0.0/10), multicast, broadcast, or 0.0.0.0/8.
+// RFC1918/ULA private, link-local (169.254.0.0/16, fe80::/10), site-local
+// (fec0::/10), CGNAT (100.64.0.0/10), benchmarking (198.18.0.0/15), IETF
+// protocol assignments (192.0.0.0/24), reserved (240.0.0.0/4), multicast,
+// broadcast, 0.0.0.0/8, or NAT64/6to4/IPv4-compatible addresses embedding a
+// blocked IPv4 address.
 func IsBlockedIP(ip netip.Addr) bool {
 	if !ip.IsValid() {
 		return true
@@ -38,9 +49,26 @@ func IsBlockedIP(ip netip.Addr) bool {
 		return true
 	}
 	if ip.Is4() {
-		if cgnatPrefix.Contains(ip) || thisNetworkPrefix.Contains(ip) || ip == ipv4Broadcast {
+		if cgnatPrefix.Contains(ip) ||
+			thisNetworkPrefix.Contains(ip) ||
+			benchmarkPrefix.Contains(ip) ||
+			ietfProtocolPrefix.Contains(ip) ||
+			reservedV4Prefix.Contains(ip) ||
+			ip == ipv4Broadcast {
 			return true
 		}
+		return false
+	}
+	if siteLocalV6Prefix.Contains(ip) {
+		return true
+	}
+	if nat64Prefix.Contains(ip) || ipv4CompatPrefix.Contains(ip) {
+		b := ip.As16()
+		return IsBlockedIP(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}))
+	}
+	if sixToFourPrefix.Contains(ip) {
+		b := ip.As16()
+		return IsBlockedIP(netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}))
 	}
 	return false
 }
@@ -109,6 +137,7 @@ func NewSSRFGuardedHTTPClient(timeout time.Duration) *http.Client {
 		timeout = 10 * time.Second
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
 	tr.DialContext = SSRFGuardDialContext(nil, &net.Dialer{
 		Timeout:   timeout,
 		KeepAlive: 30 * time.Second,

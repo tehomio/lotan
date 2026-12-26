@@ -178,8 +178,8 @@ func (p *MCPPlugin) Probe(ctx context.Context, req watcher.ProbeRequest) (watche
 		return res, nil
 	}
 	return watcher.ProbeResult{
-		Status:       watcher.StatusOK,
-		Summary:      watcher.ScrubSummary("mcp probe completed", secrets...),
+		Status:       watcher.StatusError,
+		Summary:      watcher.ScrubSummary("mcp probe returned unstructured response (expected "+ResponseSchema+")", secrets...),
 		EvidenceJSON: evJSON,
 		Truncated:    trunc,
 		Duration:     time.Since(start),
@@ -337,9 +337,9 @@ func (p *MCPPlugin) remediatePhase(ctx context.Context, capName string, req watc
 		return res, nil
 	}
 	return watcher.RemediationStepResult{
-		Passed:       true,
-		Status:       watcher.StatusOK,
-		Summary:      watcher.ScrubSummary("mcp remediation step completed", secrets...),
+		Passed:       false,
+		Status:       watcher.StatusError,
+		Summary:      watcher.ScrubSummary("mcp remediation step returned unstructured response (expected "+ResponseSchema+")", secrets...),
 		EvidenceJSON: evJSON,
 		Truncated:    trunc,
 	}, nil

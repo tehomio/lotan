@@ -157,7 +157,8 @@ func (p *HTTPPlugin) Probe(ctx context.Context, req watcher.ProbeRequest) (watch
 }
 
 type arrQueueResponse struct {
-	Records []arrQueueRecord `json:"records"`
+	TotalRecords int              `json:"totalRecords"`
+	Records      []arrQueueRecord `json:"records"`
 }
 
 type arrQueueRecord struct {
@@ -369,12 +370,13 @@ func (p *HTTPPlugin) arrCommandExecute(ctx context.Context, req watcher.Remediat
 	}
 	secrets := watcher.KnownSecretsFrom(req.Secrets, secret)
 
-	payload := map[string]any{"name": cmdName}
-	if _, hasForce := req.FixedParams["force_sync"]; hasForce {
-		payload["forceSync"] = paramBool(req.FixedParams, "force_sync", false)
-	}
+	payload := make(map[string]any, len(validated)+2)
 	for k, v := range validated {
 		payload[k] = v
+	}
+	payload["name"] = cmdName
+	if _, hasForce := req.FixedParams["force_sync"]; hasForce {
+		payload["forceSync"] = paramBool(req.FixedParams, "force_sync", false)
 	}
 
 	endpoint := fmt.Sprintf("%s/api/%s/command", baseURL, apiVer)
@@ -701,7 +703,7 @@ func (p *HTTPPlugin) arrManualImportPostVerify(ctx context.Context, req watcher.
 	}
 	secrets := watcher.KnownSecretsFrom(req.Secrets, secret)
 
-	endpoint := fmt.Sprintf("%s/api/%s/queue?includeUnknownSeriesItems=false", baseURL, apiVer)
+	endpoint := fmt.Sprintf("%s/api/%s/queue?includeUnknownSeriesItems=false&pageSize=1000", baseURL, apiVer)
 	status, body, err := p.doArrJSON(ctx, http.MethodGet, endpoint, nil, paramString(req.FixedParams, "auth_header"), secret, secrets)
 	if err != nil {
 		return watcher.RemediationStepResult{
@@ -720,8 +722,10 @@ func (p *HTTPPlugin) arrManualImportPostVerify(ctx context.Context, req watcher.
 
 	var records []arrQueueRecord
 	var wrapped arrQueueResponse
+	var totalRecords int
 	if err := json.Unmarshal(body, &wrapped); err == nil && wrapped.Records != nil {
 		records = wrapped.Records
+		totalRecords = wrapped.TotalRecords
 	} else if err := json.Unmarshal(body, &records); err != nil {
 		return watcher.RemediationStepResult{
 			Passed:  false,
@@ -745,6 +749,21 @@ func (p *HTTPPlugin) arrManualImportPostVerify(ctx context.Context, req watcher.
 				Truncated:    trunc,
 			}, nil
 		}
+	}
+
+	if totalRecords > len(records) {
+		ev, trunc := watcher.ScrubEvidence(map[string]any{
+			"download_id":   downloadID,
+			"records_read":  len(records),
+			"total_records": totalRecords,
+		}, secrets...)
+		return watcher.RemediationStepResult{
+			Passed:       false,
+			Status:       watcher.StatusError,
+			Summary:      watcher.ScrubSummary(fmt.Sprintf("arr_manual_import post-verify incomplete: queue returned %d of %d records", len(records), totalRecords), secrets...),
+			EvidenceJSON: ev,
+			Truncated:    trunc,
+		}, nil
 	}
 
 	ev, trunc := watcher.ScrubEvidence(map[string]any{
