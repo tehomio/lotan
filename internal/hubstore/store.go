@@ -315,6 +315,7 @@ type Store interface {
 	SecurityStore
 	DevOpsStore
 	DefectStore
+	IncidentStore
 	ReleasePipelineStore
 	ReleaseRunStore
 	SessionStore
@@ -573,6 +574,10 @@ func (s *sqlStore) DeleteRepo(ctx context.Context, id string) (err error) {
 	for _, tbl := range []string{
 		"hub_devops_runs", "hub_devops_jobs", "hub_devops_tests", "hub_devops_regressions",
 		"hub_defect_retros", "hub_defect_events", "hub_defects", "hub_deploy_soaks",
+		// No foreign key reaches these from hub_repos (a standalone watcher
+		// shares the schema), so children go before hub_incidents explicitly.
+		"hub_incident_events", "hub_incident_actions", "hub_incident_checks", "hub_incidents",
+		"hub_notification_log",
 	} {
 		if _, err = tx.ExecContext(ctx, s.d.rebind(`DELETE FROM `+tbl+` WHERE hub_repo_id = ?`), id); err != nil {
 			return err
