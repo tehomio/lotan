@@ -71,3 +71,17 @@ Supervisor-initiated GitHub/GHES write operations (`merge --match-head-commit`, 
 
 - **WHEN** the Go package import graph of `internal/scheduler` is checked
 - **THEN** neither `internal/hubforge` nor `internal/supervisorforge` appears in its direct or transitive dependencies
+
+### Requirement: Head-pinned ready-for-review transition in `internal/hubforge`
+
+`internal/hubforge.Client.MarkPRReady` (and `PullRequestsAdapter.MarkPRReady`) SHALL transition a draft pull request out of draft via GraphQL `markPullRequestReadyForReview` only after validating a positive pull request number, a valid hex `expectedHeadSHA`, and repository allowlist membership before any HTTP call, and confirming that the pull request's current `head.sha` matches `expectedHeadSHA` (case-insensitively) before checking whether the pull request is already ready. A head mismatch SHALL fail with `supervisorforge.ErrMarkReadyHeadMismatch` without invoking GraphQL, regardless of draft state; a matching non-draft pull request SHALL return `nil` without invoking GraphQL. Rate-limit responses SHALL surface as `*supervisorforge.RateLimitError` and GraphQL errors SHALL be scrubbed of bearer tokens. Because GitHub's `markPullRequestReadyForReview` mutation accepts only `pullRequestId` with no expected-head precondition, a residual TOCTOU window remains between the REST `GET /pulls/{n}` head check and the GraphQL mutation. `Client.MarkReady` SHALL retain its existing unpinned signature and behavior.
+
+#### Scenario: Head-pinned `MarkPRReady` rejects moved heads before the non-draft no-op
+
+- **WHEN** `Client.MarkPRReady` is called with an `expectedHeadSHA` that differs from `GET /pulls/{n}`'s `head.sha` on either a draft or already-ready pull request
+- **THEN** it returns an error matching `supervisorforge.ErrMarkReadyHeadMismatch` and issues zero `POST /graphql` calls
+
+#### Scenario: Head-pinned `MarkPRReady` validates inputs and allowlist before HTTP
+
+- **WHEN** `Client.MarkPRReady` is called with a non-positive PR number, a non-hex or empty `expectedHeadSHA`, or a repository outside the allowlist
+- **THEN** it returns an error (`ErrRepoNotAllowed` for disallowed repositories) without making any HTTP request
