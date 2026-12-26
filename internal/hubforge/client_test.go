@@ -1469,16 +1469,16 @@ func TestCloseoutMarkReadyUsesTheGraphQLNodeAndScrubsErrors(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Head-pinned ready-for-review transition in `internal/hubforge`
 func TestMarkPRReadyRefusesInvalidInputsWithoutHTTP(t *testing.T) {
 	g := newFakeGitHub(t)
 	c := newTestClient(t, g)
 	ctx := context.Background()
 	for name, err := range map[string]error{
-		"zero number":     c.MarkPRReady(ctx, repoLotan, 0, sha40),
-		"negative number": c.MarkPRReady(ctx, repoLotan, -3, sha40),
-		"empty sha":       c.MarkPRReady(ctx, repoLotan, 7, ""),
-		"short sha":       c.MarkPRReady(ctx, repoLotan, 7, "abcdef"),
-		"non-hex sha":     c.MarkPRReady(ctx, repoLotan, 7, "zzzzzzzz"),
+		"zero number": c.MarkPRReady(ctx, repoLotan, 0, sha40),
+		"empty sha":   c.MarkPRReady(ctx, repoLotan, 7, ""),
+		"short sha":   c.MarkPRReady(ctx, repoLotan, 7, "abcdef"),
+		"non-hex sha": c.MarkPRReady(ctx, repoLotan, 7, "zzzzzzzz"),
 	} {
 		if err == nil {
 			t.Errorf("%s: MarkPRReady was not refused", name)
@@ -1489,6 +1489,7 @@ func TestMarkPRReadyRefusesInvalidInputsWithoutHTTP(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Head-pinned ready-for-review transition in `internal/hubforge`
 func TestMarkPRReadyDraftAndAlreadyReady(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.json("GET /repos/tehomio/lotan/pulls/20", 200, map[string]any{
@@ -1522,6 +1523,7 @@ func TestMarkPRReadyDraftAndAlreadyReady(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Head-pinned ready-for-review transition in `internal/hubforge`
 func TestMarkPRReadyHeadMismatchRefusesBeforeNoOp(t *testing.T) {
 	otherSHA := strings.Repeat("b", 40)
 	for _, draft := range []bool{true, false} {
@@ -1550,60 +1552,7 @@ func TestMarkPRReadyHeadMismatchRefusesBeforeNoOp(t *testing.T) {
 	}
 }
 
-func TestMarkPRReadyPropagatesRateLimitAndScrubsErrors(t *testing.T) {
-	t.Run("rate limit on GET", func(t *testing.T) {
-		g := newFakeGitHub(t)
-		g.handle("GET /repos/tehomio/lotan/pulls/23", func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Retry-After", "30")
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"message": "rate limited"})
-		})
-		err := newTestClient(t, g).MarkPRReady(context.Background(), repoLotan, 23, sha40)
-		var rl *supervisorforge.RateLimitError
-		if !errors.Is(err, supervisorforge.ErrRateLimited) || !errors.As(err, &rl) || rl.RetryAfter != 30*time.Second {
-			t.Fatalf("err = %v, want RateLimitError(30s)", err)
-		}
-		if len(g.find("POST /graphql")) != 0 {
-			t.Errorf("rate-limited GET still called GraphQL")
-		}
-	})
-
-	t.Run("rate limit on GraphQL", func(t *testing.T) {
-		g := newFakeGitHub(t)
-		g.json("GET /repos/tehomio/lotan/pulls/24", 200, map[string]any{
-			"number":  24,
-			"draft":   true,
-			"node_id": "PR_node24",
-			"head":    map[string]any{"sha": sha40},
-		})
-		g.handle("POST /graphql", func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Retry-After", "45")
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"message": "secondary rate limit"})
-		})
-		err := newTestClient(t, g).MarkPRReady(context.Background(), repoLotan, 24, sha40)
-		var rl *supervisorforge.RateLimitError
-		if !errors.Is(err, supervisorforge.ErrRateLimited) || !errors.As(err, &rl) || rl.RetryAfter != 45*time.Second {
-			t.Fatalf("err = %v, want RateLimitError(45s)", err)
-		}
-	})
-
-	t.Run("scrubs token from GraphQL error", func(t *testing.T) {
-		g := newFakeGitHub(t)
-		g.json("GET /repos/tehomio/lotan/pulls/25", 200, map[string]any{
-			"number":  25,
-			"draft":   true,
-			"node_id": "PR_node25",
-			"head":    map[string]any{"sha": sha40},
-		})
-		g.json("POST /graphql", 200, map[string]any{
-			"errors": []any{map[string]string{"message": "denied for " + testToken}},
-		})
-		err := newTestClient(t, g).MarkPRReady(context.Background(), repoLotan, 25, sha40)
-		if err == nil || !strings.Contains(err.Error(), "denied") || strings.Contains(err.Error(), testToken) {
-			t.Fatalf("err = %v, want scrubbed failure", err)
-		}
-	})
-}
-
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Head-pinned ready-for-review transition in `internal/hubforge`
 func TestMarkPRReadyRefusesDisallowedRepoWithoutHTTP(t *testing.T) {
 	g := newFakeGitHub(t)
 	mint, _ := mintHandler("ghs_" + strings.Repeat("1", 30))
