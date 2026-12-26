@@ -131,6 +131,15 @@ which journals the agent's lifetime and forwards signals.
   hub-hosted `defects` flow writes them in the hub store.
   `OpenDefectsSQLite` opens the same schema as a standalone local SQLite
   file, which the local supervisor's `defects` flow uses per repository.
+  The incident ledger (`IncidentStore` on `Store`, migration v15) covers
+  incidents deduplicated by repository and fingerprint (`hub_incidents`, with
+  parent/child blast-radius links), their timelines (`hub_incident_events`),
+  patrol check runs (`hub_incident_checks`), remediation action attempts
+  (`hub_incident_actions`), and the outbound notification queue with dedup and
+  quiet-hours holding (`hub_notification_log`). Like defects, these rows carry
+  no foreign key to `hub_repos`, so a standalone watcher reuses the schema;
+  repository deletion removes them explicitly and `PruneIncidents` applies
+  retention.
   Release pipeline state (`ReleasePipelineStore` on `Store`) covers release
   plans (`hub_release_plans`), release-candidate qualifications
   (`hub_release_qualifications`), and ringed promotions
