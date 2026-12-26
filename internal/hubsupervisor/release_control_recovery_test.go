@@ -1228,8 +1228,8 @@ func TestReleaseControlRerunFailedJobsBoundedAndConcurrent(t *testing.T) {
 
 	// Refusal: human hold.
 	setPersonHold(t, g, true, false)
-	if _, err := g.c.RerunFailedJobs(ctx, run.RunID, 900, "flaky race", supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunHumanHold) || !strings.Contains(err.Error(), "hold") {
-		t.Fatalf("human hold: got %v, want ErrReleaseRunHumanHold naming hold", err)
+	if _, err := g.c.RerunFailedJobs(ctx, run.RunID, 900, "flaky race", supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunHumanHold) || !strings.Contains(err.Error(), "release_hold") {
+		t.Fatalf("human hold: got %v, want ErrReleaseRunHumanHold naming release_hold", err)
 	}
 	setPersonHold(t, g, false, false)
 
@@ -1294,25 +1294,32 @@ func TestReleaseControlRerunFailedJobsBoundedAndConcurrent(t *testing.T) {
 	t.Run("state outside allowed and post-rollout refused", func(t *testing.T) {
 		g2 := newRCRig(t, lotanControl)
 		g2.f.revertChecks = "FAILURE"
+		attached, err := g2.c.AttachControl(ctx, repoID, rcPlan, []byte(g2.control), supActor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attached.Run.State != hubstore.ReleaseRunPreparing {
+			t.Fatalf("attached state = %s, want preparing", attached.Run.State)
+		}
+
+		// Run in preparing (outside allowlist, no rollout merged) -> ErrReleaseRunState naming allowed states, no forge call.
+		if _, err := g2.c.RerunFailedJobs(ctx, attached.Run.RunID, 900, "flaky", supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunState) || !strings.Contains(err.Error(), "must be merging, qualifying, retrying, or needs_human") {
+			t.Fatalf("preparing rerun: got %v, want ErrReleaseRunState naming allowed states", err)
+		}
+		if n := g2.f.count("rerun-failed-jobs "); n != 0 {
+			t.Fatalf("preparing rerun: forge called %d times, want 0", n)
+		}
+
+		// Advance through rollout and fail soak -> rollback fails -> needs_human after merged rollout -> refused, no forge call.
 		r2 := g2.attach(t)
 		g2.qualify(t, rcRelSHA, "0.16.0")
 		g2.until(t, r2.RunID, hubstore.ReleaseRunSoaking, 40)
-
-		// Run in soaking (outside merging/qualifying/retrying/needs_human) -> ErrReleaseRunState.
-		if _, err := g2.c.RerunFailedJobs(ctx, r2.RunID, 900, "flaky", supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunState) || !strings.Contains(err.Error(), "state") {
-			t.Fatalf("soaking rerun: got %v, want ErrReleaseRunState naming state", err)
-		}
-		if n := g2.f.count("rerun-failed-jobs "); n != 0 {
-			t.Fatalf("soaking rerun: forge called %d times, want 0", n)
-		}
-
-		// Fail soak -> rollback fails -> needs_human after merged rollout -> refused, no forge call.
 		if _, err := g2.c.FailSoak(ctx, r2.RunID, "errors spiked", supActor); err != nil {
 			t.Fatal(err)
 		}
 		g2.until(t, r2.RunID, hubstore.ReleaseRunNeedsHuman, 15)
-		if _, err := g2.c.RerunFailedJobs(ctx, r2.RunID, 900, "flaky", supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunState) || !strings.Contains(err.Error(), "rolled out") {
-			t.Fatalf("post-rollout needs_human rerun: got %v, want ErrReleaseRunState naming rolled out", err)
+		if _, err := g2.c.RerunFailedJobs(ctx, r2.RunID, 900, "flaky", supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunState) || !strings.Contains(err.Error(), "already rolled out") {
+			t.Fatalf("post-rollout needs_human rerun: got %v, want ErrReleaseRunState naming already rolled out", err)
 		}
 		if n := g2.f.count("rerun-failed-jobs "); n != 0 {
 			t.Fatalf("post-rollout needs_human rerun: forge called %d times, want 0", n)
@@ -1387,8 +1394,8 @@ func TestReleaseControlSupervisorResume(t *testing.T) {
 		}
 
 		// Gate still red -> ErrReleaseRunGateNotGreen.
-		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunGateNotGreen) || !strings.Contains(err.Error(), "not green") {
-			t.Fatalf("red gate: got %v, want ErrReleaseRunGateNotGreen naming not green", err)
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunGateNotGreen) || !strings.Contains(err.Error(), "main_ci is not green at failed commit "+rcMainSHA[:12]) {
+			t.Fatalf("red gate: got %v, want ErrReleaseRunGateNotGreen naming main_ci and failed commit", err)
 		}
 
 		// Make gate green at exact SHA, test transient blocks.
@@ -1407,8 +1414,8 @@ func TestReleaseControlSupervisorResume(t *testing.T) {
 
 		// Human hold -> ErrReleaseRunHumanHold.
 		setPersonHold(t, g, true, false)
-		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunHumanHold) || !strings.Contains(err.Error(), "hold") {
-			t.Fatalf("human hold: got %v, want ErrReleaseRunHumanHold naming hold", err)
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunHumanHold) || !strings.Contains(err.Error(), "release_hold") {
+			t.Fatalf("human hold: got %v, want ErrReleaseRunHumanHold naming release_hold", err)
 		}
 		setPersonHold(t, g, false, false)
 
@@ -1577,8 +1584,8 @@ func TestReleaseControlSupervisorResume(t *testing.T) {
 		soakFailed(t, g, run.RunID)
 		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
 		// Rollout merged and rollback failed -> supervisor refused.
-		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunSupervisorDenied) || !strings.Contains(err.Error(), "rollout") {
-			t.Fatalf("post-rollout resume by supervisor: got %v, want ErrReleaseRunSupervisorDenied naming rollout", err)
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunSupervisorDenied) || !strings.Contains(err.Error(), "rollout already merged") {
+			t.Fatalf("post-rollout resume by supervisor: got %v, want ErrReleaseRunSupervisorDenied naming rollout already merged", err)
 		}
 	})
 }
