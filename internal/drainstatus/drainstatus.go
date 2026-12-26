@@ -292,9 +292,6 @@ func measureBead(entry *Entry, root beads.Record, client beads.Client) error {
 		if slices.Contains(root.Labels, labelNeedsHuman) {
 			entry.NeedsHuman = append(entry.NeedsHuman, root.ID)
 		}
-		if slices.Contains(root.Labels, labelNoAuto) {
-			entry.NoAuto = append(entry.NoAuto, root.ID)
-		}
 	}
 	shown, err := showAll(blockerIDs(root), client)
 	if err != nil {
@@ -304,10 +301,6 @@ func measureBead(entry *Entry, root beads.Record, client beads.Client) error {
 		entry.Workable = 1
 	}
 	entry.Outside = unfinishedBlockers(shown)
-	if entry.Closed < entry.Total && entry.Workable == 0 && root.Status != beads.StatusInProgress && len(entry.Outside) == 0 {
-		entry.Wedged = true
-		entry.WedgedReason = wedgedReason(*entry)
-	}
 	return nil
 }
 

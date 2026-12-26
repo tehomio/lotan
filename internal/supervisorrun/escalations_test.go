@@ -504,3 +504,40 @@ func TestSeedEscalationOwnerDecisionIsolatedFromBeadSubject(t *testing.T) {
 		t.Fatalf("re-seeded answered owner decision = %+v, want Quiet=true on %s", reseeded, seeded.ID)
 	}
 }
+
+// TestOwnerDecisionActionRecordsItsOwnSubject pins that a supervisor can record
+// or update an escalation with the owner-decision action, and that the action
+// keys it on "<repo>|owner-decision|<kind>|<id>" rather than merging it into
+// another card about the same bead.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestOwnerDecisionActionRecordsItsOwnSubject(t *testing.T) {
+	ctx := context.Background()
+	es := NewEscalationStore(NewStore(testHome(t)), newFakeClock())
+	beadCard, _, err := es.Record(ctx, EscalationFields{
+		Flow: "defects", Kind: "defect", Repo: "r", Target: "b-1", BeadID: "b-1", Summary: "bead b-1 open",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waiver, created, err := es.Record(ctx, EscalationFields{
+		Flow: "deploy", Kind: "waiver", Repo: "r", Target: "b-1", BeadID: "b-1", Summary: "approve the waiver?",
+		SuggestedAction: supervisorflows.OwnerDecisionAction,
+	})
+	if err != nil || !created || waiver.ID == beadCard.ID || waiver.Subject != "r|owner-decision|waiver|b-1" ||
+		waiver.SuggestedAction != supervisorflows.OwnerDecisionAction || waiver.Summary != "approve the waiver?" {
+		t.Fatalf("Record owner-decision = %+v, created %v, %v; want its own card on r|owner-decision|waiver|b-1", waiver, created, err)
+	}
+
+	cost, _, err := es.Record(ctx, EscalationFields{
+		Flow: "deploy", Kind: "cost", Repo: "r", Target: "b-2", BeadID: "b-2", Summary: "spend $50?",
+	})
+	if err != nil || cost.Subject != "r|bead|b-2" {
+		t.Fatalf("Record cost = %+v, %v; want subject r|bead|b-2", cost, err)
+	}
+	updated, err := es.Update(ctx, cost.ID, EscalationFields{SuggestedAction: supervisorflows.OwnerDecisionAction})
+	if err != nil || updated.Subject != "r|owner-decision|cost|b-2" {
+		t.Fatalf("Update to owner-decision = %+v, %v; want subject r|owner-decision|cost|b-2", updated, err)
+	}
+}

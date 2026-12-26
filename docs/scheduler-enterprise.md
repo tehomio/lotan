@@ -1537,8 +1537,9 @@ dropped.
 Every wake whose severity is not `actionable` (`escalate` and `approval`) also
 opens an escalation: a structured record in `runtime-state.json`
 `escalations` (flow, kind, repo, target, summary, `diagnosis`,
-`recommendation`, `suggested_action` of `clear-exhausted`, `reply` or
-`close-bead`, and the client, run and bead it concerns), keyed by an id
+`recommendation`, `suggested_action` of `clear-exhausted`, `reply`,
+`close-bead` or `owner-decision` (a decision only the owner can take, keyed on
+its own `<repo>|owner-decision|<kind>|<id>` subject), and the client, run and bead it concerns), keyed by an id
 `esc-` plus 12 hex digits of the SHA-256 of the wake's `dedup_key`. The wake
 summary ends with `[escalation <id>]`; the id is the only escalation datum
 outside the untrusted envelope, and an approval wake's record suggests `reply`.
@@ -1890,7 +1891,7 @@ supervisor is needed:
   first (default `all`; text output tags the severity and a parked, triaging
   or answered disposition, e.g. `[sev1]`, `[parked]`).
 - `record --kind KIND --summary TEXT [--flow F] [--repo R] [--target T]
-  [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead]
+  [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead|owner-decision]
   [--client ID] [--run ID] [--bead ID]` upserts a record keyed by flow, kind, repo
   and target, or else by subject, or else by the same `alert:` cause in the same
   repository, so it updates a seeded card instead of duplicating it (an MCP
