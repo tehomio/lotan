@@ -134,3 +134,103 @@ func TestIncidentLabelLimiterOverflowAndPerRepoIsolation(t *testing.T) {
 		t.Fatalf("repo-b notifier: got %q, want %q", got, "notifier-overflow")
 	}
 }
+
+func TestIncidentRecorderEmitsOverflowBucket(t *testing.T) {
+	cases := []struct {
+		name     string
+		prefix   string
+		capLimit int
+		attrKey  attribute.Key
+		metrics  []string
+		record   func(rec *telemetry.IncidentRecorder, ctx context.Context, repo, item string)
+	}{
+		{
+			name:     "checks",
+			prefix:   "check",
+			capLimit: telemetry.MaxIncidentChecksPerRepo,
+			attrKey:  telemetry.AttrIncidentCheck,
+			metrics:  []string{telemetry.MetricIncidentChecks, telemetry.MetricIncidentCheckDuration},
+			record: func(rec *telemetry.IncidentRecorder, ctx context.Context, repo, item string) {
+				rec.RecordCheck(ctx, repo, item, "ok", 0.1)
+			},
+		},
+		{
+			name:     "playbooks",
+			prefix:   "playbook",
+			capLimit: telemetry.MaxIncidentPlaybooksPerRepo,
+			attrKey:  telemetry.AttrIncidentPlaybook,
+			metrics:  []string{telemetry.MetricIncidentRemediations},
+			record: func(rec *telemetry.IncidentRecorder, ctx context.Context, repo, item string) {
+				rec.RecordRemediation(ctx, repo, item, "succeeded")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := sdkmetric.NewManualReader()
+			mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+			defer func() { _ = mp.Shutdown(context.Background()) }()
+
+			rec := telemetry.NewIncidentRecorder(mp.Meter("test"), nil)
+			ctx := context.Background()
+
+			for i := 0; i <= tc.capLimit; i++ {
+				tc.record(rec, ctx, "owner/repo-a", fmt.Sprintf("%s-%02d", tc.prefix, i))
+			}
+			overflowName := fmt.Sprintf("%s-%02d", tc.prefix, tc.capLimit)
+			tc.record(rec, ctx, "owner/repo-b", overflowName)
+
+			var rm metricdata.ResourceMetrics
+			if err := reader.Collect(ctx, &rm); err != nil {
+				t.Fatalf("Collect: %v", err)
+			}
+
+			byMetric := make(map[string][]attribute.Set)
+			for _, sm := range rm.ScopeMetrics {
+				for _, m := range sm.Metrics {
+					_, _, attrSets := inspectAggregation(t, m.Name, m.Data)
+					byMetric[m.Name] = attrSets
+				}
+			}
+
+			for _, metricName := range tc.metrics {
+				attrSets, ok := byMetric[metricName]
+				if !ok {
+					t.Fatalf("missing metric %q", metricName)
+				}
+				repoA := make(map[string]bool)
+				repoB := make(map[string]bool)
+				for _, set := range attrSets {
+					repoVal, _ := set.Value(telemetry.AttrIncidentRepo)
+					itemVal, _ := set.Value(tc.attrKey)
+					switch repoVal.AsString() {
+					case "owner/repo-a":
+						repoA[itemVal.AsString()] = true
+					case "owner/repo-b":
+						repoB[itemVal.AsString()] = true
+					}
+				}
+
+				if repoA[overflowName] {
+					t.Errorf("%s repo-a emitted unbucketed overflow name %q", metricName, overflowName)
+				}
+				if !repoA[telemetry.IncidentOverflowLabel] {
+					t.Errorf("%s repo-a missing overflow label %q", metricName, telemetry.IncidentOverflowLabel)
+				}
+				for i := 0; i < tc.capLimit; i++ {
+					wantName := fmt.Sprintf("%s-%02d", tc.prefix, i)
+					if !repoA[wantName] {
+						t.Errorf("%s repo-a missing %q", metricName, wantName)
+					}
+				}
+				if len(repoA) != tc.capLimit+1 {
+					t.Errorf("%s repo-a emitted %d distinct %s values, want %d", metricName, len(repoA), tc.attrKey, tc.capLimit+1)
+				}
+				if !repoB[overflowName] || len(repoB) != 1 {
+					t.Errorf("%s repo-b emitted %v, want only %q", metricName, repoB, overflowName)
+				}
+			}
+		})
+	}
+}
