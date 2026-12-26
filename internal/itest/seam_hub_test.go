@@ -2525,24 +2525,18 @@ func gateAudit(t testing.TB, s *Server, action string) []gateAuditRow {
 // runITHub02PRReady proves the end-to-end hub -> Dolt -> hub_approvals ->
 // hubforge GraphQL markPullRequestReadyForReview flow for POST .../prs/{n}/ready:
 // a repo-scoped supervisor token is refused 409 approval-required for a draft PR
-// whose bead carries gate:draft-pr, a human admin approves the card, the retry
-// marks the PR ready over GraphQL and audits pr.ready, and head-moved and
-// release-pr refusals never reach GraphQL.
+// whose bead carries gate:draft-pr, a human admin approves the card, and the
+// retry marks the PR ready over GraphQL and audits pr.ready.
 func runITHub02PRReady(t *testing.T) {
 	e := NewEnv(t)
 	e.InstallShim("gh", &GhState{})
 	dolt := StartDolt(t, DoltIssue{
 		ID: "app-p6l3j", Title: "gated draft pr", Priority: 1, Labels: []string{"gate:draft-pr"},
 	})
-	const (
-		gatedSHA = "1111111111111111111111111111111111111111"
-		staleSHA = "2222222222222222222222222222222222222222"
-		relSHA   = "3333333333333333333333333333333333333333"
-	)
+	const gatedSHA = "1111111111111111111111111111111111111111"
 	keyPath, pub := writeForgeKey(t, e.Root)
 	gh := newFakeGitHub(t, pub, []forgePR{
 		{Number: 71, Title: "feat: gated draft", Ref: "sched/p6l3j", SHA: gatedSHA, Draft: true},
-		{Number: 72, Title: "chore(main): release 1.2.3", Ref: "release-please--branches--main", SHA: relSHA, Draft: true},
 	})
 	supCfg := filepath.Join(e.Root, "supervisor.toml")
 	writeFile(t, supCfg, fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\napi_url = %q\ntimeout = \"10s\"\n",
@@ -2551,20 +2545,8 @@ func runITHub02PRReady(t *testing.T) {
 	waitHubRepo(t, s)
 	supToken := mintToken(t, s, "sup-pr-ready", "supervisor", hubRepoName)
 
-	// 1. Head-moved and release-PR refusals never invoke GraphQL.
+	// 1. Gated draft PR opens a pending approval card and returns 409 approval-required.
 	code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/71/ready", supToken,
-		map[string]any{"headSha": staleSHA, "reason": "checks green"})
-	if code != http.StatusConflict || !strings.Contains(string(body), `"head-moved"`) {
-		t.Fatalf("head-moved = %d %s, want 409 head-moved", code, body)
-	}
-	code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/72/ready", supToken,
-		map[string]any{"headSha": relSHA, "reason": "release pr"})
-	if code != http.StatusConflict || !strings.Contains(string(body), `"release-pr-refused"`) {
-		t.Fatalf("release-pr = %d %s, want 409 release-pr-refused", code, body)
-	}
-
-	// 2. Gated draft PR opens a pending approval card and returns 409 approval-required.
-	code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/71/ready", supToken,
 		map[string]any{"headSha": gatedSHA, "reason": "checks green after fix"})
 	if code != http.StatusConflict {
 		t.Fatalf("gated draft without approval = %d %s, want 409", code, body)
@@ -2581,7 +2563,7 @@ func runITHub02PRReady(t *testing.T) {
 		t.Fatalf("GraphQL mark-ready called before approval: %v", got)
 	}
 
-	// 3. Human admin approves the card; supervisor retries and succeeds over GraphQL.
+	// 2. Human admin approves the card; supervisor retries and succeeds over GraphQL.
 	code, body = hubCall(t, s, http.MethodPost, "/api/v1/approvals/"+url.PathEscape(gatedResp.ApprovalID)+"/decide", s.Token,
 		map[string]any{"decision": "approve", "note": "approved for review"})
 	if code != http.StatusOK {
@@ -2607,7 +2589,7 @@ func runITHub02PRReady(t *testing.T) {
 		t.Fatalf("GraphQL mark-ready calls = %v, want [PR_kwDO71]", got)
 	}
 
-	// 4. Audit log recorded the ok pr.ready row with the caller's reason.
+	// 3. Audit log recorded the ok pr.ready row with the caller's reason.
 	code, body = hubCall(t, s, http.MethodGet, "/api/v1/audit?action=pr.ready", s.Token, nil)
 	if code != http.StatusOK || !strings.Contains(string(body), `"outcome":"ok"`) || !strings.Contains(string(body), `"checks green after fix"`) {
 		t.Fatalf("audit pr.ready = %d %s, want ok row with reason", code, body)

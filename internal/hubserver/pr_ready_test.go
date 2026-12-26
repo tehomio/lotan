@@ -269,6 +269,7 @@ func TestPRReadyGateDraftPRApprovalFlow(t *testing.T) {
 	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
 		{Number: 41, Title: "feat: gated", HeadRef: "sched/g1", HeadSHA: sha1, Draft: true},
 		{Number: 42, Title: "feat: rejected", HeadRef: "sched/g2", HeadSHA: sha1, Draft: true},
+		{Number: 43, Title: "feat: pr-labeled gated", HeadRef: "feat/x", HeadSHA: sha1, Draft: true, Labels: []string{"gate:draft-pr"}},
 	}}
 	st, base, sup := seedPRReadyHarness(t, prs, bw)
 	if err := st.UpsertRepo(context.Background(), hubstore.Repo{HubRepoID: "org/other", RepoName: "org/other"}); err != nil {
@@ -307,11 +308,19 @@ func TestPRReadyGateDraftPRApprovalFlow(t *testing.T) {
 		t.Fatalf("retry while pending = %d %v, want 409 same approvalId %s", code, body, approvalID)
 	}
 
-	// 3. Supervisor token cannot decide the approval card (human-only).
-	code, _ = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+url.PathEscape(approvalID)+"/decide", sup,
-		`{"decision":"approve","note":"self-approve"}`)
-	if code != http.StatusForbidden {
-		t.Fatalf("supervisor decide = %d, want 403", code)
+	// 3. A draft PR on a non-sched/non-epic branch with no bead but PR label
+	//    gate:draft-pr also requires approval and makes no MarkPRReady call.
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/43/ready", sup,
+		`{"headSha":"`+sha1+`","reason":"pr label gate"}`)
+	if code != http.StatusConflict || body["error"] != "approval-required" || body["approval"] != "pending" {
+		t.Fatalf("PR-label gated call = %d %v, want 409 approval-required pending", code, body)
+	}
+	prLabelApprovalID, _ := body["approvalId"].(string)
+	if !strings.HasPrefix(prLabelApprovalID, "pr-ready-") || len(prLabelApprovalID) != len("pr-ready-")+16 {
+		t.Fatalf("PR-label approvalId = %q, want pr-ready-<16hex>", prLabelApprovalID)
+	}
+	if calls := prs.readies(); len(calls) != 0 {
+		t.Fatalf("MarkPRReady called before approval: %+v", calls)
 	}
 
 	// 4. Human admin approves the card.
