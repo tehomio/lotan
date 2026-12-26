@@ -44,13 +44,15 @@ message RegisterRequest {
   // GitHub-style owner/repo name parsed from the repository's git remote;
   // empty when unknown.
   string repo_name = 7;
-  // Dispatch mode the loop runs in: "standalone" or "worker"; empty means
-  // "standalone".
+  // Dispatch mode the loop runs in: "standalone", "worker", or
+  // "watcher-runner"; empty means "standalone".
   string mode = 8;
   // What the loop can run; set when mode is "worker".
   WorkerCapabilities capabilities = 9;
   // Shared Dolt tracker the repository uses; set when mode is "worker".
   RepoTrackerInfo tracker = 10;
+  // What the watcher runner can run; set when mode is "watcher-runner".
+  WatchRunnerCapabilities watch_capabilities = 11;
 }
 
 // RegisterResponse carries the identity the hub assigned and its policy.
@@ -116,6 +118,12 @@ message ConnectRequest {
     // A sandboxed worker's lease-bound, read-only Vault probe, relayed by its
     // host loop. It carries no secret value.
     VaultProbeRequest vault_probe = 12;
+    // Acceptance or refusal of a WatchJob.
+    WatchJobAck watch_job_ack = 13;
+    // Final outcome of a WatchJob.
+    WatchJobResult watch_job_result = 14;
+    // Watcher runner free slots, capabilities and held watch jobs.
+    WatchRunnerCapacity watch_runner_capacity = 15;
   }
 }
 
@@ -143,7 +151,128 @@ message ConnectResponse {
     VaultProbeResponse vault_probe_result = 9;
     // The fleet's current version target.
     FleetTarget fleet_target = 10;
+    // A watch job dispatched to a watcher runner or worker.
+    WatchJob dispatch_watch_job = 11;
+    // An order to abort a stale or revoked watch job.
+    AbortWatchJob abort_watch_job = 12;
   }
+}
+
+// WatchRunnerCapabilities is what a watcher runner can run. An empty list
+// matches no watch job that requires that dimension.
+message WatchRunnerCapabilities {
+  // Probe plugins available, for example "http", "promql", "loki",
+  // "alertmanager", "k8s", or "ext:tool".
+  repeated string plugins = 1;
+  // Operator tags, each matching [a-z0-9._-]+, for example "in-cluster".
+  repeated string tags = 2;
+  // Most watch jobs the runner runs at once, 1..64.
+  int32 max_concurrent = 3;
+  // Operating system, as Go GOOS text, for example linux.
+  string os = 4;
+  // CPU architecture, as Go GOARCH text, for example arm64.
+  string arch = 5;
+}
+
+// WatchRunnerCapacity reports a watcher runner's free slots and held jobs.
+message WatchRunnerCapacity {
+  // Watch job slots currently free.
+  int32 free_slots = 1;
+  // Ids of the watch jobs the runner holds.
+  repeated string active_job_ids = 2;
+  // The runner's current capabilities.
+  WatchRunnerCapabilities capabilities = 3;
+  // Why the runner accepts no new jobs; empty when it accepts them.
+  string hold_reason = 4;
+}
+
+// WatchJob is a probe or remediation step dispatched to a watcher runner.
+message WatchJob {
+  // Stable id of the job.
+  string job_id = 1;
+  // Dispatch attempt, starting at 1.
+  uint32 attempt = 2;
+  // Canonical hub repository id the job belongs to.
+  string hub_repo_id = 3;
+  // Incident the job investigates.
+  string incident_id = 4;
+  // One of "probe", "log_query", "metric_query", "change_query",
+  // "silence_check", or "remediate".
+  string kind = 5;
+  // Probe plugin that runs the job.
+  string plugin = 6;
+  // Name of the monitored target.
+  string target_name = 7;
+  // Allowlisted params and secret_ref names as JSON, at most 32 KiB; never
+  // raw secrets.
+  string spec_json = 8;
+  // Job time limit, as Go duration text.
+  string timeout = 9;
+  // When the job was issued, as RFC 3339 UTC text.
+  string issued_at = 10;
+  // When the job must finish, as RFC 3339 UTC text.
+  string deadline_at = 11;
+  // hub_approvals.approval_id when the job is approval-gated; empty otherwise.
+  string approval_id = 12;
+  // Optional ephemeral brokered Vault token; never persisted or logged.
+  LeaseVaultToken vault_token = 13;
+}
+
+// WatchJobAck accepts or refuses a WatchJob.
+message WatchJobAck {
+  // Id of the job acknowledged.
+  string job_id = 1;
+  // Attempt of the job acknowledged.
+  uint32 attempt = 2;
+  // Whether the runner accepted the job.
+  bool accepted = 3;
+  // Why the job was refused; empty when accepted.
+  string reason = 4;
+}
+
+// WatchJobResult is the final outcome of a WatchJob.
+message WatchJobResult {
+  // Id of the job the result belongs to.
+  string job_id = 1;
+  // Attempt of the job the result belongs to.
+  uint32 attempt = 2;
+  // One of "ok", "degraded", "failing", "suppressed", "error", "timeout",
+  // or "refused".
+  string status = 3;
+  // One of "info", "sev3", "sev2", or "sev1".
+  string severity = 4;
+  // Scrubbed summary, at most 512 bytes.
+  string summary = 5;
+  // Hint that groups repeated results of one incident.
+  string fingerprint_hint = 6;
+  // Scrubbed evidence as JSON, at most 64 KiB.
+  string evidence_json = 7;
+  // How long the job ran, in milliseconds.
+  int32 duration_ms = 8;
+  // When the job completed, as RFC 3339 UTC text.
+  string completed_at = 9;
+  // Error text when the job failed; empty otherwise.
+  string error = 10;
+  // Whether the evidence was truncated to fit its limit.
+  bool truncated = 11;
+  // Whether the pre-check passed before a remediation ran.
+  bool pre_check_passed = 12;
+  // Whether the post-verification passed after a remediation ran.
+  bool post_verify_passed = 13;
+  // Whether the result was silenced by an active silence.
+  bool silenced = 14;
+  // Why the result was silenced; empty unless silenced.
+  string silence_reason = 15;
+}
+
+// AbortWatchJob orders a watcher runner to stop a stale or revoked job.
+message AbortWatchJob {
+  // Id of the job to abort.
+  string job_id = 1;
+  // Attempt of the job to abort.
+  uint32 attempt = 2;
+  // Why the job is aborted.
+  string reason = 3;
 }
 
 // VaultProbeRequest asks the hub whether a secret exists in Vault, scoped to
