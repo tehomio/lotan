@@ -746,6 +746,138 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 			`ALTER TABLE hub_action_audit ADD COLUMN actor_subject TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		// v15: the incident ledger behind the incident response watcher.
+		// None of these tables has a foreign key to hub_repos, so a
+		// standalone watcher reuses the schema without seeding hub_repos;
+		// DeleteRepo removes the rows by hub_repo_id instead. Events and
+		// actions cascade from their incident. deadline_at on actions marks
+		// when a dispatched remediation is abandoned: a row still dispatched
+		// past it reconciles to aborted rather than being retried.
+		version: 15,
+		statements: []string{
+			`CREATE TABLE hub_incidents (
+  incident_id          TEXT PRIMARY KEY,
+  hub_repo_id          TEXT NOT NULL,
+  fingerprint          TEXT NOT NULL,
+  parent_incident_id   TEXT NOT NULL DEFAULT '',
+  source               TEXT NOT NULL,
+  source_kind          TEXT NOT NULL CHECK (source_kind IN ('probe','webhook','poll','manual','self')),
+  service              TEXT NOT NULL DEFAULT '',
+  check_name           TEXT NOT NULL DEFAULT '',
+  severity             TEXT NOT NULL CHECK (severity IN ('sev1','sev2','sev3','info')),
+  status               TEXT NOT NULL CHECK (status IN ('open','triaging','awaiting_approval','remediating','resolved','suppressed','escalated')),
+  title                TEXT NOT NULL,
+  summary              TEXT NOT NULL DEFAULT '',
+  diagnosis            TEXT NOT NULL DEFAULT '',
+  runbook_ref          TEXT NOT NULL DEFAULT '',
+  bead_id              TEXT NOT NULL DEFAULT '',
+  postmortem_bead_id   TEXT NOT NULL DEFAULT '',
+  approval_id          TEXT NOT NULL DEFAULT '',
+  escalation_key       TEXT NOT NULL DEFAULT '',
+  occurrence_count     INTEGER NOT NULL DEFAULT 1,
+  resolved_count       INTEGER NOT NULL DEFAULT 0,
+  remediation_attempts INTEGER NOT NULL DEFAULT 0,
+  circuit_open_until   TEXT,
+  suppressed_by        TEXT NOT NULL DEFAULT '',
+  first_seen_at        TEXT NOT NULL,
+  last_seen_at         TEXT NOT NULL,
+  resolved_at          TEXT,
+  updated_at           TEXT NOT NULL,
+  evidence_json        TEXT NOT NULL DEFAULT '{}',
+  UNIQUE (hub_repo_id, fingerprint)
+)`,
+			`CREATE INDEX idx_hub_incidents_repo_status ON hub_incidents (hub_repo_id, status, last_seen_at DESC)`,
+			`CREATE INDEX idx_hub_incidents_parent ON hub_incidents (parent_incident_id) WHERE parent_incident_id <> ''`,
+			`CREATE INDEX idx_hub_incidents_seen ON hub_incidents (last_seen_at)`,
+			`CREATE TABLE hub_incident_events (
+  event_id    TEXT PRIMARY KEY,
+  incident_id TEXT NOT NULL REFERENCES hub_incidents(incident_id) ON DELETE CASCADE,
+  hub_repo_id TEXT NOT NULL,
+  kind        TEXT NOT NULL CHECK (kind IN (
+                'detected','recurred','suppressed','correlated','change_correlated','triaged',
+                'approval_requested','approval_decided',
+                'remediation_dispatched','remediation_succeeded','remediation_failed',
+                'circuit_tripped','escalated','bead_linked','postmortem_requested',
+                'resolved','reopened','comment'
+              )),
+  actor       TEXT NOT NULL DEFAULT '',
+  summary     TEXT NOT NULL DEFAULT '',
+  detail_json TEXT NOT NULL DEFAULT '{}',
+  occurred_at TEXT NOT NULL
+)`,
+			`CREATE INDEX idx_hub_incident_events_incident ON hub_incident_events (incident_id, occurred_at DESC)`,
+			`CREATE INDEX idx_hub_incident_events_repo_time ON hub_incident_events (hub_repo_id, occurred_at DESC)`,
+			`CREATE TABLE hub_incident_checks (
+  check_run_id         TEXT PRIMARY KEY,
+  hub_repo_id          TEXT NOT NULL,
+  check_name           TEXT NOT NULL,
+  plugin               TEXT NOT NULL,
+  runner_client_id     TEXT NOT NULL DEFAULT '',
+  status               TEXT NOT NULL CHECK (status IN ('ok','degraded','failing','suppressed','error','timeout')),
+  severity             TEXT NOT NULL DEFAULT 'info' CHECK (severity IN ('sev1','sev2','sev3','info')),
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  suppressed_by        TEXT NOT NULL DEFAULT '',
+  incident_id          TEXT NOT NULL DEFAULT '',
+  duration_ms          INTEGER NOT NULL DEFAULT 0,
+  summary              TEXT NOT NULL DEFAULT '',
+  evidence_json        TEXT NOT NULL DEFAULT '{}',
+  checked_at           TEXT NOT NULL
+)`,
+			`CREATE INDEX idx_hub_incident_checks_repo_name ON hub_incident_checks (hub_repo_id, check_name, checked_at DESC)`,
+			`CREATE INDEX idx_hub_incident_checks_time ON hub_incident_checks (checked_at)`,
+			`CREATE TABLE hub_incident_actions (
+  action_id        TEXT PRIMARY KEY,
+  incident_id      TEXT NOT NULL REFERENCES hub_incidents(incident_id) ON DELETE CASCADE,
+  hub_repo_id      TEXT NOT NULL,
+  playbook         TEXT NOT NULL,
+  plugin           TEXT NOT NULL,
+  target_ref       TEXT NOT NULL DEFAULT '',
+  tier             INTEGER NOT NULL CHECK (tier IN (0, 1, 2)),
+  status           TEXT NOT NULL CHECK (status IN (
+                     'pending_approval','approved','rejected','dispatched',
+                     'succeeded','failed','suppressed','cooldown_blocked',
+                     'circuit_open','aborted'
+                   )),
+  approval_id      TEXT NOT NULL DEFAULT '',
+  job_id           TEXT NOT NULL DEFAULT '',
+  runner_client_id TEXT NOT NULL DEFAULT '',
+  pre_check_ok     INTEGER,
+  post_verify_ok   INTEGER,
+  actor            TEXT NOT NULL DEFAULT '',
+  error_message    TEXT NOT NULL DEFAULT '',
+  params_json      TEXT NOT NULL DEFAULT '{}',
+  result_json      TEXT NOT NULL DEFAULT '{}',
+  started_at       TEXT NOT NULL,
+  deadline_at      TEXT,
+  completed_at     TEXT
+)`,
+			`CREATE INDEX idx_hub_incident_actions_incident ON hub_incident_actions (incident_id, started_at DESC)`,
+			`CREATE INDEX idx_hub_incident_actions_playbook ON hub_incident_actions (hub_repo_id, playbook, target_ref, started_at DESC)`,
+			`CREATE INDEX idx_hub_incident_actions_approval ON hub_incident_actions (approval_id) WHERE approval_id <> ''`,
+			`CREATE TABLE hub_notification_log (
+  notification_id TEXT PRIMARY KEY,
+  hub_repo_id     TEXT NOT NULL DEFAULT '',
+  notifier        TEXT NOT NULL,
+  event_kind      TEXT NOT NULL CHECK (event_kind IN (
+                    'incident_opened','incident_resolved','incident_escalated',
+                    'approval_pending','escalation_needs_decision','postmortem_due','digest'
+                  )),
+  dedup_key       TEXT NOT NULL,
+  severity        TEXT NOT NULL CHECK (severity IN ('sev1','sev2','sev3','info')),
+  status          TEXT NOT NULL CHECK (status IN ('pending','held_quiet','sent','failed','suppressed')),
+  attempts        INTEGER NOT NULL DEFAULT 0,
+  last_error      TEXT NOT NULL DEFAULT '',
+  payload_json    TEXT NOT NULL DEFAULT '{}',
+  hold_until      TEXT,
+  created_at      TEXT NOT NULL,
+  sent_at         TEXT
+)`,
+			`CREATE INDEX idx_hub_notification_log_dedup ON hub_notification_log (notifier, dedup_key, created_at DESC)`,
+			`CREATE INDEX idx_hub_notification_log_queue ON hub_notification_log (status, hold_until, created_at)`,
+			`CREATE INDEX idx_hub_notification_log_repo ON hub_notification_log (hub_repo_id, created_at DESC)`,
+		},
+	},
 }
 
 // LatestSchemaVersion returns the highest migration version defined by hubstore.

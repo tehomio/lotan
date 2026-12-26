@@ -131,6 +131,15 @@ which journals the agent's lifetime and forwards signals.
   hub-hosted `defects` flow writes them in the hub store.
   `OpenDefectsSQLite` opens the same schema as a standalone local SQLite
   file, which the local supervisor's `defects` flow uses per repository.
+  The incident ledger (`IncidentStore` on `Store`, migration v15) covers
+  incidents deduplicated by repository and fingerprint (`hub_incidents`, with
+  parent/child blast-radius links), their timelines (`hub_incident_events`),
+  patrol check runs (`hub_incident_checks`), remediation action attempts
+  (`hub_incident_actions`), and the outbound notification queue with dedup and
+  quiet-hours holding (`hub_notification_log`). Like defects, these rows carry
+  no foreign key to `hub_repos`, so a standalone watcher can reuse the schema.
+  Events and actions cascade from their incident, repository deletion removes
+  all five tables explicitly, and `PruneIncidents` applies retention.
   Release pipeline state (`ReleasePipelineStore` on `Store`) covers release
   plans (`hub_release_plans`), release-candidate qualifications
   (`hub_release_qualifications`), and ringed promotions
@@ -2330,7 +2339,8 @@ unavailable instead of running the agent unsandboxed.
   numbered and forward-only, with shared DDL plus per-dialect statements in one
   transaction. Migration v11 adds the three `hub_security_*` tables, v12
   adds `hub_deploy_auth`, v13 adds `hub_release_runs`, `hub_release_steps` and
-  `hub_release_train.hold_run_id`, and v14 adds `hub_sessions`. The runner
+  `hub_release_train.hold_run_id`, v14 adds `hub_sessions`, and v15 adds the
+  incident ledger tables. The runner
   applies every version absent from `schema_migrations`, so a number skipped
   for another branch still applies when it lands: a store already at v12, v13
   or v14 still gains v11. On Postgres a session-level advisory lock serializes
@@ -2369,6 +2379,12 @@ unavailable instead of running the agent unsandboxed.
   `updated_at` the writer read are unchanged, so a soak action that keeps the
   state is never overwritten; every writer moves `updated_at` past the value
   it read.
+- **Incident ledger.** `UpsertIncident` folds a repeat observation into the
+  existing `(hub_repo_id, fingerprint)` row, so concurrent observers never
+  lose an occurrence. `EnqueueNotification` returns the existing row for a
+  notifier and dedup key inside the dedup window instead of queueing a second
+  send. `ReconcileExpiredActions` marks a remediation still `dispatched` past
+  its deadline as `aborted` and never retries it.
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
   releases the bead with a handoff note.
