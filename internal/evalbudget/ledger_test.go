@@ -12,6 +12,8 @@ import (
 
 const epic = "e-1"
 
+var _ evalbudget.Tracker = (*beads.Fake)(nil)
+
 // fakeEpic returns a Fake with epic e-1 carrying a $10 budget and children
 // b-1 and b-2.
 func fakeEpic(t *testing.T) *beads.Fake {
@@ -144,7 +146,7 @@ func TestResolveScopes(t *testing.T) {
 func TestBudgetValidationAndEncodings(t *testing.T) {
 	f := beads.NewFake()
 	f.Records[epic] = beads.Bead(epic, "Epic")
-	for _, bad := range []float64{-1, math.NaN(), math.Inf(1)} {
+	for _, bad := range []float64{-1, math.NaN(), math.Inf(1), math.Inf(-1)} {
 		if err := evalbudget.SetBudget(f, epic, bad); err == nil {
 			t.Errorf("SetBudget(%v) = nil, want an error", bad)
 		}
@@ -158,14 +160,31 @@ func TestBudgetValidationAndEncodings(t *testing.T) {
 	if st := status(t, f); !st.HasBudget || st.BudgetUSD != 40 || st.Entries[0].Kind != evalbudget.KindSetBudget {
 		t.Errorf("status = %+v, want budget 40 and a set-budget entry", st)
 	}
-	for meta, want := range map[string]float64{`{"eval_budget_usd":12.5}`: 12.5, `{"eval_budget_usd":"7"}`: 7} {
+	for meta, want := range map[string]float64{`{"eval_budget_usd":12.5}`: 12.5, `{"eval_budget_usd":"7"}`: 7, `{"eval_budget_usd":0}`: 0} {
 		f.Records[epic] = beads.Bead(epic, "Epic", beads.WithMetadata(json.RawMessage(meta)))
 		if st := status(t, f); !st.HasBudget || st.BudgetUSD != want {
 			t.Errorf("metadata %s: status = %+v, want budget %v", meta, st, want)
 		}
 	}
-	f.Records[epic] = beads.Bead(epic, "Epic", beads.WithMetadata(json.RawMessage(`{"eval_budget_usd":"-3"}`)))
-	if _, err := evalbudget.Status(f, epic); err == nil {
-		t.Error("a negative stored budget must be an error, not 'no budget'")
+	for _, absent := range []string{`{"eval_budget_usd":null}`, `{"eval_budget_usd":""}`, `{"eval_budget_usd":"  "}`} {
+		f.Records[epic] = beads.Bead(epic, "Epic", beads.WithMetadata(json.RawMessage(absent)))
+		if st := status(t, f); st.HasBudget {
+			t.Errorf("metadata %s: HasBudget = true, want false", absent)
+		}
+	}
+	for _, bad := range []string{
+		`{"eval_budget_usd":"-3"}`,
+		`{"eval_budget_usd":-3}`,
+		`{"eval_budget_usd":"NaN"}`,
+		`{"eval_budget_usd":"Inf"}`,
+		`{"eval_budget_usd":"not-a-number"}`,
+		`{"eval_budget_usd":true}`,
+		`{"eval_budget_usd":{}}`,
+		`{"eval_budget_usd":1e400}`,
+	} {
+		f.Records[epic] = beads.Bead(epic, "Epic", beads.WithMetadata(json.RawMessage(bad)))
+		if _, err := evalbudget.Status(f, epic); err == nil {
+			t.Errorf("metadata %s: Status err = nil, want an error", bad)
+		}
 	}
 }

@@ -68,9 +68,14 @@ func TestSetMetadataKeyArgv(t *testing.T) {
 	if !reflect.DeepEqual(runner.Calls, want) {
 		t.Errorf("Calls = %v, want %v", runner.Calls, want)
 	}
-	for _, key := range []string{"", "a=b"} {
-		if err := NewCLI(runner, "").SetMetadataKey("x", key, "v"); !errors.Is(err, errs.ErrBeads) {
-			t.Errorf("key %q err = %v, want errs.ErrBeads", key, err)
+	for _, tc := range []struct{ id, key string }{
+		{"", "eval_budget_usd"},
+		{"x", ""},
+		{"x", "a=b"},
+		{"x", "a\nb"},
+	} {
+		if err := NewCLI(runner, "").SetMetadataKey(tc.id, tc.key, "v"); !errors.Is(err, errs.ErrBeads) {
+			t.Errorf("SetMetadataKey(%q, %q) err = %v, want errs.ErrBeads", tc.id, tc.key, err)
 		}
 	}
 	if len(runner.Calls) != 1 {

@@ -26,6 +26,7 @@
 package evalbudget
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -61,6 +62,8 @@ type Tracker interface {
 	Comment(id, text string) error
 	SetMetadataKey(id, key, value string) error
 }
+
+var _ Tracker = (*beads.CLI)(nil)
 
 // Entry is one ledger entry. Author and At come from the bd comment, not from
 // the entry JSON.
@@ -111,7 +114,7 @@ func ResolveScopes(t Tracker, beadID string) ([]string, error) {
 		if rec, err = t.Show(parent); err != nil {
 			return nil, err
 		}
-		if rec.IssueType == "epic" {
+		if strings.EqualFold(strings.TrimSpace(rec.IssueType), "epic") {
 			return []string{rec.ID}, nil
 		}
 	}
@@ -123,6 +126,9 @@ func ResolveScopes(t Tracker, beadID string) ([]string, error) {
 func SetBudget(t Tracker, scope string, usd float64) error {
 	if err := checkAmount(usd); err != nil {
 		return err
+	}
+	if usd == 0 {
+		usd = 0
 	}
 	if err := t.SetMetadataKey(scope, BudgetKey, strconv.FormatFloat(usd, 'f', -1, 64)); err != nil {
 		return err
@@ -234,6 +240,9 @@ func newID() (string, error) {
 
 // appendEntry writes e as a ledger comment on scope and returns its id.
 func appendEntry(t Tracker, scope string, e Entry) (string, error) {
+	if e.USD == 0 {
+		e.USD = 0
+	}
 	if e.Kind == KindSetBudget && e.ID == "" {
 		id, err := newID()
 		if err != nil {
@@ -289,22 +298,28 @@ func budgetFrom(meta json.RawMessage) (usd float64, has bool, err error) {
 	if !ok {
 		return 0, false, nil
 	}
-	var text string
-	var num float64
-	switch {
-	case json.Unmarshal(raw, &text) == nil && raw[0] == '"':
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return 0, false, nil
+	}
+	if raw[0] == '"' {
+		var text string
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return 0, false, fmt.Errorf("invalid %s: %v", BudgetKey, err)
+		}
 		text = strings.TrimSpace(text)
-	case json.Unmarshal(raw, &num) == nil && raw[0] != 'n':
-		text = strconv.FormatFloat(num, 'f', -1, 64)
-	default: // null
-		return 0, false, nil
+		if text == "" {
+			return 0, false, nil
+		}
+		usd, perr := strconv.ParseFloat(text, 64)
+		if perr != nil || checkAmount(usd) != nil {
+			return 0, false, fmt.Errorf("invalid %s %q: want a finite decimal >= 0", BudgetKey, text)
+		}
+		return usd, true, nil
 	}
-	if text == "" {
-		return 0, false, nil
+	var num float64
+	if err := json.Unmarshal(raw, &num); err != nil || checkAmount(num) != nil {
+		return 0, false, fmt.Errorf("invalid %s %s: want a finite decimal >= 0", BudgetKey, string(raw))
 	}
-	usd, perr := strconv.ParseFloat(text, 64)
-	if perr != nil || checkAmount(usd) != nil {
-		return 0, false, fmt.Errorf("invalid %s %q: want a finite decimal >= 0", BudgetKey, text)
-	}
-	return usd, true, nil
+	return num, true, nil
 }

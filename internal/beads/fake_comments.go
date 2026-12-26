@@ -34,7 +34,7 @@ func (f *Fake) ListComments(id string) ([]Comment, error) {
 // SetMetadataKey merges key=value (a JSON string) into id's metadata object and
 // records the resulting object in MetadataWrites. MetadataErr[id] fails it.
 func (f *Fake) SetMetadataKey(id, key, value string) error {
-	if err := checkMetadataKey(key); err != nil {
+	if err := checkMetadataTarget(id, key); err != nil {
 		return err
 	}
 	if err := f.MetadataErr[id]; err != nil {

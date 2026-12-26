@@ -47,14 +47,17 @@ func (c *CLI) ListComments(beadID string) ([]Comment, error) {
 // SetMetadata it does not replace the whole object. The key must be non-empty
 // and free of '='; bd stores the value as text.
 func (c *CLI) SetMetadataKey(beadID, key, value string) error {
-	if err := checkMetadataKey(key); err != nil {
+	if err := checkMetadataTarget(beadID, key); err != nil {
 		return err
 	}
 	_, err := c.text(beadArgv("update", []string{"--set-metadata=" + key + "=" + value}, beadID))
 	return err
 }
 
-func checkMetadataKey(key string) error {
+func checkMetadataTarget(beadID, key string) error {
+	if strings.TrimSpace(beadID) == "" {
+		return errs.Beadsf("invalid bead id %q", beadID)
+	}
 	if key == "" || strings.ContainsAny(key, "=\n") {
 		return errs.Beadsf("invalid metadata key %q", key)
 	}
