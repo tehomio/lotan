@@ -426,7 +426,7 @@ test.describe("supervisors list", () => {
     await expect(page.getByText("Admin token")).toHaveCount(0);
   });
 
-  test("renders degraded supervisors across Overview, Supervisors and workstation without Delete", async ({ page, hub }, testInfo) => {
+  test("renders degraded supervisors across Overview, Supervisors, workstation and CommandPalette without Delete", async ({ page, hub }, testInfo) => {
     workstation(hub);
     const reason = "session recycle loop: 3 consecutive sessions recycled within 10m0s without completing a wake";
     const degradedSup = supervisor({
@@ -487,6 +487,26 @@ test.describe("supervisors list", () => {
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "supervisor-workstation-degraded");
     await snap(page, testInfo, "supervisor-workstation-degraded");
+
+    // CommandPalette: shows "degraded" hint for degraded supervisor, "stale" only for stale, neither for live.
+    await page.keyboard.press("ControlOrMeta+k");
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await expect(palette).toBeVisible();
+    await palette.getByRole("combobox").fill("sup-");
+    const supGroup = palette.getByRole("group", { name: "Supervisors" });
+    const degOpt = supGroup.getByRole("option", { name: /looping-box\s+sup-deg/ });
+    await expect(degOpt).toContainText("sup-deg · degraded");
+    await expect(degOpt).not.toContainText("stale");
+    const liveOpt = supGroup.getByRole("option", { name: /control-01\s+sup-1/ });
+    await expect(liveOpt).not.toContainText("degraded");
+    await expect(liveOpt).not.toContainText("stale");
+    const staleOpt = supGroup.getByRole("option", { name: /old-laptop\s+sup-2/ });
+    await expect(staleOpt).toContainText("sup-2 · stale");
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "command-palette-degraded");
+    await snap(page, testInfo, "command-palette-degraded");
+    await page.keyboard.press("Escape");
+    await expect(palette).toBeHidden();
   });
 });
 
