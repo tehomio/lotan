@@ -85,6 +85,7 @@ against a real model, blinded and in isolated scratch directories:
 lotan skill eval prepare --all                    # or --filter <glob> (repeatable), --affected <git-ref>
 lotan skill eval run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 25
 lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score/v1
+lotan skill eval budget --epic <id> [--set <usd>] [--json]
 ```
 
 - `prepare` selects with `--all`, `--filter` or `--affected <git-ref>`
@@ -144,6 +145,25 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
   further trial starts (`budget_exceeded: true`, exit `1`; unstarted trials
   score as `missing`). Both single-skill and suite run summaries include
   `estimated_cost_usd` (omitted when zero/unknown) and `estimate_basis`.
+- **Epic eval budgets.** `lotan skill eval budget --epic <id> [--set <usd>] [--json]`
+  inspects or sets an epic's USD eval budget (`eval_budget_usd` metadata plus an
+  append-only spend ledger in epic comments; non-epic IDs exit `2`, and `--set`
+  is refused under `$LOTAN_QA_PROBE`). When `eval run` has `--bead <id>`
+  (default `$LOTAN_RUN`), it resolves the bead's nearest epic. If an epic
+  resolves without a configured budget, `run` records a hold and settles actual
+  spend on the epic without enforcing a cap. When the epic has a budget, `run`
+  tightens the runtime cap to `min(--max-cost-usd, remaining)` and reports
+  `epic_budget` (`epic`, `budget_usd`, `spent_usd`, `remaining_usd`) in JSON and
+  text output. If the pre-run estimate exceeds remaining budget (or remaining is
+  `<= 0`), `run` asks an admin-only question in the run journal with options
+  `approve`/`decline` and waits for a person to answer via `lotan answer` (there
+  is no `--approve-over-budget` flag so an agent cannot approve itself). Answering
+  `approve` records an approval entry and proceeds; any other answer, signal
+  cancellation, or running without `$LOTAN_RUN` refuses with exit `2` before
+  creating `records/` or calling a model, naming the ledger numbers and
+  `lotan skill eval budget --epic <id> --set <usd>`. When zero trials and zero
+  judgments will run (for example, everything is reused), the budget gate and
+  ledger writes are skipped.
 - `score` verifies every `plan_sha256` (tamper exits `2`) and passes (exit `0`,
   `passed: true`) only with zero invalid and missing trials, `with_skill` pass
   rate `1.0` for every skill, and no `reject` verdict. It re-checks reused

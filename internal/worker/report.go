@@ -10,6 +10,7 @@
 package worker
 
 import (
+	"context"
 	"os"
 	"time"
 
@@ -207,6 +208,34 @@ func WaitForAnswer(
 			return "", false, nil
 		}
 		sleep(poll)
+	}
+}
+
+// WaitForAnswerContext blocks until questionID is answered in journalFile or
+// ctx is cancelled. A non-positive poll defaults to AnswerPollSeconds.
+// When ctx is cancelled before an answer arrives, it returns ("", false, ctx.Err()).
+func WaitForAnswerContext(ctx context.Context, journalFile, questionID string, poll time.Duration) (string, bool, error) {
+	if poll <= 0 {
+		poll = time.Duration(float64(time.Second) * AnswerPollSeconds)
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", false, err
+		}
+		answer, found, err := FindAnswer(journalFile, questionID)
+		if err != nil {
+			return "", false, err
+		}
+		if found {
+			return answer, true, nil
+		}
+		timer := time.NewTimer(poll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", false, ctx.Err()
+		case <-timer.C:
+		}
 	}
 }
 

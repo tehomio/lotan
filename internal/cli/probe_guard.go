@@ -81,6 +81,8 @@ func probeGuardRefuses(command string, argv []string) bool {
 		return !probeSupervisorReadOnly(argv)
 	case securitySubcommand:
 		return probeSecurityMutates(argv)
+	case skillSubcommand:
+		return probeSkillMutates(argv)
 	}
 	return probeRefusedCommands[command]
 }
@@ -165,6 +167,26 @@ func probeSupervisorReadOnly(argv []string) bool {
 	switch argv[0] {
 	case supervisorPluginsVerb, devopsSubcommand, securitySubcommand:
 		return true
+	}
+	return false
+}
+
+// probeSkillMutates reports whether `lotan skill <argv>` writes tracker state:
+// `skill eval budget` with `--set` mutates the epic's metadata and ledger, so
+// it is refused under $LOTAN_QA_PROBE while read-only `skill eval budget` and
+// the offline skill commands stay available.
+func probeSkillMutates(argv []string) bool {
+	if len(argv) < 2 || argv[0] != skillEvalAction || argv[1] != evalBudgetAction {
+		return false
+	}
+	for _, a := range argv[2:] {
+		if !strings.HasPrefix(a, "-") {
+			continue
+		}
+		name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		if name == "set" {
+			return true
+		}
 	}
 	return false
 }

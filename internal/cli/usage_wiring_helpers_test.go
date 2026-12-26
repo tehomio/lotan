@@ -94,6 +94,9 @@ func TestMain(m *testing.M) {
 	// An ambient pi override would send every init/update/release-watch
 	// harness write into the real pi agent dir.
 	_ = os.Setenv("PI_CODING_AGENT_DIR", "")
+	// Scrub an ambient LOTAN_RUN so tests running inside a worker pane do not
+	// pick up the pane's live bead id and reach out to the real tracker.
+	_ = os.Unsetenv("LOTAN_RUN")
 	// An ambient HERDR_ENV would auto-detect herdr in every process-env test,
 	// and a live HERDR_SOCKET_PATH would let one reach the real multiplexer.
 	// Scrub every HERDR_* and HC_* (herdr-core) variable and point the socket at a path that cannot
