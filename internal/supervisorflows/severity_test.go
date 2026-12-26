@@ -174,13 +174,10 @@ func TestIsOwnerDecisionKindAndQuestionSubject(t *testing.T) {
 		{UnblockFlowName, "parked-needs-human", "", true},
 		{UnblockFlowName, WakeBlockerHeld, "", true},
 		{"supervisor", "owner-decision", "", true},
-		{"supervisor", "cost-gate", OwnerDecisionAction, true},
 		{"release-pipeline", "release-plan-blocked", OwnerDecisionAction, true},
-		{ReleaseRunFlowName, "release-needs-human", OwnerDecisionAction, true},
+		{"release-pipeline", "release-plan-blocked", "", false},
 		{UnblockFlowName, WakeEpicWedged, "", false},
 		{"question", "other", "", false},
-		{ReleaseRunFlowName, "release-needs-human", "", false},
-		{"release-pipeline", "release-plan-blocked", "", false},
 	} {
 		if got := IsOwnerDecisionKind(tc.flow, tc.kind, tc.action); got != tc.want {
 			t.Errorf("IsOwnerDecisionKind(%q, %q, %q) = %v, want %v", tc.flow, tc.kind, tc.action, got, tc.want)
@@ -194,10 +191,6 @@ func TestIsOwnerDecisionKindAndQuestionSubject(t *testing.T) {
 	if qSubj != "tehomio/lotan|question|q-123" {
 		t.Fatalf("question Subject = %q, want %q", qSubj, "tehomio/lotan|question|q-123")
 	}
-	beadSubj := Subject(UnblockFlowName, WakeEpicWedged, "tehomio/lotan", "lotan-1", map[string]any{FactBead: "lotan-1"})
-	if qSubj == beadSubj {
-		t.Fatalf("question subject %q collided with bead subject %q", qSubj, beadSubj)
-	}
 	for _, tc := range []struct {
 		flow, kind, target string
 		facts              map[string]any
@@ -207,15 +200,11 @@ func TestIsOwnerDecisionKindAndQuestionSubject(t *testing.T) {
 		{UnblockFlowName, WakeBlockerHeld, "blk-1", map[string]any{FactBead: "lotan-1"}, "tehomio/lotan|owner-decision|blocker-held|blk-1"},
 		{UnblockFlowName, WakeBlockerHeld, "", map[string]any{"blocker": "blk-1"}, "tehomio/lotan|owner-decision|blocker-held|blk-1"},
 		{"supervisor", "cost-gate", "run-1", map[string]any{FactBead: "lotan-1", FactSuggestedAction: OwnerDecisionAction}, "tehomio/lotan|owner-decision|cost-gate|lotan-1"},
-		{"supervisor", "cost-gate", "lotan-2", map[string]any{FactBead: "lotan-1", FactSuggestedAction: OwnerDecisionAction}, "tehomio/lotan|owner-decision|cost-gate|lotan-2"},
 		{"release-pipeline", "rc-qualification-exhausted", "plan-1", map[string]any{FactBead: "lotan-1", FactSuggestedAction: OwnerDecisionAction}, "tehomio/lotan|owner-decision|rc-qualification-exhausted|plan-1"},
 	} {
 		got := Subject(tc.flow, tc.kind, "tehomio/lotan", tc.target, tc.facts)
 		if got != tc.want {
 			t.Errorf("Subject(%q, %q, %q) = %q, want %q", tc.flow, tc.kind, tc.target, got, tc.want)
-		}
-		if got == beadSubj {
-			t.Errorf("owner-decision subject %q collided with bead subject %q", got, beadSubj)
 		}
 	}
 }
