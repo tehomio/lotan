@@ -385,3 +385,31 @@ func TestPRReadyGateDraftPRApprovalFlow(t *testing.T) {
 		t.Fatalf("cross-repo approvalId = %d %v, want 409 approval-mismatch 'no such approval'", code, body)
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow
+func TestPRReadyExplicitBeadTwinCannotBypassGate(t *testing.T) {
+	const sha = "9090909090909090909090909090909090909090"
+	bw := readingBeadWriter{fakeBeadWriter: newFakeBeadWriter(
+		beads.Record{ID: "app-k9k9k", Title: "gated twin", Status: "in_progress", Labels: []string{"gate:draft-pr"}},
+		beads.Record{ID: "zz-k9k9k", Title: "ungated twin", Status: "open"},
+	)}
+	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{Number: 90, Title: "feat: twin slug", HeadRef: "sched/k9k9k", HeadSHA: sha, Draft: true},
+	}}
+	_, base, sup := seedPRReadyHarness(t, prs, bw)
+
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/90/ready", sup,
+		`{"headSha":"`+sha+`","reason":"checks green"}`)
+	if code != http.StatusConflict || body["error"] != "bead-ambiguous" {
+		t.Fatalf("ambiguous sched branch without beadId = %d %v, want 409 bead-ambiguous", code, body)
+	}
+
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/90/ready", sup,
+		`{"headSha":"`+sha+`","reason":"checks green","beadId":"zz-k9k9k"}`)
+	if code != http.StatusConflict || body["error"] != "approval-required" || body["approval"] != "pending" {
+		t.Fatalf("explicit ungated twin beadId = %d %v, want 409 approval-required pending", code, body)
+	}
+	if calls := prs.readies(); len(calls) != 0 {
+		t.Fatalf("MarkPRReady called despite gated twin bead: %+v", calls)
+	}
+}

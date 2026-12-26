@@ -317,6 +317,7 @@ func (s *Server) auditBestEffort(r *http.Request, ev AuditEvent) {
 
 // deny audits ev as denied and writes the refusal.
 func (s *Server) deny(w http.ResponseWriter, r *http.Request, ev AuditEvent, status int, code, msg string) {
+	ensurePRReadyRefusalCode(&ev, code)
 	ev.Outcome, ev.Reason = AuditDenied, cmp.Or(ev.Reason, msg)
 	s.auditBestEffort(r, ev)
 	writeError(w, status, code, msg)
@@ -324,9 +325,24 @@ func (s *Server) deny(w http.ResponseWriter, r *http.Request, ev AuditEvent, sta
 
 // fail audits ev as failed and writes the error.
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, ev AuditEvent, status int, code, msg string) {
+	ensurePRReadyRefusalCode(&ev, code)
 	ev.Outcome, ev.Reason = AuditFailed, cmp.Or(ev.Reason, msg)
 	s.auditBestEffort(r, ev)
 	writeError(w, status, code, msg)
+}
+
+func ensurePRReadyRefusalCode(ev *AuditEvent, code string) {
+	if ev.Action != actionPRReady || code == "" {
+		return
+	}
+	m, ok := ev.Detail.(map[string]any)
+	if !ok || m == nil {
+		m = map[string]any{}
+		ev.Detail = m
+	}
+	if _, exists := m["refusalCode"]; !exists {
+		m["refusalCode"] = code
+	}
 }
 
 // succeed audits ev as ok and writes body. The action already happened, so
@@ -2303,22 +2319,30 @@ func (s *Server) handlePRReady(w http.ResponseWriter, r *http.Request) {
 		deny(http.StatusConflict, "pr-needs-human", fmt.Sprintf("#%d carries %s and requires a person", pr.Number, tok))
 		return
 	}
-	bead, hasBead, ok := s.resolvePRReadyBead(w, r, repo, pr, body.BeadID, ev, detail)
+	res, ok := s.resolvePRReadyBead(w, r, repo, pr, body.BeadID, ev, detail)
 	if !ok {
 		return
 	}
-	if hasBead {
-		detail["beadId"] = bead.ID
-		if tok := supervisorflows.NeverUnattendedLabelToken(bead.Labels, []string{"needs-human"}); tok != "" {
-			deny(http.StatusConflict, "pr-needs-human", fmt.Sprintf("bead %s for #%d carries %s and requires a person", bead.ID, pr.Number, tok))
+	if res.hasBead {
+		detail["beadId"] = res.bead.ID
+	}
+	for _, cand := range res.candidates {
+		if tok := supervisorflows.NeverUnattendedLabelToken(cand.Labels, []string{"needs-human"}); tok != "" {
+			deny(http.StatusConflict, "pr-needs-human", fmt.Sprintf("bead %s for #%d carries %s and requires a person", cand.ID, pr.Number, tok))
 			return
 		}
 	}
-	gated := hasGateDraftPR(pr.Labels) || (hasBead && hasGateDraftPR(bead.Labels))
+	gated := hasGateDraftPR(pr.Labels)
+	for _, cand := range res.candidates {
+		if hasGateDraftPR(cand.Labels) {
+			gated = true
+			break
+		}
+	}
 	var approvalID string
 	if gated || body.ApprovalID != "" {
 		var approved bool
-		approvalID, approved = s.checkPRReadyApproval(w, r, st, repo, pr, bead, hasBead, body, gated, ev, detail)
+		approvalID, approved = s.checkPRReadyApproval(w, r, st, repo, pr, res.bead, res.hasBead, body, gated, ev, detail)
 		if !approved {
 			return
 		}
@@ -2353,8 +2377,8 @@ func (s *Server) handlePRReady(w http.ResponseWriter, r *http.Request) {
 		"headSha":      pr.HeadSHA,
 		"alreadyReady": alreadyReady,
 	}
-	if hasBead {
-		resp["beadId"] = bead.ID
+	if res.hasBead {
+		resp["beadId"] = res.bead.ID
 	}
 	if approvalID != "" {
 		resp["approvalId"] = approvalID
@@ -2391,33 +2415,44 @@ func hasGateDraftPR(labels []string) bool {
 	return false
 }
 
-// resolvePRReadyBead resolves the bead governing pr fail-closed. On any refusal
-// or tracker error it audits and writes the HTTP response and returns ok=false.
+type prReadyBeadResolution struct {
+	bead       beads.Record
+	candidates []beads.Record
+	hasBead    bool
+}
+
+// resolvePRReadyBead resolves the bead governing pr fail-closed, returning the
+// selected bead alongside every candidate bead the branch maps to so guard
+// labels (needs-human, gate:draft-pr) apply across all matching candidates. On
+// any refusal or tracker error it audits and writes the HTTP response and
+// returns ok=false.
 func (s *Server) resolvePRReadyBead(
 	w http.ResponseWriter, r *http.Request, repo hubstore.Repo, pr supervisorforge.PRSummary,
 	explicitBeadID string, ev AuditEvent, detail map[string]any,
-) (beads.Record, bool, bool) {
-	deny := func(code, msg string) (beads.Record, bool, bool) {
+) (prReadyBeadResolution, bool) {
+	deny := func(code, msg string) (prReadyBeadResolution, bool) {
 		detail["refusalCode"] = code
 		s.deny(w, r, ev, http.StatusConflict, code, msg)
-		return beads.Record{}, false, false
+		return prReadyBeadResolution{}, false
 	}
-	fail := func(status int, code, msg string) (beads.Record, bool, bool) {
+	fail := func(status int, code, msg string) (prReadyBeadResolution, bool) {
 		detail["refusalCode"] = code
 		s.fail(w, r, ev, status, code, msg)
-		return beads.Record{}, false, false
+		return prReadyBeadResolution{}, false
 	}
-	showBead := func(id string) (beads.Record, bool, bool) {
+	showBead := func(id string) (beads.Record, bool) {
 		bw, err := s.beadWriter(repo)
 		if err != nil {
-			return fail(http.StatusServiceUnavailable, "unavailable", err.Error())
+			fail(http.StatusServiceUnavailable, "unavailable", err.Error())
+			return beads.Record{}, false
 		}
 		rec, err := bw.Show(id)
 		if err != nil {
 			status, code := trackerStatus(err)
-			return fail(status, code, fmt.Sprintf("read bead %s: %v", id, err))
+			fail(status, code, fmt.Sprintf("read bead %s: %v", id, err))
+			return beads.Record{}, false
 		}
-		return rec, true, true
+		return rec, true
 	}
 
 	headRef := strings.TrimSpace(pr.HeadRef)
@@ -2428,71 +2463,112 @@ func (s *Server) resolvePRReadyBead(
 		if explicitBeadID != "" && explicitBeadID != epicID {
 			return deny("bead-mismatch", fmt.Sprintf("beadId %q does not match epic branch %q", explicitBeadID, headRef))
 		}
-		return showBead(epicID)
+		rec, ok := showBead(epicID)
+		if !ok {
+			return prReadyBeadResolution{}, false
+		}
+		return prReadyBeadResolution{bead: rec, candidates: []beads.Record{rec}, hasBead: true}, true
 	}
 	if rawSlug, ok := strings.CutPrefix(headRef, "sched/"); ok {
 		slug := stripGenerationSuffix(rawSlug)
 		if slug == "" {
 			return deny("bead-required", fmt.Sprintf("#%d branch %q names no bead slug", pr.Number, headRef))
 		}
-		if explicitBeadID != "" {
-			if worktrees.Slugify(explicitBeadID) != slug && !strings.EqualFold(explicitBeadID, slug) {
-				return deny("bead-mismatch", fmt.Sprintf("beadId %q does not match branch %q", explicitBeadID, headRef))
-			}
-			return showBead(explicitBeadID)
+		if explicitBeadID != "" && worktrees.Slugify(explicitBeadID) != slug && !strings.EqualFold(explicitBeadID, slug) {
+			return deny("bead-mismatch", fmt.Sprintf("beadId %q does not match branch %q", explicitBeadID, headRef))
 		}
+		var matches []beads.Record
 		if br := s.beadReader(repo); br != nil {
-			matches, err := listBeadsMatchingSlug(br, slug)
+			var err error
+			matches, err = listBeadsForSchedSlug(br, slug)
 			if err != nil {
 				status, code := trackerStatus(err)
 				return fail(status, code, fmt.Sprintf("list beads for %q: %v", slug, err))
 			}
-			if len(matches) == 0 && strings.Contains(slug, "-") {
-				matches, err = listBeadsMatchingSlug(br, strings.ReplaceAll(slug, "-", "."))
-				if err != nil {
-					status, code := trackerStatus(err)
-					return fail(status, code, fmt.Sprintf("list beads for %q: %v", slug, err))
+			if explicitBeadID != "" {
+				if idx := slices.IndexFunc(matches, func(rec beads.Record) bool { return rec.ID == explicitBeadID }); idx >= 0 {
+					return prReadyBeadResolution{bead: matches[idx], candidates: matches, hasBead: true}, true
+				}
+				rec, ok := showBead(explicitBeadID)
+				if !ok {
+					return prReadyBeadResolution{}, false
+				}
+				return prReadyBeadResolution{bead: rec, candidates: append(matches, rec), hasBead: true}, true
+			}
+		} else {
+			// No BeadReader configured: probe slug, <repoShort>-<slug>, and any explicit beadId.
+			bw, err := s.beadWriter(repo)
+			if err != nil {
+				return fail(http.StatusServiceUnavailable, "unavailable", err.Error())
+			}
+			probeIDs := []string{slug}
+			if repoShort := repoShortName(repo); repoShort != "" {
+				probeIDs = append(probeIDs, repoShort+"-"+slug)
+			}
+			if explicitBeadID != "" && !slices.Contains(probeIDs, explicitBeadID) {
+				probeIDs = append(probeIDs, explicitBeadID)
+			}
+			for _, id := range probeIDs {
+				rec, serr := bw.Show(id)
+				if serr == nil {
+					if !slices.ContainsFunc(matches, func(m beads.Record) bool { return m.ID == rec.ID }) {
+						matches = append(matches, rec)
+					}
+					continue
+				}
+				if !errors.Is(serr, beads.ErrNotFound) {
+					status, code := trackerStatus(serr)
+					return fail(status, code, fmt.Sprintf("read bead %s: %v", id, serr))
 				}
 			}
-			switch len(matches) {
-			case 0:
-				return deny("bead-required", fmt.Sprintf("no bead matches branch %q; pass beadId explicitly", headRef))
-			case 1:
-				return matches[0], true, true
-			default:
-				ids := make([]string, len(matches))
-				for i, m := range matches {
-					ids[i] = m.ID
+			if explicitBeadID != "" {
+				idx := slices.IndexFunc(matches, func(rec beads.Record) bool { return rec.ID == explicitBeadID })
+				if idx < 0 {
+					return fail(http.StatusNotFound, "bead-not-found", fmt.Sprintf("read bead %s: %v", explicitBeadID, beads.ErrNotFound))
 				}
-				return deny("bead-ambiguous", fmt.Sprintf("branch %q matches multiple beads (%s); pass beadId explicitly", headRef, strings.Join(ids, ", ")))
+				return prReadyBeadResolution{bead: matches[idx], candidates: matches, hasBead: true}, true
 			}
 		}
-		// No BeadReader configured: fall back to direct Show(slug) and Show(<repoShort>-<slug>).
-		bw, err := s.beadWriter(repo)
-		if err != nil {
-			return fail(http.StatusServiceUnavailable, "unavailable", err.Error())
-		}
-		candidates := []string{slug}
-		repoShort := repoShortName(repo)
-		if repoShort != "" {
-			candidates = append(candidates, repoShort+"-"+slug)
-		}
-		for _, id := range candidates {
-			rec, serr := bw.Show(id)
-			if serr == nil {
-				return rec, true, true
+		switch len(matches) {
+		case 0:
+			return deny("bead-required", fmt.Sprintf("no bead matches branch %q; pass beadId explicitly", headRef))
+		case 1:
+			return prReadyBeadResolution{bead: matches[0], candidates: matches, hasBead: true}, true
+		default:
+			ids := make([]string, len(matches))
+			for i, m := range matches {
+				ids[i] = m.ID
 			}
-			if !errors.Is(serr, beads.ErrNotFound) {
-				status, code := trackerStatus(serr)
-				return fail(status, code, fmt.Sprintf("read bead %s: %v", id, serr))
-			}
+			return deny("bead-ambiguous", fmt.Sprintf("branch %q matches multiple beads (%s); pass beadId explicitly", headRef, strings.Join(ids, ", ")))
 		}
-		return deny("bead-required", fmt.Sprintf("no bead matches branch %q; pass beadId explicitly", headRef))
 	}
 	if explicitBeadID != "" {
-		return showBead(explicitBeadID)
+		rec, ok := showBead(explicitBeadID)
+		if !ok {
+			return prReadyBeadResolution{}, false
+		}
+		return prReadyBeadResolution{bead: rec, candidates: []beads.Record{rec}, hasBead: true}, true
 	}
-	return beads.Record{}, false, true
+	return prReadyBeadResolution{}, true
+}
+
+func listBeadsForSchedSlug(br BeadReader, slug string) ([]beads.Record, error) {
+	matches, err := listBeadsMatchingSlug(br, slug)
+	if err != nil {
+		return nil, err
+	}
+	if strings.Contains(slug, "-") {
+		dotMatches, err := listBeadsMatchingSlug(br, strings.ReplaceAll(slug, "-", "."))
+		if err != nil {
+			return nil, err
+		}
+		for _, rec := range dotMatches {
+			if !slices.ContainsFunc(matches, func(m beads.Record) bool { return m.ID == rec.ID }) {
+				matches = append(matches, rec)
+			}
+		}
+	}
+	return matches, nil
 }
 
 func listBeadsMatchingSlug(br BeadReader, query string) ([]beads.Record, error) {
