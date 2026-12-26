@@ -1795,6 +1795,11 @@ gated bead lacks an approved decision. A bead a live client reports is
 surfaced once, on that client, not again under `hub:<repo>`. The LLM acts
 through `lotan supervisor bead create|update|close|unblock`, `pr list [--held|--deps]`,
 `pr merge [--override]`, `pr closeout`, `pr update-branch`,
+`pr ready --hub-repo R --head-sha SHA --reason TEXT [--bead ID] [--approval ID] NUMBER`
+(marks a handed-over draft PR ready with a repo-scoped supervisor token or admin,
+refusing moved heads, release PRs, `needs-human`, and `gate:draft-pr` without a
+human-approved `pr-ready` card in `hub_approvals` pinned to `(repo, number, headSha)`
+and decided on the dashboard or via `POST /api/v1/approvals/{id}/decide`),
 `epic waive (--hub-repo R | --local) --head-sha SHA --reason TEXT`,
 `deploy run`, `release-train status|open|hold`, `branch reset` and `audit`
 (each with `--json`; `--hub-repo` names the hub repository, `branch reset`
