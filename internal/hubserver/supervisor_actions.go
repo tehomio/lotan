@@ -2389,19 +2389,33 @@ func (s *Server) handlePRReady(w http.ResponseWriter, r *http.Request) {
 	s.succeed(w, r, ev, http.StatusOK, resp)
 }
 
-// stripGenerationSuffix strips a trailing "-g<N>" build generation suffix from
-// a sched/ branch slug when <N> is one or more ASCII digits.
-func stripGenerationSuffix(slug string) string {
+// stripGenerationSuffix strips a trailing "-g<N>" build generation suffix
+// produced by worktrees.GenerationSlug (N >= 2, decimal digits with no leading
+// zeros) from a sched/ branch slug. It returns the stripped slug and true when
+// a valid generation suffix was present.
+func stripGenerationSuffix(slug string) (string, bool) {
 	i := strings.LastIndex(slug, "-g")
 	if i <= 0 || i+2 >= len(slug) {
-		return slug
+		return "", false
 	}
-	for _, b := range slug[i+2:] {
+	num := slug[i+2:]
+	if num[0] == '0' {
+		return "", false
+	}
+	for _, b := range []byte(num) {
 		if b < '0' || b > '9' {
-			return slug
+			return "", false
 		}
 	}
-	return slug[:i]
+	n, err := strconv.Atoi(num)
+	if err != nil || n < 2 {
+		return "", false
+	}
+	return slug[:i], true
+}
+
+func beadMatchesSchedSlug(id, slug string) bool {
+	return worktrees.Slugify(id) == slug || strings.EqualFold(id, slug)
 }
 
 // hasGateDraftPR reports whether labels contain the exact trimmed
@@ -2470,23 +2484,34 @@ func (s *Server) resolvePRReadyBead(
 		return prReadyBeadResolution{bead: rec, candidates: []beads.Record{rec}, hasBead: true}, true
 	}
 	if rawSlug, ok := strings.CutPrefix(headRef, "sched/"); ok {
-		slug := stripGenerationSuffix(rawSlug)
-		if slug == "" {
+		if rawSlug == "" {
 			return deny("bead-required", fmt.Sprintf("#%d branch %q names no bead slug", pr.Number, headRef))
 		}
-		if explicitBeadID != "" && worktrees.Slugify(explicitBeadID) != slug && !strings.EqualFold(explicitBeadID, slug) {
+		slugs := []string{rawSlug}
+		if baseSlug, ok := stripGenerationSuffix(rawSlug); ok {
+			slugs = append(slugs, baseSlug)
+		}
+		if explicitBeadID != "" && !slices.ContainsFunc(slugs, func(slug string) bool {
+			return beadMatchesSchedSlug(explicitBeadID, slug)
+		}) {
 			return deny("bead-mismatch", fmt.Sprintf("beadId %q does not match branch %q", explicitBeadID, headRef))
 		}
 		var matches []beads.Record
 		if br := s.beadReader(repo); br != nil {
-			var err error
-			matches, err = listBeadsForSchedSlug(br, slug)
-			if err != nil {
-				if errors.Is(err, errBeadLookupTruncated) {
-					return deny("bead-lookup-truncated", fmt.Sprintf("bead lookup for branch %q reached tracker list limit (%d); cannot verify gate labels", headRef, doltbeads.ListMaxLimit))
+			for _, slug := range slugs {
+				found, err := listBeadsForSchedSlug(br, slug)
+				if err != nil {
+					if errors.Is(err, errBeadLookupTruncated) {
+						return deny("bead-lookup-truncated", fmt.Sprintf("bead lookup for branch %q reached tracker list limit (%d); cannot verify gate labels", headRef, doltbeads.ListMaxLimit))
+					}
+					status, code := trackerStatus(err)
+					return fail(status, code, fmt.Sprintf("list beads for %q: %v", slug, err))
 				}
-				status, code := trackerStatus(err)
-				return fail(status, code, fmt.Sprintf("list beads for %q: %v", slug, err))
+				for _, rec := range found {
+					if !slices.ContainsFunc(matches, func(m beads.Record) bool { return m.ID == rec.ID }) {
+						matches = append(matches, rec)
+					}
+				}
 			}
 			if explicitBeadID != "" {
 				if idx := slices.IndexFunc(matches, func(rec beads.Record) bool { return rec.ID == explicitBeadID }); idx >= 0 {
@@ -2499,18 +2524,25 @@ func (s *Server) resolvePRReadyBead(
 				return prReadyBeadResolution{bead: rec, candidates: append(matches, rec), hasBead: true}, true
 			}
 		} else {
-			// No BeadReader configured: probe slug, <repoShort>-<slug>, and any explicit beadId.
+			// No BeadReader configured: probe each candidate slug, <repoShort>-<slug>, and any explicit beadId.
 			bw, err := s.beadWriter(repo)
 			if err != nil {
 				return fail(http.StatusServiceUnavailable, "unavailable", err.Error())
 			}
-			probeIDs := []string{slug}
-			if repoShort := repoShortName(repo); repoShort != "" {
-				probeIDs = append(probeIDs, repoShort+"-"+slug)
+			var probeIDs []string
+			addProbe := func(id string) {
+				if id != "" && !slices.Contains(probeIDs, id) {
+					probeIDs = append(probeIDs, id)
+				}
 			}
-			if explicitBeadID != "" && !slices.Contains(probeIDs, explicitBeadID) {
-				probeIDs = append(probeIDs, explicitBeadID)
+			repoShort := repoShortName(repo)
+			for _, slug := range slugs {
+				addProbe(slug)
+				if repoShort != "" {
+					addProbe(repoShort + "-" + slug)
+				}
 			}
+			addProbe(explicitBeadID)
 			for _, id := range probeIDs {
 				rec, serr := bw.Show(id)
 				if serr == nil {
@@ -2603,7 +2635,7 @@ func listBeadsForSchedSlug(br BeadReader, slug string) ([]beads.Record, error) {
 	}
 	var matches []beads.Record
 	for _, rec := range recs {
-		if worktrees.Slugify(rec.ID) == slug || strings.EqualFold(rec.ID, slug) {
+		if beadMatchesSchedSlug(rec.ID, slug) {
 			matches = append(matches, rec)
 		}
 	}

@@ -413,6 +413,26 @@ func TestPRReadyExplicitBeadTwinCannotBypassGate(t *testing.T) {
 	if calls := prs.readies(); len(calls) != 0 {
 		t.Fatalf("MarkPRReady called despite gated twin bead: %+v", calls)
 	}
+
+	t.Run("generation suffix raw-slug twin", func(t *testing.T) {
+		genBW := readingBeadWriter{fakeBeadWriter: newFakeBeadWriter(
+			beads.Record{ID: "app-foo-g2", Title: "gated raw-slug bead", Status: "in_progress", Labels: []string{"gate:draft-pr"}},
+			beads.Record{ID: "zz-foo", Title: "ungated stripped-slug bead", Status: "open"},
+		)}
+		genPRs := &fakePullRequests{open: []supervisorforge.PRSummary{
+			{Number: 93, Title: "feat: gen suffix collision", HeadRef: "sched/foo-g2", HeadSHA: sha, Draft: true},
+		}}
+		_, genBase, genSup := seedPRReadyHarness(t, genPRs, genBW)
+
+		code, body := apiJSON(t, http.MethodPost, genBase+actionRepoURL+"/prs/93/ready", genSup,
+			`{"headSha":"`+sha+`","reason":"checks green","beadId":"zz-foo"}`)
+		if code != http.StatusConflict || body["error"] != "approval-required" || body["approval"] != "pending" {
+			t.Fatalf("explicit ungated stripped-slug beadId = %d %v, want 409 approval-required pending", code, body)
+		}
+		if calls := genPRs.readies(); len(calls) != 0 {
+			t.Fatalf("MarkPRReady called despite gated raw-slug bead: %+v", calls)
+		}
+	})
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow

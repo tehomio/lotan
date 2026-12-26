@@ -1264,10 +1264,12 @@ hub store.
   bead labels (`409 pr-needs-human`), release ownership conflicts (`409
   release-owned-by-other`), and unresolvable or mismatched beads on `epic/<id>`
   or `sched/<slug>[-g<N>]` branches (`409 bead-mismatch`, `bead-required`,
-  `bead-ambiguous`, or `bead-lookup-truncated` if the tracker listing reaches
-  its limit; on `sched/<slug>[-g<N>]`, `needs-human` and `gate:draft-pr`
-  apply if any slug-matching candidate bead across all statuses carries them,
-  even when `beadId` is passed explicitly). When the PR or any candidate bead
+  `bead-ambiguous`, or `bead-lookup-truncated` if any tracker listing reaches
+  its limit; on `sched/<raw>`, candidates are the union of beads across all
+  statuses matching `<raw>` and, when `<raw>` ends with a generation suffix
+  `-g<N>` (`N >= 2`, no leading zeros), the stripped slug, and `needs-human`
+  and `gate:draft-pr` apply if any candidate in that union carries them, even
+  when `beadId` is passed explicitly). When the PR or any candidate bead
   carries `gate:draft-pr`,
   a person's approval is recorded as a `hub_approvals` card of kind `pr-ready`
   pinned to `(hubRepoId, prNumber, headSha)` (deterministic ID
