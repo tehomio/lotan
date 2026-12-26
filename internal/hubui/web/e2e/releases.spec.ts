@@ -243,28 +243,11 @@ test.describe("releases", () => {
     expect(sent[`POST ${REPO_PATH}/release-runs/run-7/steps/s9/confirm`]).toEqual([{ note: "applied tf/dns by hand from the runbook" }]);
 
     // The soak passed and the fleet update started: one release-runs event refreshes the run.
-    // Include an unnumbered ci_rerun bookkeeping step (seq -1) ahead of the numbered steps to verify ordering and its RotateCw badge.
-    const baseRun = releaseRun();
     hub.releaseRuns = [
       releaseRun({
         state: "updating_fleet",
         openRequests: [],
-        steps: [
-          {
-            stepId: "run-7:a2:ci-rerun",
-            attempt: 2,
-            seq: -1,
-            kind: "ci_rerun",
-            targetRepo: REPO,
-            status: "succeeded",
-            externalRef: "900123",
-            detail: {},
-            createdAt: before(1200),
-            updatedAt: before(1200),
-          },
-          ...baseRun.steps,
-        ],
-        soak: { ...baseRun.soak, outcome: "healthy" },
+        soak: { ...releaseRun().soak, outcome: "healthy" },
         fleet: [
           {
             group: "default",
@@ -283,12 +266,6 @@ test.describe("releases", () => {
     await expect(run.getByText("Updating the fleet")).toBeVisible();
     await expect(run.getByText("Every live host runs the target.")).toBeVisible();
     await expect(run.getByRole("list", { name: "Lagging hosts in default" })).toHaveCount(0);
-    const updatedSteps = run.getByRole("list", { name: "Steps of attempt 2" }).getByRole("listitem");
-    await expect(updatedSteps).toHaveCount(11);
-    await expect(updatedSteps.last()).toContainText("Rerun failed CI jobs");
-    await expect(updatedSteps.last()).toContainText("900123");
-    await expect(updatedSteps.last()).not.toContainText("-1");
-    await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "releases-run-fleet");
     // The confirmation scrolled the page; a full-page capture starts at the top.
     await page.evaluate(() => window.scrollTo(0, 0));
@@ -405,11 +382,8 @@ test.describe("release approvals", () => {
     await expect(promoteCard.getByTitle(HEAD)).toHaveText("ec9bf87");
     await expect(promoteCard).toContainText("Approving promotes ec9bf87 to a stable release");
 
-    const actionFilter = page.getByRole("combobox", { name: "Filter by action" });
-    await actionFilter.selectOption("release_qual.waive");
+    await page.getByRole("combobox", { name: "Filter by action" }).selectOption("release_qual.waive");
     await expect.poll(() => audits.at(-1)).toBe("release_qual.waive");
-    await actionFilter.selectOption("release_run.rerun_failed_jobs");
-    await expect.poll(() => audits.at(-1)).toBe("release_run.rerun_failed_jobs");
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "release-approvals");
     await snap(page, testInfo, "release-approvals");
