@@ -217,6 +217,7 @@ type Runner struct {
 	turnIsWake           bool
 	recycleIsWatermark   bool
 	recycleIsOperator    bool
+	recycleIsRoutine     bool
 	unproductiveRecycles []time.Time
 
 	flowCtx     context.Context
@@ -656,6 +657,8 @@ func (r *Runner) scheduleRestart(ctx context.Context) {
 		r.failOpenAllTriage("supervisor LLM unavailable")
 		r.untagEscalationWakes()
 		r.failQuestionTriage()
+	} else {
+		r.recordUnproductiveRecycle(ctx, "harness failed to start")
 	}
 	r.driverUp = false
 	r.awaitFreshSession = false
@@ -690,6 +693,7 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 		r.startIdle()
 		if r.inBootstrap {
 			r.inBootstrap = false
+			r.turnIsWake = false
 			r.sessionStartTokens = r.sessionContextTokens
 			if r.sessionStartTokens > 0 {
 				r.update(func(s *RuntimeState) {
@@ -734,7 +738,7 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 			c.BaselineTokens = r.sessionStartTokens
 			r.update(func(s *RuntimeState) { s.Context = c })
 			if !r.inBootstrap && r.cfg.Runtime.Harness == config.SupervisorHarnessAgy && effHigh > 0 && c.EstimatedTokens > effHigh {
-				r.requestRecycleWithFlags(ctx, fmt.Sprintf("context tokens %d exceeded high watermark %d", c.EstimatedTokens, effHigh), true, false)
+				r.requestRecycleWithFlags(ctx, fmt.Sprintf("context tokens %d exceeded high watermark %d", c.EstimatedTokens, effHigh), true, false, false)
 			}
 			if r.active && effHigh > 0 && c.EstimatedTokens >= effHigh*forcedRecycleCeilingMultiplier {
 				if r.cfg.Runtime.Harness == config.SupervisorHarnessAgy || r.load().RecyclePending {
@@ -883,7 +887,7 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 			if r.active && r.load().RecyclePending {
 				r.forceRecycle(ctx, "operator forced recycle while turn active", true)
 			} else {
-				r.requestRecycleWithFlags(ctx, "operator request", false, true)
+				r.requestRecycleWithFlags(ctx, "operator request", false, true, false)
 			}
 		case "wake":
 			w := Wake{Source: "operator", Summary: "operator requested a wake"}
@@ -1320,6 +1324,7 @@ func (r *Runner) resetSessionCounters() {
 	r.turnIsWake = false
 	r.recycleIsWatermark = false
 	r.recycleIsOperator = false
+	r.recycleIsRoutine = false
 }
 
 func (r *Runner) recordUnproductiveRecycle(ctx context.Context, reason string) {
@@ -1374,13 +1379,14 @@ func (r *Runner) clearRecycleLoop(_ context.Context, reason string) {
 	})
 }
 
-// requestRecycle marks a recycle pending for reason (keeping the first
-// reason) and runs it now when nothing blocks it.
+// requestRecycle marks a routine recycle (idle or plugin fingerprint change)
+// pending for reason (keeping the first reason) and runs it now when nothing
+// blocks it.
 func (r *Runner) requestRecycle(ctx context.Context, reason string) {
-	r.requestRecycleWithFlags(ctx, reason, false, false)
+	r.requestRecycleWithFlags(ctx, reason, false, false, true)
 }
 
-func (r *Runner) requestRecycleWithFlags(ctx context.Context, reason string, watermark, operator bool) {
+func (r *Runner) requestRecycleWithFlags(ctx context.Context, reason string, watermark, operator, routine bool) {
 	var alreadyPending bool
 	r.update(func(s *RuntimeState) {
 		alreadyPending = s.RecyclePending
@@ -1391,6 +1397,7 @@ func (r *Runner) requestRecycleWithFlags(ctx context.Context, reason string, wat
 	if !alreadyPending {
 		r.recycleIsWatermark = watermark
 		r.recycleIsOperator = operator
+		r.recycleIsRoutine = routine
 	} else if !watermark {
 		// A non-watermark recycle (e.g. operator or plugin change) overrides
 		// watermark deferral so it can proceed promptly.
@@ -1427,6 +1434,7 @@ func (r *Runner) forceRecycle(ctx context.Context, reason string, operator bool)
 	r.cfg.Logf("forcing session recycle: %s", reason)
 	r.recycleIsWatermark = false
 	r.recycleIsOperator = operator
+	r.recycleIsRoutine = false
 	st := r.update(func(s *RuntimeState) {
 		s.RequestRecycle(reason)
 	})
@@ -1484,7 +1492,7 @@ func (r *Runner) recycleSession(ctx context.Context, st RuntimeState, forced boo
 		}
 		return
 	}
-	unproductive := !r.recycleIsOperator && r.sessionWakesWorked == 0
+	unproductive := !r.recycleIsOperator && r.sessionWakesWorked == 0 && (!r.recycleIsRoutine || len(r.pending) > 0)
 	reason := st.RecycleReason
 	r.resetTriageWakes()
 	r.update(func(s *RuntimeState) {

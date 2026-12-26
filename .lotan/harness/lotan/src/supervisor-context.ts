@@ -77,8 +77,8 @@ function positiveInt(v: string | undefined): number | undefined {
 export function trimThresholds(env: Record<string, string | undefined>): TrimThresholds {
   const high = positiveInt(env[SUPERVISOR_TRIM_HIGH_ENV]) ?? DEFAULT_TRIM_HIGH_TOKENS;
   const explicitTarget = positiveInt(env[SUPERVISOR_TRIM_TARGET_ENV]);
-  const target = explicitTarget ?? (DEFAULT_TRIM_TARGET_TOKENS < high ? DEFAULT_TRIM_TARGET_TOKENS : Math.floor((high * 7) / 10));
-  return target < high ? { high, target } : { high: DEFAULT_TRIM_HIGH_TOKENS, target: DEFAULT_TRIM_TARGET_TOKENS };
+  const target = explicitTarget ?? Math.floor((high * 7) / 10);
+  return target > 0 && target < high ? { high, target } : { high: DEFAULT_TRIM_HIGH_TOKENS, target: DEFAULT_TRIM_TARGET_TOKENS };
 }
 
 function bytesToTokens(text: string): number {

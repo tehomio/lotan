@@ -1620,7 +1620,7 @@ func reconcileSupervisorRuntime(r *SupervisorRuntime, seen supervisorDefinedKeys
 			r.InteractivePromptModel = DefaultSupervisorAgyPromptModel
 		}
 	}
-	if !seen.runtimeTrimTarget && r.TrimHighTokens > 0 && r.TrimTargetTokens >= r.TrimHighTokens {
+	if !seen.runtimeTrimTarget && r.TrimHighTokens > 0 {
 		r.TrimTargetTokens = r.TrimHighTokens * 7 / 10
 	}
 }

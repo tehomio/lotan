@@ -1396,8 +1396,10 @@ delivered. If an active turn (including bootstrap) reaches `2 ×` the effective
 high watermark, or exceeds 15 minutes with pending wakes queued, the runner
 forces an abort (`session/cancel`) — dropping any steers queued into the wedged
 turn — and opens a fresh session so queued wakes flush instead of starving. If
-3 consecutive automatic recycles or restarts occur within 10 minutes without
-completing a wake, the runner marks itself degraded (`degraded` /
+3 consecutive unproductive recycles or restarts (forced/watermark recycles,
+harness crashes or failed starts, or idle/plugin recycles with wakes waiting)
+occur within 10 minutes without completing a wake, the runner marks itself
+degraded (`degraded` /
 `degraded_reason`), raises a sev1 `session-recycle-loop` escalation, and the
 hub reports `SUPERVISOR_STATUS_DEGRADED` instead of `SUPERVISOR_STATUS_LIVE`
 (clearing once a wake finishes). Under `pi` the Lotan extension windows the

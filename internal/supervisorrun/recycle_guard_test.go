@@ -361,3 +361,67 @@ func TestPendingWakesCapPrefersRelease(t *testing.T) {
 		t.Fatalf("release wake evicted from PendingWakes: %+v", st.PendingWakes)
 	}
 }
+
+func TestIdleAndPluginRecyclesWithoutPendingWakesNeverDegrade(t *testing.T) {
+	plugins := &fakePlugins{fp: "fp-0"}
+	g := newRig(t, func(c *RunnerConfig) {
+		c.Runtime.Harness = config.SupervisorHarnessAgy
+		c.Runtime.IdleRecycleMinutes = 3
+		c.RecycleLoopWindow = 10 * time.Minute
+		c.RecycleLoopThreshold = 3
+		c.Plugins = plugins
+	})
+	g.prompt() // session 0 bootstrap
+
+	// 3 consecutive idle recycles with no waiting wakes must not degrade.
+	for i := range 3 {
+		g.settle()
+		g.clock.waitForCount(3*time.Minute, i+1)
+		g.clock.Advance(3 * time.Minute)
+		mustReceive(t, g.drv.newSessions, fmt.Sprintf("idle recycle %d", i+1))
+	}
+	// 2 plugin-fingerprint recycles with no waiting wakes must not degrade either.
+	for i := range 2 {
+		g.settle()
+		plugins.set(fmt.Sprintf("fp-%d", i+1))
+		g.clock.waitFor(PluginPollInterval)
+		g.clock.Advance(PluginPollInterval)
+		mustReceive(t, g.drv.newSessions, fmt.Sprintf("plugin recycle %d", i+1))
+	}
+	g.settle()
+	st := g.state()
+	if st.Degraded || st.DegradedReason != "" || len(st.Escalations) != 0 {
+		t.Fatalf("quiet supervisor after idle/plugin recycles = degraded:%v reason:%q escalations:%d, want healthy",
+			st.Degraded, st.DegradedReason, len(st.Escalations))
+	}
+}
+
+func TestRepeatedStartFailuresMarkDegradedAndEscalate(t *testing.T) {
+	g := newRig(t, func(c *RunnerConfig) {
+		c.Runtime.Harness = config.SupervisorHarnessAgy
+		c.BackoffMin = time.Second
+		c.BackoffMax = 5 * time.Second
+		c.RecycleLoopWindow = 10 * time.Minute
+		c.RecycleLoopThreshold = 3
+		d := c.Driver.(*fakeDriver)
+		d.failStart(1, errBoom)
+		d.failStart(2, errBoom)
+		d.failStart(3, errBoom)
+	})
+
+	// 1st start fails at startup -> 1s backoff -> 2nd fails -> 2s backoff -> 3rd fails.
+	g.clock.waitFor(time.Second)
+	g.clock.Advance(time.Second)
+	g.clock.waitFor(2 * time.Second)
+	g.clock.Advance(2 * time.Second)
+
+	eventually(t, "repeated start failures mark degraded with sev1 escalation", func() bool {
+		s := g.state()
+		return s.Degraded && s.DegradedReason != "" && len(s.Escalations) == 1
+	})
+	st := g.state()
+	esc := st.Escalations[0]
+	if esc.Kind != EscalationKindRecycleLoop || esc.Severity != supervisorflows.Sev1 {
+		t.Fatalf("escalation = kind:%s sev:%s, want %s sev1", esc.Kind, esc.Severity, EscalationKindRecycleLoop)
+	}
+}

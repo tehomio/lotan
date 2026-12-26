@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -351,19 +352,28 @@ func TestSupervisorRuntimeRefusesOutOfBoundsNamingTheKey(t *testing.T) {
 }
 
 func TestSupervisorRuntimeDerivesTrimTargetWhenOmitted(t *testing.T) {
-	// Setting only trim_high_tokens below the default trim_target_tokens (140000)
-	// derives trim_target_tokens = high * 7 / 10 instead of failing validation.
-	cfg, err := loadLocal(t, "[supervisor.runtime]\ntrim_high_tokens = 90000\n")
-	if err != nil {
-		t.Fatalf("loadLocal(trim_high_tokens = 90000) = %v, want nil with derived target", err)
-	}
-	r := cfg.Supervisor.Runtime
-	if r.TrimHighTokens != 90000 || r.TrimTargetTokens != 63000 {
-		t.Fatalf("derived trim thresholds = (%d, %d), want (90000, 63000)", r.TrimHighTokens, r.TrimTargetTokens)
+	// Whenever trim_target_tokens is omitted, it is derived as 70% of the
+	// effective trim_high_tokens (default 200000 -> 140000).
+	for _, tc := range []struct {
+		high, wantTarget int
+	}{
+		{90000, 63000},
+		{150000, 105000},
+		{200000, 140000},
+		{300000, 210000},
+	} {
+		cfg, err := loadLocal(t, fmt.Sprintf("[supervisor.runtime]\ntrim_high_tokens = %d\n", tc.high))
+		if err != nil {
+			t.Fatalf("loadLocal(trim_high_tokens = %d) = %v, want nil with derived target", tc.high, err)
+		}
+		r := cfg.Supervisor.Runtime
+		if r.TrimHighTokens != tc.high || r.TrimTargetTokens != tc.wantTarget {
+			t.Fatalf("derived trim thresholds for high=%d = (%d, %d), want (%d, %d)", tc.high, r.TrimHighTokens, r.TrimTargetTokens, tc.high, tc.wantTarget)
+		}
 	}
 
 	// An explicit trim_target_tokens >= trim_high_tokens is still refused.
-	_, err = loadLocal(t, "[supervisor.runtime]\ntrim_high_tokens = 90000\ntrim_target_tokens = 90000\n")
+	_, err := loadLocal(t, "[supervisor.runtime]\ntrim_high_tokens = 90000\ntrim_target_tokens = 90000\n")
 	requireRefusalNaming(t, "explicit target>=high", err, "supervisor.runtime.trim_target_tokens")
 }
 
