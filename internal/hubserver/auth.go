@@ -1219,7 +1219,7 @@ func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string
 		}
 		if len(seg) >= 5 {
 			switch seg[4] {
-			case "drains", "beads", "prs", "release-train", "release-plans", "release-qualifications", "release-promotions", "release-owner", "release-runs", "deploy", "deploy-auth", "defects", "soaks", "rollback", "devops", "security":
+			case "drains", "beads", "prs", "release-train", "release-plans", "release-qualifications", "release-promotions", "release-owner", "release-runs", "deploy", "deploy-auth", "defects", "soaks", "rollback", "devops", "security", "vault":
 				return true, seg[3], "", ""
 			}
 		}

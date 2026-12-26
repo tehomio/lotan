@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -230,6 +231,14 @@ type Options struct {
 	// SecurityAuditor, when set, executes on-demand AppSec audits for
 	// POST /api/v1/repos/{repoId}/security/audit.
 	SecurityAuditor SecurityAuditor
+	// Vault is the server-side Vault diagnostics and mechanical seeding backend
+	// behind /api/v1/repos/{repoId}/vault/{status,probe,seed} and the
+	// lease-fenced worker VaultProbe Connect handler; nil answers 503.
+	Vault VaultService
+	// RepoPreflightVault returns a repository's declarative Vault pre-flight
+	// checks ([repos.<id>.deploy.preflight_vault]) merged additively into
+	// POST /api/v1/repos/{repoId}/deploy; nil adds none.
+	RepoPreflightVault func(repo hubstore.Repo) []hubdeploy.VaultPreflightSpec
 
 	// Release control (supervisor-release-control design §6, §7, §10).
 
@@ -354,6 +363,7 @@ func New(opts Options) *Server {
 		opts: opts, reg: reg, svc: svc, grpc: gs, mux: http.NewServeMux(), routeWords: map[string]struct{}{}, log: log,
 		auth: auth, origins: parseAllowedOrigins(opts.AllowedOrigins),
 	}
+	s.svc.opts.VaultHandler = s.handleWorkerVaultProbe
 	s.routes()
 	if ns, ok := opts.Store.(*NotifyStore); ok {
 		ns.bind(reg.PublishHubChange)
@@ -677,6 +687,9 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/repos/{repoId}/security/rotations", s.handleSecurityRotations)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/security/rotate", s.handleSecurityRotate)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/security/audit", s.handleSecurityAudit)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/vault/status", s.handleVaultStatus)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/vault/probe", s.handleVaultProbe)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/vault/seed", s.handleVaultSeed)
 	m.HandleFunc("GET /api/v1/events", s.handleEvents)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/backlog", s.handleBacklog)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/benchmarks", s.handleBenchList)

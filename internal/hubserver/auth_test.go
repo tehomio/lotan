@@ -552,3 +552,54 @@ func TestSignOutWithoutOIDCLooksUpNoSessions(t *testing.T) {
 		t.Fatalf("sign-out without OIDC made %d session lookups and %d revocations, want none", l, rv)
 	}
 }
+
+func TestVaultRoutesAuthMatrix(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/a", RepoName: "org/a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/b", RepoName: "org/b"}); err != nil {
+		t.Fatal(err)
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Vault: &fakeVaultService{}})
+
+	mint := func(name, role string, repos []string) string {
+		t.Helper()
+		code, body := apiJSON(t, http.MethodPost, base+"/api/v1/tokens", testToken,
+			jsonOf(t, map[string]any{"name": name, "role": role, "repos": repos}))
+		if code != http.StatusCreated {
+			t.Fatalf("mint %s = %d %v", name, code, body)
+		}
+		tok, _ := body["token"].(string)
+		return tok
+	}
+	supA := mint("sup-a", RoleSupervisor, []string{"org/a"})
+	wrkA := mint("wrk-a", RoleWorker, []string{"org/a"})
+
+	routes := []struct {
+		method, suffix, body string
+		wantOK               int
+	}{
+		{http.MethodGet, "/vault/status", "", http.StatusOK},
+		{http.MethodPost, "/vault/probe", `{"path":"app/x"}`, http.StatusOK},
+		{http.MethodPost, "/vault/seed", `{"path":"app/x","generator":"uuid"}`, http.StatusCreated},
+	}
+	for _, rt := range routes {
+		// RoleAdmin allowed on org/a.
+		if code, resp := apiJSON(t, rt.method, base+"/api/v1/repos/org%2Fa"+rt.suffix, testToken, rt.body); code != rt.wantOK {
+			t.Fatalf("admin %s %s = %d %v, want %d", rt.method, rt.suffix, code, resp, rt.wantOK)
+		}
+		// Scoped RoleSupervisor allowed on org/a, refused 403 on org/b.
+		if code, resp := apiJSON(t, rt.method, base+"/api/v1/repos/org%2Fa"+rt.suffix, supA, rt.body); code != rt.wantOK {
+			t.Fatalf("supervisor(org/a) %s %s on org/a = %d %v, want %d", rt.method, rt.suffix, code, resp, rt.wantOK)
+		}
+		if code, resp := apiJSON(t, rt.method, base+"/api/v1/repos/org%2Fb"+rt.suffix, supA, rt.body); code != http.StatusForbidden {
+			t.Fatalf("supervisor(org/a) %s %s on org/b = %d %v, want 403", rt.method, rt.suffix, code, resp)
+		}
+		// RoleWorker refused 403 on all vault HTTP routes.
+		if code, resp := apiJSON(t, rt.method, base+"/api/v1/repos/org%2Fa"+rt.suffix, wrkA, rt.body); code != http.StatusForbidden {
+			t.Fatalf("worker %s %s on org/a = %d %v, want 403", rt.method, rt.suffix, code, resp)
+		}
+	}
+}

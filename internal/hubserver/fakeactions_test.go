@@ -19,6 +19,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubrotate"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/security"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -444,12 +445,17 @@ func (f readingBeadWriter) Comments(id string) ([]doltbeads.Comment, error) {
 type fakeDeployer struct {
 	mu    sync.Mutex
 	calls []hubdeploy.Request
+	fn    func(req hubdeploy.Request) (hubdeploy.Result, error)
 }
 
 func (f *fakeDeployer) Execute(_ context.Context, req hubdeploy.Request) (hubdeploy.Result, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.calls = append(f.calls, req)
+	fn := f.fn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(req)
+	}
 	return hubdeploy.Result{Adapter: req.Adapter, ExitCode: 0}, nil
 }
 
@@ -610,6 +616,84 @@ func (f *fakeSecurityWebhook) Ingest(ctx context.Context, hubRepoID, source stri
 		out.FindingIDs = append(out.FindingIDs, saved.FindingID)
 	}
 	return out, nil
+}
+
+// fakeVaultService is an in-memory VaultService for HTTP and Connect tests.
+type fakeVaultService struct {
+	mu        sync.Mutex
+	statusFn  func(ctx context.Context, repo hubstore.Repo) (VaultStatus, error)
+	probeFn   func(ctx context.Context, repo hubstore.Repo, req hubvault.ProbeRequest) (hubvault.ProbeResult, error)
+	seedFn    func(ctx context.Context, repo hubstore.Repo, req hubvault.SeedRequest) (hubvault.SeedResult, error)
+	probeReqs []hubvault.ProbeRequest
+	seedReqs  []hubvault.SeedRequest
+}
+
+func (f *fakeVaultService) Status(ctx context.Context, repo hubstore.Repo) (VaultStatus, error) {
+	f.mu.Lock()
+	fn := f.statusFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, repo)
+	}
+	return VaultStatus{
+		StatusResult: hubvault.StatusResult{
+			Reachable:    true,
+			Initialized:  true,
+			Sealed:       false,
+			TokenValid:   true,
+			TokenTTLSecs: 3600,
+		},
+		DefaultMount:  "kv",
+		ProbePrefixes: []string{"kv/app/"},
+	}, nil
+}
+
+func (f *fakeVaultService) Probe(ctx context.Context, repo hubstore.Repo, req hubvault.ProbeRequest) (hubvault.ProbeResult, error) {
+	f.mu.Lock()
+	f.probeReqs = append(f.probeReqs, req)
+	fn := f.probeFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, repo, req)
+	}
+	mount := req.Mount
+	if mount == "" {
+		mount = "kv"
+	}
+	return hubvault.ProbeResult{
+		Verdict:        hubvault.VerdictPresent,
+		Mount:          mount,
+		Path:           req.Path,
+		SecretExists:   true,
+		CurrentVersion: 1,
+		Source:         hubvault.SourceMechanical,
+	}, nil
+}
+
+func (f *fakeVaultService) Seed(ctx context.Context, repo hubstore.Repo, req hubvault.SeedRequest) (hubvault.SeedResult, error) {
+	f.mu.Lock()
+	f.seedReqs = append(f.seedReqs, req)
+	fn := f.seedFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, repo, req)
+	}
+	mount := req.Mount
+	if mount == "" {
+		mount = "kv"
+	}
+	mode := req.Mode
+	if mode == "" {
+		mode = hubvault.SeedModeCreateOnly
+	}
+	return hubvault.SeedResult{
+		Mount:       mount,
+		Path:        req.Path,
+		Mode:        mode,
+		Version:     1,
+		Noop:        false,
+		Fingerprint: "SHA256:testfingerprint",
+	}, nil
 }
 
 // fakePostResolveCancelStore wraps a hubstore.Store and invokes onResolved
