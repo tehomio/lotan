@@ -39,12 +39,15 @@ packages:
     depends_on: []
     files:
       - internal/lifecycleconfig/spectests.go
-      - internal/lifecycleconfig/spectests_test.go
+      - internal/lifecycleconfig/acceptance_spectests_test.go
+      - internal/cli/testdata/status-lifecycle.golden
       - internal/spectrace/specs.go
       - internal/spectrace/check.go
       - internal/spectrace/check_test.go
     spec: |
-      - `internal/lifecycleconfig/spectests.go`: add optional `CheckCommand Point[*string]` (`check_command` JSON/TOML key, validated with `singleLine`, empty string clears lower layer, layered `Core -> Global -> Repo -> HomeLocal`, data-only — never executed by Go). Add unit tests in `spectests_test.go` covering layering, clearing, newline refusal, and `@spec-ref:` binding.
+      - `internal/lifecycleconfig/spectests.go`: add optional `CheckCommand Point[*string]` (`check_command` JSON/TOML key, initialized to `{nil, Core}`, validated with `singleLine`, empty string clears lower layer, layered `Core -> Global -> Repo -> HomeLocal`, data-only — never executed by Go).
+      - `internal/lifecycleconfig/acceptance_spectests_test.go`: update `defaultSpecTests()` and `want` in `TestResolveAcceptanceAndSpecTestsLayerPrecedence` to include `CheckCommand: Point[*string]{nil, Core}`, and add unit tests covering `check_command` layering, empty-string clear, newline refusal, and `@spec-ref:` binding.
+      - `internal/cli/testdata/status-lifecycle.golden`: update line 12 to include `"check_command":{"value":null,"source":"core"}` matching `"run_command"` so `TestStatusPrintsEffectiveLifecycleAndSources` passes.
       - `internal/spectrace/specs.go` & `check.go`: add `RuleDuplicateRequirement = "duplicate-requirement"`. Record duplicate normalized `### Requirement: <Title>` headings within one canonical spec file (with file, line, and spec_ref) instead of silently skipping them in `buildIndex`, and emit `SeverityError` findings so `spectrace.Check` exits `1`.
       - Add unit tests in `internal/spectrace/check_test.go` verifying duplicate requirement detection (including whitespace-normalized duplicates and ignoring headings inside fenced code blocks) and nested 3–4 level `openspec/specs/a/b/c/spec.md` indexing & diff checks.
     acceptance_tests: |
@@ -84,10 +87,11 @@ packages:
     spec: |
       - `internal/speclint/`: implement `Lint(target string, opts Options) (Report, error)` emitting schema `"lotan.spec.lint/v1"`.
         - Accept either a repo root (walking `spec_glob`, default `openspec/specs/**/spec.md`, skipping `.git`, `.worktrees`, `node_modules`, `vendor`, refusing symlinks escaping root via `os.Root`) or a single `spec.md` file.
-        - Enforce all 7 locked machine rules from `specstd`: `sections-required` (`## Purpose` non-empty + `## Requirements`, ignoring fenced code), `requirement-title-unique`, `scenario-required` (`>=1` `#### Scenario:` per requirement), `links-valid` (`mdstruct.LinkChecker` confined to repo root), `path-leak` (`mdstruct.CheckPathLeaks`), `secret-leak` (PEM private-key headers and obvious static secret prefixes), and `path-kebab-case`.
+        - Enforce all 7 locked machine rules strictly on `spec_glob` files (`openspec/specs/**/spec.md`, NOT `README.md`, which is audited only by `readme-bloat` in `specaudit`): `sections-required` (`## Purpose` non-empty + `## Requirements`, ignoring fenced code), `requirement-title-unique`, `scenario-required` (`>=1` `#### Scenario:` per requirement), `links-valid` (`mdstruct.LinkChecker` confined to repo root), `path-leak` (`mdstruct.CheckPathLeaks`), `secret-leak` (PEM private-key headers and anchored token-shaped credential regexes: `(?<![A-Za-z0-9._-])s\.[A-Za-z0-9]{24}\b`, `hvs\.[A-Za-z0-9_-]{20,}`, `ghp_[A-Za-z0-9]{36}`, `glpat-[A-Za-z0-9_-]{20,}`, `AKIA[0-9A-Z]{16}`, `sk-ant-[A-Za-z0-9_-]{20,}` — never unanchored `s.`), and `path-kebab-case`.
         - Exit `0` clean, `1` errors, `2` invalid path/unreadable/oversize (> `max_file_bytes`).
       - `internal/specaudit/`: implement `Audit(target string, opts Options) (Report, error)` emitting schema `"lotan.spec.audit/v1"`.
         - Load `specstd.Load(overlay)` (explicit `--standards`, else `<repo>/.agents/spec-standards.toml` if present, else builtin).
+        - In repo mode, when `opts.WaiverFile == ""`, auto-discover `waiver_file` from `.agents/lifecycle.toml` `[spec_tests]` (falling back to `.agents/spec-waivers.toml` if present).
         - Run all locked rules from `speclint` plus all 8 advisory rules (`rfc2119-keyword`, `scenario-markers-bold`, `requirement-length`, `spec-monolith-size`, `taxonomy-depth`, `taxonomy-leaf-only`, `readme-bloat` on `openspec/specs/**/README.md`, and `waiver-category` over `waiver_file` TOML entries when present/provided) honoring overlay severity promotions and unlocked warning suppressions.
         - Populate summary counters (`specs_total`, `requirements_total`, `scenarios_total`, `errors`, `warnings`) and attach `rubric` criteria when `opts.IncludeRubric` is true.
       - Write comprehensive behavioral tests in `lint_test.go` and `audit_test.go` covering every rule, single-file vs repo mode, overlay tightening/promotion/suppression, and symlink confinement, annotated with `@spec-ref:`.
@@ -112,8 +116,8 @@ packages:
         - TOML waiver loader (`[[waiver]]` with strict keys, duplicate check, non-empty reason) + optional `waiver_categories` warning (error under `--strict-warnings`).
         - Git diff runner (scrubbing `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`) implementing `merge-base`, `diff --name-only`, `diff -U0`, `show`, and `ADDED`/`MODIFIED`/`REMOVED` requirement classification.
         - Emits `lotan.spec.check/v1` JSON with `--json` (plus `lint_findings` when lint ran); exits `0` clean/skipped, `1` error findings, `2` usage/config/git error.
-      - Core structural spec lint (enabled unless `--no-lint`): `sections-required`, `requirement-title-unique`, `scenario-required`, `path-kebab-case`, `path-leak`, `secret-leak`, relative link existence (errors), plus `rfc2119-keyword`, `scenario-markers-bold`, `taxonomy-leaf-only`, `taxonomy-depth`, `spec-monolith-size`, `waiver-category` (warnings, or errors with `--strict-warnings`).
-      - Create `internal/spectrace/python_parity_test.go`: run both Go `spectrace.Check` and `python3 .lotan/scripts/spec_check.py --no-lint --json` on shared temp fixture git repos (clean, dangling-ref, uncovered-requirement, duplicate-requirement, spec-drift MODIFIED/REMOVED, waiver file + inline waiver, unarchived planning delta, 4-level nested spec), plus test Python lint & `openspec/spec-check.toml` discovery, annotated with `@spec-ref:`.
+      - Core structural spec lint (enabled unless `--no-lint`, scanning `spec_glob` files): `sections-required`, `requirement-title-unique`, `scenario-required`, `path-kebab-case`, `path-leak`, `secret-leak` (using the same anchored token-shaped regexes as `internal/speclint`, never unanchored `s.`), relative link existence (errors), plus `rfc2119-keyword`, `scenario-markers-bold`, `taxonomy-leaf-only`, `taxonomy-depth`, `spec-monolith-size`, `waiver-category` (warnings, or errors with `--strict-warnings`).
+      - Create `internal/spectrace/python_parity_test.go`: run both Go `spectrace.Check` and `python3 .lotan/scripts/spec_check.py --no-lint --json` on shared temp fixture git repos (clean, dangling-ref, uncovered-requirement, duplicate-requirement, spec-drift `MODIFIED`/`REMOVED`, waiver file + inline waiver, unarchived planning delta, 4-level nested spec), plus test Python lint & `openspec/spec-check.toml` discovery, annotated with `@spec-ref:`. (Go `speclint.Lint` vs Python `--lint-only` parity test lands in Wave 3 once both packages exist.)
     acceptance_tests: |
       `mise run go:test:race`, `mise run repo:lint`, and `mise run go:lint` pass.
 
@@ -128,6 +132,7 @@ packages:
     files:
       - internal/cli/spec_cmd.go
       - internal/cli/spec_cmd_test.go
+      - internal/speclint/python_lint_parity_test.go
       - internal/payload/payload.go
       - .agents/lifecycle.toml
       - .agents/spec-standards.toml
@@ -135,6 +140,7 @@ packages:
       - .github/workflows/ci.yml
     spec: |
       - `internal/payload/payload.go`: add helper `Entry(rel string) ([]byte, bool, error)` reading a single entry from `Entries()` so `export-checker` loads `.lotan/scripts/spec_check.py` straight from the embedded `payload.tar.gz`.
+      - `internal/speclint/python_lint_parity_test.go` (NEW): run both Go `speclint.Lint` and `python3 .lotan/scripts/spec_check.py --lint-only --json` against shared structural lint fixtures (missing `## Purpose`, duplicate requirement, missing scenario, non-kebab path, path leak, secret leak, broken relative link, clean nested spec) and assert matching exit codes and error rule sets, annotated with `@spec-ref:`.
       - `internal/cli/spec_cmd.go`:
         - Extend `lotan spec check` with optional `--spec-glob GLOB`, repeatable `--test-glob GLOB`, and `--waiver-file PATH` (enabling check when any override is set, even without `[spec_tests] enabled = true` or `.agents/lifecycle.toml`; invalid flags/globs exit `2`).
         - Add `lotan spec standards [--standards FILE] [--json]` (`lotan.spec.standards/v1`).
@@ -143,7 +149,7 @@ packages:
         - Add `lotan spec export-checker [--out PATH] [--force] [--check] [--init-config] [--json]` (`lotan.spec.export-checker/v1`): default `--out scripts/spec_check.py`; refuse path traversal outside cwd/repo; refuse overwriting without `--force` (exit `2`); `--check` compares `--out` against embedded `.lotan/scripts/spec_check.py` (exit `0` match, `1` missing/drifted); `--init-config` writes `openspec/spec-check.toml` (refusing overwrite without `--force`) and prints a copy-paste GitHub Actions CI snippet (never touching `.github/`).
       - `.agents/lifecycle.toml`: widen `spec_glob` from `"openspec/specs/lotan/*/spec.md"` to `"openspec/specs/lotan/**/spec.md"`.
       - `.agents/spec-standards.toml` (NEW): configure `tehomio/lotan`'s 5 existing waiver categories (`external-repo:`, `ci-workflow:`, `repro-or-container:`, `skill-eval:`, `meta-or-one-time-migration:`) and promote `rfc2119-keyword` and `taxonomy-leaf-only` to `error` (keep `scenario-markers-bold` as warning until Phase 2 fixes the 4 legacy lines in `cli/spec.md`).
-      - `.config/mise/conf.d/go.toml` & `.github/workflows/ci.yml`: add `mise run go:specs:lint` running `go run ./cmd/lotan spec audit {{config_root}}` and wire it into `go-lint` in `.github/workflows/ci.yml` alongside `go:context:lint` and `go:standards:check`.
+      - `.config/mise/conf.d/go.toml` & `.github/workflows/ci.yml`: add `mise run go:specs:lint` running `go run ./cmd/lotan spec audit {{config_root}}` and wire it into `go-lint` in `.github/workflows/ci.yml` alongside `go:context:lint` and `go:standards:check`; add `python` to `setup-ci` tools in `go-test` and `go-integration` so pinned Python 3.12 is guaranteed for parity and integration tests.
       - Add thorough behavioral tests in `internal/cli/spec_cmd_test.go`, annotated with `@spec-ref:`.
     acceptance_tests: |
       `mise run go:generate`, `mise run go:test:race`, `mise run go:specs:lint`, `mise run go:standards:check`, `mise run go:lint`, and `mise run repo:lint` pass.
@@ -192,7 +198,7 @@ packages:
       - Create complete `evals/evals.json` (trigger, anti-trigger, loaded, and parent-router delegation cases for every hidden sibling) and `tests/` grader/shim contract tests for all 4 new skills.
       - Update `.lotan/skills/lotan-frontier-research-update.md` to include `specstd`, `lotan spec audit`, and `mise run go:specs:lint`.
       - Wire lightweight touchpoints:
-        - `lotan-research.md`, `lotan-research.formula.toml`, `architect.md`, `plan-architect.md`: follow `lotan spec standards` and run `lotan spec lint`/`audit` on authored/reviewed specs.
+        - `lotan-research.md`, `lotan-research.formula.toml`, `architect.md`, `plan-architect.md`: follow `lotan spec standards` and run `lotan spec lint`/`audit` on authored/reviewed specs. Reference `lotan-spec-*` from `lotan-research.md` via backticked names/commands (NEVER `./lotan-spec-*.md` Markdown links, which would trigger `internal/skilltest/completeness.go` `isParentRouter` delegation rules), and keep edits to `architect.md` (currently 109 lines) and `sdet.md` (currently 101 lines) terse within `personastd`'s 110-line target.
         - `lotan-build.md`, `lotan-epic-acceptance.md`, `lotan-build*.formula.toml`, `lotan-epic-acceptance.formula.toml`, `sdet.md`: apply dual-mode dispatch — if `lotan` exists, run `[spec_tests].check_command` if set else `lotan spec check --diff-base origin/<base>`; if no `lotan` binary exists, look for and run `python3 scripts/spec_check.py --diff-base origin/<base>`.
       - Run `mise run go:adapters:render && mise run go:adapters:check`, `mise run go:skills:lint`, `mise run go:personas:lint`, and `mise run go:context:lint`.
       - **Mandatory skill evaluation gate (per AGENTS.md — no lint-only exemption):** run `lotan skill eval prepare --affected origin/main`, `lotan skill eval run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 25`, and `lotan skill eval score --plan <dir> --json`; attach the passing score report to the PR/bead (stop and block if credentials or budget are unavailable).
@@ -201,20 +207,22 @@ packages:
 
   # ---- Wave 5: Integration Test Updates & Phase 1 Documentation (1 task) ----
   - id: itest-and-phase1-docs
-    title: Update IT-ISO-06 and IT-COND-09 for spec suite and document dual-mode enforcement
+    title: Update IT-ISO-06 and IT-COND-11 for spec suite and document dual-mode enforcement
     owner: mid-engineer
     depends_on:
       - skills-spec-family-and-workflows
     files:
       - internal/itest/seam_isolation_test.go
       - internal/itest/seam_conductor_test.go
+      - internal/itaudit/manifests.go
       - AGENTS.md
       - docs/testing.md
       - docs/agent-tooling.md
       - docs/scheduler-lifecycle-selection.md
     spec: |
-      - `internal/itest/seam_isolation_test.go` (`IT-ISO-06`): extend the user-scope lifecycle skill check to assert all 20 lifecycle skills (4 passively advertised `*-author` routers including `lotan-spec-author`; 16 hidden siblings including `lotan-spec-{create,audit,enforce}`) and assert `.lotan/scripts/spec_check.py` exists in the user core. Add `SpecRefs` for the new `payload` requirement.
-      - `internal/itest/seam_conductor_test.go` (`IT-COND-09`): add a fast sub-check exercising the compiled `lotan` binary on a temp git repo (`lotan spec audit`, `lotan spec export-checker --init-config`, `lotan spec export-checker --check`, and `python3 scripts/spec_check.py --json`), adding `SpecRefs` for the new `cli` and `testing` requirements (net 0 new Tier-1 scenarios).
+      - `internal/itest/seam_isolation_test.go` (`IT-ISO-06`): extend the user-scope lifecycle skill check to assert all 20 lifecycle skills (4 passively advertised `*-author` routers including `lotan-spec-author`; 16 hidden siblings including `lotan-spec-{create,audit,enforce}`) and assert `.lotan/scripts/spec_check.py` exists in the user core. Keep existing canonical `SpecRefs` intact in Wave 5 (deferring new `ADDED` `SpecRefs` to Wave 8 when canonical specs sync, so `mise run go:it:audit` passes standalone in Wave 5).
+      - `internal/itest/seam_conductor_test.go` (`IT-COND-11`, `condSpecCheck`): add a fast sub-check exercising the compiled `lotan` binary on a temp git repo (`lotan spec audit`, `lotan spec export-checker --init-config`, `lotan spec export-checker --check`, and `python3 scripts/spec_check.py --json`), keeping existing canonical `SpecRefs` in Wave 5 (net 0 new Tier-1 scenarios).
+      - `internal/itaudit/manifests.go`: update `"spec"` CLI command coverage from `"it:IT-COND-09"` to `"it:IT-COND-11"`.
       - Update `AGENTS.md` (add `mise run go:specs:lint` under Key Commands, staying within context budget), `docs/testing.md` (document `[spec_tests].check_command`, `lotan spec standards|lint|audit|export-checker`, standalone `scripts/spec_check.py`, `.agents/spec-standards.toml`), `docs/agent-tooling.md` (document the 4 `lotan-spec-*` lifecycle skills), and `docs/scheduler-lifecycle-selection.md` (document `[spec_tests].check_command`).
     acceptance_tests: |
       `mise run go:generate`, `mise run go:test:it`, `mise run go:it:audit`, `mise run go:context:lint`, `mise run go:specs:lint`, and `mise run go:lint` pass.
@@ -242,8 +250,8 @@ packages:
         - `openspec/specs/lotan/cli/spec.md` -> `cli/{core,drains,supervisor,release,suites}/spec.md` (and fix the 4 legacy unbolded `- GIVEN`/`- WHEN`/`- THEN` lines in `cli/drains/spec.md`).
         - `openspec/specs/lotan/configuration/spec.md` -> `configuration/{core-and-layers,lifecycle,supervisor-and-server,tiers-and-usage}/spec.md`.
         - `openspec/specs/lotan/payload/spec.md` -> `payload/{install-and-rendering,bundled-suites}/spec.md`.
-      - Mechanically rebind EVERY `@spec-ref:`, Go `itest.Register` `SpecRefs`, and `.agents/spec-waivers.toml` entry referencing those three legacy spec files to their exact new subdomain `spec.md` path in the same commit (leaving zero `dangling-ref` and zero `spec-drift`).
-      - Check any still-unarchived active changes under `openspec/changes/*/specs/lotan/{cli,configuration,payload}/spec.md` (including `spec-standard-suite` itself!) and re-target their delta files to the matching split subdomain paths so active deltas remain valid.
+      - Mechanically rebind EVERY `@spec-ref:`, Go `itest.Register` `SpecRefs`, and `.agents/spec-waivers.toml` entry referencing those three legacy spec files to their exact new subdomain `spec.md` path in the same commit — explicitly including `spec-standard-suite`'s own delta `ADDED` requirement titles referenced by Waves 1–3 `@spec-ref:` comments (leaving zero `dangling-ref` and zero `spec-drift`).
+      - Check any still-unarchived active changes under `openspec/changes/*/specs/lotan/{cli,configuration,payload}/spec.md` (including `spec-standard-suite` itself, moving its deltas to `cli/suites/spec.md`, `configuration/lifecycle/spec.md`, and `payload/bundled-suites/spec.md`) and re-target their delta files so active deltas remain valid.
       - Verify every split file is <=500 lines (or cohesive leaf capability) and passes `openspec validate --specs`, `lotan spec check --diff-base origin/main --all --require-every-spec`, `lotan spec audit`, and `mise run go:it:audit`.
     acceptance_tests: |
       `openspec validate --specs`, `mise run go:specs:lint`, `mise run go:it:audit`, `lotan spec check --diff-base origin/main --all --require-every-spec`, and `mise run go:test` pass.
@@ -294,9 +302,16 @@ packages:
       - openspec/specs/lotan/payload/bundled-suites/spec.md
       - openspec/specs/lotan/testing/spec.md
       - .agents/spec-waivers.toml
+      - internal/itest/seam_isolation_test.go
+      - internal/itest/seam_conductor_test.go
+      - internal/cli/standards_cmd_test.go
+      - internal/cli/spec_cmd_test.go
+      - internal/lifecycleconfig/acceptance_spectests_test.go
+      - internal/install/expected_test.go
     spec: |
-      - Trim `openspec/specs/lotan/README.md` from ~120 KB of append-only `Later delta:` history to a concise domain/subdomain index (<12 KB) documenting the multi-level `lotan/<domain>/<subdomain>` layout (removing the stale OpenSpec 1.14.1 2-level note), ownership, public surfaces, spec paths, and code paths, with a single pointer to `openspec/changes/archive/` for historical deltas.
-      - Sync the `spec-standard-suite` delta requirements into their final canonical specs (`cli/suites/spec.md`, `configuration/lifecycle/spec.md`, `payload/bundled-suites/spec.md`, `testing/spec.md`) and verify every new requirement is bound to its behavioral tests (or justified `skill-eval:` waiver if prose-only).
+      - Trim `openspec/specs/lotan/README.md` from ~120 KB of append-only `Later delta:` history to a concise domain/subdomain index (<12 KB) documenting the multi-level `lotan/<domain>/<subdomain>` layout (removing the stale OpenSpec 1.14.1 2-level note and the broken `../infra/README.md` link), ownership, public surfaces, spec paths, and code paths, with a single pointer to `openspec/changes/archive/` for historical deltas.
+      - Sync the `spec-standard-suite` delta requirements into their final canonical specs (`cli/suites/spec.md`, `configuration/lifecycle/spec.md`, `payload/bundled-suites/spec.md`, `testing/spec.md`).
+      - Add the final split-path `ADDED` `SpecRefs` to `IT-ISO-06` (`seam_isolation_test.go`) and `IT-COND-11` (`seam_conductor_test.go`), stamp `@spec-drift-reviewed: spec-standard-suite` / `// itaudit:drift-reviewed=spec-standard-suite` on tests bound to `MODIFIED` requirements (`standards_cmd_test.go`, `spec_cmd_test.go`, `acceptance_spectests_test.go`, `expected_test.go`, `seam_isolation_test.go`, `seam_conductor_test.go`) so PR CI passes with zero `spec-drift`, and add any justified `skill-eval:` waiver (for prose-only workflow dispatch) to `.agents/spec-waivers.toml`.
       - Tighten `.agents/spec-standards.toml` to also promote `scenario-markers-bold`, `readme-bloat`, and `waiver-category` to `error` now that `tehomio/lotan`'s specs and README are clean.
       - Run the full repository verification gate: `mise run go:generate`, `mise run go:test:race`, `mise run go:test:it`, `mise run go:it:audit`, `mise run go:specs:lint`, `mise run go:standards:check`, `mise run go:skills:lint`, `mise run go:personas:lint`, `mise run go:context:lint`, `mise run go:adapters:check`, `mise run go:lint`, `mise run repo:lint`, `lotan spec check --diff-base origin/main --all --require-every-spec --json`, and `openspec validate --specs`.
     acceptance_tests: |
