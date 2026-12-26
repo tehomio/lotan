@@ -26,6 +26,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
@@ -419,6 +420,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		defectWebhooks   *hubsupervisor.DefectWebhookRegistry
 		devopsTargets    *hubsupervisor.ServerDevOpsTargets
 		securityWebhooks *hubsupervisor.SecurityWebhookRegistry
+		vaultPreflight   hubdeploy.VaultPreflighter
 	)
 	if supCfg != nil {
 		devopsTargets = supCfg.devopsTargets(store, mirrors, func(hubRepoID string) {
@@ -433,7 +435,12 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 				host:    func() *hubsupervisor.Host { return host },
 			}
 		}
-		srvOpts.Deployer = supCfg.deployer()
+		if vaultSvc := supCfg.vaultService(store, log); vaultSvc != nil {
+			srvOpts.Vault = vaultSvc
+			vaultPreflight = vaultSvc
+		}
+		srvOpts.RepoPreflightVault = supCfg.repoPreflightVault
+		srvOpts.Deployer = supCfg.deployer(vaultPreflight)
 		if supCfg.releasePipelineActive() {
 			srvOpts.ReleasePipelineEnabled = func(repo hubstore.Repo) bool {
 				return supCfg.ReleasePipelinePolicy(repo).Enabled
@@ -519,6 +526,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 			Webhooks:         webhooks,
 			DefectWebhooks:   defectWebhooks,
 			SecurityWebhooks: securityWebhooks,
+			VaultPreflight:   vaultPreflight,
 			Host:             func() *hubsupervisor.Host { return host },
 			Fleet:            srv,
 			ReleaseControl:   releaseLink,

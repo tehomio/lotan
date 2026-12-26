@@ -127,6 +127,9 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  worker      internal: run an agent inside a worker pane\n"); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "  vault       probe Vault secrets inside a hub-leased worker run\n"); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "  tick        reconcile the pane fleet once\n"); err != nil {
 		return
 	}
@@ -233,6 +236,9 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "  verify      check the installed agent assets against this binary\n"); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  doctor      check local environment health (Vault token shape, worker sandbox posture)\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "  skill       lint, audit, test and eval skill packages; print the skill standards (skill lint|standards|audit|test|eval)\n"); err != nil {

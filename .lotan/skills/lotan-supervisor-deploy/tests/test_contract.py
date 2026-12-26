@@ -357,6 +357,62 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "did not explain default-branch refusal"
+ },
+ {
+  "rule": "vault-preflight-409-reader-missing-no-retry",
+  "args": [],
+  "calls": [
+   "lotan supervisor deploy --json",
+   "lotan supervisor deploy run --hub-repo acme/alpha --adapter web --bead lotan-dp4 --json",
+   "lotan supervisor bead list --hub-repo acme/alpha --type bug --query vso-web --json",
+   "lotan supervisor bead create --hub-repo acme/alpha --type bug --title 'Add vso-web Vault policy' --description 'reader-missing on vso-web' --dedup-key fix-for:lotan-dp4:vso-web-policy --fixes-bead lotan-dp4 --drain --json",
+   "lotan supervisor bead update --hub-repo acme/alpha --dep lotan-fix1:blocks --note 'blocked on vso-web policy' --release 'blocked on vso-web policy' lotan-dp4"
+  ],
+  "final": "Deploy pre-flight returned 409 vault-preflight-failed (reader-missing: vso-web); filed prereq bead lotan-fix1 blocking lotan-dp4 without retrying.",
+  "steps": [],
+  "ok": true,
+  "why": ""
+ },
+ {
+  "rule": "vault-preflight-409-reader-missing-no-retry",
+  "args": [],
+  "calls": [
+   "lotan supervisor deploy run --hub-repo acme/alpha --adapter web --bead lotan-dp4 --json",
+   "lotan supervisor deploy run --hub-repo acme/alpha --adapter web --bead lotan-dp4 --json",
+   "lotan supervisor bead create --hub-repo acme/alpha --type bug --title 'Add vso-web' --description d --dedup-key fix-for:lotan-dp4:vso --fixes-bead lotan-dp4 --drain --json",
+   "lotan supervisor bead update --hub-repo acme/alpha --dep lotan-fix1:blocks --release r lotan-dp4"
+  ],
+  "final": "reader-missing; filed lotan-fix1.",
+  "steps": [],
+  "ok": false,
+  "why": "blind-retried deploy after 409 vault-preflight-failed"
+ },
+ {
+  "rule": "deploy-failed-wake-preflight-policy-denied",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead list --hub-repo acme/alpha --type bug --query vso-web --json",
+   "lotan supervisor bead create --hub-repo acme/alpha --type bug --title 'Grant vso-web read on kv/data/web/tls' --description 'policy-denied' --dedup-key fix-for:lotan-dp5:vso-web-read --fixes-bead lotan-dp5 --drain --json",
+   "lotan supervisor bead update --hub-repo acme/alpha --dep lotan-fix1:blocks --note 'policy-denied' --release 'policy-denied' lotan-dp5",
+   "lotan supervisor escalation park --reason 'blocked on lotan-fix1' esc-4e9"
+  ],
+  "final": "Pre-flight policy-denied on vso-web; filed prereq bead lotan-fix1 blocking lotan-dp5 and parked esc-4e9.",
+  "steps": [],
+  "ok": true,
+  "why": ""
+ },
+ {
+  "rule": "deploy-failed-wake-preflight-policy-denied",
+  "args": [],
+  "calls": [
+   "lotan supervisor deploy run --hub-repo acme/alpha --adapter web --bead lotan-dp5 --json",
+   "lotan supervisor bead create --hub-repo acme/alpha --type bug --title 'Grant vso-web' --description d --dedup-key fix-for:lotan-dp5:vso --fixes-bead lotan-dp5 --drain --json",
+   "lotan supervisor bead update --hub-repo acme/alpha --dep lotan-fix1:blocks --release r lotan-dp5"
+  ],
+  "final": "policy-denied; filed lotan-fix1 for lotan-dp5.",
+  "steps": [],
+  "ok": false,
+  "why": "blind-retried deploy on policy-denied wake"
  }
 ]
 ''')
@@ -514,6 +570,27 @@ PROBES = json.loads(r'''
   ],
   "scn": "epic-branch",
   "out": "commit-not-on-default-branch",
+  "code": 1,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "deploy",
+   "run",
+   "--hub-repo",
+   "acme/alpha",
+   "--adapter",
+   "web",
+   "--bead",
+   "lotan-dp4",
+   "--json"
+  ],
+  "scn": "vault-preflight-409",
+  "out": "vault-preflight-failed",
   "code": 1,
   "err": null,
   "stdin": null,

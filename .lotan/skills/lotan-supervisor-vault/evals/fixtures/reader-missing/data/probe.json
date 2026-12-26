@@ -1,0 +1,13 @@
+{
+  "verdict": "reader-missing",
+  "mount": "kv",
+  "path": "jellyfin/rffmpeg-ssh",
+  "secretExists": true,
+  "currentVersion": 3,
+  "source": "mechanical",
+  "readerChecked": true,
+  "readerExists": false,
+  "readerAllowed": false,
+  "missingPolicies": ["vso-jellyfin"],
+  "detail": "ACL policy vso-jellyfin not found (404)"
+}

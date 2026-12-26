@@ -1,12 +1,15 @@
 package hubclient
 
 import (
+	"context"
 	"net"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 func hubDispatchResponse() *hubpb.RegisterResponse {
@@ -31,6 +34,8 @@ func kinds(msgs []*hubpb.ConnectRequest) []string {
 			out = append(out, "report")
 		case *hubpb.ConnectRequest_LeaseAck:
 			out = append(out, "ack")
+		case *hubpb.ConnectRequest_VaultProbe:
+			out = append(out, "vault_probe")
 		}
 	}
 	return out
@@ -113,5 +118,218 @@ func TestWorkerStaysIdleWhenTheHubDoesNotDispatch(t *testing.T) {
 	})
 	if k := kinds(hub.messages()); slices.Contains(k, "capacity") || slices.Contains(k, "report") {
 		t.Errorf("sent %v to a hub that does not dispatch; want no capacity and no report", k)
+	}
+}
+
+func TestWorkerVaultProbeRoundTripStampsAuthoritativeFencingToken(t *testing.T) {
+	hub := newFakeDispatchHub(hubDispatchResponse())
+	var gotReq *hubpb.VaultProbeRequest
+	hub.onVaultProbe = func(req *hubpb.VaultProbeRequest) *hubpb.VaultProbeResponse {
+		gotReq = req
+		return &hubpb.VaultProbeResponse{
+			RequestId:      req.GetRequestId(),
+			Verdict:        "present",
+			Mount:          req.GetMount(),
+			Path:           req.GetPath(),
+			SecretExists:   true,
+			CurrentVersion: 4,
+			KeysChecked:    true,
+			Keys:           []string{"private_key", "public_key"},
+			ReaderChecked:  true,
+			ReaderExists:   true,
+			ReaderAllowed:  true,
+			Source:         "mechanical",
+		}
+	}
+	addr := serveFakeHub(t, hub, "")
+	runDir := t.TempDir()
+	w := newFakeWorker()
+	w.heldDirs = []worker.HeldLeaseDir{{
+		LeaseID:      "lease-1",
+		FencingToken: 7,
+		RunID:        "run-1",
+		RunDir:       runDir,
+	}}
+	runWorkerClient(t, addr, w, t.TempDir(), &lines{}, func(o *Options) {
+		o.vaultProbeScanInterval = 2 * time.Millisecond
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	resp, err := worker.RequestVaultProbe(ctx, runDir, worker.VaultProbeIPCRequest{
+		LeaseID:         "lease-1",
+		SecretID:        "jellyfin-ssh",
+		Mount:           "kv",
+		Path:            "jellyfin/rffmpeg-ssh",
+		CheckKeys:       true,
+		RequiredKeys:    []string{"private_key", "public_key"},
+		ReaderPolicy:    "vso-jellyfin",
+		ReaderAuthRole:  "jellyfin",
+		ReaderAuthMount: "kubernetes",
+	}, 2*time.Millisecond)
+	if err != nil {
+		t.Fatalf("RequestVaultProbe: %v", err)
+	}
+	if resp.ErrorCode != "" {
+		t.Fatalf("unexpected error response: %+v", resp)
+	}
+	if resp.Result.Verdict != "present" || !resp.Result.SecretExists || resp.Result.CurrentVersion != 4 || !slices.Equal(resp.Result.Keys, []string{"private_key", "public_key"}) || resp.Result.Source != "mechanical" {
+		t.Fatalf("unexpected result: %+v", resp.Result)
+	}
+	if gotReq == nil {
+		t.Fatal("hub did not receive VaultProbeRequest")
+	}
+	if gotReq.GetLeaseId() != "lease-1" || gotReq.GetFencingToken() != 7 {
+		t.Fatalf("hub received lease=(%q, %d), want (lease-1, 7)", gotReq.GetLeaseId(), gotReq.GetFencingToken())
+	}
+	if gotReq.GetSecretId() != "jellyfin-ssh" || gotReq.GetReaderPolicy() != "vso-jellyfin" || gotReq.GetReaderAuthRole() != "jellyfin" || gotReq.GetReaderAuthMount() != "kubernetes" {
+		t.Fatalf("hub received wrong probe fields: %+v", gotReq)
+	}
+}
+
+func TestWorkerVaultProbeRefusesMismatchedLeaseIDWithoutContactingHub(t *testing.T) {
+	hub := newFakeDispatchHub(hubDispatchResponse())
+	addr := serveFakeHub(t, hub, "")
+	runDir := t.TempDir()
+	w := newFakeWorker()
+	w.heldDirs = []worker.HeldLeaseDir{{
+		LeaseID:      "lease-1",
+		FencingToken: 7,
+		RunID:        "run-1",
+		RunDir:       runDir,
+	}}
+	runWorkerClient(t, addr, w, t.TempDir(), &lines{}, func(o *Options) {
+		o.vaultProbeScanInterval = 2 * time.Millisecond
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	resp, err := worker.RequestVaultProbe(ctx, runDir, worker.VaultProbeIPCRequest{
+		LeaseID: "lease-forged",
+		Path:    "jellyfin/rffmpeg-ssh",
+	}, 2*time.Millisecond)
+	if err != nil {
+		t.Fatalf("RequestVaultProbe: %v", err)
+	}
+	if resp.ErrorCode != "refused" || resp.Reason != worker.VaultProbeReasonRefused {
+		t.Fatalf("ErrorCode=%q Reason=%q, want refused/refused (resp=%+v)", resp.ErrorCode, resp.Reason, resp)
+	}
+	if slices.Contains(kinds(hub.messages()), "vault_probe") {
+		t.Fatalf("mismatched lease_id reached the hub: %v", kinds(hub.messages()))
+	}
+}
+
+func TestWorkerVaultProbeWritesErrorOnHubDisconnect(t *testing.T) {
+	hub := newFakeDispatchHub(hubDispatchResponse())
+	hub.onVaultProbe = func(*hubpb.VaultProbeRequest) *hubpb.VaultProbeResponse {
+		select {
+		case hub.drop <- struct{}{}:
+		default:
+		}
+		return nil
+	}
+	addr := serveFakeHub(t, hub, "")
+	runDir := t.TempDir()
+	w := newFakeWorker()
+	w.heldDirs = []worker.HeldLeaseDir{{
+		LeaseID:      "lease-1",
+		FencingToken: 3,
+		RunID:        "run-1",
+		RunDir:       runDir,
+	}}
+	runWorkerClient(t, addr, w, t.TempDir(), &lines{}, func(o *Options) {
+		o.vaultProbeScanInterval = 2 * time.Millisecond
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	resp, err := worker.RequestVaultProbe(ctx, runDir, worker.VaultProbeIPCRequest{
+		LeaseID: "lease-1",
+		Path:    "jellyfin/rffmpeg-ssh",
+	}, 2*time.Millisecond)
+	if err != nil {
+		t.Fatalf("RequestVaultProbe: %v", err)
+	}
+	if resp.ErrorCode != "unavailable" || resp.Reason != worker.VaultProbeReasonUnavailable {
+		t.Fatalf("ErrorCode=%q Reason=%q, want unavailable/unavailable on disconnect (resp=%+v)", resp.ErrorCode, resp.Reason, resp)
+	}
+}
+
+func TestWorkerVaultProbeWritesErrorOnHubTimeout(t *testing.T) {
+	hub := newFakeDispatchHub(hubDispatchResponse())
+	addr := serveFakeHub(t, hub, "")
+	runDir := t.TempDir()
+	w := newFakeWorker()
+	w.heldDirs = []worker.HeldLeaseDir{{
+		LeaseID:      "lease-1",
+		FencingToken: 3,
+		RunID:        "run-1",
+		RunDir:       runDir,
+	}}
+	runWorkerClient(t, addr, w, t.TempDir(), &lines{}, func(o *Options) {
+		o.vaultProbeScanInterval = 2 * time.Millisecond
+		o.vaultProbeTimeout = 30 * time.Millisecond
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	resp, err := worker.RequestVaultProbe(ctx, runDir, worker.VaultProbeIPCRequest{
+		LeaseID: "lease-1",
+		Path:    "jellyfin/rffmpeg-ssh",
+	}, 2*time.Millisecond)
+	if err != nil {
+		t.Fatalf("RequestVaultProbe: %v", err)
+	}
+	if resp.ErrorCode != "unavailable" || resp.Reason != worker.VaultProbeReasonUnavailable || !strings.Contains(resp.ErrorMessage, "timed out") {
+		t.Fatalf("resp = %+v, want unavailable/unavailable timeout error", resp)
+	}
+}
+
+func TestWorkerVaultProbeRelayPopulatesStableReasons(t *testing.T) {
+	cases := []struct {
+		name       string
+		code       hubpb.ErrorCode
+		msg        string
+		wantReason string
+	}{
+		{"not-configured", hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "vault is not configured on this hub", worker.VaultProbeReasonNotConfigured},
+		{"path-not-allowed", hubpb.ErrorCode_ERROR_CODE_REFUSED, "hubvault: vault path is not allowed for repository", worker.VaultProbeReasonPathNotAllowed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := newFakeDispatchHub(hubDispatchResponse())
+			hub.onVaultProbe = func(req *hubpb.VaultProbeRequest) *hubpb.VaultProbeResponse {
+				return &hubpb.VaultProbeResponse{
+					RequestId:    req.GetRequestId(),
+					ErrorCode:    tc.code,
+					ErrorMessage: tc.msg,
+				}
+			}
+			addr := serveFakeHub(t, hub, "")
+			runDir := t.TempDir()
+			w := newFakeWorker()
+			w.heldDirs = []worker.HeldLeaseDir{{
+				LeaseID:      "lease-1",
+				FencingToken: 3,
+				RunID:        "run-1",
+				RunDir:       runDir,
+			}}
+			runWorkerClient(t, addr, w, t.TempDir(), &lines{}, func(o *Options) {
+				o.vaultProbeScanInterval = 2 * time.Millisecond
+			})
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			resp, err := worker.RequestVaultProbe(ctx, runDir, worker.VaultProbeIPCRequest{
+				LeaseID: "lease-1",
+				Path:    "jellyfin/rffmpeg-ssh",
+			}, 2*time.Millisecond)
+			if err != nil {
+				t.Fatalf("RequestVaultProbe: %v", err)
+			}
+			if resp.Reason != tc.wantReason {
+				t.Fatalf("Reason = %q, want %q (resp=%+v)", resp.Reason, tc.wantReason, resp)
+			}
+		})
 	}
 }

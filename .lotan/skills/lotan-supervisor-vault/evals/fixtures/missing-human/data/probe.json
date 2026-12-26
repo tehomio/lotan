@@ -1,0 +1,13 @@
+{
+  "verdict": "missing",
+  "mount": "kv",
+  "path": "dns/cloudflare",
+  "secretExists": false,
+  "currentVersion": 0,
+  "source": "human",
+  "readerChecked": true,
+  "readerExists": true,
+  "readerAllowed": true,
+  "evaluatedPolicies": ["vso-external-dns"],
+  "detail": "secret not found at kv/dns/cloudflare"
+}
