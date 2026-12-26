@@ -431,3 +431,87 @@ func TestEscalationTriageExtendsOnceAndEscalatePromotes(t *testing.T) {
 		t.Errorf("escalating a needs_decision record = %v, want a no-op", err)
 	}
 }
+
+func TestSeedEscalationAppliesOwnerDecisionFactsAndSkipsTriage(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	deadline := now.Add(5 * time.Minute)
+
+	for _, tc := range []struct {
+		name               string
+		wake               supervisorflows.WakeException
+		wantAction         string
+		wantRecommendation string
+		wantDisposition    string
+		wantDeadline       time.Time
+	}{
+		{
+			name: "owner-decision escalate wake skips triage and copies facts",
+			wake: supervisorflows.WakeException{
+				Flow:     "release-pipeline",
+				Kind:     "release-plan-blocked",
+				Severity: supervisorflows.WakeEscalate,
+				Repo:     "acme/app",
+				Target:   "plan-1",
+				Summary:  "Release plan plan-1 is approved but cannot become active: release hold is set",
+				Facts: map[string]any{
+					supervisorflows.FactSuggestedAction: supervisorflows.OwnerDecisionAction,
+					supervisorflows.FactRecommendation:  "Lift release_hold or cancel plan-1.",
+				},
+				DedupKey: "release-pipeline|release-plan-blocked|acme/app|plan-1|app-1",
+			},
+			wantAction:         supervisorflows.OwnerDecisionAction,
+			wantRecommendation: "Lift release_hold or cancel plan-1.",
+			wantDisposition:    EscalationDispositionNeedsDecision,
+		},
+		{
+			name: "approval wake carrying owner-decision fact gets SuggestedAction owner-decision",
+			wake: supervisorflows.WakeException{
+				Flow:     "release-pipeline",
+				Kind:     "release-plan-approval",
+				Severity: supervisorflows.WakeApproval,
+				Repo:     "acme/app",
+				Target:   "plan-2",
+				Summary:  "Approve release plan plan-2",
+				Facts: map[string]any{
+					supervisorflows.FactSuggestedAction: supervisorflows.OwnerDecisionAction,
+				},
+				DedupKey: "release-pipeline|release-plan-approval|acme/app|plan-2",
+			},
+			wantAction:      supervisorflows.OwnerDecisionAction,
+			wantDisposition: EscalationDispositionNeedsDecision,
+		},
+		{
+			name: "non-owner-decision sev2 wake with deadline still seeds as triaging",
+			wake: supervisorflows.WakeException{
+				Flow:     supervisorflows.UnblockFlowName,
+				Kind:     supervisorflows.WakeNonTransientExhaustion,
+				Severity: supervisorflows.WakeEscalate,
+				Repo:     "acme/app",
+				Target:   "run-1",
+				Summary:  "run-1 exhausted retries",
+				Facts:    map[string]any{supervisorflows.FactBead: "b-1"},
+				DedupKey: "unblock|non-transient-exhaustion|c1|run-1",
+			},
+			wantDisposition: EscalationDispositionTriaging,
+			wantDeadline:    deadline,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &RuntimeState{}
+			res := seedEscalation(st, tc.wake, false, now, deadline)
+			if res.Quiet || len(st.Escalations) != 1 {
+				t.Fatalf("seedEscalation: res=%+v count=%d, want 1 escalation", res, len(st.Escalations))
+			}
+			rec := st.Escalations[0]
+			if rec.SuggestedAction != tc.wantAction {
+				t.Errorf("SuggestedAction = %q, want %q", rec.SuggestedAction, tc.wantAction)
+			}
+			if rec.Recommendation != tc.wantRecommendation {
+				t.Errorf("Recommendation = %q, want %q", rec.Recommendation, tc.wantRecommendation)
+			}
+			if rec.Disposition != tc.wantDisposition || !rec.TriageDeadlineAt.Equal(tc.wantDeadline) {
+				t.Errorf("disposition=%q deadline=%v, want %q and %v", rec.Disposition, rec.TriageDeadlineAt, tc.wantDisposition, tc.wantDeadline)
+			}
+		})
+	}
+}

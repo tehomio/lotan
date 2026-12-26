@@ -69,6 +69,11 @@ const (
 	FactApproval = "approval"
 	// FactWorkflow is the CI workflow name the wake concerns.
 	FactWorkflow = "workflow"
+	// FactSuggestedAction is the suggested operator action carried on a wake
+	// (for example OwnerDecisionAction).
+	FactSuggestedAction = "suggested_action"
+	// FactRecommendation is one-sentence operator guidance carried on a wake.
+	FactRecommendation = "recommendation"
 )
 
 // What can be at risk (FactAtRisk values).
@@ -138,14 +143,70 @@ func Classify(flow, kind string, wake WakeSeverity, facts map[string]any) (sev S
 	return Sev2, atRisk, impact
 }
 
+// OwnerDecisionAction is the suggested action for an escalation that requires
+// a decision only the owner can take (cost approval, waiver, admin-only, or
+// human gate).
+const OwnerDecisionAction = "owner-decision"
+
+// IsOwnerDecisionKind reports whether an escalation represents a decision only
+// the owner can take, so it surfaces as needs-you regardless of alert severity
+// while severity stays strictly for alerts.
+func IsOwnerDecisionKind(flow, kind, suggestedAction string) bool {
+	flow = normWord(flow)
+	kind = normWord(kind)
+	suggestedAction = normWord(suggestedAction)
+	if suggestedAction == OwnerDecisionAction {
+		return true
+	}
+	if flow == "question" && kind == "worker-question" {
+		return true
+	}
+	switch kind {
+	case "parked-needs-human", WakeBlockerHeld, OwnerDecisionAction:
+		return true
+	}
+	return false
+}
+
 // Subject names what an escalation is about, so one subject appears once
-// however many wakes, kinds or head SHAs concern it. In order: the pull
-// request ("<repo>|pr|#N"; "#N", "N" and FactPR all name the same PR), the
-// bead ("<repo>|bead|<id>", from FactBead or FactEpic), the alert
-// ("<repo>|alert|<key>", from FactAlertKey), else "<repo>|<flow>|<kind>|<target>".
-// The repo always separates subjects.
+// however many wakes, kinds or head SHAs concern it. A worker question
+// (flow "question", kind "worker-question") keys on "<repo>|question|<target>"
+// and any other owner-decision escalation (IsOwnerDecisionKind) keys on
+// "<repo>|owner-decision|<kind>|<id>" so it stays one card across target/bead
+// shapes, never merges into an unrelated bead or epic escalation, keeps its
+// own text, and is not silenced by an answer to a different escalation about
+// the same bead. For parked-needs-human, <id> prefers FactBead before target,
+// then FactEpic; for blocker-held, <id> prefers target (or the "blocker" fact)
+// before FactBead/FactEpic so distinct held blockers on the same bead stay
+// separate; for other owner-decision kinds, <id> prefers target unless it names
+// a run, in which case FactBead wins.
+// Otherwise, in order: the pull request ("<repo>|pr|#N"; "#N", "N" and FactPR
+// all name the same PR), the bead ("<repo>|bead|<id>", from FactBead or
+// FactEpic), the alert ("<repo>|alert|<key>", from FactAlertKey), else
+// "<repo>|<flow>|<kind>|<target>". The repo always separates subjects.
 func Subject(flow, kind, repo, target string, facts map[string]any) string {
 	repo = strings.TrimSpace(repo)
+	if normWord(flow) == "question" && normWord(kind) == "worker-question" {
+		return repo + "|question|" + strings.TrimSpace(target)
+	}
+	if IsOwnerDecisionKind(flow, kind, factString(facts, FactSuggestedAction)) {
+		normKind := normWord(kind)
+		target = strings.TrimSpace(target)
+		var id string
+		switch normKind {
+		case "parked-needs-human":
+			id = firstNonEmpty(factString(facts, FactBead), target, factString(facts, FactEpic))
+		case WakeBlockerHeld:
+			id = firstNonEmpty(target, factString(facts, "blocker"), factString(facts, FactBead), factString(facts, FactEpic))
+		default:
+			if target != "" && !isRunTarget(target, facts) {
+				id = target
+			} else {
+				id = firstNonEmpty(factString(facts, FactBead), target, factString(facts, FactEpic))
+			}
+		}
+		return strings.Join([]string{repo, "owner-decision", normKind, id}, "|")
+	}
 	switch {
 	case prRef(target, facts) != "":
 		return repo + "|pr|" + prRef(target, facts)
@@ -303,6 +364,25 @@ func orNone(s string) string {
 
 // normWord lower-cases and trims an enum-like word.
 func normWord(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func isRunTarget(target string, facts map[string]any) bool {
+	if target == "" {
+		return false
+	}
+	if run := factString(facts, "run"); run != "" && run == target {
+		return true
+	}
+	return strings.HasPrefix(normWord(target), "run-")
+}
 
 func hasAny(have, want []string) bool {
 	return slices.ContainsFunc(have, func(s string) bool { return slices.Contains(want, s) })
