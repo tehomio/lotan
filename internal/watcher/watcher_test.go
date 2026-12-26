@@ -261,14 +261,18 @@ func TestScrubRedactionBoundsAndUntrustedFraming(t *testing.T) {
 		t.Fatalf("expected placeholder in scrubbed text: %q", scrubbed)
 	}
 
-	// Summary capped at 512 bytes on valid UTF-8 boundary.
-	longSummary := strings.Repeat("é", 400) // 800 bytes
+	// Summary capped at 512 bytes on valid UTF-8 boundary (3-byte runes so a
+	// raw byte cut at 512 lands mid-rune: 512 = 170*3 + 2).
+	longSummary := strings.Repeat("€", 200) // 600 bytes
 	gotSum := watcher.ScrubSummary(longSummary)
 	if len(gotSum) > watcher.MaxSummaryBytes {
 		t.Fatalf("summary length %d exceeds %d", len(gotSum), watcher.MaxSummaryBytes)
 	}
 	if !utf8.ValidString(gotSum) {
 		t.Fatalf("truncated summary is not valid UTF-8: %q", gotSum)
+	}
+	if len(gotSum) == 0 {
+		t.Fatal("truncated summary unexpectedly empty")
 	}
 
 	// Evidence capped at 64 KiB with truncated=true and valid JSON.
