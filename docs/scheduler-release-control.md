@@ -454,6 +454,18 @@ repository are in `internal/itest/seam_hub_release_forge_test.go`.
 
 `IT-HUB-24` and a leg of `IT-HUB-12` run their own release run on the same
 world (`rcWorld`; they are in `internal/itest/seam_hub_release_legs_test.go`).
+
+`IT-HUB-25` (`internal/itest/seam_hub_release_race_test.go`) drives the
+`main_ci` race, bounded failed-jobs rerun, and supervisor resume journey on
+`rcWorld`: a failed `main_ci` commit moves the run to `retrying`, refuses
+supervisor resume while red (409), refuses `retry=true` and wrong-repo
+supervisors (403), refuses a mismatched workflow run and accepts one
+`rerun-failed-jobs` per attempt through `lotan release run rerun-failed-jobs`
+(refusing a second with 409) before auto-advancing to `qualifying` on attempt 1
+when the commit turns green; and on a `max_attempts = 1` run in `needs_human`,
+refuses supervisor resume while red or under a person's `release_hold` and
+resumes through `lotan release run resume --reason` once the hold is lifted and
+the gate is green at the exact failed commit.
 `IT-HUB-24`, the hub follow journey, runs a `[server] mode = "worker"` loop
 with `[update] follow = "hub"`. It was a leg of `IT-HUB-03` until its two
 worker updates and its hub restart took most of that scenario's budget on a
