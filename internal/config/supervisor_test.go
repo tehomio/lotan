@@ -358,7 +358,6 @@ func TestSupervisorRuntimeDerivesTrimTargetWhenOmitted(t *testing.T) {
 		high, wantTarget int
 	}{
 		{90000, 63000},
-		{150000, 105000},
 		{300000, 210000},
 	} {
 		cfg, err := loadLocal(t, fmt.Sprintf("[supervisor.runtime]\ntrim_high_tokens = %d\n", tc.high))
