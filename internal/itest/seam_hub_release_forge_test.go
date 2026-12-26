@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +35,9 @@ type releaseForge struct {
 	releases map[string]bool
 	// dispatches are the workflow_dispatch calls on org/app, in order.
 	dispatches []releaseDispatch
+	// rerunFailedJobs are the workflow run IDs passed to
+	// POST /repos/org/app/actions/runs/{id}/rerun-failed-jobs, in order.
+	rerunFailedJobs []int64
 	// files are the rollout file's contents at a commit of org/gitops;
 	// any other ref reads baseFile.
 	files    map[string]string
@@ -58,6 +62,7 @@ func newReleaseForge(t testing.TB, pub *rsa.PublicKey, prs, gitopsPRs []forgePR,
 	ext := http.NewServeMux()
 	ext.HandleFunc("GET /repos/org/app/releases/tags/{tag}", f.app.authed(f.release))
 	ext.HandleFunc("POST /repos/org/app/actions/workflows/{wf}/dispatches", f.app.authed(f.dispatch))
+	ext.HandleFunc("POST /repos/org/app/actions/runs/{id}/rerun-failed-jobs", f.app.authed(f.rerunFailed))
 	// No operator job run is listed: the job reports through the hub.
 	ext.HandleFunc("GET /repos/org/app/actions/workflows/{wf}/runs", f.app.authed(func(w http.ResponseWriter, _ *http.Request) {
 		f.app.json(w, http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}})
@@ -114,6 +119,30 @@ func (f *releaseForge) dispatched() []releaseDispatch {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.dispatches)
+}
+
+func (f *releaseForge) rerunFailed(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "invalid workflow run id", http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	f.rerunFailedJobs = append(f.rerunFailedJobs, id)
+	f.mu.Unlock()
+	w.WriteHeader(http.StatusCreated)
+}
+
+// reranFailedJobs is every workflow run ID passed to rerun-failed-jobs so far.
+func (f *releaseForge) reranFailedJobs() []int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.rerunFailedJobs)
+}
+
+// setWorkflowRuns overrides the workflow runs reported for sha on org/app.
+func (f *releaseForge) setWorkflowRuns(sha string, runs ...map[string]any) {
+	f.app.setRuns(sha, runs...)
 }
 
 // setFile makes the rollout file read content at org/gitops commit sha.

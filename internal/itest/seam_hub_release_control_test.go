@@ -150,29 +150,7 @@ func newRCWorld(t *testing.T, e *Env, dolt *DoltServer, o rcWorldOptions) *rcWor
 	w.gh.setMain(e.Git("rev-parse", "main"))
 
 	w.supCfg = filepath.Join(e.Root, "supervisor.toml")
-	writeFile(t, w.supCfg, w.forgeTable+fmt.Sprintf(`api_url = %q
-timeout = "10s"
-
-[release_prs]
-poll_interval = "25ms"
-nudge_after = "10s"
-
-[release_pipeline]
-enabled = true
-
-[repos.%[2]q.release]
-mode = "release-please"
-workflow_name = "release-please"
-release_pr_merge = %[3]q
-merge_method = "squash"
-
-[repos.%[2]q.release_control]
-enabled = true
-soak_minutes = 15
-rollout_repo = %[4]q
-rollout_file = %[5]q
-rollout_marker = "# lotan-image"
-%[6]s`, w.gh.URL, hubRepoName, cmp.Or(o.ReleasePRMerge, "auto"), gitopsRepo, rcRolloutPath, o.Control), 0o600)
+	w.writeSupCfg(o)
 	w.reposCfg = forgeHubRepos(e, dolt, e.Origin)
 	f, err := os.OpenFile(w.reposCfg, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
@@ -197,6 +175,35 @@ rollout_marker = "# lotan-image"
 		}
 	})
 	return w
+}
+
+// writeSupCfg writes supervisor.toml for org/app using o so any release_control
+// overrides land directly in [repos."org/app".release_control].
+func (w *rcWorld) writeSupCfg(o rcWorldOptions) {
+	w.t.Helper()
+	writeFile(w.t, w.supCfg, w.forgeTable+fmt.Sprintf(`api_url = %q
+timeout = "10s"
+
+[release_prs]
+poll_interval = "25ms"
+nudge_after = "10s"
+
+[release_pipeline]
+enabled = true
+
+[repos.%[2]q.release]
+mode = "release-please"
+workflow_name = "release-please"
+release_pr_merge = %[3]q
+merge_method = "squash"
+
+[repos.%[2]q.release_control]
+enabled = true
+soak_minutes = 15
+rollout_repo = %[4]q
+rollout_file = %[5]q
+rollout_marker = "# lotan-image"
+%[6]s`, w.gh.URL, hubRepoName, cmp.Or(o.ReleasePRMerge, "auto"), gitopsRepo, rcRolloutPath, o.Control), 0o600)
 }
 
 // commitRollout commits and pushes the rollout of tag on org/gitops's main
@@ -692,8 +699,8 @@ func TestITHubReleaseControlRun(t *testing.T) {
 	if code, body := hubCall(t, s, http.MethodPost, run.RunPath+"/soak", supToken, map[string]any{"action": "extend", "minutes": 30, "reason": "borderline"}); code != http.StatusConflict || gateError(body) != "release-run-not-soaking" {
 		t.Fatalf("supervisor soak extension outside a soak = %d %s; want 409 release-run-not-soaking", code, body)
 	}
-	if code, body := hubCall(t, s, http.MethodPost, run.RunPath+"/resume", supToken, map[string]any{"note": "go"}); code != http.StatusForbidden {
-		t.Fatalf("supervisor resume = %d %s; want 403 (human only)", code, body)
+	if code, body := hubCall(t, s, http.MethodPost, run.RunPath+"/resume", supToken, map[string]any{"note": "go"}); code != http.StatusForbidden || gateError(body) != "release-run-supervisor-denied" {
+		t.Fatalf("supervisor resume in qualifying state = %d %s; want 403 release-run-supervisor-denied (wrong state)", code, body)
 	}
 	for _, result := range []string{"healthy", "failed"} {
 		if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/release-promotions/promo-rc-21/soak-result", supToken, map[string]string{"result": result}); code != http.StatusForbidden || gateError(body) != "release-control-soak" {
