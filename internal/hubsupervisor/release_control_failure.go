@@ -325,13 +325,23 @@ func (r *rcRun) needsHuman(f *rcStep, reason string, stops []releasecontrol.Stop
 	details := make([]string, 0, len(stops))
 	for _, st := range stops {
 		codes = append(codes, string(st.Code))
-		details = append(details, st.Detail)
+		if d := strings.TrimSpace(st.Detail); d != "" {
+			details = append(details, d)
+		}
+	}
+	summary := fmt.Sprintf("Release run %s of plan %s needs a human at attempt %d: %s", r.run.RunID, r.plan.PlanID, r.run.Attempt, reason)
+	if len(details) > 0 {
+		summary += " (" + strings.Join(details, "; ") + ")"
 	}
 	r.raise(f, WakeReleaseNeedsHuman, r.run.RunID,
-		fmt.Sprintf("Release run %s of plan %s needs a human at attempt %d: %s (%s)", r.run.RunID, r.plan.PlanID, r.run.Attempt, reason, strings.Join(details, "; ")),
+		summary,
 		fmt.Sprintf("%d:%s", r.run.Attempt, strings.Join(codes, ",")),
-		releaseBlocked(map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State,
-			"reason": reason, "stops": codes, "details": details},
+		releaseBlocked(map[string]any{
+			"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State,
+			"reason": reason, "stops": codes, "details": details,
+			supervisorflows.FactSuggestedAction: supervisorflows.OwnerDecisionAction,
+			supervisorflows.FactRecommendation:  fmt.Sprintf("Inspect the failure and resume, retry, or cancel release run %s.", r.run.RunID),
+		},
 			"release run "+r.run.RunID+" of plan "+r.plan.PlanID+" is stopped until a person decides", rank))
 }
 
@@ -664,7 +674,11 @@ func (r *rcRun) rollbackWaits(rb *rcStep, repo hubstore.Repo) bool {
 	r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
 		fmt.Sprintf("Release run %s attempt %d failed after its rollout and its rollback is stopped (%s); decide whether the hub rolls back", r.run.RunID, r.run.Attempt, why),
 		fmt.Sprintf("rollback-waits:%d:%s", r.run.Attempt, why),
-		releaseBlocked(map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State, "reason": why},
+		releaseBlocked(map[string]any{
+			"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State, "reason": why,
+			supervisorflows.FactSuggestedAction: supervisorflows.OwnerDecisionAction,
+			supervisorflows.FactRecommendation:  fmt.Sprintf("Lift the hold or return release ownership so the hub can roll back, or roll back by hand and cancel release run %s.", r.run.RunID),
+		},
 			"release run "+r.run.RunID+" cannot roll back until a person decides", 0))
 	return true
 }
@@ -1003,8 +1017,12 @@ func (r *rcRun) retrying() {
 			f.detail.EscalatedAt = new(r.now)
 			rank := r.failureRank(f)
 			if r.putStep(f) {
+				diagSummary := fmt.Sprintf("Release run %s: no fix pull request labeled %s arrived within %s of the failure", r.run.RunID, label, ReleaseSupervisorWait)
+				if detail := strings.TrimSpace(f.detail.Failure); detail != "" {
+					diagSummary += " (" + detail + ")"
+				}
 				r.raise(f, WakeReleaseNeedsHuman, r.run.RunID,
-					fmt.Sprintf("Release run %s: no fix pull request labeled %s arrived within %s of the failure (%s)", r.run.RunID, label, ReleaseSupervisorWait, f.detail.Failure),
+					diagSummary,
 					fmt.Sprintf("diagnosis:%d", r.run.Attempt), releaseBlocked(map[string]any{"run_id": r.run.RunID, "attempt": r.run.Attempt, "fix_label": label},
 						"release run "+r.run.RunID+" failed and no fix is on its way; the release stays stopped until a person acts", rank))
 			}

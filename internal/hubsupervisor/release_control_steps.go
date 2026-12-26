@@ -1884,7 +1884,11 @@ func (r *rcRun) execOperator(s *rcStep) {
 			if r.putStep(s) {
 				r.raise(s, WakeReleaseNeedsHuman, s.row.StepID,
 					fmt.Sprintf("Release run %s: operator step %s has no configured workflow; run it by hand and confirm step %s", r.run.RunID, s.detail.Target, s.row.StepID),
-					"confirm", releaseBlocked(map[string]any{"run_id": r.run.RunID, "step_id": s.row.StepID, "target": s.detail.Target},
+					"confirm", releaseBlocked(map[string]any{
+						"run_id": r.run.RunID, "step_id": s.row.StepID, "target": s.detail.Target,
+						supervisorflows.FactSuggestedAction: supervisorflows.OwnerDecisionAction,
+						supervisorflows.FactRecommendation:  fmt.Sprintf("Run operator step %s by hand and confirm step %s.", s.detail.Target, s.row.StepID),
+					},
 						"release run "+r.run.RunID+" waits for a person to run operator step "+s.detail.Target, 0))
 			}
 			return

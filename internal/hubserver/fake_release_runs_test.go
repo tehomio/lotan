@@ -3,6 +3,7 @@ package hubserver
 import (
 	"context"
 	"slices"
+	"strconv"
 	"sync"
 
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -62,6 +63,10 @@ func (f *fakeReleaseRuns) Resume(_ context.Context, run hubstore.ReleaseRun, by 
 		call += " retry"
 	}
 	return f.record(call)
+}
+
+func (f *fakeReleaseRuns) RerunFailedJobs(_ context.Context, run hubstore.ReleaseRun, workflowRunID int64, _ string, by ReleaseRunActor) error {
+	return f.record("rerun-failed-jobs " + run.RunID + " " + strconv.FormatInt(workflowRunID, 10) + " by " + by.Name)
 }
 
 func (f *fakeReleaseRuns) Cancel(_ context.Context, run hubstore.ReleaseRun, by ReleaseRunActor, _ string) error {

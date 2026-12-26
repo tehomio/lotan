@@ -716,6 +716,7 @@ var repoManifest = Manifest{
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/reviews":                {Auth: AuthAdmin, Coverage: "it:IT-HUB-21"},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/soak":                   {Auth: AuthAdmin, Coverage: "it:IT-HUB-21,IT-HUB-24"},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/resume":                 {Auth: AuthAdmin, Coverage: "it:IT-HUB-21"},
+		"POST /api/v1/repos/{repoId}/release-runs/{runId}/rerun-failed-jobs":      {Auth: AuthAdmin, Coverage: "unit-only:bounded single rerun of failed CI jobs per attempt; internal/hubserver release_runs_test.go and internal/hubsupervisor release_control_api_test.go"},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/cancel":                 {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/unfreeze":               {Auth: AuthAdmin, Coverage: unitReleaseRunUnfreeze},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/steps/{stepId}/confirm": {Auth: AuthAdmin, Coverage: unitReleaseRuns},

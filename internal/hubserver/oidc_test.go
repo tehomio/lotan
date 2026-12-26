@@ -708,7 +708,7 @@ func TestOIDCRolesOnReleaseRunRoutes(t *testing.T) {
 		}
 	}
 	adminOnly := []string{runs + "/r1/cancel", runs + "/r1/unfreeze", runs + "/r1/soak", runs + "/r1/reviews", "/api/v1/repos/app/release-plans/p1/control"}
-	steering := []string{runs + "/r1/resume", runs + "/r1/steps/s1/confirm"}
+	steering := []string{runs + "/r1/resume", runs + "/r1/rerun-failed-jobs", runs + "/r1/steps/s1/confirm"}
 	for _, path := range append(append([]string{}, adminOnly...), steering...) {
 		if r, b := h.call(http.MethodPost, hostA, path, `{}`, as(op, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeForbiddenRole) {
 			t.Errorf("operator POST %s = %d %s, want 403 %s", path, r.StatusCode, b, codeForbiddenRole)
