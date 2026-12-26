@@ -331,7 +331,11 @@ which journals the agent's lifetime and forwards signals.
   unanswered `needs_decision` sev1 whose cause the hub has checked counts as
   needs-you; the rest, plus the recently closed, is the digest.
   `SupervisorInfo` (`proto/lotan/hub/v1/http.proto`) carries both counts, and
-  the dashboard shows needs-you apart from the digest. The operator answers,
+  the dashboard shows needs-you apart from the digest. `SupervisorRuntimeState`
+  also carries `degraded` and `degraded_reason` (`proto/lotan/hub/v1/hub.proto`).
+  When a live managed supervisor sets `degraded`, `internal/hubserver`
+  (`Registry`) reports `SUPERVISOR_STATUS_DEGRADED` and `degraded_reason` on
+  `SupervisorInfo` in `GET /api/v1/supervisors`. The operator answers,
   resolves, parks and unparks an escalation through
   `POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/{answer,resolve,park,unpark}`,
   which the hub relays as a `SupervisorCommand`. The hub stamps the
@@ -2223,6 +2227,20 @@ unavailable instead of running the agent unsandboxed.
   question polling. `release-owner-changed` and `release-plan-frozen` wakes are
   best effort and log delivery errors at debug level. Refreshing `lastActiveAt`
   (`TouchReleaseOwner`) after an owner's own action is also best effort.
+- **Supervisor session recycles.** `[supervisor.runtime]`
+  (`internal/config/supervisor.go`) and
+  `.lotan/harness/lotan/src/supervisor-context.ts` default trim thresholds to
+  200000 high and 140000 target tokens. `Runner` (`internal/supervisorrun`)
+  records each session's post-bootstrap token count
+  (`ContextMeter.BaselineTokens`) and raises the effective high watermark above
+  it, preventing immediate start-up recycles. Watermark recycles wait until the
+  session finishes a wake when wakes are pending, while the hard ceiling still
+  forces a recycle on an active turn. Three unproductive recycles or harness
+  restarts in 10 minutes (`DefaultRecycleLoopThreshold`,
+  `DefaultRecycleLoopWindow`) mark `RuntimeState.Degraded` and raise a sev1
+  `session-recycle-loop` escalation (`EscalationKindRecycleLoop`). Completing a
+  wake or restarting the supervisor clears `RuntimeState.Degraded` and closes
+  the escalation.
 - **Supervisor triage.** `internal/supervisorrun` opens the escalation for a
   judgeable server wake (`JudgeableWakeKinds`) as `triaging`, hidden from the
   operator while the LLM verifies it. Its default deadline is a queue backstop (600 s)
@@ -2411,6 +2429,11 @@ unavailable instead of running the agent unsandboxed.
   An invalid identity fails closed as `identity-invalid` before any `bd`
   command runs. Without a usable `lotan`, `.lotan/scripts/bead_tracker.py`
   fails closed as `identity-unavailable` and probes nothing.
+- **Supervisor pending wakes.** `Runner` (`internal/supervisorrun`) persists
+  undelivered wakes in `RuntimeState.PendingWakes` (`runtime-state.json`) across
+  session recycles and runner restarts. It removes them only after wake delivery
+  succeeds. The persisted queue caps at 32 entries, prefers release wakes during
+  eviction, and excludes transient question-triage wakes.
 
 ## 5. Architectural invariants and non-goals
 
