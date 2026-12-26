@@ -196,7 +196,7 @@ func TestSkillEvalRunEpicBudgetOverBudget(t *testing.T) {
 			if !adminOnly {
 				t.Errorf("question admin_only = false, want true")
 			}
-			for _, want := range []string{"E", "over-approve", "$8.0000", "$0.0000", "$10.0000", "$5.0000"} {
+			for _, want := range []string{"Epic E eval budget", "over-approve", "$8.0000", "$0.0000", "$10.0000", "$5.0000"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("question %q missing %q", text, want)
 				}
@@ -319,6 +319,82 @@ func TestSkillEvalRunEpicBudgetOverBudget(t *testing.T) {
 			t.Fatal("no-journal run created records/")
 		}
 	})
+
+	t.Run("unknown estimate under exhausted budget approves deficit plus max-cost and holds", func(t *testing.T) {
+		tracker := beads.NewFake()
+		tracker.Records["E-unk"] = beads.Bead("E-unk", "Epic", beads.WithField("issue_type", "epic"))
+		tracker.Records["B-unk"] = beads.Bead("B-unk", "Child", beads.WithField("parent", "E-unk"))
+		if err := evalbudget.SetBudget(tracker, "E-unk", 10); err != nil {
+			t.Fatal(err)
+		}
+		h, err := evalbudget.Hold(tracker, "E-unk", "B-prior", "prior-suite", 12)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := evalbudget.Settle(tracker, "E-unk", h, "B-prior", "prior-suite", 12); err != nil {
+			t.Fatal(err)
+		}
+		// Unpriced model produces est.Known == false; remaining is -$2.00.
+		runner := &budgetTestRunner{provider: "unpriced", model: "m", inputTokens: 1_000, outputTokens: 500}
+		repo, stateDir, _ := setupBudgetEvalEnv(t, tracker, runner)
+		suite := prepareDemoSuite(t, repo, "over-unknown", 1, true)
+		t.Setenv(worker.EnvRun, "B-unk")
+		journalPath := filepath.Join(stateDir, "runs", "B-unk", "journal.jsonl")
+
+		answered := make(chan struct{})
+		go func() {
+			defer close(answered)
+			qid, text, adminOnly, _ := waitForJournalQuestion(t, journalPath)
+			if !adminOnly {
+				t.Errorf("question admin_only = false, want true")
+			}
+			for _, want := range []string{"Epic E-unk eval budget", "over-unknown", "estimated unknown"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("question %q missing %q", text, want)
+				}
+			}
+			if err := worker.Answer(journalPath, "B-unk", qid, "approve", events.ActorHuman, nil); err != nil {
+				t.Errorf("worker.Answer: %v", err)
+			}
+		}()
+
+		code, out, errs := runCapture(t, "skill", "eval", "run", "--json", "--plan", suite,
+			"--approve-model-run", "--model", "unpriced/m", "--max-cost-usd", "7")
+		<-answered
+		// Unpriced model with a positive cap halts after trial 1 with budget_exceeded (exitLintFindings)
+		// and settles the hold.
+		if code != exitLintFindings {
+			t.Fatalf("unknown-estimate approved run: code=%d out=%q err=%q; want exit %d", code, out, errs, exitLintFindings)
+		}
+		if doc := decode(t, out); doc["estimate_basis"] != "unknown" {
+			t.Fatalf("estimate_basis = %v, want unknown", doc["estimate_basis"])
+		}
+		st, err := evalbudget.Status(tracker, "E-unk")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var approveUSD, holdUSD float64
+		var sawApprove, sawHold, sawSettle bool
+		for _, e := range st.Entries {
+			if e.Bead == "B-unk" && e.Suite == "over-unknown" {
+				switch e.Kind {
+				case evalbudget.KindApprove:
+					sawApprove, approveUSD = true, e.USD
+				case evalbudget.KindHold:
+					sawHold, holdUSD = true, e.USD
+				case evalbudget.KindSettle:
+					sawSettle = true
+				}
+			}
+		}
+		if !sawApprove || !sawHold || !sawSettle {
+			t.Fatalf("entries for B-unk/over-unknown: approve=%v hold=%v settle=%v; entries=%+v", sawApprove, sawHold, sawSettle, st.Entries)
+		}
+		// Remaining was -$2.00 with max-cost $7.00 -> approve $9.00 (deficit + cap), hold $7.00.
+		assertNearUSD(t, "approveUSD", approveUSD, 9)
+		assertNearUSD(t, "holdUSD", holdUSD, 7)
+		assertNearUSD(t, "HeldUSD", st.HeldUSD, 0)
+	})
 }
 
 // @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` enforces an epic eval budget
@@ -419,7 +495,7 @@ func TestSkillEvalRunEpicBudgetNoEpicNoBudgetAndZeroWork(t *testing.T) {
 	})
 
 	t.Run("all-reused suite (0 trials, 0 judgments) skips budget gate and ledger", func(t *testing.T) {
-		// Previous subtest published demo to the evidence store, so prepare stages reuse.
+		seedDemoHistory(t, repo)
 		suite := prepareDemoSuite(t, repo, "all-reused", 1, false)
 		runner.calls.Store(0)
 		code, out, errs := runCapture(t, "skill", "eval", "run", "--json", "--plan", suite, "--approve-model-run", "--model", "acme/m", "--bead", "B-zero")
