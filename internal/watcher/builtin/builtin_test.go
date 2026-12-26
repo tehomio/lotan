@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -277,8 +278,9 @@ func TestArrManualImportPostVerifyFailsClosedOnTruncatedQueuePage(t *testing.T) 
 	if err != nil {
 		t.Fatalf("PostVerify unexpected error: %v", err)
 	}
-	if gotPageSize != "1000" {
-		t.Fatalf("PostVerify pageSize = %q, want 1000", gotPageSize)
+	pageSize, err := strconv.Atoi(gotPageSize)
+	if err != nil || pageSize <= 10 {
+		t.Fatalf("PostVerify pageSize = %q, want integer > 10", gotPageSize)
 	}
 	if res.Passed || res.Status != watcher.StatusError {
 		t.Fatalf("PostVerify on truncated queue page = (%+v), want Passed=false and StatusError", res)

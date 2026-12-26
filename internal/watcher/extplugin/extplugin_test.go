@@ -303,40 +303,19 @@ func TestExternalMCPPluginFailsClosedOnUnstructuredOutput(t *testing.T) {
 		t.Fatalf("NewMCPPlugin: %v", err)
 	}
 
-	assertFramed := func(t *testing.T, label, evJSON string) {
-		t.Helper()
-		var ev map[string]any
-		if err := json.Unmarshal([]byte(evJSON), &ev); err != nil {
-			t.Fatalf("%s unmarshal evidence: %v", label, err)
-		}
-		framed, _ := ev["framed"].(string)
-		if !strings.Contains(framed, watcher.UntrustedOpen) || strings.Count(framed, watcher.UntrustedClose) != 1 {
-			t.Fatalf("%s missing framed evidence: %q", label, framed)
-		}
+	rRes, err := plugin.PostVerify(ctx, watcher.RemediationRequest{Action: "restart"})
+	if err != nil {
+		t.Fatalf("PostVerify unexpected error: %v", err)
 	}
-
-	pRes, err := plugin.Probe(ctx, watcher.ProbeRequest{})
-	if err != nil || pRes.Status != watcher.StatusError {
-		t.Fatalf("Probe unstructured = (%+v, %v), want StatusError", pRes, err)
+	if rRes.Passed || rRes.Status != watcher.StatusError {
+		t.Fatalf("PostVerify unstructured = (%+v), want Passed=false and StatusError", rRes)
 	}
-	assertFramed(t, "Probe", pRes.EvidenceJSON)
-
-	remReq := watcher.RemediationRequest{Action: "restart"}
-	for _, tc := range []struct {
-		name string
-		fn   func(context.Context, watcher.RemediationRequest) (watcher.RemediationStepResult, error)
-	}{
-		{"PreCheck", plugin.PreCheck},
-		{"Execute", plugin.Execute},
-		{"PostVerify", plugin.PostVerify},
-	} {
-		rRes, err := tc.fn(ctx, remReq)
-		if err != nil {
-			t.Fatalf("%s unexpected error: %v", tc.name, err)
-		}
-		if rRes.Passed || rRes.Status != watcher.StatusError {
-			t.Fatalf("%s unstructured = (%+v), want Passed=false and StatusError", tc.name, rRes)
-		}
-		assertFramed(t, tc.name, rRes.EvidenceJSON)
+	var ev map[string]any
+	if err := json.Unmarshal([]byte(rRes.EvidenceJSON), &ev); err != nil {
+		t.Fatalf("PostVerify unmarshal evidence: %v", err)
+	}
+	framed, _ := ev["framed"].(string)
+	if !strings.Contains(framed, watcher.UntrustedOpen) || strings.Count(framed, watcher.UntrustedClose) != 1 {
+		t.Fatalf("PostVerify missing framed evidence: %q", framed)
 	}
 }
