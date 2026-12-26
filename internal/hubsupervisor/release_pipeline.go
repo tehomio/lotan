@@ -2025,10 +2025,29 @@ func (m *ReleasePipelineManager) SyncMainQualification(ctx context.Context, f Re
 	}
 	now := m.now()
 
+	// A recorded pass for this commit and plan is preserved across re-runs:
+	// starting a re-run (queued/in_progress) or seeing a subsequent failed
+	// re-run must never clear or downgrade a recorded pass.
+	if existing != nil && existing.Status == hubstore.ReleaseQualPassed && existing.PlanID == plan.PlanID {
+		return false, nil
+	}
+
 	for _, run := range candidates {
+		attempt := max(run.RunAttempt, 1)
 		if !strings.EqualFold(strings.TrimSpace(run.Status), "completed") {
-			if existing != nil && (existing.Status == hubstore.ReleaseQualPassed || existing.Status == hubstore.ReleaseQualFailed) {
-				return false, nil
+			if existing != nil {
+				switch existing.Status {
+				case hubstore.ReleaseQualPassed:
+					// Never downgrade a recorded pass when someone starts a re-run.
+					return false, nil
+				case hubstore.ReleaseQualFailed:
+					// Treat a higher attempt of the same run (or a newer run)
+					// after a recorded failure as pending instead of keeping the
+					// old failure.
+					if !isNewerQualAttempt(existing, run.DatabaseID, attempt) {
+						return false, nil
+					}
+				}
 			}
 			qualStatus := hubstore.ReleaseQualRunning
 			layer1Status := hubstore.ReleaseCheckRunning
@@ -2068,10 +2087,10 @@ func (m *ReleasePipelineManager) SyncMainQualification(ctx context.Context, f Re
 		conc := strings.ToLower(strings.TrimSpace(run.Conclusion))
 		switch conc {
 		case "success":
-			if sameTerminalQualRun(existing, plan.PlanID, run.DatabaseID) {
+			if sameTerminalQualRun(existing, plan.PlanID, run.DatabaseID, attempt) {
 				return false, nil
 			}
-			jobsRes, err := f.ListRunJobs(ctx, repo, run.DatabaseID, max(run.RunAttempt, 1))
+			jobsRes, err := f.ListRunJobs(ctx, repo, run.DatabaseID, attempt)
 			if err != nil {
 				return false, fmt.Errorf("listing jobs for run %d: %w", run.DatabaseID, err)
 			}
@@ -2088,7 +2107,11 @@ func (m *ReleasePipelineManager) SyncMainQualification(ctx context.Context, f Re
 			rcTag := existingRCTag
 			goldenTierA := ""
 			layer1DurationMS := layer1Job.RunMS
-			if raw, aerr := f.ReadWorkflowArtifactFile(ctx, repo, run.DatabaseID, rcSandboxReportArtifact, rcSandboxReportEntry); aerr == nil {
+			raw, aerr := f.ReadWorkflowArtifactFile(ctx, repo, run.DatabaseID, rcSandboxReportArtifact, rcSandboxReportEntry)
+			if aerr != nil && !errors.Is(aerr, hubforge.ErrArtifactNotFound) {
+				return false, fmt.Errorf("reading %s artifact for run %d: %w", rcSandboxReportArtifact, run.DatabaseID, aerr)
+			}
+			if aerr == nil {
 				if report, perr := releaseplan.ParseSandboxReport(raw); perr == nil {
 					dbRollback = report.DatabaseRollback
 					if report.RCTag != "" {
@@ -2104,6 +2127,9 @@ func (m *ReleasePipelineManager) SyncMainQualification(ctx context.Context, f Re
 						verdict = releaseplan.StatusFailed
 					}
 				}
+			}
+			if existing != nil && existing.Status == hubstore.ReleaseQualPassed && verdict != releaseplan.StatusPassed {
+				return false, nil
 			}
 			layer2Status := hubstore.ReleaseCheckSkipped
 			var layer2DurationMS int64
@@ -2138,6 +2164,7 @@ func (m *ReleasePipelineManager) SyncMainQualification(ctx context.Context, f Re
 				GoldenTierB:      goldenTierB,
 				DatabaseRollback: dbRollback,
 				WorkflowRunID:    run.DatabaseID,
+				RunAttempt:       attempt,
 				Verdict:          verdict,
 			}
 			attRaw, err := json.Marshal(rd)
@@ -2179,14 +2206,22 @@ func (m *ReleasePipelineManager) SyncMainQualification(ctx context.Context, f Re
 			return true, nil
 
 		case "failure", "timed_out", "startup_failure":
-			if sameTerminalQualRun(existing, plan.PlanID, run.DatabaseID) {
+			if existing != nil && existing.Status == hubstore.ReleaseQualPassed {
+				// Never overwrite a recorded pass with a failed re-run.
+				return false, nil
+			}
+			if sameTerminalQualRun(existing, plan.PlanID, run.DatabaseID, attempt) {
 				return false, nil
 			}
 			dbRollback := rcDatabaseRollbackDefault
 			rcTag := existingRCTag
 			goldenTierA := ""
 			var layer1DurationMS int64
-			if raw, aerr := f.ReadWorkflowArtifactFile(ctx, repo, run.DatabaseID, rcSandboxReportArtifact, rcSandboxReportEntry); aerr == nil {
+			raw, aerr := f.ReadWorkflowArtifactFile(ctx, repo, run.DatabaseID, rcSandboxReportArtifact, rcSandboxReportEntry)
+			if aerr != nil && !errors.Is(aerr, hubforge.ErrArtifactNotFound) {
+				return false, fmt.Errorf("reading %s artifact for run %d: %w", rcSandboxReportArtifact, run.DatabaseID, aerr)
+			}
+			if aerr == nil {
 				if report, perr := releaseplan.ParseSandboxReport(raw); perr == nil {
 					dbRollback = report.DatabaseRollback
 					if report.RCTag != "" {
@@ -2219,6 +2254,7 @@ func (m *ReleasePipelineManager) SyncMainQualification(ctx context.Context, f Re
 				GoldenTierB:      hubstore.ReleaseCheckSkipped,
 				DatabaseRollback: dbRollback,
 				WorkflowRunID:    run.DatabaseID,
+				RunAttempt:       attempt,
 				Verdict:          releaseplan.StatusFailed,
 			}
 			attRaw, err := json.Marshal(rd)
@@ -2266,7 +2302,7 @@ func (m *ReleasePipelineManager) SyncMainQualification(ctx context.Context, f Re
 	return false, nil
 }
 
-func sameTerminalQualRun(existing *hubstore.ReleaseQualification, planID string, runID int64) bool {
+func sameTerminalQualRun(existing *hubstore.ReleaseQualification, planID string, runID int64, attempt int) bool {
 	if existing == nil || existing.PlanID != planID {
 		return false
 	}
@@ -2274,7 +2310,25 @@ func sameTerminalQualRun(existing *hubstore.ReleaseQualification, planID string,
 		return false
 	}
 	rd, err := releaseplan.ParseReadiness([]byte(existing.AttestationJSON))
-	return err == nil && rd.WorkflowRunID == runID
+	if err != nil || rd.WorkflowRunID != runID {
+		return false
+	}
+	// Missing run_attempt in older readiness documents means attempt 1.
+	return max(rd.RunAttempt, 1) >= max(attempt, 1)
+}
+
+func isNewerQualAttempt(existing *hubstore.ReleaseQualification, runID int64, attempt int) bool {
+	if existing == nil {
+		return true
+	}
+	rd, err := releaseplan.ParseReadiness([]byte(existing.AttestationJSON))
+	if err != nil || rd.WorkflowRunID <= 0 {
+		return false
+	}
+	if runID > rd.WorkflowRunID {
+		return true
+	}
+	return runID == rd.WorkflowRunID && max(attempt, 1) > max(rd.RunAttempt, 1)
 }
 
 func findQualifyJobs(jobs []forge.ActionsJob) (layer1, layer2, attest *forge.ActionsJob) {

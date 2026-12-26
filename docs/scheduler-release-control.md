@@ -205,9 +205,13 @@ invalid-release-run-state`) until an admin cancels it.
   `main`'s tip (the `main` CI step's head) through its server forge instead of
   requiring a hub token in GitHub. It counts only a completed `push` or
   `workflow_dispatch` run on the default branch whose `rc_sandbox_layer1` and
-  `rc_attest` jobs succeeded, records failed runs as failed, and reads
-  `database_rollback` (`proven`/`unproven`, default `unproven`) from the
-  `rc-sandbox-report` artifact; it records the qualification with the plan id
+  `rc_attest` jobs succeeded, records failed runs as failed, tracks `run_attempt`
+  in the readiness document (treating a higher attempt of the same run ID after a
+  failure as pending while queued/running and re-reading it on completion, while
+  preserving a recorded pass across re-runs), and reads `database_rollback`
+  (`proven`/`unproven`, default `unproven` only on `ErrArtifactNotFound` or an
+  unparsable report; transient artifact read errors retry on the next pass) from
+  the `rc-sandbox-report` artifact; it records the qualification with the plan id
   (adopting an existing non-waived row at that SHA) and never overwrites waived
   rows (`POST .../release-qualifications` remains for manual or other posting).
   A Release Please PR is accepted on its own `head_sha` qualification or on a
@@ -234,7 +238,8 @@ invalid-release-run-state`) until an admin cancels it.
   most that hour for Flux's tag-only PR of the new version (held time again
   not counted); without it the rollout step fails and the run stops for a
   person with a card. When a verified tag-only Flux PR is ready (not draft, not
-  conflicting, not checks-held) and still has no checks after a 1-minute grace
+  conflicting, not checks-held, and its head branch lives in the rollout
+  repository itself rather than a fork) and still has no checks after a 1-minute grace
   (`ReleaseFluxChecksGrace`), the hub pushes one empty commit to its branch via
   the Git Data API (no force) to start checks — at most once per PR, recorded on
   the step before pushing so restarts and resumes never push a second one —

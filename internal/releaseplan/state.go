@@ -47,6 +47,7 @@ type Readiness struct {
 	GoldenCostUSD    float64 `json:"golden_cost_usd,omitempty"`
 	DatabaseRollback string  `json:"database_rollback,omitempty"`
 	WorkflowRunID    int64   `json:"workflow_run_id,omitempty"`
+	RunAttempt       int     `json:"run_attempt,omitempty"`
 	// Verdict is StatusPassed or StatusFailed.
 	Verdict string `json:"verdict"`
 }
