@@ -395,7 +395,7 @@ lotan release run soak extend --minutes N --reason TEXT
 lotan release run soak fail --reason TEXT
 lotan release run review --pr N --head SHA --verdict pass|fail [--findings TEXT | --findings-file PATH]
 lotan release run rerun-failed-jobs --workflow-run ID --reason TEXT  # supervisor (once per attempt) or admin
-lotan release run resume [--retry] [--note TEXT]     # admin token; without --retry, supervisor may resume green main_ci/qualification with a reason
+lotan release run resume [--retry] [--note TEXT | --reason TEXT]  # admin token; without --retry, supervisor may resume green main_ci/qualification with a reason
 lotan release run cancel [--reason TEXT]             # admin token
 lotan release run unfreeze [--reason TEXT]           # admin token; a cancelled or released run
 # a single frozen plan: POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze (admin, no CLI verb)
