@@ -380,8 +380,8 @@ func TestIdleAndPluginRecyclesWithoutPendingWakesNeverDegrade(t *testing.T) {
 		g.clock.Advance(3 * time.Minute)
 		mustReceive(t, g.drv.newSessions, fmt.Sprintf("idle recycle %d", i+1))
 	}
-	// 2 plugin-fingerprint recycles with no waiting wakes must not degrade either.
-	for i := range 2 {
+	// 3 plugin-fingerprint recycles with no waiting wakes must not degrade either.
+	for i := range 3 {
 		g.settle()
 		plugins.set(fmt.Sprintf("fp-%d", i+1))
 		g.clock.waitFor(PluginPollInterval)

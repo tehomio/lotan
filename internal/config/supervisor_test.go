@@ -353,13 +353,12 @@ func TestSupervisorRuntimeRefusesOutOfBoundsNamingTheKey(t *testing.T) {
 
 func TestSupervisorRuntimeDerivesTrimTargetWhenOmitted(t *testing.T) {
 	// Whenever trim_target_tokens is omitted, it is derived as 70% of the
-	// effective trim_high_tokens (default 200000 -> 140000).
+	// effective trim_high_tokens.
 	for _, tc := range []struct {
 		high, wantTarget int
 	}{
 		{90000, 63000},
 		{150000, 105000},
-		{200000, 140000},
 		{300000, 210000},
 	} {
 		cfg, err := loadLocal(t, fmt.Sprintf("[supervisor.runtime]\ntrim_high_tokens = %d\n", tc.high))

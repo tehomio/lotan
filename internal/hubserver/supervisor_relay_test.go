@@ -567,37 +567,3 @@ func TestSupervisorConnectFlushesHeadersBeforeAnyMessage(t *testing.T) {
 		t.Fatalf("stream.Header() before any server message = (%v, %v), ctx.Err() = %v; want non-nil metadata and nil error", md, err, ctx.Err())
 	}
 }
-
-func TestDegradedSupervisorNotReportedLiveAfterDisconnect(t *testing.T) {
-	srv, base := startServer(t, Options{AllowUnauthenticated: true})
-	hub := dial(t, base)
-	sup := newFakeSupervisor(t, srv, hub, supHello("sup-d"), ackAll)
-
-	sup.pushState(&hubpb.SupervisorRuntimeState{
-		SupervisorId:   "sup-d",
-		Degraded:       true,
-		DegradedReason: "session recycle loop",
-	})
-	waitFor(t, func() bool {
-		_, _, body := get(t, base+"/api/v1/supervisors")
-		return field(t, body, "supervisors", 0, "status") == "SUPERVISOR_STATUS_DEGRADED"
-	})
-
-	// Dropping the managed stream must never flip a degraded supervisor to LIVE.
-	sup.Close()
-	waitFor(t, func() bool { return !srv.svc.supervisorConnected("sup-d") })
-	_, _, body := get(t, base+"/api/v1/supervisors")
-	if got := field(t, body, "supervisors", 0, "status"); got == "SUPERVISOR_STATUS_LIVE" {
-		t.Fatalf("status after degraded stream drop = %v (%s), must not be LIVE", got, body)
-	}
-
-	// A terminal heartbeat reusing the same supervisor id must not inherit the stale degraded state.
-	srv.reg.HeartbeatSupervisor(&hubpb.SupervisorHeartbeat{SupervisorId: "sup-d", Host: "term-box"})
-	_, _, body = get(t, base+"/api/v1/supervisors")
-	if got := field(t, body, "supervisors", 0, "status"); got != "SUPERVISOR_STATUS_LIVE" {
-		t.Fatalf("status after terminal heartbeat = %v (%s), want LIVE", got, body)
-	}
-	if reason := field(t, body, "supervisors", 0, "degradedReason"); reason != nil && reason != "" {
-		t.Fatalf("degradedReason after terminal heartbeat = %v, want empty", reason)
-	}
-}

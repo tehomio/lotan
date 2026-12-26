@@ -203,6 +203,35 @@ func TestRegistryManagedSupervisorDegradedStatus(t *testing.T) {
 	}
 }
 
+func TestRegistryDisconnectedDegradedSupervisorNeverLive(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)}
+	reg := NewRegistry(30*time.Second, time.Hour, clock.now)
+	reg.SetSupervisorTimeouts(5*time.Minute, 30*time.Minute)
+
+	reg.ConnectSupervisorAs("sup-1", "arinn-desktop", "supervisor", nil, nil)
+	if err := reg.SetSupervisorRuntime("sup-1", &hubpb.SupervisorRuntimeState{
+		SupervisorId:   "sup-1",
+		Degraded:       true,
+		DegradedReason: "session recycle loop",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dropping the managed stream must never flip a degraded supervisor to LIVE.
+	reg.DisconnectSupervisor("sup-1")
+	list := reg.Supervisors().GetSupervisors()
+	if len(list) != 1 || list[0].GetStatus() != hubpb.SupervisorStatus_SUPERVISOR_STATUS_DEGRADED {
+		t.Fatalf("Supervisors after degraded disconnect = %v, want DEGRADED (not LIVE)", list)
+	}
+
+	// A terminal heartbeat reusing the same supervisor id must not inherit the stale degraded state.
+	reg.HeartbeatSupervisor(&hubpb.SupervisorHeartbeat{SupervisorId: "sup-1", Host: "term-box"})
+	list = reg.Supervisors().GetSupervisors()
+	if len(list) != 1 || list[0].GetStatus() != hubpb.SupervisorStatus_SUPERVISOR_STATUS_LIVE || list[0].GetDegradedReason() != "" {
+		t.Fatalf("Supervisors after terminal heartbeat = %v, want LIVE with empty DegradedReason", list)
+	}
+}
+
 // TestRegistryNeedsYouCountsOnlyCheckedSev1: needs-you holds only an open,
 // unanswered sev1 (or a legacy empty severity), and only once the hub checked
 // it or the check grace passed; everything else open and not triaging, plus
