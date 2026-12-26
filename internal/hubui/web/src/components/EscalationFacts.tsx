@@ -1,7 +1,8 @@
-// What a person needs to act on a sev1 escalation, shared by the Overview's
-// Needs you panel and the supervisor workstation: what happened, what is at
-// risk, the one thing to do, and what changed since the operator answered.
-import { Info, Siren, TrendingUp } from "lucide-react";
+// What a person needs to act on a needs-you escalation (sev1 alert or owner
+// decision), shared by the Overview's Needs you panel and the supervisor
+// workstation: what happened, what is at risk (when stated or sev1), the one
+// thing to do, and what changed since the operator answered.
+import { Info, MessageCircleQuestion, Siren, TrendingUp } from "lucide-react";
 import type { SupervisorEscalation } from "../types";
 import { cx } from "../ui";
 
@@ -13,6 +14,7 @@ export const SUGGESTED_ACTION: Record<string, string> = {
   "clear-exhausted": "Clear the exhausted run.",
   reply: "Reply with a decision.",
   "close-bead": "Close the bead.",
+  "owner-decision": "Reply with an owner decision.",
 };
 
 /** Readable names of the at-risk classes; an unknown class shows as sent. */
@@ -24,6 +26,9 @@ const AT_RISK_LABEL: Record<string, string> = {
   release: "release",
 };
 
+/** Whether a needs-you escalation is a sev1 alert (including legacy records with empty severity). */
+export const isEscalationSev1 = (e: Pick<SupervisorEscalation, "severity">) => !e.severity || e.severity === "sev1";
+
 /**
  * The sev1 badge: solid semantic danger with on-accent text (>= 4.5:1 in both
  * themes) and an icon, so it reads without color too.
@@ -33,6 +38,21 @@ export function Sev1Badge() {
     <span className={cx(PILL, "border-danger-solid bg-danger-solid tracking-wide text-on-accent uppercase")}>
       <Siren aria-hidden="true" className="size-3" />
       sev1
+    </span>
+  );
+}
+
+/**
+ * Badge for a non-sev1 escalation that still needs the owner (worker question,
+ * parked run needing human decision, held blocker, or owner-decision): warn
+ * semantic surface (>= 4.5:1 in dark and light themes) with an icon, so it
+ * reads without color and never mislabels owner decisions as sev1 alerts.
+ */
+export function DecisionNeededBadge() {
+  return (
+    <span className={cx(PILL, "border-warn/50 bg-warn-tint text-warn")}>
+      <MessageCircleQuestion aria-hidden="true" className="size-3" />
+      Decision needed
     </span>
   );
 }
@@ -99,6 +119,8 @@ export function InformationOnlyPill() {
  */
 export function NeedsYouFacts({ escalation: e, summaryId }: { escalation: SupervisorEscalation; summaryId: string }) {
   const atRisk = (e.atRisk ?? []).filter(Boolean);
+  const impact = e.impact?.trim() ?? "";
+  const showAtRisk = isEscalationSev1(e) || Boolean(impact) || atRisk.length > 0;
   const action = doThis(e);
   return (
     <>
@@ -127,23 +149,27 @@ export function NeedsYouFacts({ escalation: e, summaryId }: { escalation: Superv
           </p>
           {e.diagnosis && <p className="m-0 mt-0.5 whitespace-pre-wrap text-fg">{e.diagnosis}</p>}
         </dd>
-        <dt className="text-xs font-semibold text-muted">At risk</dt>
-        <dd className="m-0 min-w-0">
-          {e.impact ? (
-            <p className="m-0 whitespace-pre-wrap text-fg">{e.impact}</p>
-          ) : (
-            atRisk.length === 0 && <p className="m-0 text-muted">Not stated yet.</p>
-          )}
-          {atRisk.length > 0 && (
-            <ul aria-label="Classes at risk" className="m-0 mt-1 flex list-none flex-wrap gap-1 p-0">
-              {atRisk.map((r) => (
-                <li key={r} className={cx(PILL, "border-danger/40 bg-danger-tint text-danger")}>
-                  {AT_RISK_LABEL[r] ?? r}
-                </li>
-              ))}
-            </ul>
-          )}
-        </dd>
+        {showAtRisk && (
+          <>
+            <dt className="text-xs font-semibold text-muted">At risk</dt>
+            <dd className="m-0 min-w-0">
+              {impact ? (
+                <p className="m-0 whitespace-pre-wrap text-fg">{e.impact}</p>
+              ) : (
+                atRisk.length === 0 && <p className="m-0 text-muted">Not stated yet.</p>
+              )}
+              {atRisk.length > 0 && (
+                <ul aria-label="Classes at risk" className="m-0 mt-1 flex list-none flex-wrap gap-1 p-0">
+                  {atRisk.map((r) => (
+                    <li key={r} className={cx(PILL, "border-danger/40 bg-danger-tint text-danger")}>
+                      {AT_RISK_LABEL[r] ?? r}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </dd>
+          </>
+        )}
         <dt className="text-xs font-semibold text-muted">Do this</dt>
         <dd className="m-0 min-w-0 font-medium whitespace-pre-wrap text-fg">
           {action ?? <span className="font-normal text-muted">The supervisor has not named an action yet.</span>}
