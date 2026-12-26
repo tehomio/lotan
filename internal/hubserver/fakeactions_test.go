@@ -416,21 +416,45 @@ type readingBeadWriter struct {
 func (f readingBeadWriter) List(filter doltbeads.ListFilter) ([]beads.Record, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	includeClosed := slices.Contains(filter.Statuses, "all") || slices.Contains(filter.Statuses, "closed")
+	limit := filter.Limit
+	switch {
+	case limit <= 0:
+		limit = doltbeads.ListDefaultLimit
+	case limit > doltbeads.ListMaxLimit:
+		limit = doltbeads.ListMaxLimit
+	}
+	allStatuses := len(filter.Statuses) == 1 && strings.EqualFold(strings.TrimSpace(filter.Statuses[0]), "all")
 	q := strings.ToLower(strings.TrimSpace(filter.Query))
 	var out []beads.Record
 	for _, id := range f.order {
 		rec := f.records[id]
-		if !includeClosed && rec.Status == "closed" {
-			continue
+		if !allStatuses {
+			if len(filter.Statuses) == 0 {
+				if strings.EqualFold(rec.Status, "closed") {
+					continue
+				}
+			} else if !slices.ContainsFunc(filter.Statuses, func(s string) bool { return strings.EqualFold(strings.TrimSpace(s), rec.Status) }) {
+				continue
+			}
 		}
 		if filter.Label != "" && !slices.Contains(rec.Labels, filter.Label) {
 			continue
 		}
-		if q != "" && !strings.Contains(strings.ToLower(rec.ID), q) && !strings.Contains(strings.ToLower(rec.Title), q) {
+		if filter.IssueType != "" && rec.IssueType != filter.IssueType {
+			continue
+		}
+		if filter.Parent != "" && rec.Parent != filter.Parent {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(rec.ID), q) &&
+			!strings.Contains(strings.ToLower(rec.Title), q) &&
+			!slices.ContainsFunc(rec.Labels, func(l string) bool { return strings.Contains(strings.ToLower(l), q) }) {
 			continue
 		}
 		out = append(out, rec)
+		if len(out) >= limit {
+			break
+		}
 	}
 	return out, nil
 }

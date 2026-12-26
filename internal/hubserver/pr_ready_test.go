@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -411,5 +412,71 @@ func TestPRReadyExplicitBeadTwinCannotBypassGate(t *testing.T) {
 	}
 	if calls := prs.readies(); len(calls) != 0 {
 		t.Fatalf("MarkPRReady called despite gated twin bead: %+v", calls)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow
+func TestPRReadyHyphenPrefixedDottedTwinCannotBypassGate(t *testing.T) {
+	const sha = "9191919191919191919191919191919191919191"
+	bw := readingBeadWriter{fakeBeadWriter: newFakeBeadWriter(
+		beads.Record{ID: "my-app-eee5.1", Title: "gated dotted child", Status: "in_progress", Labels: []string{"gate:draft-pr"}},
+		beads.Record{ID: "zz-app-eee5-1", Title: "ungated twin", Status: "open"},
+	)}
+	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{Number: 91, Title: "feat: dotted twin", HeadRef: "sched/app-eee5-1", HeadSHA: sha, Draft: true},
+	}}
+	_, base, sup := seedPRReadyHarness(t, prs, bw)
+
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/91/ready", sup,
+		`{"headSha":"`+sha+`","reason":"checks green","beadId":"zz-app-eee5-1"}`)
+	if code != http.StatusConflict || body["error"] != "approval-required" || body["approval"] != "pending" {
+		t.Fatalf("explicit ungated twin with hyphen-prefixed dotted gated twin = %d %v, want 409 approval-required pending", code, body)
+	}
+	if calls := prs.readies(); len(calls) != 0 {
+		t.Fatalf("MarkPRReady called despite hyphen-prefixed dotted gated twin: %+v", calls)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow
+func TestPRReadyTruncatedBeadLookupFailsClosed(t *testing.T) {
+	const sha = "9292929292929292929292929292929292929292"
+	records := make([]beads.Record, 0, 502)
+	records = append(records, beads.Record{ID: "zz-fff6", Title: "ungated twin", Status: "open"})
+	for i := range 500 {
+		records = append(records, beads.Record{
+			ID:     fmt.Sprintf("noise-%04d", i),
+			Title:  "unrelated mention of fff6",
+			Status: "closed",
+		})
+	}
+	records = append(records, beads.Record{ID: "app-fff6", Title: "gated twin pushed past limit", Status: "in_progress", Labels: []string{"gate:draft-pr"}})
+	bw := readingBeadWriter{fakeBeadWriter: newFakeBeadWriter(records...)}
+	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{Number: 92, Title: "feat: truncated list", HeadRef: "sched/fff6", HeadSHA: sha, Draft: true},
+	}}
+	_, base, sup := seedPRReadyHarness(t, prs, bw)
+
+	for _, payload := range []string{
+		`{"headSha":"` + sha + `","reason":"checks green"}`,
+		`{"headSha":"` + sha + `","reason":"checks green","beadId":"zz-fff6"}`,
+	} {
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/92/ready", sup, payload)
+		if code != http.StatusConflict || body["error"] != "bead-lookup-truncated" {
+			t.Fatalf("truncated lookup (%s) = %d %v, want 409 bead-lookup-truncated", payload, code, body)
+		}
+	}
+	if calls := prs.readies(); len(calls) != 0 {
+		t.Fatalf("MarkPRReady called despite truncated bead lookup: %+v", calls)
+	}
+	rows := auditRows(t, base, testToken, "action=pr.ready")
+	found := false
+	for _, r := range rows {
+		d, _ := r["detail"].(map[string]any)
+		if r["target"] == "#92" && r["outcome"] == AuditDenied && d["refusalCode"] == "bead-lookup-truncated" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("audit rows %+v lack denied #92 with refusalCode=bead-lookup-truncated", rows)
 	}
 }

@@ -1264,7 +1264,8 @@ hub store.
   bead labels (`409 pr-needs-human`), release ownership conflicts (`409
   release-owned-by-other`), and unresolvable or mismatched beads on `epic/<id>`
   or `sched/<slug>[-g<N>]` branches (`409 bead-mismatch`, `bead-required`,
-  `bead-ambiguous`; on `sched/<slug>[-g<N>]`, `needs-human` and `gate:draft-pr`
+  `bead-ambiguous`, or `bead-lookup-truncated` if the tracker listing reaches
+  its limit; on `sched/<slug>[-g<N>]`, `needs-human` and `gate:draft-pr`
   apply if any slug-matching candidate bead across all statuses carries them,
   even when `beadId` is passed explicitly). When the PR or any candidate bead
   carries `gate:draft-pr`,

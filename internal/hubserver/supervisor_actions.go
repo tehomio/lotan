@@ -2482,6 +2482,9 @@ func (s *Server) resolvePRReadyBead(
 			var err error
 			matches, err = listBeadsForSchedSlug(br, slug)
 			if err != nil {
+				if errors.Is(err, errBeadLookupTruncated) {
+					return deny("bead-lookup-truncated", fmt.Sprintf("bead lookup for branch %q reached tracker list limit (%d); cannot verify gate labels", headRef, doltbeads.ListMaxLimit))
+				}
 				status, code := trackerStatus(err)
 				return fail(status, code, fmt.Sprintf("list beads for %q: %v", slug, err))
 			}
@@ -2552,34 +2555,55 @@ func (s *Server) resolvePRReadyBead(
 	return prReadyBeadResolution{}, true
 }
 
-func listBeadsForSchedSlug(br BeadReader, slug string) ([]beads.Record, error) {
-	matches, err := listBeadsMatchingSlug(br, slug)
-	if err != nil {
-		return nil, err
-	}
-	if strings.Contains(slug, "-") {
-		dotMatches, err := listBeadsMatchingSlug(br, strings.ReplaceAll(slug, "-", "."))
-		if err != nil {
-			return nil, err
+var errBeadLookupTruncated = errors.New("bead lookup truncated at tracker list limit")
+
+// schedSlugQueryTerm picks a case-insensitive query substring guaranteed to
+// appear in every bead ID whose worktrees.Slugify equals slug (or matches slug
+// case-insensitively). Slugify lowercases and collapses non-alphanumeric runs
+// to '-', so every alphanumeric segment of slug appears verbatim in any
+// matching ID; choosing the longest segment (breaking ties toward later
+// segments, where bead hashes live) minimizes unrelated title matches.
+func schedSlugQueryTerm(slug string) string {
+	best := ""
+	for i := 0; i < len(slug); {
+		if !isASCIIAlnum(slug[i]) {
+			i++
+			continue
 		}
-		for _, rec := range dotMatches {
-			if !slices.ContainsFunc(matches, func(m beads.Record) bool { return m.ID == rec.ID }) {
-				matches = append(matches, rec)
-			}
+		j := i + 1
+		for j < len(slug) && isASCIIAlnum(slug[j]) {
+			j++
 		}
+		if j-i >= len(best) {
+			best = slug[i:j]
+		}
+		i = j
 	}
-	return matches, nil
+	if best == "" {
+		return strings.ToLower(slug)
+	}
+	return strings.ToLower(best)
 }
 
-func listBeadsMatchingSlug(br BeadReader, query string) ([]beads.Record, error) {
-	recs, err := br.List(doltbeads.ListFilter{Statuses: []string{"all"}, Query: query})
+func isASCIIAlnum(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func listBeadsForSchedSlug(br BeadReader, slug string) ([]beads.Record, error) {
+	recs, err := br.List(doltbeads.ListFilter{
+		Statuses: []string{"all"},
+		Query:    schedSlugQueryTerm(slug),
+		Limit:    doltbeads.ListMaxLimit,
+	})
 	if err != nil {
 		return nil, err
 	}
-	slug := worktrees.Slugify(query)
+	if len(recs) >= doltbeads.ListMaxLimit {
+		return nil, errBeadLookupTruncated
+	}
 	var matches []beads.Record
 	for _, rec := range recs {
-		if worktrees.Slugify(rec.ID) == slug || strings.EqualFold(rec.ID, query) {
+		if worktrees.Slugify(rec.ID) == slug || strings.EqualFold(rec.ID, slug) {
 			matches = append(matches, rec)
 		}
 	}
