@@ -81,8 +81,7 @@ lotan loop (host, deterministic outer control plane)
 #### 1a. Full Core Skills & Workflows in Gemini Plugin (`internal/adapters/skill.go`, `internal/install/scope.go`)
 - Update `adapters.RenderUserGeminiSkills(entries []archive.Entry, coreRoot string) ([]archive.Entry, error)` (`internal/adapters/skill.go:142`):
   - Discover BOTH flat `.lotan/skills/<name>.md` AND flat `.lotan/workflows/<name>.md` entries in `entries`, skipping only `IsExcluded(name)` (`beads`, `openspec-*`), instead of filtering to `lotan-supervisor*` and `lotan-session-handoff`.
-  - Render each via `r.skillTokens(mapping, kind, name, "", dest)` using `r.tmpls[kind]` (`skill.md.tmpl` for `skills`, `workflow.md.tmpl` for `workflows`), preserving YAML `description`, `disable-model-invocation: true`, and `UserScopeSkills` lint-first `preamble`.
-  - Rewrite `mapping["pointer"]` to `` `<coreRoot>/.lotan/<kind>/<name>.md` `` (defaulting blank `coreRoot` to `~/.lotan/user-assets`; for `UserScopeSkills`, plain absolute code span or link without broken repo-relative `../` traversal).
+  - Render both `"skills"` and `"workflows"` through `r.tmpls["skills"]` (because `.lotan/adapters/templates/workflow.md.tmpl` lacks `{{pointer}}` and `{{preamble}}`) after `r.skillTokens(mapping, kind, name, "", dest)` and overwriting `mapping["pointer"]` with `` `<coreRoot>/.lotan/<kind>/<name>.md` `` (defaulting blank `coreRoot` to `~/.lotan/user-assets`; leaving `workflow.md.tmpl` unchanged for repo-scope renders), preserving YAML `description`, `disable-model-invocation: true`, and `UserScopeSkills` lint-first `preamble`.
   - Place at `UserGeminiSkillWrapperPath(name)` (`.lotan/harness/gemini/plugins/lotan/skills/<name>/SKILL.md`, installed to `~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md`).
   - Existing `verifyWith` (`internal/install/verify.go:154`) and `retireObsolete` (`internal/install/reconcile.go:738`) automatically judge stray wrappers and retire stale marker-bearing `<name>/SKILL.md` entries on `lotan update --assets-only` and rollback.
 
@@ -101,7 +100,7 @@ lotan loop (host, deterministic outer control plane)
         - Grant `run_command` ONLY when `r.reviewShell[name]` is true (`qa-breaker`).
         - Never grant `write_file`, `edit_file`, `invoke_subagent`, or MCP tools.
   - Update `isResearchSkill(name)` description from `"Run the canonical Shachar Research workflow."` to `"Run the canonical Lotan Research workflow."`.
-- Update `.lotan/adapters/templates/agy-persona.md.tmpl` to include `## Context brief`, `## Tool binding` (documenting `agy` native tools `run_command`, `read_file`, `write_file`, `edit_file`, `call_mcp_tool`, plus `lotan_run_subagent` / `lotan subagent run` for delegating step personas), and `## Step protocol` (`LIVE CONFIRMATION`, `NAVIGATION`, `SPAWN BUDGET`, mirroring `.lotan/adapters/templates/persona.md.tmpl`), omitted only for `agy-lotan-research` where `contextBrief` is omitted.
+- Update `.lotan/adapters/templates/agy-persona.md.tmpl` to render `## Context brief`, `## Tool binding` (documenting `agy` native tools `run_command`, `read_file`, `write_file`, `edit_file`, `call_mcp_tool`, plus `lotan_run_subagent` / `lotan subagent run` for delegating step personas), and `## Step protocol` (`LIVE CONFIRMATION`, `NAVIGATION`, `SPAWN BUDGET`, mirroring `.lotan/adapters/templates/persona.md.tmpl`), gated behind the same persona-only conditional token as `{{context_brief}}` so `agy-lotan-research.md` omits all three and `TestContextBriefOnPiAndAgyPersonasOnly` remains consistent.
 - Update `internal/personaaudit/boundaries.go:22`:
   ```go
   agyMutating = []string{"run_command", "write_file", "edit_file", "write_to_file", "replace_file_content", "invoke_subagent"}
@@ -164,6 +163,7 @@ Extract the protocol engine from `internal/supervisorrun/agy_acp.go` into `inter
   - For consumer repositories (`renderedDir(lc, ".agents")`), appends `--add-dir <renderedRoot>` when it exists.
   - Expands all standard placeholders (`{bead}`, `{title}`, `{worktree}`, `{run_dir}`, `{journal}`, `{repo}`, `{grants}`, `{base_branch}`, `{external_ref}`, `{model}`, `{effort}`).
   - Exports `LOTAN_AGY_FAMILY` (`"gemini"` for `agy-gemini`, `"claude"` for `agy-claude`) into `extraEnv`.
+- Update `harness.LaunchEnv` (`internal/harness/adapter.go:90-97`) so `KindAgy` resolves adapter env via an env-only helper (or passes `[]string{string(KindAgy), "acp"}`) rather than calling `BuildLaunch([]string{"agy"}, lc)`, ensuring `LOTAN_AGY_FAMILY` is reliably exported when `lotan worker` calls `harness.LaunchEnv`.
 - Export `ParseAgyACPWorkerArgv(argv []string) (AgyACPLaunchSpec, error)` separating:
   - `SubprocessArgv`: real `agy acp ...` flags (`--dangerously-skip-permissions`, `--process-per-session`, `--agent`, `--add-dir`, `--gemini-dir`, `--app-data-dir`, `--disable-telemetry`, etc.), ensuring `--process-per-session` is present and rejecting `--server`.
   - `Model`: extracted from `--model <id>` (applied via ACP `session/set_model`).
@@ -194,7 +194,7 @@ Extract the protocol engine from `internal/supervisorrun/agy_acp.go` into `inter
   1. Keep `(deny file-read* file-write* (subpath "<home>/.gemini"))`.
   2. Allow `file-read-metadata` on `<home>/.gemini`, `antigravity-cli`, `config`, `config/plugins`.
   3. Allow `file-read*` (never `file-write*`) ONLY on the exact staged host files/dirs (plus `~/.pi/agent/auth.json` when `AllowPiFailover` is true).
-  4. Stage `<StateRunDir>/agy-gemini/{antigravity-cli,config}` with symlinks to those read-only host files/dirs; inject `--gemini-dir <StateRunDir>/agy-gemini --app-data-dir <StateRunDir>/agy-gemini/antigravity-cli` into `agy acp` and export `LOTAN_AGY_GEMINI_DIR` + `LOTAN_AGY_APP_DATA_DIR` for child `agy --no-server -p` subagents.
+  4. Stage `<StateRunDir>/agy-gemini/{antigravity-cli,config}` with symlinks to those read-only host files/dirs; export `LOTAN_AGY_GEMINI_DIR=<StateRunDir>/agy-gemini` and `LOTAN_AGY_APP_DATA_DIR=<StateRunDir>/agy-gemini/antigravity-cli` via `WrapResult.EnvOverrides` (so non-`agy` test probe binaries in `IT-LIVE-03` never receive unexpected CLI flags), and have `internal/worker/acp_runner.go` + `internal/subagent/broker.go` append `--gemini-dir`/`--app-data-dir` to `agy acp` / `agy --no-server -p` when those env vars are set.
   5. Zero secret bytes are ever copied into `StateRunDir`; `Cleanup` removes staging symlinks before archival.
 
 ---
@@ -222,12 +222,12 @@ Extract the protocol engine from `internal/supervisorrun/agy_acp.go` into `inter
 #### 6b. Eliminating `Mux.WriteChars` & `Mux.DumpScreen` for ACP Workers (`internal/scheduler/`, `internal/cli/`)
 - **`internal/scheduler/deliver.go`:** `deliverPaneMessage(runDir, paneID, mux, kind, text)` checks for live `<runDir>/worker-acp.json`; if present, writes atomic `0600` `<runDir>/steer-<ts>-<rand>.json` instead of calling `mux.WriteChars(paneID, text)`. Wired into all four scheduler sites (`brief.go:67`, `refreshphase.go:339`, `reviewloop.go:280`, `throttlephase.go:281`) and `internal/cli/lifecycle_cmd.go:137` (`lotan brief`). Non-ACP panes keep `Mux.WriteChars` unchanged.
 - **Heartbeat-backed stalls, activity, and Hub `PaneDigest`:**
-  - `internal/scheduler/stalls.go`: When `<runDir>/worker-heartbeat.json` matches `run.SpawnToken`, sample `event_seq` + `last_event_at` before/after `settle`: advancing `event_seq` clears stall; `rate_limited == true` triggers `observePaneRateLimit` directly without regex screen scraping; unchanged `state_digest` confirms stall.
+  - `internal/scheduler/stalls.go` & `internal/scheduler/providerhold.go`: When `<runDir>/worker-heartbeat.json` matches `run.SpawnToken`, sample `event_seq` + `last_event_at` before/after `settle`: advancing `event_seq` clears stall; `rate_limited == true` calls a new `observePaneRateLimit` helper extracted from `observePaneScreen` in `internal/scheduler/providerhold.go` without `budget.ClassifyScreen`; unchanged `state_digest` confirms stall.
   - `internal/scheduler/paneactivity.go`: Add `workerHeartbeatActivity(runDir)` alongside git reflog / changed files / Pi & Claude session dirs.
-  - `internal/cli/hub_client.go:140`: In `PaneDigest`, prefer hashing `worker-heartbeat.json`'s `state_digest` when present (so `headless` and `agy` ACP workers report real progress digests).
+  - `internal/hubclient/actions.go` (`Actions.PaneDigest`): Read `<a.Config.RunDir(run.RunID)>/worker-heartbeat.json` (matching `run.SpawnToken`) and hash `state_digest` before falling back to `a.ScreenReader`, so `headless` and `agy` ACP workers report real progress digests while `Actions.PaneTail` and `hubScreenReader` stay untouched.
 - **Operator inspection & steering (`internal/cli/worker_attach_cmd.go`):**
   - Extend `lotan attach` with `--run <run-id>`, `--follow` (default `true` when attached to a live run), and `--steer <text>` (one-shot steer without streaming).
-  - Refuses combining `--run` with conductor-only flags (`--max-priority`, `--interval`, `--once`) with exit `2`.
+  - Refuses combining `--run` with any conductor-only flag declared on `conductAttachFlagSet` (`--max-priority`, `--interval`, `--max-ticks`, `--no-revive`, `--verbose`, `--no-reload`) with exit `2`.
   - Streams `<StateRunDir>/worker-stream.jsonl`, displays any pending `lotan ask` question, and accepts interactive lines (or `/answer <text>` / `/steer <text>` / `/quit`) writing atomic `steer-*.json` or calling the `lotan answer` journal writer. Bare `lotan attach [--max-priority N]` is 100% unchanged.
 
 ---

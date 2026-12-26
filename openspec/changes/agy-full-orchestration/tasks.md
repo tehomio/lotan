@@ -9,7 +9,7 @@
   - **Depends on:** none
   - **Files:** `internal/adapters/skill.go`, `internal/adapters/skill_test.go`, `internal/install/scope.go`, `internal/install/expected_test.go`, `internal/install/gemini_test.go`, `docs/scheduler-payload.md`
   - **Acceptance:**
-    - `adapters.RenderUserGeminiSkills(entries, coreRoot)` discovers all flat non-excluded `.lotan/skills/*.md` AND `.lotan/workflows/*.md` entries (including `lotan-build`, `lotan-research`, `lotan-drain`, `lotan-pull-request`, `lotan-ux`, `docs-arch-*`, `lotan-supervisor*`, `lotan-session-handoff`), rendering each to `.lotan/harness/gemini/plugins/lotan/skills/<name>/SKILL.md` with absolute `<coreRoot>/.lotan/{skills,workflows}/<name>.md` pointers.
+    - `adapters.RenderUserGeminiSkills(entries, coreRoot)` discovers all flat non-excluded `.lotan/skills/*.md` AND `.lotan/workflows/*.md` entries (including `lotan-build`, `lotan-research`, `lotan-drain`, `lotan-pull-request`, `lotan-ux`, `docs-arch-*`, `lotan-supervisor*`, `lotan-session-handoff`), rendering both through `r.tmpls["skills"]` with `mapping["pointer"]` rewritten to `` `<coreRoot>/.lotan/{skills,workflows}/<name>.md` `` at `.lotan/harness/gemini/plugins/lotan/skills/<name>/SKILL.md` (leaving `workflow.md.tmpl` unchanged for repo-scope renders).
     - Preserves `disable-model-invocation: true` frontmatter and `UserScopeSkills` lint-first preambles.
     - Behavioral tests in `skill_test.go`, `expected_test.go`, and `gemini_test.go` cover core skills, workflows (`lotan-build`), hidden skills, `lotan verify`, and `retireObsolete` cleanup of stale marker-bearing wrappers; bound with `@spec-ref:`.
     - `docs/scheduler-payload.md` updated; `mise run go:test` and `mise run go:lint` pass.
@@ -21,7 +21,7 @@
   - **Acceptance:**
     - `addAgy` emits canonical `agy` CLI tool names (`read_file`, `write_file`, `edit_file`, `run_command`, `call_mcp_tool`, `list_resources`, `read_resource`, `invoke_subagent`) and zero legacy IDE tool names (`list_dir`, `grep_search`, `find_by_name`, `write_to_file`, `replace_file_content`).
     - Honors `[persona.pi.<name>]` `excludeTools` and `tools`: `architecture-diagrammer` gets read + shell + MCP tools with zero `write_file`/`edit_file`; `architect` and `principal-architect` get zero `edit_file`; `build-orchestrator` and `lotan-research` get MCP + `invoke_subagent`; `role = "review"` gets zero mutating tools except `run_command` for `review_shell` (`qa-breaker`).
-    - `.lotan/adapters/templates/agy-persona.md.tmpl` includes `## Tool binding` (naming `agy` tools and `lotan_run_subagent`/`lotan subagent run`) and `## Step protocol` (`LIVE CONFIRMATION`, `NAVIGATION`, `SPAWN BUDGET`).
+    - `.lotan/adapters/templates/agy-persona.md.tmpl` includes `## Tool binding` (naming `agy` tools and `lotan_run_subagent`/`lotan subagent run`) and `## Step protocol` (`LIVE CONFIRMATION`, `NAVIGATION`, `SPAWN BUDGET`), gated behind the same persona-only token as `{{context_brief}}` so `agy-lotan-research.md` stays clean.
     - Adds `adapters.OrchestratorFloorForAgy(l, family, persona)` with unit tests.
     - Updates `personaaudit` `agyMutating` to forbid both canonical (`write_file`, `edit_file`) and legacy (`write_to_file`, `replace_file_content`) mutating tools on review personas; re-renders `.agents/agy-agents/agy-*.md`; updates `IT-ISO-07` in `internal/itest/seam_isolation_test.go` (`// itaudit:drift-reviewed=agy-full-orchestration`).
     - `mise run go:adapters:check`, `mise run go:personas:lint`, `mise run go:context:lint`, `mise run go:test`, and `mise run go:lint` pass.
@@ -57,7 +57,7 @@
     - `harness.For(config.WorkerHarnessAgy)` returns `agyAdapter{}` (`Kind() == KindAgy`).
     - `agyAdapter.BuildLaunch` enforces `agy acp`, refuses `--server`, ensures `--process-per-session`, adds `--add-dir <renderedRoot>` for consumer repos when present, expands placeholders, and exports `LOTAN_AGY_FAMILY`.
     - `ParseAgyACPWorkerArgv` cleanly separates real `agy acp` flags from `--model`, `--effort`, and trailing initial prompt argument(s).
-    - Unit tests bind `@spec-ref:`; `mise run go:test` and `mise run go:lint` pass.
+    - `harness.LaunchEnv(config.WorkerHarnessAgy, lc)` succeeds without requiring full `agy acp` argv validation and exports `LOTAN_AGY_FAMILY`; unit tests cover `LaunchEnv("agy", ...)` and bind `@spec-ref:`; `mise run go:test` and `mise run go:lint` pass.
 
 - [ ] **T6: First-class `agy` OS sandbox confinement on Linux `bwrap` (`pasta`/`proxy-only`) and macOS `sandbox-exec`**
   - **Owner:** `senior-engineer`
@@ -65,7 +65,7 @@
   - **Files:** `internal/sandbox/sandbox.go`, `internal/sandbox/bwrap.go`, `internal/sandbox/seatbelt.go`, `internal/sandbox/agy.go`, `internal/sandbox/sandbox_test.go`, `internal/sandbox/agy_test.go`, `internal/sandbox/integration_test.go`
   - **Acceptance:**
     - Keeps `~/.gemini` completely masked for all non-`agy` harnesses.
-    - When `Spec.Harness == "agy"`, denies host `~/.gemini` by default (never exposing `conversations/`, `brain/`, `history.jsonl`, `mcp_oauth_tokens.json`, `daemon/`, `persistent_terminals/`, or `mcp_config.json`), binds/stages isolated RW `AgyAppDataDir`, stages only read-only credential/runtime files and `~/.gemini/config/plugins/lotan` (refusing escaping symlinks, zero secret copies written to `StateRunDir`), and exposes `~/.pi/agent/auth.json` strictly read-only when `Spec.AllowPiFailover` is true.
+    - When `Spec.Harness == "agy"`, denies host `~/.gemini` by default (never exposing `conversations/`, `brain/`, `history.jsonl`, `mcp_oauth_tokens.json`, `daemon/`, `persistent_terminals/`, or `mcp_config.json`), binds/stages isolated RW `AgyAppDataDir`, stages only read-only credential/runtime files and `~/.gemini/config/plugins/lotan` (refusing escaping symlinks, zero secret copies written to `StateRunDir`; on macOS Seatbelt exports `LOTAN_AGY_GEMINI_DIR` and `LOTAN_AGY_APP_DATA_DIR` via `WrapResult.EnvOverrides` without mutating non-`agy` probe argv), and exposes `~/.pi/agent/auth.json` strictly read-only when `Spec.AllowPiFailover` is true.
     - Verified across `bwrap` (`full`, `isolated` via `pasta`, `proxy-only` via `_sandbox-proxy-bridge`, `none`) and `sandbox-exec` (`full`, `proxy-only`, `none`; fails closed on `isolated`).
     - Unit tests bind `@spec-ref:`; `mise run go:test` and `mise run go:lint` pass.
 
@@ -87,7 +87,7 @@
   - **Files:** `internal/worker/worker.go`, `internal/worker/acp_runner.go`, `internal/worker/acp_runner_test.go`, `internal/worker/steer.go`, `internal/worker/steer_test.go`, `internal/cli/worker_cmd.go`, `internal/cli/worker_cmd_test.go`
   - **Acceptance:**
     - Adds `--harness` and `--oneshot` flags to `lotan worker`; populates `SandboxSpec.AgyAppDataDir` and `AllowPiFailover`.
-    - Drives sandboxed `agy acp --process-per-session` over stdio JSON-RPC 2.0 via `internal/agyacp`, injecting `lotan subagent mcp` into `session/new` `mcpServers` and `systemPrompt.append`, applying `session/set_model`, and sending the initial prompt.
+    - Drives sandboxed `agy acp --process-per-session` over stdio JSON-RPC 2.0 via `internal/agyacp` (appending `--gemini-dir`/`--app-data-dir` from `WrapResult.EnvOverrides` when present on macOS Seatbelt), injecting `lotan subagent mcp` into `session/new` `mcpServers` and `systemPrompt.append`, applying `session/set_model`, and sending the initial prompt.
     - Streams formatted logs to stdout and bounded rolling `<StateRunDir>/worker-stream.jsonl`, writes atomic `0600` `worker-acp.json` and `worker-heartbeat.json`, polls atomic `0600` `steer-*.json` -> `acpClient.Steer`, and enforces clean `Abort`/process-group teardown on `SIGINT`/`SIGTERM`.
     - Unit tests bind `@spec-ref:`; `mise run go:test`, `mise run go:test:race`, and `mise run go:lint` pass.
 
@@ -107,22 +107,22 @@
 - [ ] **T10: Scheduler `agy` pane model resolution, ACP steering delivery, heartbeat stalls/activity, and `main-sync --oneshot`**
   - **Owner:** `mid-engineer`
   - **Depends on:** T2, T5, T7, T8
-  - **Files:** `internal/scheduler/deliver.go`, `internal/scheduler/panemodel.go`, `internal/scheduler/paneorchestrator.go`, `internal/scheduler/spawnpane.go`, `internal/scheduler/brief.go`, `internal/scheduler/refreshphase.go`, `internal/scheduler/reviewloop.go`, `internal/scheduler/throttlephase.go`, `internal/scheduler/stalls.go`, `internal/scheduler/paneactivity.go`, `internal/scheduler/mainsync.go`, `internal/scheduler/panemodel_harness_test.go`, `internal/scheduler/paneorchestrator_test.go`, `internal/scheduler/agy_acp_scheduler_test.go`
+  - **Files:** `internal/scheduler/deliver.go`, `internal/scheduler/panemodel.go`, `internal/scheduler/paneorchestrator.go`, `internal/scheduler/spawnpane.go`, `internal/scheduler/brief.go`, `internal/scheduler/refreshphase.go`, `internal/scheduler/reviewloop.go`, `internal/scheduler/throttlephase.go`, `internal/scheduler/stalls.go`, `internal/scheduler/providerhold.go`, `internal/scheduler/paneactivity.go`, `internal/scheduler/mainsync.go`, `internal/scheduler/panemodel_harness_test.go`, `internal/scheduler/paneorchestrator_test.go`, `internal/scheduler/agy_acp_scheduler_test.go`
   - **Acceptance:**
     - `panemodel`/`paneorchestrator` resolve Build, Research, and Acceptance models/efforts from 4-layer `agy-tiers.toml` for `[worker] harness = "agy"`, apply `OrchestratorFloorForAgy`, and map `"agy-gemini"`/`"agy-claude"` to `ThrottleOrders`.
     - `spawnpane.go` passes `--harness agy` to `lotan worker`; `mainsync.go` wraps `agy acp` via `lotan worker --oneshot` under `[worker] harness = "agy"`.
     - `deliverPaneMessage` writes atomic `steer-*.json` when `worker-acp.json` is active across `brief.go`, `refreshphase.go`, `reviewloop.go`, and `throttlephase.go` (falling back to `Mux.WriteChars` for non-ACP panes).
-    - `stalls.go` and `paneactivity.go` read `worker-heartbeat.json` (detecting streaming progress and structured rate limits without calling `Mux.DumpScreen`).
+    - `stalls.go`, `providerhold.go` (new `observePaneRateLimit` helper extracted from `observePaneScreen`), and `paneactivity.go` read `worker-heartbeat.json` (detecting streaming progress and structured rate limits without calling `Mux.DumpScreen` or `budget.ClassifyScreen`).
     - Unit tests cover all paths and bind `@spec-ref:`; `mise run go:test` and `mise run go:lint` pass.
 
 - [ ] **T11: Operator inspection and steering via `lotan attach --run`, ACP-aware `lotan brief`, and heartbeat-backed Hub `PaneDigest`**
   - **Owner:** `mid-engineer`
   - **Depends on:** T7, T8
-  - **Files:** `internal/cli/conduct.go`, `internal/cli/conduct_flags.go`, `internal/cli/worker_attach_cmd.go`, `internal/cli/worker_attach_cmd_test.go`, `internal/cli/lifecycle_cmd.go`, `internal/cli/lifecycle_cmd_test.go`, `internal/cli/hub_client.go`, `internal/cli/hub_client_test.go`
+  - **Files:** `internal/cli/conduct.go`, `internal/cli/conduct_flags.go`, `internal/cli/worker_attach_cmd.go`, `internal/cli/worker_attach_cmd_test.go`, `internal/cli/lifecycle_cmd.go`, `internal/cli/lifecycle_cmd_test.go`, `internal/hubclient/actions.go`, `internal/hubclient/actions_test.go`
   - **Acceptance:**
-    - `lotan attach --run <run-id> [--follow] [--steer TEXT]` streams `<StateRunDir>/worker-stream.jsonl`, displays pending `lotan ask` prompts, and delivers operator steering via `steer-*.json` (or answers via journal); refuses combining `--run` with `--max-priority` / conductor flags (exit `2`); preserves bare `lotan attach [--max-priority N]` unchanged.
+    - `lotan attach --run <run-id> [--follow] [--steer TEXT]` streams `<StateRunDir>/worker-stream.jsonl`, displays pending `lotan ask` prompts, and delivers operator steering via `steer-*.json` (or answers via journal); refuses combining `--run` with any conductor-only flag on `conductAttachFlagSet` (`--max-priority`, `--interval`, `--max-ticks`, `--no-revive`, `--verbose`, `--no-reload`) with exit `2`; preserves bare `lotan attach [--max-priority N]` unchanged.
     - `lotan brief --run <id> <text>` delivers via `steer-*.json` when `worker-acp.json` is active (no `Mux.WriteChars` required).
-    - Hub `PaneDigest` (`hub_client.go:140`) hashes `worker-heartbeat.json` `state_digest` when present, enabling non-empty digests on `headless` ACP workers.
+    - Hub `Actions.PaneDigest` (`internal/hubclient/actions.go`) reads `<a.Config.RunDir(run.RunID)>/worker-heartbeat.json` (matching `run.SpawnToken`) and hashes `state_digest` before falling back to `a.ScreenReader`, enabling non-empty digests on `headless` ACP workers while leaving `Actions.PaneTail` untouched.
     - Unit tests bind `@spec-ref:`; `mise run go:test` and `mise run go:lint` pass.
 
 ## Wave 5 — Integration Journeys, Architecture/Docs, & Audit Verification
@@ -130,7 +130,7 @@
 - [ ] **T12: Tier-1 `agy` worker orchestration & dual-family throttle journeys (`IT-COND-12`, `IT-THR-05`) and Tier-2 live `agy` sandbox leg (`IT-LIVE-03`)**
   - **Owner:** `mid-engineer`
   - **Depends on:** T9, T10, T11
-  - **Files:** `internal/itest/shims_test.go`, `internal/itest/seam_conductor_test.go`, `internal/itest/seam_throttle_test.go`, `internal/itest/seam_trust_test.go`, `internal/itest/live/seam_sandbox_live_test.go`
+  - **Files:** `internal/itest/shims_test.go`, `internal/itest/seam_conductor_test.go`, `internal/itest/seam_throttle_test.go`, `internal/itest/live/seam_sandbox_live_test.go`
   - **Acceptance:**
     - Extends `agyShim` (`shims_test.go`) for one-shot `agy --no-server -p` subagent calls with per-family 429 fault injection and `agy usage --json`.
     - Adds `IT-COND-12` (full `agy` ACP worker spawn, subagent cross-family failover `agy-3p -> pi-anthropic -> agy-gemini`, run-dir steering brief + `lotan attach --run --steer`, heartbeat stall check, clean reap; zero `time.Sleep`).
