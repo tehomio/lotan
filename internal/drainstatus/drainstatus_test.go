@@ -195,6 +195,19 @@ func TestMeasureEntries(t *testing.T) {
 			}),
 		},
 		{
+			// Naming a one-bead drain waives no-auto, and only an epic drain wedges.
+			name: "a one-bead drain, blocked, waives no-auto and never wedges",
+			setup: func(tr *tracker) {
+				tr.f.Records["B"] = beads.Bead("B", "Blocked bead", beads.WithStatus("blocked"), beads.WithLabels([]string{"needs-human", "no-auto"}))
+				tr.f.Statuses["B"] = "blocked"
+			},
+			entry: drains.Entry{ID: "B", Kind: drains.KindBead},
+			want: want(Entry{
+				ID: "B", Kind: "bead", Title: "Blocked bead", Status: "blocked", Priority: 1,
+				Total: 1, Blocked: ids("B"), NeedsHuman: ids("B"),
+			}),
+		},
+		{
 			name: "a one-bead drain, open behind a blocker",
 			setup: func(tr *tracker) {
 				tr.f.Records["B"] = beads.Bead("B", "Lone bead", needsHuman, beads.WithBlockedBy("ext"))
@@ -716,4 +729,21 @@ func TestMeasureAppliesBlocksOnEpicsInsideTheTree(t *testing.T) {
 			t.Fatalf("entry = %+v, want wedged with reason %q", got, wantReason)
 		}
 	})
+}
+
+// A blocked one-bead drain labelled no-auto waits on its block, not on a
+// no-auto consent its drain entry already gave.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`drain status` is the CLI-owned drain measurement
+func TestIdleWaitReasonsNameABlockedOneBeadDrainBlocked(t *testing.T) {
+	tr := newTracker()
+	tr.f.Records["B2"] = beads.Bead("B2", "Held bead", beads.WithStatus("blocked"), beads.WithLabels([]string{"no-auto"}))
+	tr.f.Statuses["B2"] = "blocked"
+
+	report, err := Measure([]drains.Entry{{ID: "B2", Kind: drains.KindBead}}, "drains", tr.f)
+	if err != nil {
+		t.Fatalf("Measure: %v", err)
+	}
+	if got, want := IdleWaitReasons(report.Entries, false, nil), []string{"B2 (blocked)"}; !slices.Equal(got, want) {
+		t.Errorf("IdleWaitReasons = %q, want %q", got, want)
+	}
 }

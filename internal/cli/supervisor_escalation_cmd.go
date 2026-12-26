@@ -119,7 +119,7 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 		fset.StringVar(&f.Summary, "summary", "", "one-line summary")
 		fset.StringVar(&f.Diagnosis, "diagnosis", "", "root-cause diagnosis")
 		fset.StringVar(&f.Recommendation, "recommendation", "", "recommended next step")
-		fset.StringVar(&f.SuggestedAction, "action", "", "clear-exhausted, reply or close-bead")
+		fset.StringVar(&f.SuggestedAction, "action", "", "clear-exhausted, reply, close-bead or owner-decision")
 		fset.StringVar(&f.ClientID, "client", "", "Hub client id it concerns")
 		fset.StringVar(&f.RunID, "run", "", "run id it concerns")
 		fset.StringVar(&f.BeadID, "bead", "", "bead id it concerns")

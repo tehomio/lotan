@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubclient"
@@ -271,4 +272,248 @@ func TestHubDrainsSendsDeclaredActorHeader(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDrainStatusReportsFleetIdleWaitingForDecisionsHub(t *testing.T) {
+	t.Run("hub mode reports pending questions and needs_you escalations when 0 workable", func(t *testing.T) {
+		drainList := &hubpb.HubDrainList{
+			HubRepoId: "acme/app",
+			Drains: []*hubpb.HubDrainEntry{{
+				BeadId: "ep-1",
+				Kind:   "epic",
+				Progress: &hubpb.DrainView{
+					Id: "ep-1", Kind: "epic", Priority: 1, Total: 3, Closed: 1, Workable: 0,
+					NeedsHuman: []string{"ep-1.3"},
+					Wedged:     true,
+				},
+			}},
+		}
+		clients := &hubpb.ClientList{
+			Clients: []*hubpb.ClientInfo{{
+				ClientId:  "worker-1",
+				HubRepoId: "acme/app",
+				Status:    hubpb.ClientStatus_CLIENT_STATUS_LIVE,
+			}},
+		}
+		clientState := &hubpb.RepoState{
+			Board: &hubpb.BoardView{
+				Fleet: &hubpb.FleetView{
+					InProgress: []*hubpb.RunView{{
+						Run: "ep-1.2", Bead: "ep-1.2", NeedsInput: true,
+					}},
+					Questions: []*hubpb.QuestionView{{
+						Run: "ep-1.2", QuestionId: "q-1", Question: "Approve $50 spend?",
+					}},
+				},
+			},
+		}
+		supervisors := &hubpb.SupervisorList{
+			Supervisors: []*hubpb.SupervisorInfo{{
+				SupervisorId: "sup-1",
+				Status:       hubpb.SupervisorStatus_SUPERVISOR_STATUS_LIVE,
+			}},
+		}
+		supRuntime := &hubpb.SupervisorRuntimeState{
+			SupervisorId: "sup-1",
+			Escalations: []*hubpb.SupervisorEscalation{
+				{
+					Id: "esc-1", Repo: "acme/app", BeadId: "ep-1.3",
+					Kind: "parked-needs-human", Disposition: "needs_decision",
+					Severity: "sev2", NeedsYou: true,
+					Summary: "ep-1.3 parked: needs human decision",
+				},
+				{
+					Id: "esc-other", Repo: "other/repo", BeadId: "oth-1",
+					Kind: "worker-question", Disposition: "needs_decision",
+					NeedsYou: true, Summary: "unrelated repo question",
+				},
+			},
+		}
+
+		srv := startProtoHubRoutes(t, map[string]proto.Message{
+			"/api/v1/repos/acme/app/drains":     drainList,
+			"/api/v1/repos/acme%2Fapp/drains":   drainList,
+			"/api/v1/clients":                   clients,
+			"/api/v1/clients/worker-1/state":    clientState,
+			"/api/v1/supervisors":               supervisors,
+			"/api/v1/supervisors/sup-1/runtime": supRuntime,
+		})
+
+		var stdout, stderr bytes.Buffer
+		h := &hubDrains{base: srv.URL, repoID: "acme/app", client: srv.Client(), stdout: &stdout, stderr: &stderr}
+		if code := h.list("", true); code != exitOK {
+			t.Fatalf("list(status=true) = %d, stderr=%q", code, stderr.String())
+		}
+		out := stdout.String()
+		if !strings.Contains(out, "the fleet is idle, it waits for: ") {
+			t.Fatalf("missing fleet-idle line:\n%s", out)
+		}
+		if !strings.Contains(out, "Approve $50 spend?") || !strings.Contains(out, "ep-1.3 parked: needs human decision") {
+			t.Fatalf("fleet-idle line missing expected decisions:\n%s", out)
+		}
+		if strings.Contains(out, "unrelated repo question") {
+			t.Fatalf("fleet-idle line leaked escalation from another repo:\n%s", out)
+		}
+	})
+
+	t.Run("hub mode falls back gracefully to progress needs-human/no-auto/blocked on endpoint errors", func(t *testing.T) {
+		srv := testHubDrainsServer(t, &hubpb.HubDrainList{
+			HubRepoId: "acme/app",
+			Drains: []*hubpb.HubDrainEntry{{
+				BeadId: "ep-1",
+				Kind:   "epic",
+				Progress: &hubpb.DrainView{
+					Id: "ep-1", Kind: "epic", Priority: 1, Total: 2, Closed: 0, Workable: 0,
+					NeedsHuman: []string{"ep-1.1"},
+					NoAuto:     []string{"ep-1.2"},
+					Wedged:     true,
+				},
+			}},
+		})
+		var stdout, stderr bytes.Buffer
+		h := &hubDrains{base: srv.URL, repoID: "acme/app", client: srv.Client(), stdout: &stdout, stderr: &stderr}
+		if code := h.list("", true); code != exitOK {
+			t.Fatalf("list(status=true) = %d, stderr=%q", code, stderr.String())
+		}
+		out := stdout.String()
+		want := "the fleet is idle, it waits for: ep-1.1 (needs-human); ep-1.2 (no-auto)\n"
+		if !strings.Contains(out, want) {
+			t.Fatalf("fallback output missing %q:\n%s", want, out)
+		}
+	})
+
+	t.Run("hub mode omits fleet idle line when workable or active non-input run exists", func(t *testing.T) {
+		srv := testHubDrainsServer(t, &hubpb.HubDrainList{
+			HubRepoId: "acme/app",
+			Drains: []*hubpb.HubDrainEntry{{
+				BeadId: "ep-1",
+				Kind:   "epic",
+				Progress: &hubpb.DrainView{
+					Id: "ep-1", Kind: "epic", Priority: 1, Total: 2, Closed: 0, Workable: 1,
+					NeedsHuman: []string{"ep-1.2"},
+				},
+			}},
+		})
+		var stdout, stderr bytes.Buffer
+		h := &hubDrains{base: srv.URL, repoID: "acme/app", client: srv.Client(), stdout: &stdout, stderr: &stderr}
+		if code := h.list("", true); code != exitOK {
+			t.Fatalf("list(status=true) = %d, stderr=%q", code, stderr.String())
+		}
+		if strings.Contains(stdout.String(), "the fleet is idle, it waits for:") {
+			t.Fatalf("workable hub drain must omit fleet-idle line:\n%s", stdout.String())
+		}
+
+		// 0 workable, but a live worker has an active non-input run in progress -> omit line.
+		drains2 := &hubpb.HubDrainList{
+			HubRepoId: "acme/app",
+			Drains: []*hubpb.HubDrainEntry{{
+				BeadId: "ep-1", Kind: "epic",
+				Progress: &hubpb.DrainView{
+					Id: "ep-1", Kind: "epic", Priority: 1, Total: 2, Closed: 0, Workable: 0,
+					NeedsHuman: []string{"ep-1.2"},
+				},
+			}},
+		}
+		srv2 := startProtoHubRoutes(t, map[string]proto.Message{
+			"/api/v1/repos/acme/app/drains":   drains2,
+			"/api/v1/repos/acme%2Fapp/drains": drains2,
+			"/api/v1/clients": &hubpb.ClientList{
+				Clients: []*hubpb.ClientInfo{{
+					ClientId: "worker-1", HubRepoId: "acme/app", Status: hubpb.ClientStatus_CLIENT_STATUS_LIVE,
+				}},
+			},
+			"/api/v1/clients/worker-1/state": &hubpb.RepoState{
+				Board: &hubpb.BoardView{
+					Fleet: &hubpb.FleetView{
+						InProgress: []*hubpb.RunView{{Run: "ep-1.1", Bead: "ep-1.1", NeedsInput: false}},
+					},
+				},
+			},
+		})
+
+		stdout.Reset()
+		stderr.Reset()
+		h2 := &hubDrains{base: srv2.URL, repoID: "acme/app", client: srv2.Client(), stdout: &stdout, stderr: &stderr}
+		if code := h2.list("", true); code != exitOK {
+			t.Fatalf("list(status=true) = %d, stderr=%q", code, stderr.String())
+		}
+		if strings.Contains(stdout.String(), "the fleet is idle, it waits for:") {
+			t.Fatalf("active in-progress hub worker must omit fleet-idle line:\n%s", stdout.String())
+		}
+	})
+
+	t.Run("filtered hub drain status judges fleet idleness across all active drains", func(t *testing.T) {
+		srv := testHubDrainsServer(t, &hubpb.HubDrainList{
+			HubRepoId: "acme/app",
+			Drains: []*hubpb.HubDrainEntry{
+				{
+					BeadId: "A", Kind: "epic",
+					Progress: &hubpb.DrainView{
+						Id: "A", Kind: "epic", Priority: 1, Total: 1, Closed: 0, Workable: 0,
+						NeedsHuman: []string{"a-held"}, Wedged: true,
+					},
+				},
+				{
+					BeadId: "B", Kind: "epic",
+					Progress: &hubpb.DrainView{
+						Id: "B", Kind: "epic", Priority: 1, Total: 2, Closed: 0, Workable: 2,
+					},
+				},
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		h := &hubDrains{base: srv.URL, repoID: "acme/app", client: srv.Client(), stdout: &stdout, stderr: &stderr}
+		if code := h.list("A", true); code != exitOK {
+			t.Fatalf("list(A, status=true) = %d, stderr=%q", code, stderr.String())
+		}
+		if strings.Contains(stdout.String(), "the fleet is idle, it waits for:") {
+			t.Fatalf("filtered hub status A must omit fleet-idle line while drain B has workable work:\n%s", stdout.String())
+		}
+
+		// When unrelated drain B has no measured progress (nil), filtered hub
+		// status A still exits 0 and omits the fleet-idle line.
+		srvUnmeasured := testHubDrainsServer(t, &hubpb.HubDrainList{
+			HubRepoId: "acme/app",
+			Drains: []*hubpb.HubDrainEntry{
+				{
+					BeadId: "A", Kind: "epic",
+					Progress: &hubpb.DrainView{
+						Id: "A", Kind: "epic", Priority: 1, Total: 1, Closed: 0, Workable: 0,
+						NeedsHuman: []string{"a-held"}, Wedged: true,
+					},
+				},
+				{BeadId: "B", Kind: "epic"},
+			},
+		})
+		stdout.Reset()
+		stderr.Reset()
+		hUnmeasured := &hubDrains{base: srvUnmeasured.URL, repoID: "acme/app", client: srvUnmeasured.Client(), stdout: &stdout, stderr: &stderr}
+		if code := hUnmeasured.list("A", true); code != exitOK {
+			t.Fatalf("list(A, status=true) with unmeasured B = %d, stderr=%q", code, stderr.String())
+		}
+		if strings.Contains(stdout.String(), "the fleet is idle, it waits for:") {
+			t.Fatalf("filtered hub status A must omit fleet-idle line when drain B has nil progress:\n%s", stdout.String())
+		}
+	})
+
+	t.Run("hub fallback omits fleet idle line when endpoints fail and drain is not wedged", func(t *testing.T) {
+		srv := testHubDrainsServer(t, &hubpb.HubDrainList{
+			HubRepoId: "acme/app",
+			Drains: []*hubpb.HubDrainEntry{{
+				BeadId: "ep-1", Kind: "epic",
+				Progress: &hubpb.DrainView{
+					Id: "ep-1", Kind: "epic", Priority: 1, Total: 2, Closed: 0, Workable: 0,
+					NeedsHuman: []string{"ep-1.1"}, Wedged: false,
+				},
+			}},
+		})
+		var stdout, stderr bytes.Buffer
+		h := &hubDrains{base: srv.URL, repoID: "acme/app", client: srv.Client(), stdout: &stdout, stderr: &stderr}
+		if code := h.list("", true); code != exitOK {
+			t.Fatalf("list(status=true) = %d, stderr=%q", code, stderr.String())
+		}
+		if strings.Contains(stdout.String(), "the fleet is idle, it waits for:") {
+			t.Fatalf("unwedged hub fallback must omit fleet-idle line when live endpoints are unreadable:\n%s", stdout.String())
+		}
+	})
 }

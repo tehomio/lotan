@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 // liveStates are the non-terminal lease states: a bead in one has a lease.
@@ -399,7 +402,7 @@ func (d *Dispatcher) applyReportLocked(ctx context.Context, l hubstore.Lease, no
 			}
 		}
 	case outcome == OutcomeParked:
-		err = tr.Block(l.BeadID, fmt.Sprintf("%s %s parked: %s", NoteLeaseParked, who, detail))
+		err = tr.Block(l.BeadID, FormatLeaseParkedNote(l.LeaseID, l.WorkerClientID, l.FencingToken, detail))
 	default:
 		err = tr.Release(l.BeadID, fmt.Sprintf("%s %s ended %s: %s", NoteLeaseFailed, who, outcome, detail))
 	}
@@ -424,7 +427,106 @@ func (d *Dispatcher) applyReportLocked(ctx context.Context, l hubstore.Lease, no
 	if !beadGone && outcome == OutcomeCompleted && l.Workflow != events.WorkflowResearch {
 		d.removeClosedBeadDrainLocked(ctx, l.HubRepoID, l.BeadID)
 	}
+	if !beadGone && outcome == OutcomeParked && l.Workflow != events.WorkflowAcceptance {
+		d.queueParkedWakeLocked(tr, l, detail)
+	}
 	d.queueVaultRevokeLocked(l.LeaseID)
 	d.Wake()
 	return nil
+}
+
+// FormatLeaseParkedNote formats the tracker note written when a worker parks a
+// lease so producers and parsers share the exact "[hub-lease-parked] ... parked: <reason>" shape.
+func FormatLeaseParkedNote(leaseID, workerClientID string, fencingToken uint32, reason string) string {
+	return fmt.Sprintf("%s lease %s on worker %s (fencing_token %d) parked: %s",
+		NoteLeaseParked, leaseID, workerClientID, fencingToken, reason)
+}
+
+// parkedPRRefRes match pull request references in park reasons and bead notes
+// ("PR #N" and ".../pull/N") so the immediate park wake matches UnblockFlow's
+// ParkAwaitsOwner predicate and is not pruned on the next unblock tick.
+var parkedPRRefRes = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bPR\s*#(\d+)`),
+	regexp.MustCompile(`(?i)/pull/(\d+)`),
+}
+
+// queueParkedWakeLocked builds and queues a WakeParkedNeedsHuman wake when a
+// parked bead awaits an owner decision (supervisorflows.ParkAwaitsOwner). It
+// uses supervisorflows.ParkedNeedsHumanWake with clientID "hub:<hub_repo_id>"
+// and repo "<hub_repo_id>" so its DedupKey matches UnblockFlow's hub adapter.
+func (d *Dispatcher) queueParkedWakeLocked(tr beads.Client, l hubstore.Lease, detail string) {
+	p := supervisorflows.UnblockParked{
+		Bead:   l.BeadID,
+		Reason: detail,
+	}
+	if rec, err := tr.Show(l.BeadID); err == nil {
+		p.Labels = slices.Clone(rec.Labels)
+		p.OpenBlockers, p.ClosedBlockers = splitParkedBlockers(tr, rec)
+		p.PRs = parkedPRRefs(detail, rec.Notes)
+	} else {
+		p.PRs = parkedPRRefs(detail)
+	}
+	if !supervisorflows.ParkAwaitsOwner(p) {
+		return
+	}
+	w := supervisorflows.ParkedNeedsHumanWake("hub:"+l.HubRepoID, l.HubRepoID, p)
+	if l.WorkerClientID != "" {
+		w.Facts["worker_client"] = l.WorkerClientID
+	}
+	d.wakeQueue = append(d.wakeQueue, w)
+}
+
+func splitParkedBlockers(tr beads.Client, rec beads.Record) (open, closed []string) {
+	seen := map[string]bool{}
+	for _, dep := range rec.Dependencies {
+		var id string
+		var isOpen bool
+		switch {
+		case strings.EqualFold(dep.DependencyType, beads.BlockingDependency) && dep.ID != "":
+			id = dep.ID
+			_, satisfied := beads.SatisfiedStatuses[strings.ToLower(dep.Status)]
+			isOpen = !satisfied
+		case strings.EqualFold(dep.Type, beads.BlockingDependency) && dep.DependsOnID != "":
+			id = dep.DependsOnID
+			status, err := tr.StatusOf(id)
+			if err != nil {
+				isOpen = true
+			} else {
+				_, satisfied := beads.SatisfiedStatuses[strings.ToLower(status)]
+				isOpen = !satisfied
+			}
+		default:
+			continue
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if isOpen {
+			open = append(open, id)
+		} else {
+			closed = append(closed, id)
+		}
+	}
+	return open, closed
+}
+
+func parkedPRRefs(texts ...string) []supervisorflows.UnblockPRRef {
+	text := strings.Join(texts, "\n")
+	var out []supervisorflows.UnblockPRRef
+	seen := map[int]bool{}
+	for _, re := range parkedPRRefRes {
+		for _, m := range re.FindAllStringSubmatch(text, -1) {
+			if len(m) < 2 {
+				continue
+			}
+			n, err := strconv.Atoi(m[1])
+			if err != nil || n <= 0 || seen[n] {
+				continue
+			}
+			seen[n] = true
+			out = append(out, supervisorflows.UnblockPRRef{Number: n})
+		}
+	}
+	return out
 }

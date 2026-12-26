@@ -190,6 +190,7 @@ func (e *EscalationStore) Record(ctx context.Context, f EscalationFields) (rec E
 			Disposition: EscalationDispositionNeedsDecision,
 			CreatedAt:   now, UpdatedAt: now,
 		}
+		f.apply(&cand)
 		f.applyClassification(&cand)
 		deriveRecord(&cand)
 		i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool {
@@ -207,7 +208,6 @@ func (e *EscalationStore) Record(ctx context.Context, f EscalationFields) (rec E
 			i = slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return sameSubject(x.Subject, cand.Subject) })
 		}
 		if i < 0 {
-			f.apply(&cand)
 			if mem, ok := answerFor(s, cand.Subject); ok {
 				applyAnswerMemory(&cand, mem)
 				if worse, what := supervisorflows.Worse(mem.Snapshot, cand.snapshot()); worse {
@@ -233,6 +233,7 @@ func (e *EscalationStore) Record(ctx context.Context, f EscalationFields) (rec E
 			r.Cause = prev.Cause
 		}
 		classifyRecord(r)
+		rederiveOwnerDecisionSubject(r, prev)
 		keepWorstState(r, prev)
 		reopenIfWorse(s, r, before)
 		r.UpdatedAt = now
@@ -273,10 +274,12 @@ func (e *EscalationStore) Update(ctx context.Context, id string, f EscalationFie
 		}
 		found = true
 		r := &s.Escalations[i]
+		prev := *r
 		before := r.snapshot()
 		f.apply(r)
 		f.applyClassification(r)
 		classifyRecord(r)
+		rederiveOwnerDecisionSubject(r, prev)
 		reopenIfWorse(s, r, before)
 		if f.Escalate && r.IsTriaging() {
 			r.Disposition = EscalationDispositionNeedsDecision
@@ -508,11 +511,24 @@ func (f EscalationFields) apply(r *EscalationRecord) {
 
 func validEscalationAction(a string) error {
 	switch a {
-	case "", EscalationActionClearExhausted, EscalationActionReply, EscalationActionCloseBead:
+	case "", EscalationActionClearExhausted, EscalationActionReply, EscalationActionCloseBead, supervisorflows.OwnerDecisionAction:
 		return nil
 	}
-	return fmt.Errorf("%w: action must be %s, %s or %s", ErrInvalidEscalation,
-		EscalationActionClearExhausted, EscalationActionReply, EscalationActionCloseBead)
+	return fmt.Errorf("%w: action must be %s, %s, %s or %s", ErrInvalidEscalation,
+		EscalationActionClearExhausted, EscalationActionReply, EscalationActionCloseBead, supervisorflows.OwnerDecisionAction)
+}
+
+// rederiveOwnerDecisionSubject recomputes r's subject when a write changed
+// whether it is an owner decision (its suggested action became or stopped
+// being supervisorflows.OwnerDecisionAction), so an owner decision keys on
+// its own "<repo>|owner-decision|<kind>|<id>" subject instead of sharing a
+// bead or run subject. Any other write keeps the subject it had.
+func rederiveOwnerDecisionSubject(r *EscalationRecord, prev EscalationRecord) {
+	if supervisorflows.IsOwnerDecisionKind(r.Flow, r.Kind, r.SuggestedAction) ==
+		supervisorflows.IsOwnerDecisionKind(prev.Flow, prev.Kind, prev.SuggestedAction) {
+		return
+	}
+	r.Subject = scrubEscalationText(supervisorflows.Subject(r.Flow, r.Kind, r.Repo, r.Target, recordFacts(*r)), maxEscalationFieldBytes)
 }
 
 func validEscalationKind(k string) bool {

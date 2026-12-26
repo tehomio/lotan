@@ -1252,16 +1252,20 @@ A card the flow settled under a grant SHALL NOT be a dead end for a person: when
 
 `lotan-server` SHALL count as "needs you" (`SupervisorInfo.needs_you_escalations`,
 `SupervisorEscalation.needs_you`) only an open supervisor escalation that is
-`needs_decision`, `sev1` (or has the empty severity of an older runner) and not
-answered, and only once the hub checked that its cause still holds or
+`needs_decision` and not answered, and is either a `sev1` alert (or has the
+empty severity of an older runner) OR an owner-only decision
+(`supervisorflows.IsOwnerDecisionKind`: worker questions, parked runs needing a
+human, held blockers, or `owner-decision` action) whatever its severity — shown
+once with the question's own text and removed when answered, while severity
+stays for alerts — and only once the hub checked that its cause still holds or
 `hubserver.EscalationCheckGrace` (15 s) passed since it appeared or worsened, so
-the check never hides a sev1; when the grace or a late check changes that
-state with no runtime push, the hub SHALL still publish `ChangeSupervisors`
-and the stamped runtime state. Every other open escalation that is not triaging,
-plus the recently closed ones, SHALL count only in the neutral
-`digest_escalations`. A new or worsened sev1 SHALL be checked at once
-(`StaleReconciler.CheckOne`), and every escalation SHALL be re-checked on the
-stale reconciler's one-minute tick, which stamps `checked_at`. An escalation
+the check never hides a needs-you escalation; when the grace or a late check
+changes that state with no runtime push, the hub SHALL still publish
+`ChangeSupervisors` and the stamped runtime state. Every other open escalation
+that is not triaging, plus the recently closed ones, SHALL count only in the
+neutral `digest_escalations`. A new or worsened needs-you candidate SHALL be
+checked at once (`StaleReconciler.CheckOne`), and every escalation SHALL be
+re-checked on the stale reconciler's one-minute tick, which stamps `checked_at`. An escalation
 SHALL close by itself, with a reason, when its cause is gone: its bead closed,
 its pull request merged or closed, its `workflow:<name>` cause's latest
 default-branch run of that same workflow (no two workflows sharing the name)
@@ -1271,10 +1275,11 @@ one whose repository and pull request a pending hub approval card already covers
 SHALL be resolved as a duplicate. When the hub is not sure, it SHALL show the
 card: a sev1 (or an escalation with the empty severity of an older runner)
 SHALL NOT be closed because its alert only went quiet past the quiet window
-(`supervisorflows.QuietCleared`), nor closed because a pending approval card
-mentions its pull request, nor parked for any open bead (one naming its pull
-request or closeout epic, or a child of that epic); a quiet clear that leaves
-a sev1 open SHALL keep the operator's answer to it. Level pruning SHALL keep
+(`supervisorflows.QuietCleared`), and neither a sev1 nor an owner-only decision
+SHALL be closed because a pending approval card mentions its pull request, nor
+parked for any open bead (one naming its pull request or closeout epic, or a
+child of that epic); a quiet clear that leaves a sev1 open SHALL keep the
+operator's answer to it. Level pruning SHALL keep
 an escalation while the flow still emits its dedup key or any key merged into
 it (`SupervisorEscalation.merged_keys`), and while it holds a key merged from
 another flow, whose run alone can tell that condition is gone. A hub flow

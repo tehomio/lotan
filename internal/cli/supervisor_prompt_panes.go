@@ -192,9 +192,10 @@ func (s *prodPendingQuestions) PendingQuestions(ctx context.Context) ([]supervis
 		return nil, fmt.Errorf("resolve repositories: %w", err)
 	}
 	var (
-		out      []supervisorrun.PendingQuestion
-		read     int
-		failures []error
+		out        []supervisorrun.PendingQuestion
+		read       int
+		failures   []error
+		unreadable []string
 	)
 	for _, t := range targets {
 		if ctx.Err() != nil {
@@ -207,6 +208,10 @@ func (s *prodPendingQuestions) PendingQuestions(ctx context.Context) ([]supervis
 				s.logf("pending questions for %s unavailable: %v", label, err)
 			}
 			failures = append(failures, fmt.Errorf("%s: %w", label, err))
+			unreadable = append(unreadable, label)
+			if t.ClientID != "" && t.ClientID != label {
+				unreadable = append(unreadable, t.ClientID)
+			}
 			continue
 		}
 		read++
@@ -214,6 +219,12 @@ func (s *prodPendingQuestions) PendingQuestions(ctx context.Context) ([]supervis
 	}
 	if read == 0 && len(failures) > 0 {
 		return nil, errors.Join(failures...)
+	}
+	if len(failures) > 0 {
+		return out, &supervisorrun.PartialPendingQuestionsError{
+			UnreadableRepoIDs: unreadable,
+			Err:               errors.Join(failures...),
+		}
 	}
 	return out, nil
 }

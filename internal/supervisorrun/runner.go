@@ -169,17 +169,19 @@ type Runner struct {
 	inputs chan Input
 
 	// orchestrator-goroutine state
-	active            bool // a turn is active or a prompt was just accepted
-	activeSince       time.Time
-	awaitFreshSession bool // drop stale pre-recycle events until the fresh session's EventAgentStart
-	driverUp          bool
-	upSince           time.Time
-	delay             time.Duration
-	restart           Timer
-	idle              Timer
-	turnTimer         Timer
-	pending           []Wake
-	anomalies         map[string]map[string]bool // source -> raised keys
+	active                bool // a turn is active or a prompt was just accepted
+	activeSince           time.Time
+	awaitFreshSession     bool // drop stale pre-recycle events until the fresh session's EventAgentStart
+	driverUp              bool
+	upSince               time.Time
+	delay                 time.Duration
+	restart               Timer
+	idle                  Timer
+	turnTimer             Timer
+	questionDeadlineTimer Timer
+	questionDeadlineAt    time.Time
+	pending               []Wake
+	anomalies             map[string]map[string]bool // source -> raised keys
 
 	flowCtx     context.Context
 	flowWG      sync.WaitGroup
@@ -200,6 +202,15 @@ type Runner struct {
 	// for; triageFailed those whose wake could not be delivered (by key).
 	triageWoken  map[string]bool
 	triageFailed map[string]bool
+
+	// pushedQuestions holds Hub-pushed worker-question payloads as fallbacks
+	// when PendingQuestions misses or fails for that client (by prompt key).
+	pushedQuestions map[string]pushedQuestion
+}
+
+type pushedQuestion struct {
+	q     PendingQuestion
+	fresh bool
 }
 
 // NewRunner returns an unstarted Runner.
@@ -264,6 +275,7 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		promptLaunchErrLogged: map[string]bool{},
 		triageWoken:           map[string]bool{},
 		triageFailed:          map[string]bool{},
+		pushedQuestions:       map[string]pushedQuestion{},
 	}, nil
 }
 
@@ -381,7 +393,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 	events := r.cfg.Driver.Events()
 	for {
-		var restartC, idleC, turnC <-chan time.Time
+		var restartC, idleC, turnC, questionDeadlineC <-chan time.Time
 		if r.restart != nil {
 			restartC = r.restart.C()
 		}
@@ -390,6 +402,9 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 		if r.turnTimer != nil {
 			turnC = r.turnTimer.C()
+		}
+		if r.questionDeadlineTimer != nil {
+			questionDeadlineC = r.questionDeadlineTimer.C()
 		}
 		select {
 		case <-ctx.Done():
@@ -419,6 +434,10 @@ func (r *Runner) Run(ctx context.Context) error {
 			r.onFlowPoll()
 		case <-promptC:
 			r.reconcileTriage()
+			r.reconcilePrompts(ctx)
+		case <-questionDeadlineC:
+			r.questionDeadlineTimer = nil
+			r.questionDeadlineAt = time.Time{}
 			r.reconcilePrompts(ctx)
 		case res := <-r.flowResults:
 			r.onFlowResult(res)
@@ -541,6 +560,7 @@ func (r *Runner) shutdown() {
 		r.idle.Stop()
 	}
 	r.stopTurnTimer()
+	r.stopQuestionDeadlineTimer()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := r.cfg.Driver.Close(ctx); err != nil && !errors.Is(err, ErrDriverClosed) {
@@ -679,6 +699,7 @@ func (r *Runner) markTurnActive() {
 		r.active = true
 		r.activeSince = r.clock.Now()
 		r.stopTurnTimer()
+		r.stopQuestionDeadlineTimer()
 		if DefaultMaxTurnDuration > 0 && r.driverUp {
 			r.turnTimer = r.clock.NewTimer(DefaultMaxTurnDuration)
 		}
@@ -690,6 +711,7 @@ func (r *Runner) markTurnIdle() {
 	r.active = false
 	r.activeSince = time.Time{}
 	r.stopTurnTimer()
+	r.stopQuestionDeadlineTimer()
 }
 
 func (r *Runner) stopTurnTimer() {
@@ -804,7 +826,12 @@ func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeExcepti
 	if e.Flow == supervisorflows.ReleaseRunFlowName && e.Kind == wakeKindReleaseState {
 		return
 	}
-	if e.Flow == QuestionWakeFlow && e.Kind == QuestionWakeKind && r.cfg.Prompts.Questions != nil && r.promptsActive() {
+	isWorkerQuestion := e.Flow == QuestionWakeFlow && e.Kind == QuestionWakeKind
+	if isWorkerQuestion && r.cfg.Prompts.Questions != nil && r.promptsActive() {
+		if q, ok := pendingQuestionFromWake(e); ok {
+			key := QuestionPromptKey(q.RepoID, q.RunID, q.QuestionID)
+			r.pushedQuestions[key] = pushedQuestion{q: q, fresh: true}
+		}
 		r.reconcilePrompts(ctx)
 		return
 	}
@@ -824,7 +851,7 @@ func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeExcepti
 		for _, c := range closed {
 			r.cfg.Logf("approval %s decided: escalation %s closed", e.Target, c.ID)
 		}
-	case seedsEscalation(e):
+	case !isWorkerQuestion && seedsEscalation(e):
 		now := r.clock.Now()
 		deadline := r.triageSeedDeadline(e, now)
 		state = r.update(func(s *RuntimeState) { res = seedEscalation(s, e, false, now, deadline) })
@@ -833,6 +860,10 @@ func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeExcepti
 			r.cfg.Logf("server flow %s: %s on an answered subject (escalation %s) did not get worse; kept quiet", e.Flow, e.Kind, id)
 			return
 		}
+	}
+	if !isWorkerQuestion && supervisorflows.IsOwnerDecisionKind(e.Flow, e.Kind, "") {
+		r.cfg.Logf("server flow %s: %s (escalation %s) requires an owner decision; not waking the LLM", e.Flow, e.Kind, id)
+		return
 	}
 	w := Wake{
 		Source:  "flow:" + e.Flow,

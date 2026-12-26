@@ -142,6 +142,7 @@ func (a *alertBeadHost) fire(t *testing.T, id string) supervisorflows.AlertsInge
 // resolve closes that card; a warning that is no fault raises none.
 //
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-drift-reviewed: lotan-rshqo (owner-only decisions joining needs-you leave this sev1 alert behavior unchanged; new behavior pinned elsewhere)
 func TestDefectManagedCriticalAlertStillRaisesASev1(t *testing.T) {
 	ctx := context.Background()
 	a := newAlertBeadHost(t)

@@ -308,6 +308,128 @@ func TestRegistryPublishesNeedsYouWhenTheCheckGraceRunsOut(t *testing.T) {
 	published("late check after the grace", true)
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestRegistryNeedsYouIncludesOwnerDecisionsRegardlessOfSeverity(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)}
+	r := NewRegistry(time.Minute, 0, clock.now)
+	hooked := make(chan string, 16)
+	r.SetOnNewSev1(func(_ string, e *hubpb.SupervisorEscalation) { hooked <- e.GetId() })
+	if _, ok := r.ConnectSupervisorAs("s1", "box", RoleSupervisor, nil, nil); !ok {
+		t.Fatal("connect")
+	}
+	push := func(escs ...*hubpb.SupervisorEscalation) {
+		t.Helper()
+		if err := r.SetSupervisorRuntime("s1", &hubpb.SupervisorRuntimeState{Escalations: escs}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counts := func() (needsYou, digest int32) {
+		info := r.Supervisors().GetSupervisors()[0]
+		return info.GetNeedsYouEscalations(), info.GetDigestEscalations()
+	}
+
+	q := &hubpb.SupervisorEscalation{
+		Id: "q-cost", Flow: "question", Kind: "worker-question", Severity: "sev2",
+		Disposition: "needs_decision", Summary: "Approve $20 eval spend?",
+	}
+	parked := &hubpb.SupervisorEscalation{
+		Id: "p-human", Flow: "unblock", Kind: "parked-needs-human", Severity: "sev2",
+		Disposition: "needs_decision", Summary: "parked bead b-1 needs human decision",
+	}
+	decision := &hubpb.SupervisorEscalation{
+		Id: "d-waiver", Flow: "supervisor", Kind: "waiver-gate", SuggestedAction: "owner-decision", Severity: "sev2",
+		Disposition: "needs_decision", Summary: "Waiver required for deploy",
+	}
+	held := &hubpb.SupervisorEscalation{
+		Id: "h-blocker", Flow: "unblock", Kind: "blocker-held", Severity: "sev2",
+		Disposition: "needs_decision", Summary: "blocker up1 carries no-auto",
+	}
+	routine := &hubpb.SupervisorEscalation{
+		Id: "r-routine", Flow: "unblock", Kind: "epic-wedged", Severity: "sev2",
+		Disposition: "needs_decision", Summary: "routine sev2 stays in digest",
+	}
+	parkedDisp := &hubpb.SupervisorEscalation{
+		Id: "q-parked", Flow: "question", Kind: "worker-question", Severity: "sev2",
+		Disposition: "parked",
+	}
+
+	push(q, parked, decision, held, routine, parkedDisp)
+	hooks := []string{<-hooked, <-hooked, <-hooked, <-hooked}
+	slices.Sort(hooks)
+	wantHooks := []string{"d-waiver", "h-blocker", "p-human", "q-cost"}
+	if !slices.Equal(hooks, wantHooks) {
+		t.Fatalf("hooked = %v, want %v", hooks, wantHooks)
+	}
+
+	// Before check/grace, nothing counts as needs-you yet.
+	if n, digest := counts(); n != 0 || digest != 6 {
+		t.Fatalf("before check: needs_you=%d digest=%d, want 0, 6", n, digest)
+	}
+
+	// Check q-cost explicitly; the rest fail open after EscalationCheckGrace.
+	r.MarkEscalationChecked("s1", "q-cost", clock.t)
+	if n, digest := counts(); n != 1 || digest != 5 {
+		t.Fatalf("after checking q-cost: needs_you=%d digest=%d, want 1, 5", n, digest)
+	}
+	clock.t = clock.t.Add(EscalationCheckGrace)
+	if n, digest := counts(); n != 4 || digest != 2 {
+		t.Fatalf("after grace: needs_you=%d digest=%d, want 4, 2", n, digest)
+	}
+
+	// Verify stamped runtime state: owner decisions are needs_you with severity still sev2;
+	// routine sev2 and parked disposition stay needs_you=false.
+	st, err := r.SupervisorRuntime("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]*hubpb.SupervisorEscalation{}
+	for _, e := range st.GetEscalations() {
+		byID[e.GetId()] = e
+	}
+	for _, id := range []string{"q-cost", "p-human", "d-waiver", "h-blocker"} {
+		e := byID[id]
+		if !e.GetNeedsYou() || e.GetSeverity() != "sev2" {
+			t.Errorf("%s: needs_you=%v severity=%q, want true and sev2", id, e.GetNeedsYou(), e.GetSeverity())
+		}
+	}
+	if byID["r-routine"].GetNeedsYou() {
+		t.Error("routine sev2 unexpectedly marked needs_you")
+	}
+	if byID["q-parked"].GetNeedsYou() {
+		t.Error("parked owner decision unexpectedly marked needs_you")
+	}
+
+	// Re-pushing the same state does not re-trigger the hook (shown once).
+	push(q, parked, decision, held, routine, parkedDisp)
+	select {
+	case id := <-hooked:
+		t.Fatalf("unexpected re-hook for unchanged escalation %q", id)
+	default:
+	}
+
+	// Answering q-cost clears its needs_you and moves it to digest.
+	qAnswered := &hubpb.SupervisorEscalation{
+		Id: "q-cost", Flow: "question", Kind: "worker-question", Severity: "sev2",
+		Disposition: "answered", Answer: "approved",
+	}
+	push(qAnswered, parked, decision, held, routine, parkedDisp)
+	if n, digest := counts(); n != 3 || digest != 3 {
+		t.Fatalf("after answering q-cost: needs_you=%d digest=%d, want 3, 3", n, digest)
+	}
+	st, _ = r.SupervisorRuntime("s1")
+	for _, e := range st.GetEscalations() {
+		if e.GetId() == "q-cost" && e.GetNeedsYou() {
+			t.Error("answered q-cost still marked needs_you")
+		}
+	}
+
+	// Closing p-human removes it from needs_you.
+	push(qAnswered, decision, held, routine, parkedDisp)
+	if n, digest := counts(); n != 2 || digest != 3 {
+		t.Fatalf("after closing p-human: needs_you=%d digest=%d, want 2, 3", n, digest)
+	}
+}
+
 func drainUpdates(ch <-chan SupervisorUpdate) []SupervisorUpdate {
 	var out []SupervisorUpdate
 	for {

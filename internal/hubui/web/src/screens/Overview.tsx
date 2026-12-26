@@ -1,5 +1,5 @@
-// The fleet at a glance: a KPI strip (Needs you counts only sev1
-// escalations), the sev1 escalations that need you (from each flagged
+// The fleet at a glance: a KPI strip (Needs you counts sev1 alerts and
+// owner-only decisions), the escalations that need you (from each flagged
 // supervisor's runtime), the supervisors, the hub-dispatched
 // shared repositories (drains with their no-auto allowances, leases and
 // workers by hubRepoId) and every registered loop, one card each.
@@ -21,7 +21,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { api, ApiError } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { DeployAuthPanel } from "../components/DeployAuthPanel";
-import { NeedsYouFacts, Sev1Badge } from "../components/EscalationFacts";
+import { DecisionNeededBadge, isEscalationSev1, NeedsYouFacts, Sev1Badge } from "../components/EscalationFacts";
 import {
   isEscalationNeedsYou,
   isLive,
@@ -69,7 +69,7 @@ function Block({
 }: {
   title: string;
   count?: number;
-  /** Paints a non-zero count as a sev1 waiting on the operator. */
+  /** Paints a non-zero count as waiting on the operator. */
   hot?: boolean;
   description?: ReactNode;
   actions?: ReactNode;
@@ -169,8 +169,9 @@ function KpiStrip() {
   const t = fleetTotals(clients, states);
   const liveSups = supervisors.filter((s) => isSupervisorLive(s)).length;
   const supApprovals = supervisors.reduce((n, s) => n + (s.pendingApprovals ?? 0), 0);
-  // Only sev1 escalations the hub flags as needs-you wait on a person; the
-  // digest (everything else, parked and triaging included) never does.
+  // Only escalations the hub flags as needs-you (sev1 alerts and owner-only
+  // decisions) wait on a person; the digest (everything else, parked and
+  // triaging included) never does.
   const needsYou = supervisorAttentionCount({ supervisors });
   const digest = supervisors.reduce((n, s) => n + (s.digestEscalations ?? 0), 0);
   const supNotes = [
@@ -185,7 +186,7 @@ function KpiStrip() {
         label="Needs you"
         icon={Siren}
         value={needsYou}
-        hint={needsYou > 0 ? `sev1 ${needsYou === 1 ? "incident" : "incidents"}, act now` : "nothing urgent"}
+        hint={needsYou > 0 ? `${needsYou === 1 ? "incident or decision" : "incidents or decisions"}, act now` : "nothing urgent"}
         tone={needsYou > 0 ? "danger" : undefined}
       />
       <Kpi
@@ -338,7 +339,7 @@ function useNeedsYou(flagged: SupervisorInfo[]) {
   return { rows, error, loading, reload };
 }
 
-/** One sev1 on the Overview: its facts and a link to the supervisor that can act on it. */
+/** One needs-you escalation on the Overview: its facts and a link to the supervisor that can act on it. */
 function NeedsYouCard({ escalation: e, supervisor, label }: {
   escalation: SupervisorEscalation;
   supervisor: SupervisorInfo;
@@ -346,13 +347,17 @@ function NeedsYouCard({ escalation: e, supervisor, label }: {
 }) {
   const summaryId = useId();
   const badge = e.flow ? `${e.flow}/${e.kind}` : e.kind;
+  const sev1 = isEscalationSev1(e);
   return (
     <article
       aria-labelledby={summaryId}
-      className="min-w-0 rounded-lg border border-l-4 border-danger/60 border-l-danger-solid bg-panel p-4"
+      className={cx(
+        "min-w-0 rounded-lg border border-l-4 bg-panel p-4",
+        sev1 ? "border-danger/60 border-l-danger-solid" : "border-warn/50 border-l-warn",
+      )}
     >
       <p className="m-0 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-        <Sev1Badge />
+        {sev1 ? <Sev1Badge /> : <DecisionNeededBadge />}
         <span className="font-medium text-fg">{badge}</span>
         {e.repo && (
           <>
@@ -383,9 +388,10 @@ function NeedsYouCard({ escalation: e, supervisor, label }: {
 }
 
 /**
- * Sev1 escalations first: what happened, what is at risk, the one thing to
- * do and what changed, for every supervisor the hub flags. Hidden while
- * nothing needs the operator; the digest never shows here.
+ * Escalations that need you first (sev1 incidents and owner-only decisions):
+ * what happened, what is at risk, the one thing to do and what changed, for
+ * every supervisor the hub flags. Hidden while nothing needs the operator;
+ * the digest never shows here.
  */
 function NeedsYou() {
   const { supervisors } = useHub();
@@ -398,7 +404,7 @@ function NeedsYou() {
       title="Needs you"
       count={total}
       hot
-      description="Sev1 incidents only. Everything else is in each supervisor's digest and is not waiting on you."
+      description="Sev1 incidents and owner decisions only. Everything else is in each supervisor's digest and is not waiting on you."
     >
       <LoadError
         error={error && `Needs you: ${error}`}
@@ -422,10 +428,13 @@ function NeedsYou() {
               className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-lg border border-l-4 border-danger/60 border-l-danger-solid bg-panel p-4"
             >
               <p className="m-0 flex flex-wrap items-center gap-2 text-sm">
-                <Sev1Badge />
+                <Pill tone="danger">
+                  <Siren aria-hidden="true" className="size-3" />
+                  {n} needs you
+                </Pill>
                 {list === undefined && !error
-                  ? `Loading ${n === 1 ? "the sev1 escalation" : `${n} sev1 escalations`} on ${label}…`
-                  : `${n} sev1 ${n === 1 ? "escalation" : "escalations"} on ${label}; its details are on the supervisor.`}
+                  ? `Loading ${n === 1 ? "the escalation" : `${n} escalations`} on ${label}…`
+                  : `${n} ${n === 1 ? "escalation" : "escalations"} on ${label}; details are on the supervisor.`}
               </p>
               <Link
                 to={pathOf("supervisors", s.supervisorId)}
