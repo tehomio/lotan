@@ -42,7 +42,7 @@ var ErrUnsupportedKVVersion = errors.New("hubvault: vault mount is not a KV v2 s
 
 // errMountLookupForbidden is returned by requireKVv2Mount when Vault answers
 // 403 on /v1/sys/internal/ui/mounts/<mount>/<subpath>. Probe maps this to a
-// policy-denied/probe-token verdict while Seed remains fail-closed.
+// policy-denied/probe-token verdict while Seed wraps it as ErrVaultPolicyDenied.
 var errMountLookupForbidden = errors.New("hubvault: vault sys/internal/ui/mounts: HTTP 403")
 
 // ValidateVaultMount checks that mount is a valid Vault secrets or auth engine
@@ -617,8 +617,8 @@ func isVersionDeleted(destroyed bool, deletionTime string, now time.Time) (bool,
 
 // requireKVv2Mount verifies via Vault's /v1/sys/internal/ui/mounts/<mount>/<subpath>
 // endpoint that mount is a KV v2 secrets engine. HTTP 403 returns
-// errMountLookupForbidden (which Probe maps to policy-denied/probe-token while
-// other callers remain fail-closed); other non-200 statuses fail closed with
+// errMountLookupForbidden (which Probe maps to policy-denied/probe-token and
+// Seed maps to ErrVaultPolicyDenied); other non-200 statuses fail closed with
 // statusError; a 200 whose type != "kv", options["version"] != "2", or
 // mismatched data.path returns ErrUnsupportedKVVersion.
 func (c *Client) requireKVv2Mount(ctx context.Context, mount, subpath, token string) error {

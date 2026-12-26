@@ -1933,8 +1933,9 @@ unavailable instead of running the agent unsandboxed.
   `Options.Vault` is nil or Vault requires re-authentication
   (`hubvault.ErrReauth`). Resolver validation failures
   (`hubvault.ErrInvalidRequest`) map to `400` (`bad-request`). Policy denials
-  map to `403` (`human-secret-denied`,
-  `path-not-allowed`, `seed-mode-not-allowed`), seed conflicts to `409`
+  map to `403` (`human-secret-denied`, `path-not-allowed`,
+  `seed-mode-not-allowed`, and `policy-denied` on Vault HTTP `403` via
+  `hubvault.ErrVaultPolicyDenied`), seed conflicts to `409`
   (`already-exists`, `cas-conflict`, `partial-pair-exists`, `secret-deleted`),
   non-KV-v2 mounts to `422` (`unsupported-kv-version`), and other Vault errors
   to `502` (`vault-error`). Errors from `Options.Vault` that map to `400`,

@@ -324,7 +324,8 @@ func (s *hubVaultService) Check(ctx context.Context, hubRepoID string, specs []h
 					errors.Is(seedErr, hubvault.ErrPartialPairExists) ||
 					errors.Is(seedErr, hubvault.ErrSecretDeleted) ||
 					errors.Is(seedErr, hubvault.ErrUnsupportedKVVersion) ||
-					errors.Is(seedErr, hubvault.ErrAddMissingKeysUnregistered) {
+					errors.Is(seedErr, hubvault.ErrAddMissingKeysUnregistered) ||
+					errors.Is(seedErr, hubvault.ErrVaultPolicyDenied) {
 					outcome = hubstore.AuditDenied
 				}
 				s.auditPreflight(ctx, repo.HubRepoID, "vault.seed",
