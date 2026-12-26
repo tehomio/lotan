@@ -587,7 +587,13 @@ func (r *plRun) applyPlanDecision(p hubstore.ReleasePlan, card hubstore.Approval
 		if why := r.planBlocked(p); why != "" {
 			r.wake(WakeReleasePlanBlocked, supervisorflows.WakeEscalate, p.PlanID,
 				fmt.Sprintf("Release plan %s is approved but cannot become active: %s", p.PlanID, why), card.ApprovalID,
-				map[string]any{"plan_id": p.PlanID, "approval_id": card.ApprovalID, "reason": why})
+				map[string]any{
+					"plan_id":                           p.PlanID,
+					"approval_id":                       card.ApprovalID,
+					"reason":                            why,
+					supervisorflows.FactSuggestedAction: supervisorflows.OwnerDecisionAction,
+					supervisorflows.FactRecommendation:  fmt.Sprintf("Resolve the block (%s) so the approved release plan can activate, or cancel the plan.", why),
+				})
 			return
 		}
 		next := p
@@ -714,7 +720,13 @@ func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) (
 		}
 		r.wake(WakeReleaseStagingBlocked, supervisorflows.WakeEscalate, p.PlanID,
 			fmt.Sprintf("Release plan %s requires Ring 0b staging of %s but %s", p.PlanID, shortSHA(q.HeadSHA), why), q.HeadSHA,
-			map[string]any{"plan_id": p.PlanID, "head_sha": q.HeadSHA, "rc_tag": q.RCTag})
+			map[string]any{
+				"plan_id":                           p.PlanID,
+				"head_sha":                          q.HeadSHA,
+				"rc_tag":                            q.RCTag,
+				supervisorflows.FactSuggestedAction: supervisorflows.OwnerDecisionAction,
+				supervisorflows.FactRecommendation:  "Configure a Ring 0b staging adapter and deploy runner for this repository, or waive the RC qualification as an admin.",
+			})
 		return q, true
 	}
 	promo := hubstore.ReleasePromotion{
@@ -735,7 +747,14 @@ func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) (
 		r.putPromo(promo, promoFacts{}, releaseplan.EventPromoStaged)
 		r.wake(WakeReleaseStagingBlocked, supervisorflows.WakeEscalate, p.PlanID,
 			fmt.Sprintf("Release plan %s requires Ring 0b staging of %s but the deploy was refused: %s", p.PlanID, shortSHA(q.HeadSHA), why), q.HeadSHA,
-			map[string]any{"plan_id": p.PlanID, "head_sha": q.HeadSHA, "rc_tag": q.RCTag, "reason": why})
+			map[string]any{
+				"plan_id":                           p.PlanID,
+				"head_sha":                          q.HeadSHA,
+				"rc_tag":                            q.RCTag,
+				"reason":                            why,
+				supervisorflows.FactSuggestedAction: supervisorflows.OwnerDecisionAction,
+				supervisorflows.FactRecommendation:  "Lift deploy_hold or approve the Ring 0b staging deploy so qualification can proceed, or waive the RC qualification as an admin.",
+			})
 		return q, true
 	}
 	done := r.now
@@ -946,6 +965,8 @@ func (r *plRun) rcFailed(p, next hubstore.ReleasePlan, q hubstore.ReleaseQualifi
 		"layer1": q.Layer1Status, "layer2": q.Layer2Status, "staging": q.StagingStatus,
 	}
 	if exhausted {
+		facts[supervisorflows.FactSuggestedAction] = supervisorflows.OwnerDecisionAction
+		facts[supervisorflows.FactRecommendation] = "Inspect the failed RC qualification and fix main so a new RC qualifies, or waive the RC qualification as an admin."
 		r.wake(WakeRCQualificationExhausted, supervisorflows.WakeEscalate, p.PlanID,
 			fmt.Sprintf("Release plan %s RC %s failed its last allowed cycle (%d/%d); the plan needs a human", p.PlanID,
 				shortSHA(q.HeadSHA), next.RCCyclesUsed, maxCycles), q.HeadSHA, facts)

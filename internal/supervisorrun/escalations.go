@@ -508,11 +508,11 @@ func (f EscalationFields) apply(r *EscalationRecord) {
 
 func validEscalationAction(a string) error {
 	switch a {
-	case "", EscalationActionClearExhausted, EscalationActionReply, EscalationActionCloseBead:
+	case "", EscalationActionClearExhausted, EscalationActionReply, EscalationActionCloseBead, supervisorflows.OwnerDecisionAction:
 		return nil
 	}
-	return fmt.Errorf("%w: action must be %s, %s or %s", ErrInvalidEscalation,
-		EscalationActionClearExhausted, EscalationActionReply, EscalationActionCloseBead)
+	return fmt.Errorf("%w: action must be %s, %s, %s or %s", ErrInvalidEscalation,
+		EscalationActionClearExhausted, EscalationActionReply, EscalationActionCloseBead, supervisorflows.OwnerDecisionAction)
 }
 
 func validEscalationKind(k string) bool {
@@ -603,7 +603,8 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 		s.Escalations = append(s.Escalations, cand)
 		return seedResult{ID: cand.ID, WhatChanged: what}
 	}
-	if !triageDeadline.IsZero() && cand.Severity != supervisorflows.Sev1 {
+	if !triageDeadline.IsZero() && cand.Severity != supervisorflows.Sev1 &&
+		!supervisorflows.IsOwnerDecisionKind(cand.Flow, cand.Kind, cand.SuggestedAction) {
 		cand.Disposition = EscalationDispositionTriaging
 		cand.TriageDeadlineAt = triageDeadline.UTC()
 	}
@@ -651,8 +652,13 @@ func wakeRecord(e supervisorflows.WakeException, tracked bool, now time.Time) Es
 		Disposition: EscalationDispositionNeedsDecision,
 		CreatedAt:   now.UTC(), UpdatedAt: now.UTC(),
 	}
-	if e.Severity == supervisorflows.WakeApproval {
+	if action, _ := e.Facts[supervisorflows.FactSuggestedAction].(string); strings.TrimSpace(action) != "" {
+		rec.SuggestedAction = scrubEscalationText(strings.TrimSpace(action), maxEscalationFieldBytes)
+	} else if e.Severity == supervisorflows.WakeApproval {
 		rec.SuggestedAction = EscalationActionReply
+	}
+	if recText, _ := e.Facts[supervisorflows.FactRecommendation].(string); strings.TrimSpace(recText) != "" {
+		rec.Recommendation = scrubEscalationText(strings.TrimSpace(recText), maxEscalationRecommendationBytes)
 	}
 	facts := e.Facts
 	sev, atRisk, impact := supervisorflows.Classify(e.Flow, e.Kind, e.Severity, facts)

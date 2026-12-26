@@ -1736,17 +1736,22 @@ A read that fails leaves the item for the next pass.
 
 **Needs you.** The hub `Registry` counts an escalation as needs-you
 (`SupervisorInfo.needs_you_escalations`, `SupervisorEscalation.needs_you`) only
-when it is `needs_decision`, sev1 (or carries no severity, from an older
-runner) and not answered, and the hub confirmed its cause still holds:
+when it is `needs_decision`, not answered, and either `sev1` (or carries no
+severity, from an older runner) or an owner-only decision
+(`supervisorflows.IsOwnerDecisionKind`: `worker-question`, `parked-needs-human`,
+`blocker-held`, or `suggested_action` = `owner-decision`, such as person-only
+release decisions), and the hub confirmed its cause still holds:
 `checked_at` is at or after when it appeared or last worsened (a new
-`what_changed`). A new or worsened candidate is handed at once to
+`what_changed`). Severity stays strictly for alerts, so an owner-only decision
+appears under needs-you while keeping its non-sev1 severity. A new or worsened
+candidate is handed at once to
 `StaleReconciler.CheckOne` (the `SetOnNewSev1` hook), which runs the rules above
 on it and stamps it; if no check lands within 15 seconds
 (`hubserver.EscalationCheckGrace`) it counts anyway, so a slow or broken check
-never hides a sev1. Every other open escalation that is not triaging, plus the
-recently closed ones, is `digest_escalations`, which never counts as waiting.
-`open_escalations` stays every `needs_decision` one. The operator's answer is
-relayed with `POST /api/v1/supervisors/{id}/escalations/{eid}/answer`
+never hides a needs-you card. Every other open escalation that is not triaging,
+plus the recently closed ones, is `digest_escalations`, which never counts as
+waiting. `open_escalations` stays every `needs_decision` one. The operator's
+answer is relayed with `POST /api/v1/supervisors/{id}/escalations/{eid}/answer`
 (`SupervisorEscalationAnswer`).
 
 **Blocker admission.** With `auto_admit_blockers = true` (the default) the
