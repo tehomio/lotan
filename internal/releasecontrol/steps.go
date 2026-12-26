@@ -40,6 +40,9 @@ const (
 	StepFleet         StepKind = "fleet"
 	// StepRollback reverts the rollout; it is not part of the forward table.
 	StepRollback StepKind = "rollback"
+	// StepCIRerun records a bounded failed-jobs rerun for an attempt; it is not
+	// part of the forward table.
+	StepCIRerun StepKind = "ci_rerun"
 )
 
 // Variants say how a step runs for a repository type.
