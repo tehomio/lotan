@@ -33,6 +33,9 @@ var (
 	// ErrUpdateBranchHeadMismatch means the pull request's head moved past the
 	// expected head SHA, so nothing was updated.
 	ErrUpdateBranchHeadMismatch = errors.New("supervisorforge: update-branch: expected head SHA no longer matches")
+	// ErrMarkReadyHeadMismatch means the pull request's head moved past the
+	// expected head SHA, so it was not marked ready for review.
+	ErrMarkReadyHeadMismatch = errors.New("supervisorforge: mark-ready: expected head SHA no longer matches")
 	// ErrRateLimited is matched, via errors.Is, by every *RateLimitError.
 	ErrRateLimited = errors.New("supervisorforge: forge rate limit reached")
 )

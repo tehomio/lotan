@@ -1256,6 +1256,31 @@ hub store.
   `429 rate-limited`, `502 forge-error`). Remains available as an explicit
   on-demand operator action (for example on repositories with GitHub's strict
   up-to-date branch protection enabled).
+- `POST .../prs/{number}/ready` (`{"headSha","reason","beadId"?,"approvalId"?}`):
+  admitted for a repo-scoped supervisor token or human admin; audits every
+  outcome as `pr.ready` with `reason` (trimmed, at most 256 bytes) and
+  `detail.refusalCode`. Refuses moved heads (`409 head-moved`), Release Please
+  and `release-bump/` PRs (`409 release-pr-refused`), `needs-human` on PR or
+  bead labels (`409 pr-needs-human`), release ownership conflicts (`409
+  release-owned-by-other`), and unresolvable or mismatched beads on `epic/<id>`
+  or `sched/<slug>[-g<N>]` branches (`409 bead-mismatch`, `bead-required`,
+  `bead-ambiguous`, or `bead-lookup-truncated` if any tracker listing reaches
+  its limit; on `sched/<raw>`, candidates are the union of beads across all
+  statuses matching `<raw>` and, when `<raw>` ends with a generation suffix
+  `-g<N>` (`N >= 2`, no leading zeros), the stripped slug, and `needs-human`
+  and `gate:draft-pr` apply if any candidate in that union carries them, even
+  when `beadId` is passed explicitly). When the PR or any candidate bead
+  carries `gate:draft-pr`,
+  a person's approval is recorded as a `hub_approvals` card of kind `pr-ready`
+  pinned to `(hubRepoId, prNumber, headSha)` (deterministic ID
+  `pr-ready-<sha256[:16]>`, decided by a human admin on the dashboard or via
+  `POST /api/v1/approvals/{id}/decide`, recorded in `decided_by` and the audit
+  log); calling the route without an approved card opens one pending and
+  answers `409 approval-required` (`{approvalId, approval}`), and a mismatched
+  or cross-repo `approvalId` answers `409 approval-mismatch`. On success it
+  runs `MarkPRReady` (`429 rate-limited`, `502 forge-error`) and answers `200`
+  with `{ready: true, number, headSha, alreadyReady, beadId?, approvalId?,
+  warnings?}`.
 - `POST /api/v1/clients/{clientId}/reset-branch` (`{"branch","reason",
   "baseRef"?,"override"?}`): relays `ResetBranch` to the client over its
   Connect stream. `baseRef` defaults to `origin/<default branch>`. Resets are

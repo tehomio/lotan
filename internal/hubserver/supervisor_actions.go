@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +36,7 @@ import (
 	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
+	"github.com/tehomio/lotan/internal/worktrees"
 )
 
 // The server-backed supervisor action APIs (design §4). Every mutating route
@@ -67,6 +70,7 @@ const (
 	actionPRMerge          = "pr.merge"
 	actionPRCloseout       = "pr.closeout"
 	actionPRUpdateBranch   = "pr.update_branch"
+	actionPRReady          = "pr.ready"
 	actionBranchReset      = "branch.reset"
 	actionReleaseTrainOpen = "release_train.open"
 	actionReleaseTrainHold = "release_train.hold"
@@ -87,6 +91,7 @@ const (
 	approvalKindSecurityRotate   = supervisorflows.SecurityRotateApprovalKind
 	approvalKindSecurityCVEMerge = security.SecurityCVEMergeApprovalKind
 	approvalKindReleasePRMerge   = supervisorflows.ReleasePRMergeApprovalKind
+	approvalKindPRReady          = "pr-ready"
 )
 
 // BeadWriter is the tracker write surface the bead routes use;
@@ -135,6 +140,9 @@ type PullRequests interface {
 	// UpdateBranch merges the base branch into pull request number's branch
 	// while its head still is expectedHeadSHA.
 	UpdateBranch(ctx context.Context, repo hubstore.Repo, number int, expectedHeadSHA string) error
+	// MarkPRReady marks pull request number ready for review while its head
+	// still is expectedHeadSHA.
+	MarkPRReady(ctx context.Context, repo hubstore.Repo, number int, expectedHeadSHA string) error
 }
 
 // OpenPRSummaryLister is an optional PullRequests capability: it lists open
@@ -250,6 +258,12 @@ func (MirrorPullRequests) UpdateBranch(context.Context, hubstore.Repo, int, stri
 	return errors.New("update-branch requires the server REST forge client (not supported by mirror pull requests)")
 }
 
+// MarkPRReady implements PullRequests; bare-mirror gh mode does not support
+// the server GraphQL mark-ready mutation.
+func (MirrorPullRequests) MarkPRReady(context.Context, hubstore.Repo, int, string) error {
+	return errors.New("mark-ready requires the server REST forge client (not supported by mirror pull requests)")
+}
+
 // ---- shared helpers ----
 
 // decodeJSON reads a JSON body of at most 1 MiB into v, refusing unknown
@@ -303,6 +317,7 @@ func (s *Server) auditBestEffort(r *http.Request, ev AuditEvent) {
 
 // deny audits ev as denied and writes the refusal.
 func (s *Server) deny(w http.ResponseWriter, r *http.Request, ev AuditEvent, status int, code, msg string) {
+	ensurePRReadyRefusalCode(&ev, code)
 	ev.Outcome, ev.Reason = AuditDenied, cmp.Or(ev.Reason, msg)
 	s.auditBestEffort(r, ev)
 	writeError(w, status, code, msg)
@@ -310,9 +325,24 @@ func (s *Server) deny(w http.ResponseWriter, r *http.Request, ev AuditEvent, sta
 
 // fail audits ev as failed and writes the error.
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, ev AuditEvent, status int, code, msg string) {
+	ensurePRReadyRefusalCode(&ev, code)
 	ev.Outcome, ev.Reason = AuditFailed, cmp.Or(ev.Reason, msg)
 	s.auditBestEffort(r, ev)
 	writeError(w, status, code, msg)
+}
+
+func ensurePRReadyRefusalCode(ev *AuditEvent, code string) {
+	if ev.Action != actionPRReady || code == "" {
+		return
+	}
+	m, ok := ev.Detail.(map[string]any)
+	if !ok || m == nil {
+		m = map[string]any{}
+		ev.Detail = m
+	}
+	if _, exists := m["refusalCode"]; !exists {
+		m["refusalCode"] = code
+	}
 }
 
 // succeed audits ev as ok and writes body. The action already happened, so
@@ -2192,6 +2222,554 @@ func (s *Server) handlePRUpdateBranch(w http.ResponseWriter, r *http.Request) {
 		resp["warnings"] = own.warnings
 	}
 	s.succeed(w, r, ev, http.StatusAccepted, resp)
+}
+
+type prReadyRequest struct {
+	// HeadSHA is the head commit the caller reviewed; required.
+	HeadSHA string `json:"headSha"`
+	// Reason is the audited explanation for marking the PR ready; required,
+	// trimmed, at most maxActionReasonBytes.
+	Reason string `json:"reason"`
+	// BeadID optionally names the PR's bead (validated against the branch when implied).
+	BeadID string `json:"beadId,omitempty"`
+	// ApprovalID optionally names the human-approved pr-ready approval card.
+	ApprovalID string `json:"approvalId,omitempty"`
+}
+
+type prReadyApprovalDetails struct {
+	PRNumber int    `json:"prNumber"`
+	HeadSHA  string `json:"headSha"`
+	BeadID   string `json:"beadId,omitempty"`
+	Reason   string `json:"reason"`
+}
+
+// handlePRReady serves POST /api/v1/repos/{repoId}/prs/{number}/ready: it
+// marks a draft pull request ready for review while its head still matches
+// headSha, enforcing release ownership, release-PR and needs-human guards,
+// fail-closed bead resolution, and a human-approved hub_approvals card when
+// gate:draft-pr is present.
+func (s *Server) handlePRReady(w http.ResponseWriter, r *http.Request) {
+	st, repo, ok := s.actionRepo(w, r, actionPRReady)
+	if !ok {
+		return
+	}
+	var body prReadyRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	body.HeadSHA = strings.TrimSpace(body.HeadSHA)
+	body.Reason = strings.TrimSpace(body.Reason)
+	body.BeadID = strings.TrimSpace(body.BeadID)
+	body.ApprovalID = strings.TrimSpace(body.ApprovalID)
+	if body.HeadSHA == "" {
+		writeError(w, http.StatusBadRequest, "bad-request", "headSha is required")
+		return
+	}
+	if body.Reason == "" {
+		writeError(w, http.StatusBadRequest, "bad-request", "reason is required")
+		return
+	}
+	if len(body.Reason) > maxActionReasonBytes {
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("reason over %d bytes", maxActionReasonBytes))
+		return
+	}
+	prs := s.prsOr503(w)
+	if prs == nil {
+		return
+	}
+	detail := map[string]any{"headSha": body.HeadSHA}
+	ev := AuditEvent{
+		Repo:   repo.HubRepoID,
+		Action: actionPRReady,
+		Target: "#" + r.PathValue("number"),
+		Reason: body.Reason,
+		Detail: detail,
+	}
+	deny := func(status int, code, msg string) {
+		detail["refusalCode"] = code
+		s.deny(w, r, ev, status, code, msg)
+	}
+	fail := func(status int, code, msg string) {
+		detail["refusalCode"] = code
+		s.fail(w, r, ev, status, code, msg)
+	}
+	pr, ok := s.openPR(w, r, prs, repo, ev)
+	if !ok {
+		return
+	}
+	ev.Target = fmt.Sprintf("#%d", pr.Number)
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(owner hubstore.ReleaseOwner) (bool, error) {
+		return ownerCoversPR(owner, pr), nil
+	})
+	if !ok {
+		return
+	}
+	if !strings.EqualFold(pr.HeadSHA, body.HeadSHA) {
+		detail["actualHeadSha"] = pr.HeadSHA
+		deny(http.StatusConflict, "head-moved", fmt.Sprintf("#%d head is %s, not the reviewed %s", pr.Number, pr.HeadSHA, body.HeadSHA))
+		return
+	}
+	headRef := strings.TrimSpace(pr.HeadRef)
+	if releasetrain.IsReleasePleasePR(headRef, pr.Labels) || strings.HasPrefix(headRef, "release-bump/") {
+		detail["headRef"] = headRef
+		deny(http.StatusConflict, "release-pr-refused", fmt.Sprintf("#%d is a release PR (%s) and may not be marked ready via pr.ready", pr.Number, headRef))
+		return
+	}
+	if tok := supervisorflows.NeverUnattendedLabelToken(pr.Labels, []string{"needs-human"}); tok != "" {
+		deny(http.StatusConflict, "pr-needs-human", fmt.Sprintf("#%d carries %s and requires a person", pr.Number, tok))
+		return
+	}
+	res, ok := s.resolvePRReadyBead(w, r, repo, pr, body.BeadID, ev, detail)
+	if !ok {
+		return
+	}
+	if res.hasBead {
+		detail["beadId"] = res.bead.ID
+	}
+	for _, cand := range res.candidates {
+		if tok := supervisorflows.NeverUnattendedLabelToken(cand.Labels, []string{"needs-human"}); tok != "" {
+			deny(http.StatusConflict, "pr-needs-human", fmt.Sprintf("bead %s for #%d carries %s and requires a person", cand.ID, pr.Number, tok))
+			return
+		}
+	}
+	gated := hasGateDraftPR(pr.Labels)
+	for _, cand := range res.candidates {
+		if hasGateDraftPR(cand.Labels) {
+			gated = true
+			break
+		}
+	}
+	var approvalID string
+	if gated || body.ApprovalID != "" {
+		var approved bool
+		approvalID, approved = s.checkPRReadyApproval(w, r, st, repo, pr, res.bead, res.hasBead, body, gated, ev, detail)
+		if !approved {
+			return
+		}
+		if approvalID != "" {
+			detail["approvalId"] = approvalID
+		}
+	}
+	err := prs.MarkPRReady(r.Context(), repo, pr.Number, pr.HeadSHA)
+	var rl *supervisorforge.RateLimitError
+	switch {
+	case errors.Is(err, supervisorforge.ErrMarkReadyHeadMismatch):
+		deny(http.StatusConflict, "head-moved", err.Error())
+		return
+	case errors.As(err, &rl):
+		if rl.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(rl.RetryAfter.Seconds()))))
+		}
+		fail(http.StatusTooManyRequests, "rate-limited", err.Error())
+		return
+	case err != nil:
+		fail(http.StatusBadGateway, "forge-error", err.Error())
+		return
+	}
+	s.publish(ChangeReleaseTrain, repo.HubRepoID)
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+	alreadyReady := !pr.Draft
+	detail["alreadyReady"] = alreadyReady
+	resp := map[string]any{
+		"ready":        true,
+		"number":       pr.Number,
+		"headSha":      pr.HeadSHA,
+		"alreadyReady": alreadyReady,
+	}
+	if res.hasBead {
+		resp["beadId"] = res.bead.ID
+	}
+	if approvalID != "" {
+		resp["approvalId"] = approvalID
+	}
+	if len(own.warnings) > 0 {
+		resp["warnings"] = own.warnings
+	}
+	s.succeed(w, r, ev, http.StatusOK, resp)
+}
+
+// stripGenerationSuffix strips a trailing "-g<N>" build generation suffix
+// produced by worktrees.GenerationSlug (N >= 2, decimal digits with no leading
+// zeros) from a sched/ branch slug. It returns the stripped slug and true when
+// a valid generation suffix was present.
+func stripGenerationSuffix(slug string) (string, bool) {
+	i := strings.LastIndex(slug, "-g")
+	if i <= 0 || i+2 >= len(slug) {
+		return "", false
+	}
+	num := slug[i+2:]
+	if num[0] == '0' {
+		return "", false
+	}
+	for _, b := range []byte(num) {
+		if b < '0' || b > '9' {
+			return "", false
+		}
+	}
+	n, err := strconv.Atoi(num)
+	if err != nil || n < 2 {
+		return "", false
+	}
+	return slug[:i], true
+}
+
+func beadMatchesSchedSlug(id, slug string) bool {
+	return worktrees.Slugify(id) == slug || strings.EqualFold(id, slug)
+}
+
+// hasGateDraftPR reports whether labels contain the exact trimmed
+// case-insensitive "gate:draft-pr" label.
+func hasGateDraftPR(labels []string) bool {
+	for _, l := range labels {
+		if strings.EqualFold(strings.TrimSpace(l), "gate:draft-pr") {
+			return true
+		}
+	}
+	return false
+}
+
+type prReadyBeadResolution struct {
+	bead       beads.Record
+	candidates []beads.Record
+	hasBead    bool
+}
+
+// resolvePRReadyBead resolves the bead governing pr fail-closed, returning the
+// selected bead alongside every candidate bead the branch maps to so guard
+// labels (needs-human, gate:draft-pr) apply across all matching candidates. On
+// any refusal or tracker error it audits and writes the HTTP response and
+// returns ok=false.
+func (s *Server) resolvePRReadyBead(
+	w http.ResponseWriter, r *http.Request, repo hubstore.Repo, pr supervisorforge.PRSummary,
+	explicitBeadID string, ev AuditEvent, detail map[string]any,
+) (prReadyBeadResolution, bool) {
+	deny := func(code, msg string) (prReadyBeadResolution, bool) {
+		detail["refusalCode"] = code
+		s.deny(w, r, ev, http.StatusConflict, code, msg)
+		return prReadyBeadResolution{}, false
+	}
+	fail := func(status int, code, msg string) (prReadyBeadResolution, bool) {
+		detail["refusalCode"] = code
+		s.fail(w, r, ev, status, code, msg)
+		return prReadyBeadResolution{}, false
+	}
+	showBead := func(id string) (beads.Record, bool) {
+		bw, err := s.beadWriter(repo)
+		if err != nil {
+			fail(http.StatusServiceUnavailable, "unavailable", err.Error())
+			return beads.Record{}, false
+		}
+		rec, err := bw.Show(id)
+		if err != nil {
+			status, code := trackerStatus(err)
+			fail(status, code, fmt.Sprintf("read bead %s: %v", id, err))
+			return beads.Record{}, false
+		}
+		return rec, true
+	}
+
+	headRef := strings.TrimSpace(pr.HeadRef)
+	if epicID, ok := strings.CutPrefix(headRef, epicBranchPrefix); ok {
+		if epicID == "" {
+			return deny("bead-required", fmt.Sprintf("#%d branch %q names no epic bead", pr.Number, headRef))
+		}
+		if explicitBeadID != "" && explicitBeadID != epicID {
+			return deny("bead-mismatch", fmt.Sprintf("beadId %q does not match epic branch %q", explicitBeadID, headRef))
+		}
+		rec, ok := showBead(epicID)
+		if !ok {
+			return prReadyBeadResolution{}, false
+		}
+		return prReadyBeadResolution{bead: rec, candidates: []beads.Record{rec}, hasBead: true}, true
+	}
+	if rawSlug, ok := strings.CutPrefix(headRef, "sched/"); ok {
+		if rawSlug == "" {
+			return deny("bead-required", fmt.Sprintf("#%d branch %q names no bead slug", pr.Number, headRef))
+		}
+		slugs := []string{rawSlug}
+		if baseSlug, ok := stripGenerationSuffix(rawSlug); ok {
+			slugs = append(slugs, baseSlug)
+		}
+		if explicitBeadID != "" && !slices.ContainsFunc(slugs, func(slug string) bool {
+			return beadMatchesSchedSlug(explicitBeadID, slug)
+		}) {
+			return deny("bead-mismatch", fmt.Sprintf("beadId %q does not match branch %q", explicitBeadID, headRef))
+		}
+		var matches []beads.Record
+		if br := s.beadReader(repo); br != nil {
+			for _, slug := range slugs {
+				found, err := listBeadsForSchedSlug(br, slug)
+				if err != nil {
+					if errors.Is(err, errBeadLookupTruncated) {
+						return deny("bead-lookup-truncated", fmt.Sprintf("bead lookup for branch %q reached tracker list limit (%d); cannot verify gate labels", headRef, doltbeads.ListMaxLimit))
+					}
+					status, code := trackerStatus(err)
+					return fail(status, code, fmt.Sprintf("list beads for %q: %v", slug, err))
+				}
+				for _, rec := range found {
+					if !slices.ContainsFunc(matches, func(m beads.Record) bool { return m.ID == rec.ID }) {
+						matches = append(matches, rec)
+					}
+				}
+			}
+			if explicitBeadID != "" {
+				if idx := slices.IndexFunc(matches, func(rec beads.Record) bool { return rec.ID == explicitBeadID }); idx >= 0 {
+					return prReadyBeadResolution{bead: matches[idx], candidates: matches, hasBead: true}, true
+				}
+				rec, ok := showBead(explicitBeadID)
+				if !ok {
+					return prReadyBeadResolution{}, false
+				}
+				return prReadyBeadResolution{bead: rec, candidates: append(matches, rec), hasBead: true}, true
+			}
+		} else {
+			// No BeadReader configured: probe each candidate slug, <repoShort>-<slug>, and any explicit beadId.
+			bw, err := s.beadWriter(repo)
+			if err != nil {
+				return fail(http.StatusServiceUnavailable, "unavailable", err.Error())
+			}
+			var probeIDs []string
+			addProbe := func(id string) {
+				if id != "" && !slices.Contains(probeIDs, id) {
+					probeIDs = append(probeIDs, id)
+				}
+			}
+			repoShort := repoShortName(repo)
+			for _, slug := range slugs {
+				addProbe(slug)
+				if repoShort != "" {
+					addProbe(repoShort + "-" + slug)
+				}
+			}
+			addProbe(explicitBeadID)
+			for _, id := range probeIDs {
+				rec, serr := bw.Show(id)
+				if serr == nil {
+					if !slices.ContainsFunc(matches, func(m beads.Record) bool { return m.ID == rec.ID }) {
+						matches = append(matches, rec)
+					}
+					continue
+				}
+				if !errors.Is(serr, beads.ErrNotFound) {
+					status, code := trackerStatus(serr)
+					return fail(status, code, fmt.Sprintf("read bead %s: %v", id, serr))
+				}
+			}
+			if explicitBeadID != "" {
+				idx := slices.IndexFunc(matches, func(rec beads.Record) bool { return rec.ID == explicitBeadID })
+				if idx < 0 {
+					return fail(http.StatusNotFound, "bead-not-found", fmt.Sprintf("read bead %s: %v", explicitBeadID, beads.ErrNotFound))
+				}
+				return prReadyBeadResolution{bead: matches[idx], candidates: matches, hasBead: true}, true
+			}
+		}
+		switch len(matches) {
+		case 0:
+			return deny("bead-required", fmt.Sprintf("no bead matches branch %q; pass beadId explicitly", headRef))
+		case 1:
+			return prReadyBeadResolution{bead: matches[0], candidates: matches, hasBead: true}, true
+		default:
+			ids := make([]string, len(matches))
+			for i, m := range matches {
+				ids[i] = m.ID
+			}
+			return deny("bead-ambiguous", fmt.Sprintf("branch %q matches multiple beads (%s); pass beadId explicitly", headRef, strings.Join(ids, ", ")))
+		}
+	}
+	if explicitBeadID != "" {
+		rec, ok := showBead(explicitBeadID)
+		if !ok {
+			return prReadyBeadResolution{}, false
+		}
+		return prReadyBeadResolution{bead: rec, candidates: []beads.Record{rec}, hasBead: true}, true
+	}
+	return prReadyBeadResolution{}, true
+}
+
+var errBeadLookupTruncated = errors.New("bead lookup truncated at tracker list limit")
+
+// schedSlugQueryTerm picks a case-insensitive query substring guaranteed to
+// appear in every bead ID whose worktrees.Slugify equals slug (or matches slug
+// case-insensitively). Slugify lowercases and collapses non-alphanumeric runs
+// to '-', so every alphanumeric segment of slug appears verbatim in any
+// matching ID; choosing the longest segment (breaking ties toward later
+// segments, where bead hashes live) minimizes unrelated title matches.
+func schedSlugQueryTerm(slug string) string {
+	best := ""
+	for i := 0; i < len(slug); {
+		if !isASCIIAlnum(slug[i]) {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(slug) && isASCIIAlnum(slug[j]) {
+			j++
+		}
+		if j-i >= len(best) {
+			best = slug[i:j]
+		}
+		i = j
+	}
+	if best == "" {
+		return strings.ToLower(slug)
+	}
+	return strings.ToLower(best)
+}
+
+func isASCIIAlnum(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func listBeadsForSchedSlug(br BeadReader, slug string) ([]beads.Record, error) {
+	recs, err := br.List(doltbeads.ListFilter{
+		Statuses: []string{"all"},
+		Query:    schedSlugQueryTerm(slug),
+		Limit:    doltbeads.ListMaxLimit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(recs) >= doltbeads.ListMaxLimit {
+		return nil, errBeadLookupTruncated
+	}
+	var matches []beads.Record
+	for _, rec := range recs {
+		if beadMatchesSchedSlug(rec.ID, slug) {
+			matches = append(matches, rec)
+		}
+	}
+	return matches, nil
+}
+
+func repoShortName(repo hubstore.Repo) string {
+	name := strings.TrimSpace(cmp.Or(repo.RepoName, repo.HubRepoID))
+	if i := strings.LastIndex(name, "/"); i >= 0 && i+1 < len(name) {
+		return name[i+1:]
+	}
+	return name
+}
+
+func prReadyApprovalID(hubRepoID string, number int, headSHA string) string {
+	sum := sha256.Sum256([]byte(hubRepoID + "\x00" + strconv.Itoa(number) + "\x00" + strings.ToLower(strings.TrimSpace(headSHA))))
+	return "pr-ready-" + hex.EncodeToString(sum[:])[:16]
+}
+
+// checkPRReadyApproval enforces the gate:draft-pr human approval requirement
+// (and validates any explicit approvalId). When no card exists for a gated PR
+// at its current head, it opens a pending card and answers 409 approval-required.
+func (s *Server) checkPRReadyApproval(
+	w http.ResponseWriter, r *http.Request, st hubstore.Store, repo hubstore.Repo,
+	pr supervisorforge.PRSummary, bead beads.Record, hasBead bool,
+	body prReadyRequest, gated bool, ev AuditEvent, detail map[string]any,
+) (string, bool) {
+	targetRef := fmt.Sprintf("#%d", pr.Number)
+	denyMismatch := func(msg string) (string, bool) {
+		detail["refusalCode"] = "approval-mismatch"
+		s.deny(w, r, ev, http.StatusConflict, "approval-mismatch", msg)
+		return "", false
+	}
+	denyRequired := func(card hubstore.Approval, msg string) (string, bool) {
+		detail["refusalCode"] = "approval-required"
+		detail["approvalId"] = card.ApprovalID
+		detail["approval"] = card.Status
+		ev.Outcome, ev.Reason = AuditDenied, cmp.Or(ev.Reason, msg)
+		s.auditBestEffort(r, ev)
+		writeJSON(w, http.StatusConflict, struct {
+			Error      string `json:"error"`
+			Message    string `json:"message"`
+			ApprovalID string `json:"approvalId"`
+			Approval   string `json:"approval"`
+		}{"approval-required", msg, card.ApprovalID, card.Status})
+		return "", false
+	}
+
+	var card hubstore.Approval
+	if body.ApprovalID != "" {
+		got, err := st.GetApproval(r.Context(), body.ApprovalID)
+		switch {
+		case errors.Is(err, hubstore.ErrApprovalNotFound):
+			return denyMismatch("no such approval: " + body.ApprovalID)
+		case err != nil:
+			detail["refusalCode"] = "internal"
+			s.failInternal(w, r, ev, err)
+			return "", false
+		}
+		if got.HubRepoID != repo.HubRepoID {
+			return denyMismatch("no such approval: " + body.ApprovalID)
+		}
+		if got.Kind != approvalKindPRReady || got.TargetRef != targetRef {
+			return denyMismatch(fmt.Sprintf("approval %s does not cover %s %s", got.ApprovalID, approvalKindPRReady, targetRef))
+		}
+		var det prReadyApprovalDetails
+		if err := json.Unmarshal([]byte(got.DetailsJSON), &det); err != nil ||
+			det.PRNumber != pr.Number || det.HeadSHA == "" || !strings.EqualFold(det.HeadSHA, pr.HeadSHA) {
+			return denyMismatch(fmt.Sprintf("approval %s is not pinned to #%d at %s", got.ApprovalID, pr.Number, pr.HeadSHA))
+		}
+		if hasBead && det.BeadID != "" && det.BeadID != bead.ID {
+			return denyMismatch(fmt.Sprintf("approval %s is for bead %s, not %s", got.ApprovalID, det.BeadID, bead.ID))
+		}
+		card = got
+	} else {
+		cardID := prReadyApprovalID(repo.HubRepoID, pr.Number, pr.HeadSHA)
+		got, err := st.GetApproval(r.Context(), cardID)
+		switch {
+		case errors.Is(err, hubstore.ErrApprovalNotFound):
+			det := prReadyApprovalDetails{
+				PRNumber: pr.Number,
+				HeadSHA:  pr.HeadSHA,
+				Reason:   body.Reason,
+			}
+			if hasBead {
+				det.BeadID = bead.ID
+			}
+			rawDet, _ := json.Marshal(det)
+			shortSHA := pr.HeadSHA
+			if len(shortSHA) > 12 {
+				shortSHA = shortSHA[:12]
+			}
+			created, perr := st.PutApproval(r.Context(), hubstore.Approval{
+				ApprovalID:  cardID,
+				HubRepoID:   repo.HubRepoID,
+				Kind:        approvalKindPRReady,
+				TargetRef:   targetRef,
+				Summary:     fmt.Sprintf("Mark PR #%d ready for review at %s", pr.Number, shortSHA),
+				DetailsJSON: string(rawDet),
+				CreatedAt:   s.auth.now(),
+			})
+			switch {
+			case errors.Is(perr, hubstore.ErrApprovalExists):
+				got, err = st.GetApproval(r.Context(), cardID)
+				if err != nil {
+					detail["refusalCode"] = "internal"
+					s.failInternal(w, r, ev, err)
+					return "", false
+				}
+				card = got
+			case perr != nil:
+				detail["refusalCode"] = "internal"
+				s.failInternal(w, r, ev, perr)
+				return "", false
+			default:
+				s.publish(ChangeApprovals, repo.HubRepoID)
+				card = created
+			}
+		case err != nil:
+			detail["refusalCode"] = "internal"
+			s.failInternal(w, r, ev, err)
+			return "", false
+		default:
+			card = got
+		}
+	}
+
+	if card.Status == hubstore.ApprovalApproved && !blanketSettledCard(card) && card.DecidedBy != "" {
+		return card.ApprovalID, true
+	}
+	if !gated {
+		return denyRequired(card, fmt.Sprintf("approval %s is %s, not approved by a person", card.ApprovalID, card.Status))
+	}
+	return denyRequired(card, fmt.Sprintf("#%d carries gate:draft-pr and requires a human decision on approval %s (status: %s)", pr.Number, card.ApprovalID, card.Status))
 }
 
 // ---- release train ----
