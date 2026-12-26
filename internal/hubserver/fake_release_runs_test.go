@@ -14,16 +14,18 @@ import (
 // handed and answers with err (nil accepts). It also serves a fixed plan
 // authorization and an optional plan approval refusal.
 type fakeReleaseRuns struct {
-	mu       sync.Mutex
-	err      error
-	calls    []string
-	reviews  []ReleaseRunReview
-	soaks    []ReleaseRunSoakAction
-	steps    []string
-	plan     *releasetrain.PlanAuthorization
-	planErr  error
-	requests []ReleaseRunRequest
-	attached []string
+	mu           sync.Mutex
+	err          error
+	calls        []string
+	reviews      []ReleaseRunReview
+	soaks        []ReleaseRunSoakAction
+	resumeNotes  []string
+	rerunReasons []string
+	steps        []string
+	plan         *releasetrain.PlanAuthorization
+	planErr      error
+	requests     []ReleaseRunRequest
+	attached     []string
 }
 
 func (f *fakeReleaseRuns) record(call string) error {
@@ -57,7 +59,10 @@ func (f *fakeReleaseRuns) Soak(_ context.Context, run hubstore.ReleaseRun, a Rel
 	return f.record("soak " + a.Action + " " + run.RunID)
 }
 
-func (f *fakeReleaseRuns) Resume(_ context.Context, run hubstore.ReleaseRun, by ReleaseRunActor, _ string, retry bool) error {
+func (f *fakeReleaseRuns) Resume(_ context.Context, run hubstore.ReleaseRun, by ReleaseRunActor, note string, retry bool) error {
+	f.mu.Lock()
+	f.resumeNotes = append(f.resumeNotes, note)
+	f.mu.Unlock()
 	call := "resume " + run.RunID + " by " + by.Name
 	if retry {
 		call += " retry"
@@ -65,7 +70,10 @@ func (f *fakeReleaseRuns) Resume(_ context.Context, run hubstore.ReleaseRun, by 
 	return f.record(call)
 }
 
-func (f *fakeReleaseRuns) RerunFailedJobs(_ context.Context, run hubstore.ReleaseRun, workflowRunID int64, _ string, by ReleaseRunActor) error {
+func (f *fakeReleaseRuns) RerunFailedJobs(_ context.Context, run hubstore.ReleaseRun, workflowRunID int64, reason string, by ReleaseRunActor) error {
+	f.mu.Lock()
+	f.rerunReasons = append(f.rerunReasons, reason)
+	f.mu.Unlock()
 	return f.record("rerun-failed-jobs " + run.RunID + " " + strconv.FormatInt(workflowRunID, 10) + " by " + by.Name)
 }
 
