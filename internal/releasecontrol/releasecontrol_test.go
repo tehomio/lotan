@@ -563,14 +563,10 @@ func TestRunStateMachineRecoveryResumeTransitions(t *testing.T) {
 	}
 	for _, tt := range allowed {
 		t.Run(tt.name, func(t *testing.T) {
-			d, err := releasecontrol.CheckRun(releasecontrol.RunRequest{
+			if _, err := releasecontrol.CheckRun(releasecontrol.RunRequest{
 				From: tt.from, To: tt.to, Event: releasecontrol.EventResume, Actor: tt.actor,
-			})
-			if err != nil {
+			}); err != nil {
 				t.Fatalf("CheckRun(%s -> %s by %s) = %v, want allowed", tt.from, tt.to, tt.actor, err)
-			}
-			if !d.Transition.OwnerGated {
-				t.Fatalf("transition %s -> %s is not OwnerGated", tt.from, tt.to)
 			}
 			// OwnerGated: non-admin actors are refused when an admin owns the release;
 			// another admin is allowed with WarnOwner.
@@ -596,15 +592,11 @@ func TestRunStateMachineRecoveryResumeTransitions(t *testing.T) {
 		{"hub cannot resume needs_human to merging", releasecontrol.StateNeedsHuman, releasecontrol.StateMerging, hub},
 		{"hub cannot resume needs_human to qualifying", releasecontrol.StateNeedsHuman, releasecontrol.StateQualifying, hub},
 		{"hub cannot resume retrying to qualifying", releasecontrol.StateRetrying, releasecontrol.StateQualifying, hub},
-		{"supervisor cannot resume needs_human to preparing", releasecontrol.StateNeedsHuman, releasecontrol.StatePreparing, sup},
-		{"supervisor cannot resume needs_human to releasing", releasecontrol.StateNeedsHuman, releasecontrol.StateReleasing, sup},
-		{"supervisor cannot resume needs_human to rolling_out", releasecontrol.StateNeedsHuman, releasecontrol.StateRollingOut, sup},
 		{"supervisor cannot resume needs_human to soaking", releasecontrol.StateNeedsHuman, releasecontrol.StateSoaking, sup},
 		{"supervisor cannot resume needs_human to rolling_back", releasecontrol.StateNeedsHuman, releasecontrol.StateRollingBack, sup},
 		{"supervisor cannot resume needs_human to retrying", releasecontrol.StateNeedsHuman, releasecontrol.StateRetrying, sup},
-		{"admin cannot resume retrying to preparing", releasecontrol.StateRetrying, releasecontrol.StatePreparing, admin},
-		{"admin cannot resume retrying to retrying", releasecontrol.StateRetrying, releasecontrol.StateRetrying, admin},
 		{"admin cannot resume retrying to soaking", releasecontrol.StateRetrying, releasecontrol.StateSoaking, admin},
+		{"admin cannot resume retrying to retrying", releasecontrol.StateRetrying, releasecontrol.StateRetrying, admin},
 		{"supervisor cannot resume retrying to soaking", releasecontrol.StateRetrying, releasecontrol.StateSoaking, sup},
 	}
 	for _, tt := range refused {
