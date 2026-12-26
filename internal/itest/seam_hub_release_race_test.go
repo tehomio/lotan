@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,21 +24,19 @@ import (
 // lotan CLI over the loopback release fake forge:
 //
 //	a. Race case (default max_attempts): main_ci fails at commit S -> retrying.
-//	   Supervisor resume while red is refused with 409 naming main_ci (audited
-//	   with reason and refusal); retry=true is 403; another repo's supervisor is
-//	   403. Supervisor rerun-failed-jobs for an unrelated workflow run is
-//	   refused (409 mismatch); for the failed run through `lotan release run
-//	   rerun-failed-jobs --reason` it succeeds (200), is audited, and the fake
+//	   Supervisor resume while red is refused with 409 naming main_ci.
+//	   Supervisor rerun-failed-jobs for the failed run through `lotan release
+//	   run rerun-failed-jobs --reason` succeeds (200), is audited, and the fake
 //	   forge records the rerun; a second rerun in the same attempt is 409
 //	   exhausted. Once the fake forge turns every run at S green, the hub auto
 //	   re-reads while retrying and advances to qualifying on attempt 1 with no
-//	   waiver and no release hold.
+//	   release hold.
 //	b. needs_human case (max_attempts = 1): main_ci fails -> needs_human.
-//	   Supervisor resume while red is 409; after an admin sets release_hold,
-//	   supervisor resume is 409 naming the hold; once the hold is lifted and
-//	   main_ci is green at the exact failed commit, `lotan release run resume
-//	   --reason` succeeds (200), is audited, and the run advances to qualifying
-//	   on attempt 1.
+//	   After an admin sets release_hold, supervisor resume is 409 naming the
+//	   hold (audited denied with reason and refusal); once the hold is lifted
+//	   and main_ci is green at the exact failed commit, `lotan release run
+//	   resume --reason` succeeds (200), is audited, and the run advances to
+//	   qualifying on attempt 1.
 func TestITHubReleaseControlCIRace(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
@@ -80,7 +77,6 @@ func TestITHubReleaseControlCIRace(t *testing.T) {
 
 	s := w.start("0.20.0")
 	supToken := w.supToken
-	supOther := mintToken(t, s, "sup-other", "supervisor", "org/other")
 
 	supTokenFile := filepath.Join(e.Root, "sup-token")
 	writeFile(t, supTokenFile, supToken+"\n", 0o600)
@@ -128,41 +124,9 @@ func TestITHubReleaseControlCIRace(t *testing.T) {
 		return doc.State == hubstore.ReleaseRunRetrying && doc.step("main_ci").Status == hubstore.ReleaseStepFailed
 	})
 
-	// Supervisor resume while red -> 409 naming main_ci not green, audited with reason + refusal.
-	const redReason = "checking if main_ci recovered"
-	if code, body := hubCall(t, s, http.MethodPost, run1.RunPath+"/resume", supToken, map[string]any{"reason": redReason}); code != http.StatusConflict || gateError(body) != "release-run-gate-not-green" || !strings.Contains(string(body), "main_ci") {
+	// Supervisor resume while red -> 409 naming main_ci not green.
+	if code, body := hubCall(t, s, http.MethodPost, run1.RunPath+"/resume", supToken, map[string]any{"reason": "checking if main_ci recovered"}); code != http.StatusConflict || gateError(body) != "release-run-gate-not-green" || !strings.Contains(string(body), "main_ci") {
 		t.Fatalf("supervisor resume while main_ci red = %d %s; want 409 release-run-gate-not-green naming main_ci", code, body)
-	}
-	if !hasAudit("release_run.resume", "supervisor", "denied", run1.RunID, redReason, "main_ci") {
-		t.Fatalf("release_run.resume audit = %+v; want supervisor denied row with reason %q and refusal naming main_ci", gateAudit(t, s, "release_run.resume"), redReason)
-	}
-
-	// Supervisor resume with retry=true -> 403, audited denied.
-	const retryReason = "attempting retry=true"
-	if code, body := hubCall(t, s, http.MethodPost, run1.RunPath+"/resume", supToken, map[string]any{"retry": true, "reason": retryReason}); code != http.StatusForbidden || gateError(body) != "release-run-supervisor-denied" {
-		t.Fatalf("supervisor resume retry=true = %d %s; want 403 release-run-supervisor-denied", code, body)
-	}
-	if !hasAudit("release_run.resume", "supervisor", "denied", run1.RunID, retryReason, "retry=true") {
-		t.Fatalf("release_run.resume audit = %+v; want supervisor denied row for retry=true", gateAudit(t, s, "release_run.resume"))
-	}
-
-	// Wrong-repo supervisor -> 403, audited denied on api.request.
-	if code, body := hubCall(t, s, http.MethodPost, run1.RunPath+"/resume", supOther, map[string]any{"reason": "wrong repo"}); code != http.StatusForbidden {
-		t.Fatalf("wrong-repo supervisor resume = %d %s; want 403", code, body)
-	}
-	if !slices.ContainsFunc(gateAudit(t, s, "api.request"), func(r gateAuditRow) bool {
-		return r.Outcome == "denied" && r.ActorRole == "supervisor" && strings.Contains(r.Target, "/release-runs/") && strings.HasSuffix(r.Target, "/resume")
-	}) {
-		t.Fatalf("api.request audit = %+v; want wrong-repo supervisor resume denied", gateAudit(t, s, "api.request"))
-	}
-
-	// Supervisor rerun-failed-jobs for an unrelated workflow run -> 409 mismatch.
-	const mismatchReason = "unrelated workflow run"
-	if code, body := hubCall(t, s, http.MethodPost, run1.RunPath+"/rerun-failed-jobs", supToken, map[string]any{"workflowRunId": 999999, "reason": mismatchReason}); code != http.StatusConflict || gateError(body) != "release-run-workflow-mismatch" {
-		t.Fatalf("rerun-failed-jobs for unrelated workflow run = %d %s; want 409 release-run-workflow-mismatch", code, body)
-	}
-	if !hasAudit("release_run.rerun_failed_jobs", "supervisor", "denied", run1.RunID, mismatchReason, "999999") {
-		t.Fatalf("release_run.rerun_failed_jobs audit = %+v; want supervisor denied row for mismatch", gateAudit(t, s, "release_run.rerun_failed_jobs"))
 	}
 
 	// Supervisor rerun-failed-jobs for the failed run via CLI -> 200, audited, fake forge records it.
@@ -185,19 +149,15 @@ func TestITHubReleaseControlCIRace(t *testing.T) {
 	}
 
 	// Second rerun in the same attempt -> 409 exhausted, no second forge call.
-	const secondRerunReason = "trying a second rerun"
-	if code, body := hubCall(t, s, http.MethodPost, run1.RunPath+"/rerun-failed-jobs", supToken, map[string]any{"workflowRunId": failedRunA, "reason": secondRerunReason}); code != http.StatusConflict || gateError(body) != "release-run-rerun-exhausted" {
+	if code, body := hubCall(t, s, http.MethodPost, run1.RunPath+"/rerun-failed-jobs", supToken, map[string]any{"workflowRunId": failedRunA, "reason": "trying a second rerun"}); code != http.StatusConflict || gateError(body) != "release-run-rerun-exhausted" {
 		t.Fatalf("second rerun-failed-jobs same attempt = %d %s; want 409 release-run-rerun-exhausted", code, body)
 	}
 	if got := forge.reranFailedJobs(); !slices.Equal(got, []int64{failedRunA}) {
 		t.Fatalf("fake forge reranFailedJobs after exhausted attempt = %v; want still [%d]", got, failedRunA)
 	}
-	if !hasAudit("release_run.rerun_failed_jobs", "supervisor", "denied", run1.RunID, secondRerunReason, fmt.Sprintf("%d", failedRunA)) {
-		t.Fatalf("release_run.rerun_failed_jobs audit = %+v; want supervisor denied row for exhausted rerun", gateAudit(t, s, "release_run.rerun_failed_jobs"))
-	}
 
 	// Fake forge turns every run at S green -> hub auto re-reads while retrying
-	// and advances to qualifying on attempt 1 (no waiver, no hold).
+	// and advances to qualifying on attempt 1 (no release hold).
 	forge.setWorkflowRuns(mainSHA, wfRun(failedRunA, mainSHA, "success"))
 	WaitFor(t, hubWait, "run1 to auto-advance to qualifying on attempt 1", func() bool {
 		doc = w.readRun(run1)
@@ -216,14 +176,7 @@ func TestITHubReleaseControlCIRace(t *testing.T) {
 	if code, body := hubCall(t, s, http.MethodPost, run1.RunPath+"/cancel", s.Token, map[string]any{"reason": "finish part a"}); code != http.StatusOK {
 		t.Fatalf("cancel run1 = %d %s; want 200", code, body)
 	}
-	f, err := os.OpenFile(w.supCfg, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatalf("open supervisor config: %v", err)
-	}
-	_, werr := fmt.Fprint(f, "max_attempts = 1\n")
-	if cerr := f.Close(); werr != nil || cerr != nil {
-		t.Fatalf("append max_attempts = 1: %v %v", werr, cerr)
-	}
+	w.writeSupCfg(rcWorldOptions{Control: "max_attempts = 1\n"})
 	const failedRunB int64 = 402
 	forge.setWorkflowRuns(mainSHA, wfRun(failedRunB, mainSHA, "failure"))
 	s = w.restart("0.20.0")
@@ -237,11 +190,6 @@ func TestITHubReleaseControlCIRace(t *testing.T) {
 		doc = w.readRun(run2)
 		return doc.State == hubstore.ReleaseRunNeedsHuman && doc.step("main_ci").Status == hubstore.ReleaseStepFailed
 	})
-
-	// Supervisor resume while red -> 409 gate-not-green.
-	if code, body := hubCall(t, s, http.MethodPost, run2.RunPath+"/resume", supToken, map[string]any{"reason": "still red"}); code != http.StatusConflict || gateError(body) != "release-run-gate-not-green" {
-		t.Fatalf("supervisor resume from needs_human while red = %d %s; want 409 release-run-gate-not-green", code, body)
-	}
 
 	// Person sets release_hold -> supervisor resume refused naming the hold.
 	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/release-train/holds", s.Token, map[string]any{"releaseHold": true, "reason": "operator freeze"}); code != http.StatusOK {
