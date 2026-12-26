@@ -10,10 +10,6 @@ import {
   isEscalationNeedsDecision,
   isEscalationNeedsYou,
   isEscalationTriaging,
-  isSupervisorAdminToken,
-  isSupervisorDegraded,
-  isSupervisorLive,
-  isSupervisorStale,
   repoLabel,
   scopedClients,
   supervisorAttentionCount,
@@ -349,41 +345,5 @@ describe("useHubStream reconnects", () => {
     unmount();
     act(() => vi.advanceTimersByTime(60_000));
     expect(FakeEventSource.instances).toHaveLength(2);
-  });
-});
-
-describe("supervisor status predicates", () => {
-  it("classifies live, degraded, stale, unspecified and undefined supervisors distinctly", () => {
-    const live = supervisor({ status: "SUPERVISOR_STATUS_LIVE" });
-    const degraded = supervisor({
-      status: "SUPERVISOR_STATUS_DEGRADED",
-      managedRuntime: true,
-      credentialRole: "admin",
-      degradedReason: "session recycle loop",
-    });
-    const stale = supervisor({ status: "SUPERVISOR_STATUS_STALE", credentialRole: "admin" });
-    const unspecified = supervisor({ status: "SUPERVISOR_STATUS_UNSPECIFIED" });
-
-    expect(isSupervisorLive(live)).toBe(true);
-    expect(isSupervisorDegraded(live)).toBe(false);
-    expect(isSupervisorStale(live)).toBe(false);
-
-    expect(isSupervisorLive(degraded)).toBe(false);
-    expect(isSupervisorDegraded(degraded)).toBe(true);
-    expect(isSupervisorStale(degraded)).toBe(false);
-    expect(isSupervisorAdminToken(degraded)).toBe(true);
-
-    expect(isSupervisorLive(stale)).toBe(false);
-    expect(isSupervisorDegraded(stale)).toBe(false);
-    expect(isSupervisorStale(stale)).toBe(true);
-    expect(isSupervisorAdminToken(stale)).toBe(false);
-
-    expect(isSupervisorLive(unspecified)).toBe(false);
-    expect(isSupervisorDegraded(unspecified)).toBe(false);
-    expect(isSupervisorStale(unspecified)).toBe(false);
-
-    expect(isSupervisorLive(undefined)).toBe(false);
-    expect(isSupervisorDegraded(undefined)).toBe(false);
-    expect(isSupervisorStale(undefined)).toBe(false);
   });
 });

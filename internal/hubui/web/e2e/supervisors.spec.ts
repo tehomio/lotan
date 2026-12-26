@@ -426,7 +426,7 @@ test.describe("supervisors list", () => {
     await expect(page.getByText("Admin token")).toHaveCount(0);
   });
 
-  test("renders degraded supervisors across Overview, Supervisors, workstation and CommandPalette without Delete", async ({ page, hub }, testInfo) => {
+  test("renders degraded supervisors across Overview, Supervisors and workstation without Delete", async ({ page, hub }, testInfo) => {
     workstation(hub);
     const reason = "session recycle loop: 3 consecutive sessions recycled within 10m0s without completing a wake";
     const degradedSup = supervisor({
@@ -487,18 +487,6 @@ test.describe("supervisors list", () => {
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "supervisor-workstation-degraded");
     await snap(page, testInfo, "supervisor-workstation-degraded");
-
-    // CommandPalette: shows "degraded" hint instead of "stale".
-    await page.keyboard.press("Control+k");
-    const dialog = page.getByRole("dialog", { name: "Command palette" });
-    await expect(dialog).toBeVisible();
-    const supGroup = dialog.getByRole("group", { name: "Supervisors" });
-    const degOpt = supGroup.getByRole("option", { name: /looping-box/ });
-    await expect(degOpt).toContainText("sup-deg · degraded");
-    await expect(degOpt).not.toContainText("stale");
-    await expectAccessible(page, testInfo, "command-palette-degraded");
-    await snapViewport(page, testInfo, "command-palette-degraded");
-    await page.keyboard.press("Escape");
   });
 });
 

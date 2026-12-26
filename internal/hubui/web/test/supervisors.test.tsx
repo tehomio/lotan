@@ -1602,6 +1602,13 @@ describe("Supervisors", () => {
         value={hubWith({
           supervisors: [
             supervisor({ supervisorId: "sup-admin", host: "admin-box", managedRuntime: true, credentialRole: "admin" }),
+            supervisor({
+              supervisorId: "sup-deg-admin",
+              host: "deg-admin-box",
+              status: "SUPERVISOR_STATUS_DEGRADED",
+              managedRuntime: true,
+              credentialRole: "admin",
+            }),
             supervisor({ supervisorId: "sup-scoped", host: "scoped-box", managedRuntime: true, credentialRole: "supervisor" }),
             supervisor({ supervisorId: "sup-offline", host: "offline-box", managedRuntime: false, credentialRole: "admin" }),
             supervisor({ supervisorId: "sup-stale", host: "stale-box", status: "SUPERVISOR_STATUS_STALE", credentialRole: "admin" }),
@@ -1614,6 +1621,7 @@ describe("Supervisors", () => {
 
     const adminCard = screen.getByRole("article", { name: "admin-box" });
     expect(within(adminCard).getByText("Admin token")).toBeTruthy();
+    expect(within(screen.getByRole("article", { name: "deg-admin-box" })).getByText("Admin token")).toBeTruthy();
     expect(within(screen.getByRole("article", { name: "scoped-box" })).queryByText("Admin token")).toBeNull();
     expect(within(screen.getByRole("article", { name: "offline-box" })).queryByText("Admin token")).toBeNull();
     expect(within(screen.getByRole("article", { name: "stale-box" })).queryByText("Admin token")).toBeNull();
