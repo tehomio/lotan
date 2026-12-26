@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.28.1](https://github.com/tehomio/lotan/compare/v0.28.0...v0.28.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **hubvault:** compare Vault reader_policy names case-insensitively ([#892](https://github.com/tehomio/lotan/issues/892)) ([8998a20](https://github.com/tehomio/lotan/commit/8998a2055fbc2e941b85ec3f6cb285c9cc807c77))
+* **hubvault:** map seed-path vault 403 to policy-denied ([#891](https://github.com/tehomio/lotan/issues/891)) ([6f24564](https://github.com/tehomio/lotan/commit/6f2456441ec15bbeef01a8046c91e304e25c5f90))
+* **worker:** keep agents from overwriting the operator's ~/.vault-token ([#883](https://github.com/tehomio/lotan/issues/883)) ([90b07b7](https://github.com/tehomio/lotan/commit/90b07b7a3bb3bb57cb408ca707182fb77de537b0))
+
 ## [0.28.0](https://github.com/tehomio/lotan/compare/v0.27.3...v0.28.0) (2026-12-25)
 
 
