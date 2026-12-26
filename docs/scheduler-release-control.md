@@ -303,7 +303,12 @@ invalid-release-run-state`) until an admin cancels it.
   be on this version before release control is switched on (`lotan-cxpa7.15`).
   That freeze (`release-step-failed`) and every `release-needs-human` wake
   carry `at_risk: [release]` and `blocking`, so each is a sev1
-  `needs_decision` escalation that counts as needs-you. Each failure of the
+  `needs_decision` escalation that counts as needs-you. Person-only
+  `release-needs-human` wakes (`needsHuman`, `rollbackWaits`, operator step
+  confirmation, and unapprovable release contents) also carry
+  `suggested_action: owner-decision` and a recommendation; the retrying
+  `diagnosis:<attempt>` wake does not, because the supervisor may resolve it
+  itself. Each failure of the
   run, across attempts, carries the next `condition_rank`, so a later failure
   (a new attempt, or the same attempt after a person resumed it) reopens an
   answered escalation instead of staying quiet. These escalations close by
@@ -389,7 +394,8 @@ lotan release run attach --plan ID --control-file PATH|- [--hub-repo R] [--json]
 lotan release run soak extend --minutes N --reason TEXT
 lotan release run soak fail --reason TEXT
 lotan release run review --pr N --head SHA --verdict pass|fail [--findings TEXT | --findings-file PATH]
-lotan release run resume [--retry] [--note TEXT]     # admin token
+lotan release run rerun-failed-jobs --workflow-run ID --reason TEXT  # supervisor (once per attempt) or admin
+lotan release run resume [--retry] [--note TEXT]     # admin token; without --retry, supervisor may resume green main_ci/qualification with a reason
 lotan release run cancel [--reason TEXT]             # admin token
 lotan release run unfreeze [--reason TEXT]           # admin token; a cancelled or released run
 # a single frozen plan: POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze (admin, no CLI verb)

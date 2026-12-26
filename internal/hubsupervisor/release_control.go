@@ -1468,7 +1468,11 @@ func (r *rcRun) bindApproval() {
 	if err := releasecontrol.CheckApprovable(r.control, r.controlOptions()); err != nil {
 		r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
 			fmt.Sprintf("Release run %s of plan %s cannot be approved: %v", r.run.RunID, r.plan.PlanID, err), digest,
-			releaseBlocked(map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "stop": stopNotApprovable, "reason": err.Error()},
+			releaseBlocked(map[string]any{
+				"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "stop": stopNotApprovable, "reason": err.Error(),
+				supervisorflows.FactSuggestedAction: supervisorflows.OwnerDecisionAction,
+				supervisorflows.FactRecommendation:  fmt.Sprintf("Update the release control document or cancel release run %s.", r.run.RunID),
+			},
 				"release run "+r.run.RunID+" cannot start until a person changes its release contents", 0))
 		return
 	}
@@ -1644,7 +1648,11 @@ func (r *rcRun) digestStands() bool {
 	if err := releasecontrol.CheckApprovable(r.control, r.controlOptions()); err != nil {
 		r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
 			fmt.Sprintf("Release run %s: the changed release contents cannot be approved: %v", r.run.RunID, err), digest,
-			releaseBlocked(map[string]any{"run_id": r.run.RunID, "stop": stopNotApprovable, "reason": err.Error()},
+			releaseBlocked(map[string]any{
+				"run_id": r.run.RunID, "stop": stopNotApprovable, "reason": err.Error(),
+				supervisorflows.FactSuggestedAction: supervisorflows.OwnerDecisionAction,
+				supervisorflows.FactRecommendation:  fmt.Sprintf("Update the changed release control document or cancel release run %s.", r.run.RunID),
+			},
 				"release run "+r.run.RunID+" cannot go on until a person changes its release contents", 0))
 		return false
 	}

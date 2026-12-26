@@ -359,3 +359,89 @@ func TestUnreadableFleetProgressEscalatesAtTheUpdateTimeout(t *testing.T) {
 		t.Fatalf("fleet step = %+v, want failed", st)
 	}
 }
+
+func TestReleaseRunAPIResumeAndRerunFailedJobsRefusalMappingAndAudit(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	// Fail main_ci on attempt 1 so the run enters retrying.
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA})
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 20)
+
+	// Mint a repo-scoped supervisor token for repoID.
+	supTok := "sup-token-0123456789abcdef0123456789abcdef"
+	if _, err := g.st.CreateToken(ctx, hubstore.NewToken{
+		TokenID: "tok-sup-1", Name: "sup-1", Role: hubstore.RoleSupervisor,
+		Repos: []string{repoID}, TokenHash: hubstore.HashToken(supTok), Now: g.clk.now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	base := g.hub(t)
+	runURL := base + "/api/v1/repos/" + repoID + "/release-runs/" + run.RunID
+
+	// 1. Supervisor resume while main_ci is red -> 409 release-run-gate-not-green with verbatim message.
+	code, body := rcCall(t, http.MethodPost, runURL+"/resume", supTok, `{"reason":"checking if green"}`)
+	if code != http.StatusConflict || body["error"] != hubsupervisor.CodeReleaseRunGateNotGreen || !strings.Contains(body["message"].(string), "main_ci is not green") {
+		t.Fatalf("supervisor resume while red = %d %v, want 409 %s", code, body, hubsupervisor.CodeReleaseRunGateNotGreen)
+	}
+
+	// 2. Supervisor resume with retry=true -> 403 release-run-supervisor-denied.
+	code, body = rcCall(t, http.MethodPost, runURL+"/resume", supTok, `{"retry":true,"reason":"want retry"}`)
+	if code != http.StatusForbidden || body["error"] != hubsupervisor.CodeReleaseRunSupervisorDenied {
+		t.Fatalf("supervisor resume retry=true = %d %v, want 403 %s", code, body, hubsupervisor.CodeReleaseRunSupervisorDenied)
+	}
+
+	// 3. Supervisor resume without reason -> 400 bad-request (audited).
+	code, body = rcCall(t, http.MethodPost, runURL+"/resume", supTok, `{}`)
+	if code != http.StatusBadRequest || body["error"] != "bad-request" {
+		t.Fatalf("supervisor resume empty reason = %d %v, want 400 bad-request", code, body)
+	}
+
+	// 4. Rerun with mismatched workflow run id -> 409 release-run-workflow-mismatch.
+	code, body = rcCall(t, http.MethodPost, runURL+"/rerun-failed-jobs", supTok, `{"workflowRunId":9999,"reason":"wrong run"}`)
+	if code != http.StatusConflict || body["error"] != hubsupervisor.CodeReleaseRunWorkflowMismatch || !strings.Contains(body["message"].(string), "9999") {
+		t.Fatalf("rerun mismatched workflow = %d %v, want 409 %s", code, body, hubsupervisor.CodeReleaseRunWorkflowMismatch)
+	}
+
+	// 5. Rerun with matching failed workflow run id -> 200.
+	code, body = rcCall(t, http.MethodPost, runURL+"/rerun-failed-jobs", supTok, `{"workflowRunId":900,"reason":"rc_qualify raced"}`)
+	if code != http.StatusOK {
+		t.Fatalf("rerun matching workflow = %d %v, want 200", code, body)
+	}
+
+	// 6. Second rerun in same attempt -> 409 release-run-rerun-exhausted naming prior run 900.
+	code, body = rcCall(t, http.MethodPost, runURL+"/rerun-failed-jobs", supTok, `{"workflowRunId":900,"reason":"try again"}`)
+	if code != http.StatusConflict || body["error"] != hubsupervisor.CodeReleaseRunRerunExhausted || !strings.Contains(body["message"].(string), "900") {
+		t.Fatalf("second rerun = %d %v, want 409 %s naming 900", code, body, hubsupervisor.CodeReleaseRunRerunExhausted)
+	}
+
+	// 7. Make main_ci green at failed commit, set a human release_hold -> 409 release-run-human-hold.
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "success", HeadSHA: rcMainSHA})
+	setPersonHold(t, g, true, false)
+	code, body = rcCall(t, http.MethodPost, runURL+"/resume", supTok, `{"reason":"main_ci is green now"}`)
+	if code != http.StatusConflict || body["error"] != hubsupervisor.CodeReleaseRunHumanHold || !strings.Contains(body["message"].(string), "release_hold") {
+		t.Fatalf("supervisor resume under human hold = %d %v, want 409 %s", code, body, hubsupervisor.CodeReleaseRunHumanHold)
+	}
+
+	// 8. Lift human hold -> supervisor resume succeeds (200) and run moves to merging.
+	setPersonHold(t, g, false, false)
+	code, body = rcCall(t, http.MethodPost, runURL+"/resume", supTok, `{"reason":"main_ci is green now"}`)
+	if code != http.StatusOK {
+		t.Fatalf("supervisor resume after hold lifted = %d %v, want 200", code, body)
+	}
+	if got := g.run(t, run.RunID).State; got != hubstore.ReleaseRunMerging {
+		t.Fatalf("run state after supervisor resume = %s, want merging", got)
+	}
+
+	// Verify audit trail captured both supervisor reason and refusal detail.
+	rerunRows, err := g.st.ListAudit(ctx, hubstore.AuditFilter{Action: "release_run.rerun_failed_jobs"})
+	if err != nil || len(rerunRows) != 3 {
+		t.Fatalf("rerun audit rows = %+v (%v), want 3", rerunRows, err)
+	}
+	resumeRows, err := g.st.ListAudit(ctx, hubstore.AuditFilter{Action: "release_run.resume"})
+	if err != nil || len(resumeRows) != 5 {
+		t.Fatalf("resume audit rows = %+v (%v), want 5", resumeRows, err)
+	}
+}

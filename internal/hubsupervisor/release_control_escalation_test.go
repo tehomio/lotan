@@ -116,6 +116,12 @@ func TestAReleaseRunsSev1ClosesOnceAPersonResumesItAndItReleases(t *testing.T) {
 		t.Fatalf("release run escalations = %+v, want one sev1 needs-human card", x.sup.state().Escalations)
 	}
 	card := open[0]
+	if card.SuggestedAction != supervisorflows.OwnerDecisionAction || card.Recommendation == "" {
+		t.Fatalf("needsHuman card = %+v, want suggested_action=%q and non-empty recommendation", card, supervisorflows.OwnerDecisionAction)
+	}
+	if strings.Contains(card.Summary, "()") {
+		t.Fatalf("needsHuman card summary = %q, must not contain empty ()", card.Summary)
+	}
 	x.sup.answer(card.ID, "I look at main CI")
 
 	// While the run still needs the human, later passes keep the card.
@@ -201,6 +207,9 @@ func TestAnOperatorStepsConfirmCardClosesOnceAPersonConfirmsIt(t *testing.T) {
 	if len(open) != 1 || open[0].Severity != supervisorflows.Sev1 {
 		t.Fatalf("release run escalations = %+v, want the operator step's sev1 open while it waits", x.sup.state().Escalations)
 	}
+	if open[0].SuggestedAction != supervisorflows.OwnerDecisionAction || open[0].Recommendation == "" {
+		t.Fatalf("operator confirm card = %+v, want suggested_action=%q and non-empty recommendation", open[0], supervisorflows.OwnerDecisionAction)
+	}
 	step := g.steps(t, run.RunID, 1)["operator:prod/moloch"]
 	if _, err := g.c.ConfirmStep(ctx, step.StepID, adminActor); err != nil {
 		t.Fatal(err)
@@ -233,6 +242,10 @@ func TestAReleaseRunsMissingDiagnosisReopensOnceItsFixPRClosesUnmerged(t *testin
 	open := x.open(hubsupervisor.WakeReleaseNeedsHuman)
 	if len(open) != 1 || open[0].Severity != supervisorflows.Sev1 {
 		t.Fatalf("release run escalations = %+v, want the missing diagnosis's sev1 open", x.sup.state().Escalations)
+	}
+	// A2 negative: the retrying diagnosis:<attempt> card must NOT carry owner-decision.
+	if open[0].SuggestedAction == supervisorflows.OwnerDecisionAction {
+		t.Fatalf("diagnosis:<attempt> card = %+v, must NOT have suggested_action=%q", open[0], supervisorflows.OwnerDecisionAction)
 	}
 
 	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 11, Title: "fix(hub): main CI", HeadRef: "fix/ci", BaseRef: "main",
@@ -426,5 +439,30 @@ func TestReleaseControlEmitsRolloutAndTerminalStateWakesForSupervisorOutage(t *t
 	}
 	if len(st.ReleaseRuns) != 0 {
 		t.Fatalf("cached release runs after WakeOf(released) = %+v, want cleared", st.ReleaseRuns)
+	}
+}
+
+func TestNeedsHumanCardWithNoStopsHasNoEmptyParens(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	run = g.run(t, run.RunID)
+	// Put the run directly in needs_human with no stops stored so ensureNeedsHumanCard raises it.
+	prev, read := run.State, run.UpdatedAt
+	run.State, run.UpdatedAt = hubstore.ReleaseRunNeedsHuman, read.Add(time.Second)
+	if err := g.st.UpdateReleaseRunIfState(ctx, run, prev, read); err != nil {
+		t.Fatal(err)
+	}
+	x := newRCHost(t, g)
+	x.pass()
+	open := x.open(hubsupervisor.WakeReleaseNeedsHuman)
+	if len(open) != 1 {
+		t.Fatalf("open needs-human escalations = %+v, want 1", open)
+	}
+	if strings.Contains(open[0].Summary, "()") {
+		t.Fatalf("needs-human summary = %q, must not contain empty ()", open[0].Summary)
+	}
+	if open[0].SuggestedAction != supervisorflows.OwnerDecisionAction || open[0].Recommendation == "" {
+		t.Fatalf("needs-human card = %+v, want owner-decision and recommendation", open[0])
 	}
 }

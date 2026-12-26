@@ -1154,7 +1154,7 @@ func apiSegments(r *http.Request) ([]string, bool) {
 // humanOnlyRoute reports whether the method and path segments (api v1 <area>
 // ...) are reserved for a human admin: token admin, client forget, approval
 // decisions, release-train open/holds, release-owner take/return,
-// release run resume/cancel/confirm, defects/resume, epic acceptance waivers
+// release run cancel/confirm, defects/resume, epic acceptance waivers
 // and deploy-auth grants and revocations.
 func humanOnlyRoute(method string, seg []string) bool {
 	if len(seg) < 3 || seg[0] != "api" || seg[1] != "v1" {
@@ -1186,8 +1186,9 @@ func humanOnlyRoute(method string, seg []string) bool {
 		if len(seg) >= 6 && seg[4] == "security" && seg[5] == "rotate" {
 			return true
 		}
-		// Resume, cancel and step confirmation of a release run.
-		if len(seg) == 7 && seg[4] == "release-runs" && (seg[6] == "resume" || seg[6] == "cancel") {
+		// Cancel and step confirmation of a release run (resume is scoped for
+		// supervisors in handleReleaseRunResume).
+		if len(seg) == 7 && seg[4] == "release-runs" && seg[6] == "cancel" {
 			return true
 		}
 		if len(seg) >= 9 && seg[4] == "release-runs" && seg[6] == "steps" && seg[8] == "confirm" {
