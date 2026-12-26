@@ -1854,7 +1854,8 @@ type prMergeRequest struct {
 // classification inputs when beadID is set.
 func (s *Server) mergeRequest(repo hubstore.Repo, pr supervisorforge.PRSummary, rt hubstore.ReleaseTrain, headSHA string, method supervisorforge.MergeMethod, beadID string, override bool) (hubcloseout.MergeRequest, error) {
 	req := hubcloseout.MergeRequest{
-		Number: pr.Number, HeadSHA: headSHA, Method: method, Title: pr.Title, HeadRef: pr.HeadRef, PRLabels: pr.Labels,
+		Number: pr.Number, HeadSHA: headSHA, Method: method, Title: pr.Title, HeadRef: pr.HeadRef,
+		BaseRef: pr.BaseRef, BaseSHA: pr.BaseSHA, PRLabels: pr.Labels,
 		Mode: releasetrain.Mode(rt.Mode), ReleaseHold: rt.ReleaseHold, HumanOverride: override,
 	}
 	if beadID == "" {
@@ -3621,6 +3622,8 @@ func (s *Server) executePRMergeApproval(w http.ResponseWriter, r *http.Request, 
 		Method:        method,
 		Title:         pr.Title,
 		HeadRef:       pr.HeadRef,
+		BaseRef:       pr.BaseRef,
+		BaseSHA:       pr.BaseSHA,
 		PRLabels:      pr.Labels,
 		Mode:          releasetrain.Mode(rt.Mode),
 		ReleaseHold:   rt.ReleaseHold,
@@ -3915,6 +3918,8 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 		Method:        method,
 		Title:         pr.Title,
 		HeadRef:       pr.HeadRef,
+		BaseRef:       pr.BaseRef,
+		BaseSHA:       pr.BaseSHA,
 		PRLabels:      pr.Labels,
 		Mode:          releasetrain.Mode(rt.Mode),
 		ReleaseHold:   rt.ReleaseHold,

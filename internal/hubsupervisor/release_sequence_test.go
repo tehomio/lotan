@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/releasetrain"
 )
@@ -143,7 +144,7 @@ func runReleaseSequence(t *testing.T, rng *rand.Rand, steps int) (int, int) {
 			// The ReleasePRManager merges a Release Please PR only when the
 			// merge gate admits its exact head; a deploy soak follows.
 			desc = "merge " + head[:4]
-			v, err := r.m.CheckReleasePR(ctx, hubstore.Repo{HubRepoID: repo, RepoName: repo}, "", head, releasetrain.ClassReleaseMinor, time.Time{})
+			v, err := r.m.CheckReleasePR(ctx, hubstore.Repo{HubRepoID: repo, RepoName: repo}, hubsupervisor.ReleasePRCheck{HeadSHA: head}, releasetrain.ClassReleaseMinor, time.Time{})
 			if err != nil || !v.Satisfied || merged[head] {
 				continue
 			}

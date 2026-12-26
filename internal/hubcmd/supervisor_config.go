@@ -430,6 +430,10 @@ func (c SupervisorConfig) ReleasePipelinePolicy(repo hubstore.Repo) hubsuperviso
 		if rp.AutoFileFixBead != nil {
 			pol.AutoFileFixBead = *rp.AutoFileFixBead
 		}
+		pol.RCQualifyWorkflow = rp.RCQualifyWorkflow
+		if pol.RCQualifyWorkflow == "" && rp.Archetype == hubstore.ReleaseArchetypeVersionedArtifact {
+			pol.RCQualifyWorkflow = hubsupervisor.DefaultRCQualifyWorkflow
+		}
 	}
 	return pol
 }

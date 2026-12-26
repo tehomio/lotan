@@ -945,7 +945,13 @@ func (r *prRun) attest(ctx context.Context, pr supervisorforge.PRSummary, next *
 	if r.m.Attestation == nil {
 		return nil, false, nil
 	}
-	v, err := r.m.Attestation.CheckReleasePR(ctx, r.repo, component, pr.HeadSHA, class, r.observedAt)
+	v, err := r.m.Attestation.CheckReleasePR(ctx, r.repo, ReleasePRCheck{
+		Number:    pr.Number,
+		Component: component,
+		HeadSHA:   pr.HeadSHA,
+		BaseRef:   pr.BaseRef,
+		BaseSHA:   pr.BaseSHA,
+	}, class, r.observedAt)
 	if err != nil {
 		next.State, next.LastError = hubstore.ReleasePRHeld, "RC attestation unavailable: "+scrubError(err)
 		return nil, true, err

@@ -165,8 +165,14 @@ func (c SupervisorConfig) releaseController(d releaseControlDeps) (*hubsuperviso
 			d.Registry.PublishHubChange(hubserver.ChangeReleaseRuns, hubRepoID)
 		},
 		OnStepReported: func(string, string) { d.syncSoon() },
-		Now:            d.Link.Now,
-		Log:            d.Log,
+		ReconcileQualification: func(ctx context.Context, repo hubstore.Repo, planID string) error {
+			if h := lateHost(d.Host); h != nil {
+				return h.ReconcileReleaseQualification(ctx, repo, planID)
+			}
+			return nil
+		},
+		Now: d.Link.Now,
+		Log: d.Log,
 	}
 	if d.Server != nil {
 		o.DeployHoldChanged = d.Server.DeployHoldChanged
