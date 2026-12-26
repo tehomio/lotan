@@ -245,9 +245,10 @@ func skillUsage(w io.Writer) {
                                 [--out <dir>] [--repeats N] [--no-reuse | --reuse-from <dir>...] [--json]
        %[1]s skill eval run --plan <dir> --approve-model-run [--runner pi] [--pi <path>] [--model <m>] [--judge-model <m>]
                             [--key-env <VAR>]... [--timeout <dur>] [--judge-only] [--parallel N] [--max-cost-usd F]
-                            [--unsafe-no-sandbox] [--json]
+                            [--bead <id>] [--unsafe-no-sandbox] [--json]
        %[1]s skill eval score --plan <dir> [--json]
        %[1]s skill eval calibrate --plan <dir> --human <file> [--json]
+       %[1]s skill eval budget --epic <id> [--set <usd>] [--json]
 
 Lint, audit and test a standalone skill package (a directory holding SKILL.md,
 or SKILL.md), one owned skill or workflow pair, or every owned pair of a
@@ -269,16 +270,32 @@ skills carrying their advertised siblings as catalog) that eval run and eval
 score detect. --affected drops every skill whose content is identical to
 origin/main, whatever the ref; when nothing is left the suite is empty, and
 run and score pass it with no model call. Corpus prepare stages, per skill,
-the newest earlier passing result (0 invalid, 0 missing; from --reuse-from
-suites, default every .lotan/eval-runs/*/ suite) whose skill package,
+the newest earlier passing result (0 invalid, 0 missing; from the evidence
+store plus --reuse-from suites, default every .lotan/eval-runs/*/ suite)
+whose skill package,
 sandbox inputs, cases, trial count and catalog descriptions are identical;
 eval run reuses it only when the model (explicit --model or the harness's
 resolved default model), judge model, harness and runner versions, sandbox
 mode, timeout and credential source also match, and runs every other skill in
-full. --no-reuse forces a full run.
+full. --no-reuse forces a full run. The evidence store,
+<git-common-dir>/lotan/eval-evidence (outside git ~/.lotan/eval-evidence),
+is shared by every worktree and survives worktree removal: eval run publishes
+each run skill's verified evidence to it, and prepare backfills it from its
+reuse sources.
 eval run --parallel runs up to 8 trials at once; --max-cost-usd
-stops starting trials and judgments once spend reaches the cap, or at the
-first call it cannot price, and exits 1 with unstarted trials missing.
+estimates cost before starting (from evidence-store history, repriced token
+history, or a staged-bytes price floor; reused skills count $0) and refuses
+(exit 2, nothing written, no model called) when the cap cannot cover it,
+or proceeds with a warning when the model is unknown/unpriced and stops
+starting trials and judgments once spend reaches the cap (or at the first
+call it cannot price), exiting 1 with unstarted trials missing.
+When --bead (default $LOTAN_RUN) resolves to an epic, eval run records hold
+and settle spend on that epic; when the epic has an eval budget (set with
+%[1]s skill eval budget --epic <id> --set <usd>), eval run tightens the
+effective cap to the remaining epic budget and, if the estimate would exceed
+it (or remaining <= 0), asks an admin-only question in the run journal for a
+person to answer via %[1]s answer (refusing exit 2 without a journal or on
+any answer other than "approve"; there is no self-approval flag).
 eval score of a suite passes only when every skill has no invalid or missing
 trial, a with_skill pass rate of 1 and no reject verdict; a reused skill is
 re-verified against tamper and reported as reused with its source suite and

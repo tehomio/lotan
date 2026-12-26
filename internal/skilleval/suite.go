@@ -68,6 +68,10 @@ type SuiteOptions struct {
 	// from; empty is every .lotan/eval-runs/*/ suite under the working
 	// directory.
 	ReuseFrom []string
+	// EvidenceStore is the durable evidence store prepare also stages reuse
+	// candidates from and backfills with every verifiable reuse source; ""
+	// is none. NoReuse skips it.
+	EvidenceStore string
 	// Now is the clock for the default suite name; nil is time.Now.
 	Now func() time.Time
 }
@@ -166,7 +170,10 @@ func PrepareSuite(opts SuiteOptions) (SuitePrepareResult, error) {
 	suite := SuitePlan{Schema: SuiteSchema, Mode: mode, Filter: opts.Filters, AffectedRef: opts.Affected, Repeats: opts.Repeats,
 		MainRef: sel.mainRef, MainCommit: sel.mainCommit, ExcludedIdenticalToMain: sel.excluded, Skills: []SuiteSkillEntry{}}
 	suite.Commit, suite.Dirty = headState(root)
-	var sources []reuseSource
+	var (
+		sources []reuseSource
+		store   string
+	)
 	if !opts.NoReuse {
 		dirs := opts.ReuseFrom
 		if len(dirs) == 0 {
@@ -184,6 +191,7 @@ func PrepareSuite(opts SuiteOptions) (SuitePrepareResult, error) {
 			}
 		}
 		sources = loadReuseSources(abs)
+		store = opts.EvidenceStore
 	}
 	plans := make([]staged, len(selected))
 	for i, s := range selected {
@@ -203,11 +211,12 @@ func PrepareSuite(opts SuiteOptions) (SuitePrepareResult, error) {
 		suite.TotalCases += res.Cases
 		suite.TotalTrials += res.Trials
 	}
+	ingestSources(store, sources)
 	out, err := planDir(PrepareOptions{Out: opts.Out, Now: opts.Now}, "suite")
 	if err != nil {
 		return SuitePrepareResult{}, err
 	}
-	if err := writeSuite(out, &suite, plans, sources); err != nil {
+	if err := writeSuite(out, &suite, plans, sources, store); err != nil {
 		_ = os.RemoveAll(out)
 		return SuitePrepareResult{}, fmt.Errorf("skill eval prepare: %w", err)
 	}
@@ -418,8 +427,8 @@ func suiteCatalog(s corpusSkill, corpus []corpusSkill, shared []skillPackage, ex
 }
 
 // writeSuite writes every child plan, stages reuse candidates from
-// sources, then writes suite.json with their digests.
-func writeSuite(out string, suite *SuitePlan, plans []staged, sources []reuseSource) error {
+// sources and the evidence store, then writes suite.json with their digests.
+func writeSuite(out string, suite *SuitePlan, plans []staged, sources []reuseSource, store string) error {
 	if err := mkdirPrivate(out); err != nil {
 		return err
 	}
@@ -440,7 +449,7 @@ func writeSuite(out string, suite *SuitePlan, plans []staged, sources []reuseSou
 		}
 		e.PlanSHA256 = sum
 	}
-	if err := stageReuse(out, suite, sources); err != nil {
+	if err := stageReuse(out, suite, sources, store); err != nil {
 		return err
 	}
 	return writePrivateJSON(filepath.Join(out, suiteFile), suite)
@@ -507,18 +516,20 @@ func loadSuite(dir string) (*SuitePlan, error) {
 
 // SuiteRunSummary is RunSuite's result (schema lotan.skill.eval.suite.run/v1).
 type SuiteRunSummary struct {
-	Schema         string            `json:"schema"`
-	Skills         int               `json:"skills"`
-	Trials         int               `json:"trials"`
-	Invalid        int               `json:"invalid"`
-	Judged         int               `json:"judged"`
-	JudgeInvalid   int               `json:"judge_invalid"`
-	CostUSD        float64           `json:"cost_usd"`
-	MaxCostUSD     float64           `json:"max_cost_usd"`
-	BudgetExceeded bool              `json:"budget_exceeded"`
-	BudgetReason   string            `json:"budget_reason,omitempty"`
-	PerSkill       []SuiteSkillRun   `json:"per_skill"`
-	Reused         []SuiteSkillReuse `json:"reused"`
+	Schema           string            `json:"schema"`
+	Skills           int               `json:"skills"`
+	Trials           int               `json:"trials"`
+	Invalid          int               `json:"invalid"`
+	Judged           int               `json:"judged"`
+	JudgeInvalid     int               `json:"judge_invalid"`
+	CostUSD          float64           `json:"cost_usd"`
+	MaxCostUSD       float64           `json:"max_cost_usd"`
+	EstimatedCostUSD float64           `json:"estimated_cost_usd,omitempty"`
+	EstimateBasis    string            `json:"estimate_basis,omitempty"`
+	BudgetExceeded   bool              `json:"budget_exceeded"`
+	BudgetReason     string            `json:"budget_reason,omitempty"`
+	PerSkill         []SuiteSkillRun   `json:"per_skill"`
+	Reused           []SuiteSkillReuse `json:"reused"`
 }
 
 // SuiteSkillRun is one child plan's share of a suite run.
@@ -546,6 +557,13 @@ func (s SuiteRunSummary) Text() string {
 	fmt.Fprintf(&b, "%d skills (%d reused): %d trials, %d invalid, %d judged, %d judge invalid, $%.4f spent", s.Skills, len(s.Reused), s.Trials, s.Invalid, s.Judged, s.JudgeInvalid, s.CostUSD)
 	if s.MaxCostUSD > 0 {
 		fmt.Fprintf(&b, " of $%.4f", s.MaxCostUSD)
+	}
+	if s.EstimateBasis != "" {
+		if s.EstimateBasis == EstimateBasisUnknown {
+			b.WriteString(", estimated unknown")
+		} else {
+			fmt.Fprintf(&b, ", estimated $%.4f (%s)", s.EstimatedCostUSD, s.EstimateBasis)
+		}
 	}
 	b.WriteByte('\n')
 	for _, r := range s.Reused {
@@ -644,10 +662,16 @@ func RunSuite(ctx context.Context, suiteDir string, opts RunOptions) (SuiteRunSu
 	if err != nil {
 		return SuiteRunSummary{}, err
 	}
+	est, capUSD, err := gatePreRun(run, opts, id, prices)
+	if err != nil {
+		return SuiteRunSummary{}, err
+	}
+	sum.MaxCostUSD = capUSD
+	sum.EstimatedCostUSD, sum.EstimateBasis = est.USD, est.Basis
 	if err := createRecords(run, opts.JudgeOnly); err != nil {
 		return SuiteRunSummary{}, err
 	}
-	b := &budget{max: opts.MaxCostUSD, prices: prices}
+	b := &budget{max: capUSD, prices: prices}
 	err = execute(ctx, run, opts, b)
 	sum.CostUSD, sum.BudgetExceeded, sum.BudgetReason = b.spent, b.exceeded, b.reason
 	for _, u := range run {
@@ -674,14 +698,18 @@ func RunSuite(ctx context.Context, suiteDir string, opts RunOptions) (SuiteRunSu
 		}
 		man.Decisions = append(man.Decisions, d)
 	}
+	published := run[:0:0]
 	for _, u := range run {
 		if werr := writeRunManifest(u, suiteDir, suite, id, completed); werr != nil {
 			errs = append(errs, fmt.Errorf("skill eval run: %w", werr))
+			continue
 		}
+		published = append(published, u)
 	}
 	if werr := writePrivateJSON(filepath.Join(suiteDir, runManifestFile), man); werr != nil {
 		errs = append(errs, fmt.Errorf("skill eval run: %w", werr))
 	}
+	publishRun(opts.EvidenceStore, id, published, entries, opts)
 	return sum, errors.Join(append([]error{err}, errs...)...)
 }
 

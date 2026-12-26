@@ -107,7 +107,16 @@ which journals the agent's lifetime and forwards signals.
   under one markers lock. A host acts once per generation.
 - **Tracker.** `bd` owns bead state. The scheduler keeps no second queue.
   An epic's acceptance state is a versioned JSON document stored in the epic
-  bead's `acceptance_json` metadata key (`internal/acceptance`).
+  bead's `acceptance_json` metadata key (`internal/acceptance`). An epic's
+  paid skill-eval budget lives in its `eval_budget_usd` metadata key, with
+  spend recorded as append-only `lotan.skill.eval.spend/v1` comments
+  (`internal/evalbudget`).
+- **Skill-eval evidence store.** `internal/skilleval` stores verified
+  child-plan evidence at `<git-common-dir>/lotan/eval-evidence`, or
+  `~/.lotan/eval-evidence` outside Git. Every worktree shares the store, and
+  entries survive worktree removal. Each entry lives at
+  `skills/<name>/<reuse-key>/<identity-digest>/`, and a non-passing run never
+  replaces a passing entry.
 - **Hub store.** `internal/hubstore` persists repositories, drains, leases
   (a `completing` lease also holds the worker's saved report), token hashes, and supervisor state in SQLite (default) or Postgres.
   Supervisor state covers approvals (`hub_approvals`), an action audit log
@@ -626,8 +635,8 @@ which journals the agent's lifetime and forwards signals.
   three answer tiers (`internal/events/vocabulary.go`): `admin` (or empty)
   answers any question; `supervisor` (`RoleSupervisor`) answers routine
   questions without a tracker read and is refused on admin-only questions
-  (`lotan ask --admin-only`, which `lotan-deploy`'s "Approve this deploy?"
-  gate uses on any bead or none); `operator` and other roles are refused on
+  (`lotan ask --admin-only`, used by `lotan-deploy`'s "Approve this deploy?"
+  gate and by `lotan skill eval run` over an epic's eval budget); `operator` and other roles are refused on
   admin-only questions and on any question from a run working a `deploy` bead.
   The hub (`internal/hubserver/api.go`) refuses relaying a non-admin answer to
   a client older than `0.27.2` (`409`, audited `denied`). Inside the
@@ -826,6 +835,11 @@ which journals the agent's lifetime and forwards signals.
   sit beside the scratch, not in it, and host code touching the scratch after
   Pi ran never follows a symlink out of it (the agent may plant any).
   `PiRunner.UnsafeNoSandbox` is the only opt-out.
+- **Epic eval budget.** `internal/evalbudget` is advisory accounting over `bd`
+  comments, as any tracker writer can append an entry. When estimated spend
+  exceeds an epic's remaining budget, `lotan skill eval run` raises an
+  admin-only journal question (`worker.AskAdminOnly`) with no self-approval
+  flag.
 - **QA probe isolation.** `.lotan/scripts/qa_probe.py` runs each adversarial QA
   probe in a scrubbed scratch environment. It strips inherited `LOTAN_*`,
   `BEADS_*`, `DOLT_*`, `SHACHAR_*`, and `TEVEL_SCHEDULER_*` variables so the
@@ -1166,7 +1180,8 @@ answer "where does X live?".
 | `internal/payload`, `internal/install`, `internal/update` | The embedded payload, its install scopes, and verified self-update with pre-upgrade snapshots, post-swap health and soak probes, and automatic rollback; hub fleet-target following |
 | `internal/adapters`, `internal/overlay`, `internal/tiers` | Harness adapter rendering, layered overlays, and the agent tier ladder |
 | `internal/telemetry`, `internal/journalotel`, `internal/sessiontrace` | OTLP providers, journal-to-log mirroring, and run spans |
-| `internal/skillaudit`, `internal/personaaudit`, `internal/contextaudit` and their `*lint`, `*test`, `*eval`, `*std` siblings | Offline audits of skills, personas, and context files |
+| `internal/skillaudit`, `internal/personaaudit`, `internal/contextaudit` and their `*lint`, `*test`, `*eval`, `*std` siblings | Offline audits and eval harnesses for skills, personas, and context files; `internal/skilleval` owns pre-run cost estimation (`Estimate`), reuse verification, and the shared evidence store (`GitEvidenceStore`) |
+| `internal/evalbudget` | Epic skill-eval budget ledger over `internal/beads`: `eval_budget_usd` metadata, append-only `lotan.skill.eval.spend/v1` comments (`hold`, `settle`, `approve`, `set-budget`), and parent-epic scope resolution (`ResolveScopes`) |
 | `internal/spectrace` | Offline, language-neutral spec-to-test traceability behind `lotan spec check`: OpenSpec `### Requirement:` headings (plus active change deltas) against `@spec-ref:`/`@spec-waiver:`/`@spec-drift-reviewed:` test comments, Go `itest.Register` `SpecRefs` and a TOML waiver file, checked both ways under the lifecycle `[spec_tests]` policy; reports `lotan.spec.check/v1` |
 
 ## 4. Cross-cutting contracts and error-handling strategy
@@ -2096,6 +2111,13 @@ unavailable instead of running the agent unsandboxed.
   redacted and capped at 64 KiB, keeping the newest. An unknown run or missing
   journal answers `NOT_FOUND`, a run holding no pane answers `REFUSED`, and a
   missing or failed screen reader answers `UNAVAILABLE`.
+- `internal/skilleval` estimates run cost before calling a model (`skill-history`,
+  `model-history`, `token-history`, `price-floor`, or `unknown`). It refuses
+  with exit 2 when the estimate exceeds `--max-cost-usd`. When `--bead`
+  (default `$LOTAN_RUN`) resolves to an epic with `eval_budget_usd`,
+  `internal/cli` (`skill_eval_budget_cmd.go`) fails closed on a malformed
+  budget. It tightens the cap to the remaining epic budget and refuses an
+  over-budget run without a run journal or an admin `"approve"` answer.
 
 ### Warn and continue
 
@@ -2378,6 +2400,10 @@ unavailable instead of running the agent unsandboxed.
   effort after the action: a failed write is logged, never turned into a
   lost token secret or an undone action. Sign-out clears the session cookies
   even when revoking the stored session fails, and logs that failure.
+- **Skill-eval evidence publishing and budget settle.** Publishing verified
+  evidence to `<git-common-dir>/lotan/eval-evidence` and settling a held epic
+  budget warn on failure and never fail the run. An unsettled hold remains in
+  the ledger and reduces remaining budget until resolved.
 
 ### Durability and concurrency
 
@@ -2491,6 +2517,12 @@ unavailable instead of running the agent unsandboxed.
   session recycles and runner restarts. It removes them only after wake delivery
   succeeds. The persisted queue caps at 32 entries, prefers release wakes during
   eviction, and excludes transient question-triage wakes.
+- **Epic eval budget and evidence store.** `internal/evalbudget` appends
+  `lotan.skill.eval.spend/v1` comments to the epic bead, so concurrent runs
+  never overwrite each other's spend. A crashed run's hold stays held until
+  settled. `internal/skilleval` writes each evidence-store entry to a sibling
+  temporary directory and renames it atomically into place, keeping a passing
+  entry over any non-passing one.
 
 ## 5. Architectural invariants and non-goals
 
@@ -2629,6 +2661,9 @@ unavailable instead of running the agent unsandboxed.
 - Generated artifacts (`payload.tar.gz`, `*.pb.go`, `internal/hubui/dist/`)
   never enter Git.
 - Telemetry failure never changes scheduler or server behavior or exit codes.
+- An over-budget skill eval run never self-approves; only an admin's `"approve"`
+  answer to its `worker.AskAdminOnly` journal question raises the epic spend
+  allowance.
 
 ### Non-goals
 

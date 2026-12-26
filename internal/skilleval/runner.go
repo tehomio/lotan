@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/tehomio/lotan/internal/evalcore"
@@ -73,6 +74,16 @@ type RunOptions struct {
 	// (key-env variable names, the host login, or none) without any value;
 	// empty is unknown and reuses nothing.
 	Credentials string
+	// EvidenceStore is the durable evidence store a suite run publishes
+	// every run skill's verified evidence to, passing or not; "" is none.
+	// A publish failure is a progress warning, never a run error.
+	EvidenceStore string
+	// BeforeSpend, when set, is called after pre-run cost estimation and
+	// --max-cost-usd pre-run refusal whenever at least one trial or
+	// judgment will run. A non-nil error refuses before any record is
+	// created. A returned cap of 0 keeps MaxCostUSD; a positive cap
+	// tightens the runtime budget via min(MaxCostUSD, cap).
+	BeforeSpend func(Estimate) (maxCostUSD float64, err error)
 }
 
 // MaxParallel caps RunOptions.Parallel.
@@ -81,11 +92,13 @@ const MaxParallel = evalcore.MaxParallelWorkers
 // RunSummary counts what Run did. Invalid > 0, JudgeInvalid > 0 or
 // BudgetExceeded is exit 1 for the CLI.
 type RunSummary struct {
-	Trials       int     `json:"trials"`
-	Invalid      int     `json:"invalid"`
-	Judged       int     `json:"judged"`
-	JudgeInvalid int     `json:"judge_invalid"`
-	CostUSD      float64 `json:"cost_usd,omitempty"`
+	Trials           int     `json:"trials"`
+	Invalid          int     `json:"invalid"`
+	Judged           int     `json:"judged"`
+	JudgeInvalid     int     `json:"judge_invalid"`
+	CostUSD          float64 `json:"cost_usd,omitempty"`
+	EstimatedCostUSD float64 `json:"estimated_cost_usd,omitempty"`
+	EstimateBasis    string  `json:"estimate_basis,omitempty"`
 	// BudgetExceeded means --max-cost-usd stopped the run: the trials and
 	// judgments it never started are missing, so Score cannot pass it.
 	BudgetExceeded bool   `json:"budget_exceeded,omitempty"`
@@ -94,6 +107,24 @@ type RunSummary struct {
 
 // Failed reports whether the run is not a clean, complete one.
 func (s RunSummary) Failed() bool { return s.Invalid > 0 || s.JudgeInvalid > 0 || s.BudgetExceeded }
+
+// Text renders the summary for a terminal.
+func (s RunSummary) Text() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d trials, %d invalid, %d judged, %d judge invalid", s.Trials, s.Invalid, s.Judged, s.JudgeInvalid)
+	if s.EstimateBasis != "" {
+		if s.EstimateBasis == EstimateBasisUnknown {
+			b.WriteString(", estimated unknown")
+		} else {
+			fmt.Fprintf(&b, ", estimated $%.4f (%s)", s.EstimatedCostUSD, s.EstimateBasis)
+		}
+	}
+	b.WriteByte('\n')
+	if s.BudgetExceeded {
+		fmt.Fprintf(&b, "budget exceeded: %s; unstarted trials are missing\n", s.BudgetReason)
+	}
+	return b.String()
+}
 
 // RequireApproval refuses without the operator's approval to call a model.
 func RequireApproval(approved bool) error {
@@ -145,13 +176,19 @@ func Run(ctx context.Context, planDir string, opts RunOptions) (RunSummary, erro
 	if err != nil {
 		return RunSummary{}, err
 	}
+	id := runIdentity(ctx, opts)
+	est, capUSD, err := gatePreRun(units, opts, id, prices)
+	if err != nil {
+		return RunSummary{}, err
+	}
 	if err := createRecords(units, opts.JudgeOnly); err != nil {
 		return RunSummary{}, err
 	}
-	b := &budget{max: opts.MaxCostUSD, prices: prices}
+	b := &budget{max: capUSD, prices: prices}
 	err = execute(ctx, units, opts, b)
 	sum := u.sum
 	sum.CostUSD, sum.BudgetExceeded, sum.BudgetReason = b.spent, b.exceeded, b.reason
+	sum.EstimatedCostUSD, sum.EstimateBasis = est.USD, est.Basis
 	return sum, err
 }
 

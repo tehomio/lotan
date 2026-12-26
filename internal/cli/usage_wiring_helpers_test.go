@@ -94,6 +94,9 @@ func TestMain(m *testing.M) {
 	// An ambient pi override would send every init/update/release-watch
 	// harness write into the real pi agent dir.
 	_ = os.Setenv("PI_CODING_AGENT_DIR", "")
+	// Scrub an ambient LOTAN_RUN so tests running inside a worker pane do not
+	// pick up the pane's live bead id and reach out to the real tracker.
+	_ = os.Unsetenv("LOTAN_RUN")
 	// An ambient HERDR_ENV would auto-detect herdr in every process-env test,
 	// and a live HERDR_SOCKET_PATH would let one reach the real multiplexer.
 	// Scrub every HERDR_* and HC_* (herdr-core) variable and point the socket at a path that cannot
@@ -110,6 +113,9 @@ func TestMain(m *testing.M) {
 	}
 	_ = os.Setenv("HERDR_SOCKET_PATH", filepath.Join(herdrDir, "absent", "herdr.sock"))
 	zellijRunner = unscriptedZellijRunner{}
+	// No skill eval test publishes to or reads from the host repository's
+	// evidence store (its git common dir) unless it asks to.
+	evalEvidenceStore = func(string, bool) string { return "" }
 	code := m.Run()
 	removeLotanBinary()
 	_ = os.RemoveAll(state)

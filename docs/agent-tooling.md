@@ -85,6 +85,7 @@ against a real model, blinded and in isolated scratch directories:
 lotan skill eval prepare --all                    # or --filter <glob> (repeatable), --affected <git-ref>
 lotan skill eval run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 25
 lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score/v1
+lotan skill eval budget --epic <id> [--set <usd>] [--json]
 ```
 
 - `prepare` selects with `--all`, `--filter` or `--affected <git-ref>`
@@ -103,9 +104,18 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
   `suite.json` (`lotan.skill.eval.suite/v1`) with a frozen `plan_sha256` per
   child plan.
 - **Reuse is the default** in corpus mode. `prepare` stages, per skill, the
-  newest earlier passing result with an identical reuse key from
-  `.lotan/eval-runs/*/` (or repeatable `--reuse-from <suite-dir>`), and always
-  stages the fresh child plan too. Only a skill that passed with `0` invalid
+  newest earlier passing result with an identical reuse key from the
+  evidence store and `.lotan/eval-runs/*/` (or repeatable
+  `--reuse-from <suite-dir>`, which adds to the store rather than replacing
+  it), and always stages the fresh child plan too. The evidence store is
+  `<git-common-dir>/lotan/eval-evidence/` (outside git,
+  `~/.lotan/eval-evidence/`): every worktree of a repository shares it and it
+  survives worktree removal. `run` publishes every run skill's verified
+  evidence to it (passing or not; a non-passing result never replaces a
+  passing one, and a publish failure is only a warning), and `prepare`
+  backfills it from every verifiable reuse source. An entry is keyed by skill,
+  reuse key and run identity and re-verified like any other source; a
+  tampered entry is silently not a candidate. Only a skill that passed with `0` invalid
   and `0` missing trials and identical inputs is reused: its package (body,
   frontmatter, references, evals, fixtures, graders), the sandbox `inputs/`
   (including `bin/` shims), the case and rubric digests, the trial counts, the
@@ -117,13 +127,43 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
   cases, never only the failing case. Any doubt (a missing or unparsable record
   or manifest, a digest mismatch, an unknown harness or runner version such as
   a dirty dev build, an unresolvable default model, mixed models) means the
-  skill runs again. `--no-reuse` forces a full run. Reused skills run no trial
-  and spend nothing against the cap.
+  skill runs again. `--no-reuse` forces a full run and skips the store.
+  Reused skills run no trial and spend nothing against the cap.
 - `run` refuses without `--approve-model-run` (exit `2`). `--parallel N`
-  (`1..8`, default `1`) bounds concurrent trials. `--max-cost-usd F` fails
-  closed: spend is priced from Pi usage and `internal/pricing`, an unpriced
-  model stops the run, and at the cap no further trial starts
-  (`budget_exceeded: true`, exit `1`; unstarted trials score as `missing`).
+  (`1..8`, default `1`) bounds concurrent trials. `--max-cost-usd F` estimates
+  cost before starting (reused skills count `$0`; `--judge-only` counts `0`
+  trials and prices judgments with `--judge-model`) along the cold-start ladder
+  `skill-history` → `model-history` → `token-history` (stored token counts
+  repriced for the target model) → `price-floor` (staged prompt + skill +
+  catalog bytes/4 plus a minimal output floor, with a warning that multi-turn
+  cost may be higher) → `unknown` (only when the model is unknown or unpriced,
+  proceeding with a warning that the cap is enforced during the run only). When
+  the known estimate exceeds `--max-cost-usd`, `run` refuses with exit `2`
+  before creating `records/` or calling any model. During execution,
+  `--max-cost-usd` fails closed: spend is priced from Pi usage and
+  `internal/pricing`, an unpriced model stops the run, and at the cap no
+  further trial starts (`budget_exceeded: true`, exit `1`; unstarted trials
+  score as `missing`). Both single-skill and suite run summaries include
+  `estimated_cost_usd` (omitted when zero/unknown) and `estimate_basis`.
+- **Epic eval budgets.** `lotan skill eval budget --epic <id> [--set <usd>] [--json]`
+  inspects or sets an epic's USD eval budget (`eval_budget_usd` metadata plus an
+  append-only spend ledger in epic comments; non-epic IDs exit `2`, and `--set`
+  is refused under `$LOTAN_QA_PROBE`). When `eval run` has `--bead <id>`
+  (default `$LOTAN_RUN`), it resolves the bead's nearest epic. If an epic
+  resolves without a configured budget, `run` records a hold and settles actual
+  spend on the epic without enforcing a cap. When the epic has a budget, `run`
+  tightens the runtime cap to `min(--max-cost-usd, remaining)` and reports
+  `epic_budget` (`epic`, `budget_usd`, `spent_usd`, `remaining_usd`) in JSON and
+  text output. If the pre-run estimate exceeds remaining budget (or remaining is
+  `<= 0`), `run` asks an admin-only question in the run journal with options
+  `approve`/`decline` and waits for a person to answer via `lotan answer` (there
+  is no `--approve-over-budget` flag so an agent cannot approve itself). Answering
+  `approve` records an approval entry and proceeds; any other answer, signal
+  cancellation, or running without `$LOTAN_RUN` refuses with exit `2` before
+  creating `records/` or calling a model, naming the ledger numbers and
+  `lotan skill eval budget --epic <id> --set <usd>`. When zero trials and zero
+  judgments will run (for example, everything is reused), the budget gate and
+  ledger writes are skipped.
 - `score` verifies every `plan_sha256` (tamper exits `2`) and passes (exit `0`,
   `passed: true`) only with zero invalid and missing trials, `with_skill` pass
   rate `1.0` for every skill, and no `reject` verdict. It re-checks reused
