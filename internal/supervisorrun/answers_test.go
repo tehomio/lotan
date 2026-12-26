@@ -120,6 +120,7 @@ func TestOneSubjectIsOneEscalationAcrossHeadSHAs(t *testing.T) {
 // gone, and its repeat key never wakes again.
 //
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-drift-reviewed: lotan-rshqo (owner-only decisions joining needs-you leave this merged-key prune unchanged; new behavior pinned elsewhere)
 func TestAMergedKeyOfAnotherFlowKeepsTheCard(t *testing.T) {
 	now := newFakeClock().Now()
 	var s RuntimeState
