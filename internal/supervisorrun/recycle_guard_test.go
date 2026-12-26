@@ -118,6 +118,7 @@ func TestBootstrapBaselineAllowsQueuedReleaseWakeBeforeRecycle(t *testing.T) {
 		// A non-wake turn runs before any wake has been worked (sessionWakesWorked == 0).
 		// Queue a wake and cross the effective limit (75000 > 70000) while that turn is active.
 		g.drv.emit(EventAgentStart)
+		g.sync()
 		we := releaseReviewWake("defer-1")
 		if err := g.runner.Send(ctx, Input{Kind: InputWake, Exception: &we}); err != nil {
 			t.Fatal(err)
