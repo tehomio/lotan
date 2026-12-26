@@ -212,6 +212,21 @@ which journals the agent's lifetime and forwards signals.
   lease's repository. `internal/hubcmd` wires `Options.Vault` when
   `--supervisor-config` declares `[vault]`; without `[vault]`, the handler
   answers `ERROR_CODE_UNAVAILABLE`.
+  The `Connect` contract also defines watch jobs. These frames are wire
+  contract only; no hub or runner code handles them yet. A loop registers
+  with mode `watcher-runner` and `RegisterRequest.watch_capabilities`
+  (`WatchRunnerCapabilities`: probe plugins, operator tags,
+  `max_concurrent`, OS and architecture). `ConnectResponse.dispatch_watch_job`
+  carries a `WatchJob`: a probe, query, silence check or remediation step for
+  one repository and incident. Its `spec_json` holds allowlisted params and
+  `secret_ref` names and no raw secret, and its optional ephemeral
+  `vault_token` is never persisted or logged. `abort_watch_job`
+  (`AbortWatchJob`) stops a stale or revoked job. The runner answers on
+  `ConnectRequest` with `watch_job_ack` (`WatchJobAck`, accept or refuse),
+  `watch_job_result` (`WatchJobResult`: status, severity, scrubbed summary
+  and evidence) and `watch_runner_capacity` (`WatchRunnerCapacity`: free
+  slots, held job ids, capabilities and hold reason). Each frame names a job
+  by `job_id` and `attempt`.
 - **Sandboxed pane to host.** A sandboxed pane has no route to the hub, so
   `internal/worker/vault_probe.go` defines a file IPC in the pane's run
   directory: the pane's `RequestVaultProbe` writes a
