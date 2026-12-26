@@ -115,8 +115,10 @@ type RunTransition struct {
 }
 
 var (
-	hubOnly   = []releaseplan.Actor{releaseplan.ActorHub}
-	adminOnly = []releaseplan.Actor{releaseplan.ActorAdmin}
+	hubOnly              = []releaseplan.Actor{releaseplan.ActorHub}
+	adminOnly            = []releaseplan.Actor{releaseplan.ActorAdmin}
+	adminOrSupervisor    = []releaseplan.Actor{releaseplan.ActorAdmin, releaseplan.ActorSupervisor}
+	hubSupervisorOrAdmin = []releaseplan.Actor{releaseplan.ActorHub, releaseplan.ActorSupervisor, releaseplan.ActorAdmin}
 	// rollbackStates may have merged the rollout; a failure there rolls back.
 	rollbackStates = []RunState{StateRollingOut, StateSoaking}
 	// retryStates fail into a fix and retry when nothing was rolled out. A
@@ -160,10 +162,22 @@ var RunTransitions = func() []RunTransition {
 		RunTransition{From: StateRetrying, Event: EventRetry, To: StatePreparing, Actors: hubOnly, OwnerGated: true},
 	)
 	// A person resumes a run that needs a human at its stored step, into its
-	// failed rollback, or into retrying to start the next attempt.
+	// failed rollback, or into retrying to start the next attempt. A supervisor
+	// may also resume into merging or qualifying once the failed gate is green.
 	for _, to := range append(slices.Clone(stepStates), StateRollingBack, StateRetrying) {
-		out = append(out, RunTransition{From: StateNeedsHuman, Event: EventResume, To: to, Actors: adminOnly, OwnerGated: true})
+		actors := adminOnly
+		if to == StateMerging || to == StateQualifying {
+			actors = adminOrSupervisor
+		}
+		out = append(out, RunTransition{From: StateNeedsHuman, Event: EventResume, To: to, Actors: actors, OwnerGated: true})
 	}
+	// While retrying after a failed main_ci or qualification gate, the hub (for
+	// main_ci), a supervisor, or an admin may resume into that gate once it is
+	// green.
+	out = append(out,
+		RunTransition{From: StateRetrying, Event: EventResume, To: StateMerging, Actors: hubSupervisorOrAdmin, OwnerGated: true},
+		RunTransition{From: StateRetrying, Event: EventResume, To: StateQualifying, Actors: adminOrSupervisor, OwnerGated: true},
+	)
 	out = append(out, runMany(append(slices.Clone(stepStates), StateRollingBack, StateFixing, StateRetrying, StateNeedsHuman), EventCancel, StateCancelled,
 		RunTransition{Actors: adminOnly, OwnerGated: true})...)
 	return out

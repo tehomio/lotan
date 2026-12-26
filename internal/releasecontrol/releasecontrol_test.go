@@ -542,3 +542,78 @@ func TestCIRerunsOnceThenDiagnoses(t *testing.T) {
 		}
 	}
 }
+
+func TestRunStateMachineRecoveryResumeTransitions(t *testing.T) {
+	hub, sup, admin := releaseplan.ActorHub, releaseplan.ActorSupervisor, releaseplan.ActorAdmin
+	allowed := []struct {
+		name  string
+		from  releasecontrol.RunState
+		to    releasecontrol.RunState
+		actor releaseplan.Actor
+	}{
+		{"supervisor resumes needs_human to merging", releasecontrol.StateNeedsHuman, releasecontrol.StateMerging, sup},
+		{"supervisor resumes needs_human to qualifying", releasecontrol.StateNeedsHuman, releasecontrol.StateQualifying, sup},
+		{"admin resumes needs_human to merging", releasecontrol.StateNeedsHuman, releasecontrol.StateMerging, admin},
+		{"admin resumes needs_human to qualifying", releasecontrol.StateNeedsHuman, releasecontrol.StateQualifying, admin},
+		{"hub resumes retrying to merging", releasecontrol.StateRetrying, releasecontrol.StateMerging, hub},
+		{"supervisor resumes retrying to merging", releasecontrol.StateRetrying, releasecontrol.StateMerging, sup},
+		{"admin resumes retrying to merging", releasecontrol.StateRetrying, releasecontrol.StateMerging, admin},
+		{"supervisor resumes retrying to qualifying", releasecontrol.StateRetrying, releasecontrol.StateQualifying, sup},
+		{"admin resumes retrying to qualifying", releasecontrol.StateRetrying, releasecontrol.StateQualifying, admin},
+	}
+	for _, tt := range allowed {
+		t.Run(tt.name, func(t *testing.T) {
+			d, err := releasecontrol.CheckRun(releasecontrol.RunRequest{
+				From: tt.from, To: tt.to, Event: releasecontrol.EventResume, Actor: tt.actor,
+			})
+			if err != nil {
+				t.Fatalf("CheckRun(%s -> %s by %s) = %v, want allowed", tt.from, tt.to, tt.actor, err)
+			}
+			if !d.Transition.OwnerGated {
+				t.Fatalf("transition %s -> %s is not OwnerGated", tt.from, tt.to)
+			}
+			// OwnerGated: non-admin actors are refused when an admin owns the release;
+			// another admin is allowed with WarnOwner.
+			od, oerr := releasecontrol.CheckRun(releasecontrol.RunRequest{
+				From: tt.from, To: tt.to, Event: releasecontrol.EventResume, Actor: tt.actor, Owned: true, IsOwner: false,
+			})
+			if tt.actor == admin {
+				if oerr != nil || !od.WarnOwner {
+					t.Fatalf("owned by other admin: got (%+v, %v), want allowed with WarnOwner", od, oerr)
+				}
+			} else if oerr == nil {
+				t.Fatalf("owned by admin: %s -> %s by %s allowed, want refused", tt.from, tt.to, tt.actor)
+			}
+		})
+	}
+
+	refused := []struct {
+		name  string
+		from  releasecontrol.RunState
+		to    releasecontrol.RunState
+		actor releaseplan.Actor
+	}{
+		{"hub cannot resume needs_human to merging", releasecontrol.StateNeedsHuman, releasecontrol.StateMerging, hub},
+		{"hub cannot resume needs_human to qualifying", releasecontrol.StateNeedsHuman, releasecontrol.StateQualifying, hub},
+		{"hub cannot resume retrying to qualifying", releasecontrol.StateRetrying, releasecontrol.StateQualifying, hub},
+		{"supervisor cannot resume needs_human to preparing", releasecontrol.StateNeedsHuman, releasecontrol.StatePreparing, sup},
+		{"supervisor cannot resume needs_human to releasing", releasecontrol.StateNeedsHuman, releasecontrol.StateReleasing, sup},
+		{"supervisor cannot resume needs_human to rolling_out", releasecontrol.StateNeedsHuman, releasecontrol.StateRollingOut, sup},
+		{"supervisor cannot resume needs_human to soaking", releasecontrol.StateNeedsHuman, releasecontrol.StateSoaking, sup},
+		{"supervisor cannot resume needs_human to rolling_back", releasecontrol.StateNeedsHuman, releasecontrol.StateRollingBack, sup},
+		{"supervisor cannot resume needs_human to retrying", releasecontrol.StateNeedsHuman, releasecontrol.StateRetrying, sup},
+		{"admin cannot resume retrying to preparing", releasecontrol.StateRetrying, releasecontrol.StatePreparing, admin},
+		{"admin cannot resume retrying to retrying", releasecontrol.StateRetrying, releasecontrol.StateRetrying, admin},
+		{"admin cannot resume retrying to soaking", releasecontrol.StateRetrying, releasecontrol.StateSoaking, admin},
+		{"supervisor cannot resume retrying to soaking", releasecontrol.StateRetrying, releasecontrol.StateSoaking, sup},
+	}
+	for _, tt := range refused {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := releasecontrol.CheckRun(releasecontrol.RunRequest{
+				From: tt.from, To: tt.to, Event: releasecontrol.EventResume, Actor: tt.actor,
+			}); err == nil {
+				t.Fatalf("CheckRun(%s -> %s by %s) allowed, want refused", tt.from, tt.to, tt.actor)
+			}
+		})
+	}
+}

@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/releasecontrol"
@@ -38,7 +40,30 @@ var (
 	// ErrReleasePlanState is returned by AttachControl for a plan that is
 	// released, cancelled or frozen.
 	ErrReleasePlanState = errors.New("the release plan is not in a state a control document applies to")
+	// ErrReleaseRunRerunExhausted is returned when the attempt's single
+	// bounded failed-jobs rerun has already been used.
+	ErrReleaseRunRerunExhausted = errors.New("a failed-jobs rerun was already used for this attempt")
+	// ErrReleaseRunWorkflowMismatch is returned when a requested workflow run
+	// does not belong to the attempt's commits in the release repository, or
+	// is not a completed failed run.
+	ErrReleaseRunWorkflowMismatch = errors.New("workflow run does not match a completed failed run of this attempt")
+	// ErrReleaseRunSupervisorDenied is returned when a supervisor attempts a
+	// release-run action outside its permitted scope (such as retry=true, a
+	// non-gate step, wrong state, or after rollout).
+	ErrReleaseRunSupervisorDenied = errors.New("supervisor may not perform this release run action")
+	// ErrReleaseRunGateNotGreen is returned when a supervisor attempts to
+	// resume a release run whose failed gate is not green at the exact failed
+	// commit.
+	ErrReleaseRunGateNotGreen = errors.New("the failed release gate is not green at the failed commit")
+	// ErrReleaseRunHumanHold is returned when a person's release hold or a
+	// held plan blocks the action.
+	ErrReleaseRunHumanHold = errors.New("a human release hold or held plan blocks this action")
 )
+
+// ciRerunStepSeq is the fixed seq for the per-attempt ci_rerun bookkeeping
+// step; forward steps use 1..N and fix/rollback use maxSeq+1 >= 1, so -1 never
+// collides with the runner's steps.
+const ciRerunStepSeq = -1
 
 // ReleaseActor is who causes a release run action.
 type ReleaseActor struct {
@@ -297,28 +322,198 @@ func (c *ReleaseController) FailSoak(ctx context.Context, runID, reason string, 
 	})
 }
 
-// Resume is a person resuming a run that needs a human: at its stored step
-// (the failed step starts again after a lookup), into its rollback when that
-// failed (the rollback starts again), or into retrying to start the next
-// attempt. warn is set when an admin who is not the owner acts.
+// RerunFailedJobs reruns the failed jobs of workflowRunID once per attempt for
+// a live release run in merging, qualifying, retrying, or needs_human, before
+// any rollout has occurred, with no human hold or held plan. The workflow run
+// must belong to one of the attempt's commits in the release repository and
+// have completed with a failed conclusion. The single slot per attempt is
+// claimed atomically in hub_release_steps ("<run>:a<attempt>:ci-rerun") before
+// calling the forge. warn is set when an admin who is not the owner acts.
+func (c *ReleaseController) RerunFailedJobs(ctx context.Context, runID string, workflowRunID int64, reason string, a ReleaseActor) (warn bool, err error) {
+	if workflowRunID <= 0 {
+		return false, fmt.Errorf("%w: workflow run id %d is not positive", ErrReleaseRunWorkflowMismatch, workflowRunID)
+	}
+	run, repo, err := c.runOf(ctx, runID)
+	if err != nil {
+		return false, err
+	}
+	switch run.State {
+	case hubstore.ReleaseRunMerging, hubstore.ReleaseRunQualifying, hubstore.ReleaseRunRetrying, hubstore.ReleaseRunNeedsHuman:
+	default:
+		return false, fmt.Errorf("%w: release run %s is in state %s (must be merging, qualifying, retrying, or needs_human)", ErrReleaseRunState, run.RunID, run.State)
+	}
+	if warn, err = c.ownerCheck(ctx, repo.HubRepoID, a); err != nil {
+		return false, err
+	}
+	plan, err := c.o.Store.GetReleasePlan(ctx, run.PlanID)
+	if err != nil {
+		return false, err
+	}
+	r := &rcRun{rcRepo: c.newRepoRun(ctx, repo, c.policy(repo)), run: run, plan: plan}
+	if held, err := r.humanHoldErr(); err != nil {
+		return false, err
+	} else if held {
+		return false, fmt.Errorf("%w: a person's release_hold is active for %s", ErrReleaseRunHumanHold, repo.HubRepoID)
+	}
+	if why, err := r.planHeld(false); err != nil {
+		return false, err
+	} else if why != "" {
+		return false, fmt.Errorf("%w: %s", ErrReleaseRunHumanHold, why)
+	}
+	steps, err := r.steps(run.Attempt)
+	if err != nil {
+		return false, err
+	}
+	if rolloutMerged(steps) || findStep(steps, releasecontrol.StepRollback) != nil || operatorRan(steps) {
+		return false, fmt.Errorf("%w: release run %s attempt %d has already rolled out or run an operator step", ErrReleaseRunState, run.RunID, run.Attempt)
+	}
+	commits := r.attemptCommits(steps)
+	var matched *github.WorkflowRun
+	for _, sha := range commits {
+		runs, err := c.o.Forge.WorkflowRunsForSHA(ctx, repo, sha)
+		if err != nil {
+			return false, fmt.Errorf("reading workflow runs for %s: %w", shortSHA(sha), err)
+		}
+		for i := range runs {
+			w := &runs[i]
+			if w.DatabaseID == workflowRunID && strings.EqualFold(strings.TrimSpace(w.HeadSHA), sha) {
+				matched = w
+				break
+			}
+		}
+		if matched != nil {
+			break
+		}
+	}
+	if matched == nil {
+		return false, fmt.Errorf("%w: workflow run %d does not belong to any commit of release run %s attempt %d", ErrReleaseRunWorkflowMismatch, workflowRunID, run.RunID, run.Attempt)
+	}
+	if !strings.EqualFold(strings.TrimSpace(matched.Status), "completed") {
+		return false, fmt.Errorf("%w: workflow run %d has status %q (must be completed)", ErrReleaseRunWorkflowMismatch, workflowRunID, matched.Status)
+	}
+	concl := strings.ToLower(strings.TrimSpace(matched.Conclusion))
+	if concl == "" || concl == "success" || concl == "skipped" || concl == "neutral" || concl == "action_required" {
+		return false, fmt.Errorf("%w: workflow run %d completed with conclusion %q (must be a failed conclusion)", ErrReleaseRunWorkflowMismatch, workflowRunID, matched.Conclusion)
+	}
+
+	stepID := fmt.Sprintf("%s:a%d:ci-rerun", run.RunID, run.Attempt)
+	ref := strconv.FormatInt(workflowRunID, 10)
+	now := c.o.Now()
+	d := rcDetail{
+		StartedAt:  new(now),
+		HeadSHA:    matched.HeadSHA,
+		RerunRunID: workflowRunID,
+		Note:       strings.TrimSpace(reason),
+	}
+	detailRaw, err := json.Marshal(d)
+	if err != nil {
+		return false, err
+	}
+	if _, err := c.o.Store.CreateReleaseStep(ctx, hubstore.ReleaseStep{
+		StepID:      stepID,
+		RunID:       run.RunID,
+		Attempt:     run.Attempt,
+		Seq:         ciRerunStepSeq,
+		Kind:        string(releasecontrol.StepCIRerun),
+		TargetRepo:  repo.HubRepoID,
+		Status:      hubstore.ReleaseStepRunning,
+		ExternalRef: ref,
+		DetailJSON:  string(detailRaw),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}); err != nil {
+		if errors.Is(err, hubstore.ErrReleaseStepExists) {
+			if prior, gerr := c.o.Store.GetReleaseStep(ctx, stepID); gerr == nil && prior.ExternalRef != "" {
+				return false, fmt.Errorf("%w: release run %s attempt %d already reran workflow run %s", ErrReleaseRunRerunExhausted, run.RunID, run.Attempt, prior.ExternalRef)
+			}
+			return false, fmt.Errorf("%w: release run %s attempt %d already used its failed-jobs rerun", ErrReleaseRunRerunExhausted, run.RunID, run.Attempt)
+		}
+		return false, err
+	}
+
+	if err := c.o.Forge.RerunFailedJobs(ctx, repo, workflowRunID); err != nil {
+		d.Failure = scrubError(err)
+		failRaw, _ := json.Marshal(d)
+		_ = c.o.Store.TransitionReleaseStepStatus(ctx, stepID, hubstore.ReleaseStepRunning, hubstore.ReleaseStepFailed, ref, string(failRaw), c.o.Now())
+		return warn, fmt.Errorf("rerunning failed jobs of workflow run %d: %w", workflowRunID, err)
+	}
+	if err := c.o.Store.TransitionReleaseStepStatus(ctx, stepID, hubstore.ReleaseStepRunning, hubstore.ReleaseStepSucceeded, ref, string(detailRaw), c.o.Now()); err != nil {
+		return warn, err
+	}
+	return warn, nil
+}
+
+// attemptCommits lists the distinct commit SHAs belonging to the current
+// attempt in r.repo.
+func (r *rcRun) attemptCommits(steps []rcStep) []string {
+	var shas []string
+	add := func(sha string) {
+		sha = strings.TrimSpace(sha)
+		if sha == "" || sha == "adopted" || sha == "merged" {
+			return
+		}
+		if !slices.ContainsFunc(shas, func(x string) bool { return strings.EqualFold(x, sha) }) {
+			shas = append(shas, sha)
+		}
+	}
+	if mc := findStep(steps, releasecontrol.StepMainCI); mc != nil {
+		add(mc.detail.HeadSHA)
+	}
+	if q := findStep(steps, releasecontrol.StepQualification); q != nil {
+		add(q.detail.HeadSHA)
+	}
+	if m := findStep(steps, releasecontrol.StepMerge); m != nil {
+		add(m.detail.LastMerge)
+		prefix := r.repo.HubRepoID + "#"
+		for k, v := range m.detail.Merged {
+			if strings.HasPrefix(k, prefix) {
+				add(v)
+			}
+		}
+	}
+	if f := fixStep(steps); f != nil {
+		add(f.detail.BaseSHA)
+	}
+	add(r.plan.RCHeadSHA)
+	return shas
+}
+
+// Resume resumes a release run from needs_human or retrying.
+//
+// An admin keeps full needs_human behaviour (at its stored step, into its
+// failed rollback, or with retry=true into retrying) and may also resume from
+// retrying into merging or qualifying.
+//
+// A supervisor may resume only with retry=false, from retrying or needs_human,
+// when no admin owns the release, no human release_hold or held plan stands, no
+// rollout/rollback/operator step has occurred, the failed step is main_ci or
+// qualification, and that gate is green now at the exact failed commit (never
+// on a waiver). Every refusal names the missing condition via typed errors.
+// warn is set when an admin who is not the owner acts.
 func (c *ReleaseController) Resume(ctx context.Context, runID string, retry bool, a ReleaseActor) (warn bool, err error) {
 	run, repo, err := c.runOf(ctx, runID)
 	if err != nil {
 		return false, err
 	}
-	if run.State != hubstore.ReleaseRunNeedsHuman {
+	if a.Role == releaseplan.ActorSupervisor {
+		return c.resumeAsSupervisor(ctx, run, repo, retry, a)
+	}
+	if run.State != hubstore.ReleaseRunNeedsHuman && run.State != hubstore.ReleaseRunRetrying {
 		return false, ErrReleaseRunState
 	}
 	to := hubstore.ReleaseRunRetrying
-	var target *rcStep
+	var (
+		target *rcStep
+		steps  []rcStep
+	)
 	if !retry {
 		r := &rcRun{rcRepo: c.newRepoRun(ctx, repo, c.policy(repo)), run: run}
-		steps, err := r.steps(run.Attempt)
+		steps, err = r.steps(run.Attempt)
 		if err != nil {
 			return false, err
 		}
 		to = ""
-		if rb := findStep(steps, releasecontrol.StepRollback); rb != nil && rb.row.Status == hubstore.ReleaseStepFailed {
+		if rb := findStep(steps, releasecontrol.StepRollback); run.State == hubstore.ReleaseRunNeedsHuman && rb != nil && rb.row.Status == hubstore.ReleaseStepFailed {
 			// The failed version may still run: the rollback starts again,
 			// never the forward step that failed before it.
 			to, target = hubstore.ReleaseRunRollingBack, rb
@@ -339,21 +534,148 @@ func (c *ReleaseController) Resume(ctx context.Context, runID string, retry bool
 	if _, err = c.checkPersonMove(ctx, run, repo, to, releasecontrol.EventResume, a); err != nil {
 		return false, err
 	}
-	if !retry && target != nil && target.row.Status == hubstore.ReleaseStepFailed {
-		now := c.o.Now()
-		d := target.detail
-		d.keepRouteKeys(target.row.DetailJSON)
-		d.ResumedAt = new(now)
-		raw, merr := json.Marshal(d)
-		if merr != nil {
-			return false, merr
+	if run.State == hubstore.ReleaseRunRetrying {
+		if err := c.markFixSucceeded(ctx, steps); err != nil {
+			return false, err
 		}
-		if err := c.o.Store.TransitionReleaseStepStatus(ctx, target.row.StepID,
-			hubstore.ReleaseStepFailed, hubstore.ReleaseStepFailed, target.row.ExternalRef, string(raw), now); err != nil {
+	}
+	if !retry && target != nil && target.row.Status == hubstore.ReleaseStepFailed {
+		if err := c.stampResumedAt(ctx, target); err != nil {
 			return false, err
 		}
 	}
 	return c.personMove(ctx, run, repo, to, releasecontrol.EventResume, a)
+}
+
+func (c *ReleaseController) resumeAsSupervisor(ctx context.Context, run hubstore.ReleaseRun, repo hubstore.Repo, retry bool, a ReleaseActor) (bool, error) {
+	if retry {
+		return false, fmt.Errorf("%w: supervisor may not resume with retry=true", ErrReleaseRunSupervisorDenied)
+	}
+	if run.State != hubstore.ReleaseRunRetrying && run.State != hubstore.ReleaseRunNeedsHuman {
+		return false, fmt.Errorf("%w: release run %s is in state %s (supervisor may resume only from retrying or needs_human)", ErrReleaseRunSupervisorDenied, run.RunID, run.State)
+	}
+	if _, err := c.ownerCheck(ctx, repo.HubRepoID, a); err != nil {
+		return false, err
+	}
+	plan, err := c.o.Store.GetReleasePlan(ctx, run.PlanID)
+	if err != nil {
+		return false, err
+	}
+	r := &rcRun{rcRepo: c.newRepoRun(ctx, repo, c.policy(repo)), run: run, plan: plan}
+	if held, err := r.humanHoldErr(); err != nil {
+		return false, err
+	} else if held {
+		return false, fmt.Errorf("%w: a person's release_hold is active for %s", ErrReleaseRunHumanHold, repo.HubRepoID)
+	}
+	if why, err := r.planHeld(false); err != nil {
+		return false, err
+	} else if why != "" {
+		return false, fmt.Errorf("%w: %s", ErrReleaseRunHumanHold, why)
+	}
+	steps, err := r.steps(run.Attempt)
+	if err != nil {
+		return false, err
+	}
+	if rolloutMerged(steps) {
+		return false, fmt.Errorf("%w: rollout already merged in attempt %d", ErrReleaseRunSupervisorDenied, run.Attempt)
+	}
+	if findStep(steps, releasecontrol.StepRollback) != nil {
+		return false, fmt.Errorf("%w: rollback already started in attempt %d", ErrReleaseRunSupervisorDenied, run.Attempt)
+	}
+	if operatorRan(steps) {
+		return false, fmt.Errorf("%w: an operator step already ran in attempt %d", ErrReleaseRunSupervisorDenied, run.Attempt)
+	}
+	var target *rcStep
+	for i := range steps {
+		s := &steps[i]
+		if isForward(s.row.Kind) && !rcStatus(s.row.Status).Done() {
+			target = s
+			break
+		}
+	}
+	if target == nil || target.row.Status != hubstore.ReleaseStepFailed {
+		return false, fmt.Errorf("%w: no failed main_ci or qualification step in attempt %d", ErrReleaseRunSupervisorDenied, run.Attempt)
+	}
+	if target.kind() != releasecontrol.StepMainCI && target.kind() != releasecontrol.StepQualification {
+		return false, fmt.Errorf("%w: failed step is %s (supervisor may resume only main_ci or qualification)", ErrReleaseRunSupervisorDenied, target.row.Kind)
+	}
+	failedSHA := strings.TrimSpace(target.detail.HeadSHA)
+	if failedSHA == "" {
+		return false, fmt.Errorf("%w: failed %s step has no recorded commit SHA", ErrReleaseRunGateNotGreen, target.row.Kind)
+	}
+	switch target.kind() {
+	case releasecontrol.StepMainCI:
+		runs, err := c.o.Forge.WorkflowRunsForSHA(ctx, repo, failedSHA)
+		if err != nil {
+			return false, fmt.Errorf("reading main_ci workflow runs for %s: %w", shortSHA(failedSHA), err)
+		}
+		if !allRunsGreenAtSHA(runs, failedSHA) {
+			return false, fmt.Errorf("%w: main_ci is not green at failed commit %s", ErrReleaseRunGateNotGreen, shortSHA(failedSHA))
+		}
+	case releasecontrol.StepQualification:
+		q, ok, err := r.latestQual()
+		if err != nil {
+			return false, fmt.Errorf("reading qualifications for plan %s: %w", plan.PlanID, err)
+		}
+		switch {
+		case !ok:
+			return false, fmt.Errorf("%w: no active qualification found for plan %s", ErrReleaseRunGateNotGreen, plan.PlanID)
+		case !strings.EqualFold(strings.TrimSpace(q.HeadSHA), failedSHA):
+			return false, fmt.Errorf("%w: latest qualification is at %s, not failed commit %s", ErrReleaseRunGateNotGreen, shortSHA(q.HeadSHA), shortSHA(failedSHA))
+		case q.Status == hubstore.ReleaseQualWaived:
+			return false, fmt.Errorf("%w: qualification at %s was waived, not passed (supervisor may not resume on a waiver)", ErrReleaseRunGateNotGreen, shortSHA(failedSHA))
+		case q.Status != hubstore.ReleaseQualPassed:
+			return false, fmt.Errorf("%w: qualification at %s has status %s (must be passed)", ErrReleaseRunGateNotGreen, shortSHA(failedSHA), q.Status)
+		case !stagingSatisfied(plan, q):
+			return false, fmt.Errorf("%w: qualification at %s has not satisfied staging", ErrReleaseRunGateNotGreen, shortSHA(failedSHA))
+		}
+	}
+	to := stepStateOf(steps, *target)
+	if _, err := c.checkPersonMove(ctx, run, repo, to, releasecontrol.EventResume, a); err != nil {
+		return false, err
+	}
+	if run.State == hubstore.ReleaseRunRetrying {
+		if err := c.markFixSucceeded(ctx, steps); err != nil {
+			return false, err
+		}
+	}
+	if err := c.stampResumedAt(ctx, target); err != nil {
+		return false, err
+	}
+	return c.personMove(ctx, run, repo, to, releasecontrol.EventResume, a)
+}
+
+func (c *ReleaseController) stampResumedAt(ctx context.Context, target *rcStep) error {
+	now := c.o.Now()
+	d := target.detail
+	d.keepRouteKeys(target.row.DetailJSON)
+	d.ResumedAt = new(now)
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	return c.o.Store.TransitionReleaseStepStatus(ctx, target.row.StepID,
+		hubstore.ReleaseStepFailed, hubstore.ReleaseStepFailed, target.row.ExternalRef, string(raw), now)
+}
+
+func (c *ReleaseController) markFixSucceeded(ctx context.Context, steps []rcStep) error {
+	f := fixStep(steps)
+	if f == nil || f.row.Status != hubstore.ReleaseStepRunning {
+		return nil
+	}
+	now := c.o.Now()
+	d := f.detail
+	d.Waiting = ""
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	err = c.o.Store.TransitionReleaseStepStatus(ctx, f.row.StepID,
+		hubstore.ReleaseStepRunning, hubstore.ReleaseStepSucceeded, f.row.ExternalRef, string(raw), now)
+	if errors.Is(err, hubstore.ErrReleaseStepConflict) {
+		return nil
+	}
+	return err
 }
 
 // Cancel is a person cancelling a run. Its hold stays until a person lifts it.

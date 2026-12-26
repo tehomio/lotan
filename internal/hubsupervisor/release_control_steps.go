@@ -882,6 +882,22 @@ func (r *rcRun) recordMerge(s *rcStep, key string, n int, mergeSHA, how string, 
 
 // ---- 3. main CI ----
 
+// allRunsGreenAtSHA reports whether runs is non-empty, every workflow run is
+// at exactly sha, and every run completed with a green conclusion.
+func allRunsGreenAtSHA(runs []github.WorkflowRun, sha string) bool {
+	sha = strings.TrimSpace(sha)
+	if sha == "" || len(runs) == 0 {
+		return false
+	}
+	for _, w := range runs {
+		if !strings.EqualFold(strings.TrimSpace(w.HeadSHA), sha) {
+			return false
+		}
+	}
+	outcome, _ := ciOutcome(runs)
+	return outcome == releasecontrol.CISuccess
+}
+
 // ciOutcome folds the workflow runs of one commit.
 func ciOutcome(runs []github.WorkflowRun) (releasecontrol.CIOutcome, int64) {
 	outcome, id := releasecontrol.CISuccess, int64(0)
@@ -1026,6 +1042,7 @@ func (r *rcRun) execQualification(s *rcStep) {
 	case q.Status == hubstore.ReleaseQualFailed && (s.detail.StartedAt == nil || q.CompletedAt == nil || !q.CompletedAt.Before(*s.detail.StartedAt)):
 		// A failed qualification is a failed attempt: the run's attempts
 		// replace the RC cycle cap.
+		s.detail.QualID, s.detail.HeadSHA = q.QualID, q.HeadSHA
 		r.diagnose(s, fmt.Sprintf("RC qualification failed at %s (cycle %d)", shortSHA(q.HeadSHA), q.Cycle))
 	case planPastQualification(r.plan.State) && (q.Status == hubstore.ReleaseQualPassed || q.Status == hubstore.ReleaseQualWaived):
 		s.detail.QualID, s.detail.HeadSHA = q.QualID, q.HeadSHA

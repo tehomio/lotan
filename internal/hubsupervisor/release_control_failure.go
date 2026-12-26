@@ -37,6 +37,9 @@ func fixStep(steps []rcStep) *rcStep {
 func maxSeq(steps []rcStep) int {
 	n := 0
 	for _, s := range steps {
+		if s.kind() == releasecontrol.StepCIRerun {
+			continue
+		}
 		n = max(n, s.row.Seq)
 	}
 	return n
@@ -108,6 +111,7 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 		keep := rcDetail{
 			Target: s.detail.Target, Reviews: s.detail.Reviews, Requests: s.detail.Requests, Merged: s.detail.Merged,
 			ItemPRs: s.detail.ItemPRs, LastMerge: s.detail.LastMerge,
+			HeadSHA: s.detail.HeadSHA, Reruns: s.detail.Reruns, RerunRunID: s.detail.RerunRunID,
 			RolloutRepo:     s.detail.RolloutRepo,
 			RolloutMergeSHA: s.detail.RolloutMergeSHA, SupersededMergeSHA: s.detail.SupersededMergeSHA,
 			RolloutMergeMethod: s.detail.RolloutMergeMethod,
@@ -449,6 +453,8 @@ func (r *rcRun) reraise() {
 	stopped := slices.Contains([]string{hubstore.ReleaseRunNeedsHuman, hubstore.ReleaseRunRollingBack, hubstore.ReleaseRunRetrying}, r.run.State)
 	for _, s := range steps {
 		switch {
+		case s.kind() == releasecontrol.StepCIRerun:
+			continue
 		case s.row.Kind == stepKindFix:
 			if !stopped || s.row.Status != hubstore.ReleaseStepRunning {
 				continue
@@ -924,6 +930,9 @@ func (r *rcRun) retrying() {
 		r.stopRetry(f, out.Stops)
 		return
 	}
+	if r.tryAutoAdvanceMainCI(steps, f) {
+		return
+	}
 	r.closeHeldFluxPRs()
 	label := ReleaseFixLabelPrefix + r.run.RunID
 	open, err := r.c.o.Forge.ListOpenPRs(r.ctx, r.repo, nil, []string{label})
@@ -1016,6 +1025,47 @@ func (r *rcRun) retrying() {
 		return
 	}
 	r.startRetry(f)
+}
+
+// tryAutoAdvanceMainCI re-reads main_ci at the exact failed commit while the
+// run is retrying. When every workflow run at that commit is green now, and no
+// rollout merged, no admin owns the release, and no plan hold stands, it marks
+// the fix step succeeded, stamps ResumedAt on main_ci, transitions
+// retrying->merging via EventResume, and calls walk() so main_ci is re-judged
+// without a waiver.
+func (r *rcRun) tryAutoAdvanceMainCI(steps []rcStep, f *rcStep) bool {
+	if r.owner != nil || rolloutMerged(steps) {
+		return false
+	}
+	if f.detail.FailedStep != "" && f.detail.FailedStep != string(releasecontrol.StepMainCI) {
+		return false
+	}
+	mc := findStep(steps, releasecontrol.StepMainCI)
+	if mc == nil || mc.row.Status != hubstore.ReleaseStepFailed || strings.TrimSpace(mc.detail.HeadSHA) == "" {
+		return false
+	}
+	if held, err := r.planHeld(false); err != nil || held != "" {
+		return false
+	}
+	runs, err := r.c.o.Forge.WorkflowRunsForSHA(r.ctx, r.repo, mc.detail.HeadSHA)
+	if err != nil || !allRunsGreenAtSHA(runs, mc.detail.HeadSHA) {
+		return false
+	}
+	f.row.Status, f.detail.Waiting = hubstore.ReleaseStepSucceeded, ""
+	if !r.putStep(f) {
+		return false
+	}
+	mc.detail.ResumedAt = new(r.now)
+	if !r.putStep(mc) {
+		return false
+	}
+	next := r.run
+	next.State = hubstore.ReleaseRunMerging
+	if !r.saveRun(next, releasecontrol.EventResume, fmt.Sprintf("main_ci at %s is green now", mc.detail.HeadSHA)) {
+		return false
+	}
+	r.walk()
+	return true
 }
 
 // pruneFixPRs keeps the run's fix pull requests that merged, dropping one

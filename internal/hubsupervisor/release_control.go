@@ -261,6 +261,7 @@ type ReleaseControlForge interface {
 	ListWorkflowFileRuns(ctx context.Context, repo hubstore.Repo, workflow string, q hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error)
 	DispatchWorkflow(ctx context.Context, repo hubstore.Repo, workflow, ref string, inputs map[string]string) error
 	RerunWorkflowRun(ctx context.Context, repo hubstore.Repo, runID int64) error
+	RerunFailedJobs(ctx context.Context, repo hubstore.Repo, runID int64) error
 	GetFile(ctx context.Context, repo hubstore.Repo, ref, path string) (*hubforge.RepoFile, error)
 	CommitFile(ctx context.Context, repo hubstore.Repo, branch, path, message string, content []byte, blobSHA string) (string, error)
 	OpenRevertPR(ctx context.Context, repo hubstore.Repo, rev hubforge.CommitReverter, req hubforge.RevertPRRequest) (*hubforge.CreatedPR, error)
