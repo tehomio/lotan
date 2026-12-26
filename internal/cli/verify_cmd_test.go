@@ -1068,3 +1068,48 @@ func TestVerifyConsumerLeftoversAndMisplacedTable(t *testing.T) {
 		t.Errorf("misplaced-table detail = %q, want [ux] and .agents/lifecycle.toml", d)
 	}
 }
+
+func TestVerifyVaultTokenWarningKeepsOKAndBillingLast(t *testing.T) {
+	const sentinel = "SENTINEL_VERIFY_TOKEN_OVERWRITE"
+	repo, home := verifyEnv(t)
+	makeSourceRepo(t, repo)
+	tg := targetFor(t, repo, false)
+	installPayload(t, tg)
+
+	if err := os.WriteFile(filepath.Join(home, ".vault-token"), []byte(sentinel+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errs := runCapture(t, "--repo", repo, "verify")
+	if code != exitOK || errs != "" {
+		t.Fatalf("verify text: code=%d stderr=%q\n%s", code, errs, out)
+	}
+	if strings.Contains(out, sentinel) || strings.Contains(errs, sentinel) {
+		t.Fatalf("sentinel echoed in verify output: stdout=%q stderr=%q", out, errs)
+	}
+	if !strings.Contains(out, "warning [vault-token]: ") {
+		t.Errorf("verify output missing vault-token warning:\n%s", out)
+	}
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if last := lines[len(lines)-1]; last != "billing: subscription" {
+		t.Errorf("last line = %q, want %q:\n%s", last, "billing: subscription", out)
+	}
+
+	jcode, jraw, jerrs := runCapture(t, "--repo", repo, "--json", "verify")
+	if jcode != exitOK || jerrs != "" {
+		t.Fatalf("verify json: code=%d stderr=%q\n%s", jcode, jerrs, jraw)
+	}
+	if strings.Contains(jraw, sentinel) || strings.Contains(jerrs, sentinel) {
+		t.Fatalf("sentinel echoed in verify JSON output: stdout=%q stderr=%q", jraw, jerrs)
+	}
+	var p verifyPayload
+	if err := json.Unmarshal([]byte(jraw), &p); err != nil {
+		t.Fatalf("decode verify json %q: %v", jraw, err)
+	}
+	if !p.OK {
+		t.Fatalf("verify json: ok=%v findings=%+v", p.OK, p.Findings)
+	}
+	if !hasVerifyCheck(p.Warnings, vaultTokenCheckName) {
+		t.Errorf("verify json warnings = %+v, want vault-token", p.Warnings)
+	}
+}

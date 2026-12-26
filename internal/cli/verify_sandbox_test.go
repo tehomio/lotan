@@ -2,7 +2,6 @@ package cli
 
 import (
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -10,15 +9,6 @@ import (
 	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/sandbox"
 )
-
-func fakeSandboxHost(goos string, binaries ...string) sandbox.Host {
-	return sandbox.Host{GOOS: goos, LookPath: func(file string) (string, error) {
-		if slices.Contains(binaries, file) {
-			return "/usr/bin/" + file, nil
-		}
-		return "", exec.ErrNotFound
-	}}
-}
 
 // consumerSandboxRepo runs `init --yes` in a consumer git repo against a host
 // with the given sandbox binaries and returns the repo.
