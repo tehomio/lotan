@@ -211,6 +211,23 @@ sources = [
   "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
+[tasks."go:specs:lint"]
+description = "Audit OpenSpec specifications against spec standards with lotan spec audit"
+depends = ["go:generate"]
+run = "go run ./cmd/lotan spec audit {{config_root}}"
+sources = [
+  "{{config_root}}/go.mod",
+  "{{config_root}}/cmd/**/*",
+  "{{config_root}}/internal/**/*",
+  "!{{config_root}}/internal/hubui/web/node_modules/**",
+  "{{config_root}}/.agents/spec-standards.toml",
+  "{{config_root}}/.agents/spec-waivers.toml",
+  "{{config_root}}/.agents/lifecycle.toml",
+  "{{config_root}}/openspec/specs/**/*",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
+]
+
 [tasks."go:bench:validate"]
 description = "Validate the golden and release-regression benchmark datasets offline with lotan bench validate"
 depends = ["go:generate"]

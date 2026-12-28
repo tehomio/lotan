@@ -280,7 +280,7 @@ table, which this repository enables in `.agents/lifecycle.toml`:
 ```toml
 [spec_tests]
 enabled = true
-spec_glob = "openspec/specs/lotan/*/spec.md"
+spec_glob = "openspec/specs/lotan/**/spec.md"
 test_globs = [
   "internal/**/*_test.go",
   ".lotan/harness/lotan/test/*.test.ts",
@@ -355,13 +355,17 @@ prose to avoid a waiver either: that is a prohibited prose test.
 ### `lotan spec check`
 
 ```sh
-lotan spec check [--diff-base <ref>] [--all] [--require-every-spec] [--json]
+lotan spec check [--diff-base <ref>] [--all] [--require-every-spec] \
+  [--spec-glob <glob>] [--test-glob <glob>]... [--waiver-file <path>] [--json]
 mise exec -- go run ./cmd/lotan spec check --diff-base origin/main
 ```
 
 It reads files and git history only and emits `lotan.spec.check/v1` with
-`--json`. With `[spec_tests]` disabled and neither strict flag it reports the
-check as skipped and exits `0`. Otherwise it checks both directions:
+`--json`. CLI override flags (`--spec-glob`, repeatable `--test-glob`,
+`--waiver-file`) take precedence over `[spec_tests]` and enable the check even
+without `.agents/lifecycle.toml`. With `[spec_tests]` disabled and no strict
+or override flag it reports the check as skipped and exits `0`. Otherwise it
+checks both directions:
 
 - **Test to spec:** a reference naming no requirement (`dangling-ref`), a waiver
   without a reason (`invalid-waiver`), and a test still bound to a `REMOVED`
@@ -394,3 +398,29 @@ requests (drift is diff-scoped) and without one on `main`, next to
 bound or waived on every run, so a change that adds or modifies a requirement
 binds or waives it in the same change, and
 `lotan spec check --all --require-every-spec --json` exits `0` with no findings.
+
+### `lotan spec` standards, lint, audit, and export-checker
+
+Alongside `spec check`, `lotan spec` provides offline commands for OpenSpec
+structural standards and standalone checker export:
+
+```sh
+lotan spec standards [--standards <file>] [--json]
+lotan spec lint <path> [--spec-glob <glob>] [--json]
+lotan spec audit <path> [--standards <file>] [--spec-glob <glob>] [--waiver-file <path>] [--rubric] [--json]
+lotan spec export-checker [--out <path>] [--force] [--check] [--init-config] [--json]
+```
+
+- `spec standards` prints the active standards manifest (`lotan.spec.standards/v1`)
+  merged with `.agents/spec-standards.toml` (or `--standards`).
+- `spec lint` checks the 7 locked structural error rules (`lotan.spec.lint/v1`).
+- `spec audit` runs locked and advisory rules against the resolved overlay,
+  audits waiver categories, and optionally attaches rubric criteria with
+  `--rubric` (`lotan.spec.audit/v1`). This repository runs it in CI via
+  `mise run go:specs:lint`.
+- `spec export-checker` writes the embedded zero-dependency Python 3.11+
+  checker to `scripts/spec_check.py` (refusing overwrite without `--force` and
+  refusing path traversal), drift-checks it with `--check` (exit `0` match, `1`
+  missing/drifted), and scaffolds `openspec/spec-check.toml` plus a copy-paste
+  GitHub Actions snippet with `--init-config` without touching `.github/`
+  (`lotan.spec.export-checker/v1`).

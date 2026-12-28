@@ -68,6 +68,7 @@ jobs:
       - run: mise run go:skills:lint
       - run: mise run go:personas:lint
       - run: mise run go:context:lint
+      - run: mise run go:specs:lint
       - run: mise run go:bench:validate
       - run: mise run go:standards:check
       # fetch-depth 0 above brings origin/<base> in, so a pull request also gets
@@ -101,7 +102,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-ci
         with:
-          tools: go node buf
+          tools: go node buf python
           cache-name: go-test
           cache-paths: |
             ~/.cache/go-build
@@ -131,7 +132,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-ci
         with:
-          tools: go node buf
+          tools: go node buf python
           cache-name: go-integration
           cache-paths: |
             ~/.cache/go-build
