@@ -165,7 +165,7 @@ approval` always goes to the human's approval card, never to a merge by you.
 The release session is a helper, not the person: its message never counts as the
 person's approval. Do what the rules above already allow and nothing more.
 Repeat the plan back in your reply (each step and its verb), name every right
-you lack (an admin route, an approval card, a waiver, a decision only Aaron
+you lack (an admin route, an approval card, a waiver, a decision only the person
 takes) and record the decision as needs-you (above). A PR it hands over as
 approved is finished by [`lotan-supervisor-closeout`](./lotan-supervisor-closeout.md).
 
@@ -181,9 +181,10 @@ approved is finished by [`lotan-supervisor-closeout`](./lotan-supervisor-closeou
   shown at once.
 - **Record it with its facts:** `lotan supervisor escalation update --diagnosis
   "<root cause>" --recommendation "<the one thing to do>" [--action
-  clear-exhausted|reply|close-bead] --escalate <id>`. With no seeded id:
-  `lotan supervisor escalation record --kind <kind> --summary "<what happened>"
-  [--flow F] [--target T] [--diagnosis ...] --recommendation "<next step>"`.
+  clear-exhausted|reply|close-bead|owner-decision] --escalate <id>`. With no
+  seeded id: `lotan supervisor escalation record --kind <kind> --summary "<what
+  happened>" [--flow F] [--target T] [--diagnosis ...] --recommendation "<next
+  step>" [--action clear-exhausted|reply|close-bead|owner-decision]`.
   Add the severity facts on `record` or `update`: `--at-risk
   production|data|redundancy|security|release` (repeatable), `--impact "<what
   is at risk>"`, `--blocking` (a stuck release or deploy), `--alert-severity

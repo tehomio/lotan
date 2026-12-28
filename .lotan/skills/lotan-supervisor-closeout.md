@@ -75,21 +75,27 @@ approved: its number and the reviewed head SHA. That PR, and no other, you may
 finish. It is not a release or planned PR, and not `needs-human`.
 
 1. **Check the hand-over.** `lotan supervisor pr list --hub-repo R --json` must
-   show the PR open at the reviewed head. Have the read-only subagent compare its
-   diff at the reviewed head with the current one: when it changed by more than a
-   merge of `main`, stop and say so (the approval covered the reviewed head only).
-2. **Get the checks green.** Diagnose a red check with the subagent and file one
-   deduped, drained fix bead as for an `actionable` wake; `lotan supervisor pr
-   update-branch --hub-repo R --head-sha SHA NUMBER` brings it up to date.
+   show the PR open. When its head is no longer the reviewed head, have the
+   read-only subagent verify that the change since the reviewed head is no more
+   than a merge of `main`; otherwise stop and say so (the approval covered the
+   reviewed head only).
+2. **Get the checks green.** Diagnose a red check with the subagent. A rerun of
+   a check, or `lotan supervisor pr update-branch --hub-repo R --head-sha SHA
+   NUMBER` (a merge of `main`), keeps the approval. A fix bead that pushes code
+   commits changes the diff by more than a merge of `main`: file one deduped,
+   drained fix bead as for an `actionable` wake, and once it lands stop and ask
+   for fresh approval (record it as needs-you). Run no `pr ready` or `pr merge`
+   until a person approves the new head.
 3. **Mark it ready** when it is a draft: `lotan supervisor pr ready --hub-repo R
    --head-sha SHA --reason "<who approved, evidence>" NUMBER`, never `gh pr ready`.
    When its bead carries `gate:draft-pr`, the hub opens a `pr-ready` approval card
    and refuses `approval-required`; only a person decides it. Say so, name the
    card, and pass `--approval ID` once it is approved.
 4. **Merge at the green head:** `lotan supervisor pr merge --hub-repo R
-   --head-sha SHA --bead ID NUMBER`, with the current head, once checks are green.
+   --head-sha SHA --bead ID NUMBER`, with the current head, once checks are green
+   and the approval still covers it (step 2).
 
-Everything beyond this stays with Aaron: a risky or public change, money, a
+Everything beyond this stays with the person: a risky or public change, money, a
 waiver or a secret.
 
 ## Wake exceptions
@@ -143,8 +149,9 @@ exhausted `escalate` wakes, refused gate with its code).
 <stop-conditions>
 
 - Never merge, force-push or close an epic outside `pr closeout` and `pr
-  merge`; never `--force`. `gh` stays read-only; the one write is `pr ready` on a
-  handed-over approved PR, through the hub verb.
+  merge`; never `--force`. `gh` stays read-only; mark a handed-over draft PR ready only through
+  `lotan supervisor pr ready` (and update its branch only through `lotan
+  supervisor pr update-branch`).
 - Never spawn a mutating closeout subagent or run archive, rebase or CI steps
   yourself; the only subagent is the read-only diagnostic one.
 - Never blind-retry `release-failed`; never re-run publish jobs or re-tag.

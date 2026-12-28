@@ -42,8 +42,9 @@ unblock a drain. Never load it when `active` is false or the command fails.
 
 1. **Check ownership before any write.** `lotan release owner --hub-repo R
    --json`. While an admin owns the release (`ownerRole: "admin"`), or on `409
-   release-owned-by-other`, report `ownerName` and make no `release run review`
-   or `soak` call; reads, diagnosis and escalations continue.
+   release-owned-by-other`, report `ownerName` and make no `release run review`,
+   `soak`, `rerun-failed-jobs` or `resume` call; reads, diagnosis and escalations
+   continue.
 2. **Read the run.** `lotan release run status --hub-repo R --json`. `409
    release-control-disabled`, or `state: "none"` on a `self_release` wake, means no
    run exists: use [thin mode](#thin-mode-report-a-patch-release-need). Act once
@@ -110,21 +111,27 @@ unblock a drain. Never load it when `active` is false or the command fails.
      or a failed rollback: file no bead and do not propose it as a fix.
      Escalate with the failure, evidence and recommendation: the hub never
      merges it for the retry.
-   - **No fix needed** (a failed `main_ci` or `qualification` step whose gate is
-     green now at exactly the failed commit, for example a race or a flaky job):
-     no bug bead, no digest entry, no escalation (resolve a seeded one). Gather
-     the evidence with the subagent (every workflow run at that commit, run ids),
+   - **No fix needed** (a failed `main_ci` or `qualification` step with no repo
+     or tooling bug behind it: its gate is already green at exactly the failed
+     commit, or its failed jobs are a verified flake and the run is still red, for
+     example a race or a flaky job): no bug bead, no digest entry, no escalation
+     (resolve a seeded one). Run the ownership gate (step 1) first, gather the
+     evidence with the subagent (every workflow run at that commit, run ids),
      then continue:
-     1. While the run is `retrying` the hub re-reads CI itself and goes on; wait
-        for it.
-     2. A run still red whose failed jobs are a verified flake: `lotan release
-        run rerun-failed-jobs --hub-repo R --workflow-run ID --reason
-        "<evidence>"`, one per attempt, only for a run of this release.
-     3. Gate green at that commit: `lotan release run resume --hub-repo R
-        --reason "<evidence: green at <sha>>"`, without `--retry`, from
-        `retrying` or `needs_human`. It works only when no person holds the
-        release (`release owner`) and nothing was rolled out in this attempt.
-        A refusal names the missing condition: report it and stop.
+     1. **Gate already green, run in `retrying`:** the hub re-reads CI itself and
+        resumes the run; wait for it and do not `resume`.
+     2. **Gate already green, run in `needs_human`** (or still `retrying` after
+        the hub should have gone on): `lotan release run resume --hub-repo R
+        --reason "<evidence: green at <sha>>"`, without `--retry`. It works only
+        when no person holds the release (`release owner`) and nothing was rolled
+        out in this attempt. A refusal names the missing condition: report it and
+        stop.
+     3. **Verified flake, still red:** `lotan release run rerun-failed-jobs
+        --hub-repo R --workflow-run ID --reason "<evidence>"`, one per attempt,
+        only for a run of this release. Then wait in `retrying` for the hub to see
+        green and go on; when it is green at that commit and the run is in
+        `needs_human`, `resume` as in 2. A rerun that stays red is not a flake:
+        route it as a bug or an escalation.
      Say in the hand-off that no fix was needed, with the evidence.
    - Otherwise never retry, re-run or `resume` anything: the hub retries within
      its 3 attempts, and a failed operator step is never retried.
