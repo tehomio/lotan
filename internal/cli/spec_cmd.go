@@ -29,6 +29,7 @@ import (
 	"github.com/tehomio/lotan/internal/speclint"
 	"github.com/tehomio/lotan/internal/specstd"
 	"github.com/tehomio/lotan/internal/spectrace"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -374,7 +375,7 @@ func runSpecExportChecker(argv []string, opts options, stdout, stderr io.Writer)
 	if err := os.MkdirAll(filepath.Dir(absOut), 0o755); err != nil {
 		return admissionError(stderr, fmt.Errorf("spec export-checker: create directory for %s: %w", relOut, err))
 	}
-	if err := os.WriteFile(absOut, scriptBytes, 0o755); err != nil {
+	if err := writeFileNoFollow(absOut, scriptBytes, 0o755); err != nil {
 		return admissionError(stderr, fmt.Errorf("spec export-checker: write %s: %w", relOut, err))
 	}
 
@@ -391,7 +392,7 @@ func runSpecExportChecker(argv []string, opts options, stdout, stderr io.Writer)
 		if err := os.MkdirAll(filepath.Dir(absConfig), 0o755); err != nil {
 			return admissionError(stderr, fmt.Errorf("spec export-checker: create directory for %s: %w", specCheckerConfigPath, err))
 		}
-		if err := os.WriteFile(absConfig, []byte(defaultSpecCheckConfigTOML()), 0o644); err != nil {
+		if err := writeFileNoFollow(absConfig, []byte(defaultSpecCheckConfigTOML()), 0o644); err != nil {
 			return admissionError(stderr, fmt.Errorf("spec export-checker: write %s: %w", specCheckerConfigPath, err))
 		}
 		rep.ConfigPath = specCheckerConfigPath
@@ -450,8 +451,8 @@ func specBaseDir(opts options) (string, error) {
 }
 
 // resolveConfinedRelPath validates that raw is a clean relative path staying
-// inside baseDir (refusing absolute paths, ".." traversal, and symlinks
-// escaping baseDir).
+// inside baseDir (refusing absolute paths, ".." traversal, symlink leaves, and
+// ancestor symlinks that are broken or escape baseDir).
 func resolveConfinedRelPath(baseDir, raw string) (string, string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -483,21 +484,40 @@ func resolveConfinedRelPath(baseDir, raw string) (string, string, error) {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", "", fmt.Errorf("output path %q escapes the repository root", raw)
 	}
-	// Walk existing ancestor directories to ensure no symlink escapes realBase.
-	cur := absTarget
+	// Refuse any symlink leaf (including dangling symlinks, which EvalSymlinks
+	// would otherwise skip as ErrNotExist).
+	if info, lstatErr := os.Lstat(absTarget); lstatErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", "", fmt.Errorf("output path %q must not be a symlink", raw)
+		}
+	} else if !errors.Is(lstatErr, os.ErrNotExist) {
+		return "", "", lstatErr
+	}
+	// Walk existing ancestor directories to ensure no symlink is broken or
+	// escapes realBase.
+	cur := filepath.Dir(absTarget)
 	for {
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			r, relErr := filepath.Rel(realBase, resolved)
-			if relErr != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
-				return "", "", fmt.Errorf("output path %q traverses a symlink outside the repository root", raw)
+		_, lstatErr := os.Lstat(cur)
+		if errors.Is(lstatErr, os.ErrNotExist) {
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
 			}
-			break
+			cur = parent
+			continue
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
+		if lstatErr != nil {
+			return "", "", lstatErr
 		}
-		cur = parent
+		resolved, evalErr := filepath.EvalSymlinks(cur)
+		if evalErr != nil {
+			return "", "", fmt.Errorf("output path %q traverses a broken or unsafe symlink", raw)
+		}
+		r, relErr := filepath.Rel(realBase, resolved)
+		if relErr != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+			return "", "", fmt.Errorf("output path %q traverses a symlink outside the repository root", raw)
+		}
+		break
 	}
 	return cleaned, absTarget, nil
 }
@@ -510,6 +530,9 @@ func checkOverwriteTarget(absPath, relPath string, force bool) error {
 	if err != nil {
 		return err
 	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a symlink", relPath)
+	}
 	if info.IsDir() {
 		return fmt.Errorf("%s is a directory", relPath)
 	}
@@ -517,6 +540,19 @@ func checkOverwriteTarget(absPath, relPath string, force bool) error {
 		return fmt.Errorf("%s already exists (pass --force to overwrite)", relPath)
 	}
 	return nil
+}
+
+func writeFileNoFollow(filePath string, data []byte, perm os.FileMode) error {
+	f, err := os.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|unix.O_NOFOLLOW|unix.O_CLOEXEC, perm) //nolint:gosec // path validated by resolveConfinedRelPath
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.Write(data)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
 }
 
 func sha256Hex(data []byte) string {

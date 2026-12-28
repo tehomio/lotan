@@ -389,3 +389,52 @@ func TestSpecExportCheckerCommand(t *testing.T) {
 		}
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
+func TestSpecExportCheckerRefusesDanglingSymlinkOut(t *testing.T) {
+	repo := t.TempDir()
+	outside := t.TempDir()
+	t.Chdir(repo)
+
+	if err := os.MkdirAll(filepath.Join(repo, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsidePayload := filepath.Join(outside, "payload.py")
+	if err := os.Symlink(outsidePayload, filepath.Join(repo, "scripts", "spec_check.py")); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _, errs := runCapture(t, "spec", "export-checker", "--out", "scripts/spec_check.py", "--force", "--json")
+	if code != exitUsage || !strings.Contains(errs, "symlink") {
+		t.Fatalf("dangling --out symlink: code=%d err=%q, want exit 2 mentioning symlink", code, errs)
+	}
+	if _, err := os.Stat(outsidePayload); !os.IsNotExist(err) {
+		t.Fatalf("expected nothing written outside repo, got stat err=%v", err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
+func TestSpecExportCheckerRefusesDanglingSymlinkInitConfig(t *testing.T) {
+	repo := t.TempDir()
+	outside := t.TempDir()
+	t.Chdir(repo)
+
+	if err := os.MkdirAll(filepath.Join(repo, "openspec"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideCfg := filepath.Join(outside, "cfg.toml")
+	if err := os.Symlink(outsideCfg, filepath.Join(repo, "openspec", "spec-check.toml")); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _, errs := runCapture(t, "spec", "export-checker", "--init-config", "--force", "--json")
+	if code != exitUsage || !strings.Contains(errs, "symlink") {
+		t.Fatalf("dangling --init-config symlink: code=%d err=%q, want exit 2 mentioning symlink", code, errs)
+	}
+	if _, err := os.Stat(outsideCfg); !os.IsNotExist(err) {
+		t.Fatalf("expected nothing written outside repo, got stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "scripts", "spec_check.py")); !os.IsNotExist(err) {
+		t.Fatalf("expected script not to be written when config target is refused, got stat err=%v", err)
+	}
+}
