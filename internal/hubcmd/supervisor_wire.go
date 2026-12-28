@@ -324,7 +324,8 @@ func (s *hubVaultService) Check(ctx context.Context, hubRepoID string, specs []h
 					errors.Is(seedErr, hubvault.ErrPartialPairExists) ||
 					errors.Is(seedErr, hubvault.ErrSecretDeleted) ||
 					errors.Is(seedErr, hubvault.ErrUnsupportedKVVersion) ||
-					errors.Is(seedErr, hubvault.ErrAddMissingKeysUnregistered) {
+					errors.Is(seedErr, hubvault.ErrAddMissingKeysUnregistered) ||
+					errors.Is(seedErr, hubvault.ErrVaultPolicyDenied) {
 					outcome = hubstore.AuditDenied
 				}
 				s.auditPreflight(ctx, repo.HubRepoID, "vault.seed",
@@ -1476,6 +1477,9 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		}
 		if postDeployRun != nil {
 			pipelineMgr.Rollback = postDeployRun
+		}
+		if deps.Forge != nil {
+			pipelineMgr.Forge = deps.Forge
 		}
 		o.ReleasePipeline = pipelineMgr
 		o.ReleasePipelineInterval = c.ReleasePipeline.PollInterval

@@ -578,9 +578,16 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 	return report, nil
 }
 
-func (s *Scheduler) noSpawnBudgetReason() string {
+func (s *Scheduler) throttleHold() string {
 	if o := s.paneOrders; !s.Config.Usage.APIMode() && o != nil && o.AdmissionHold != "" {
 		return o.AdmissionHold
+	}
+	return ""
+}
+
+func (s *Scheduler) noSpawnBudgetReason() string {
+	if hold := s.throttleHold(); hold != "" {
+		return hold
 	}
 	return workableNoSpawnBudget
 }

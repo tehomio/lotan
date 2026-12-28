@@ -168,9 +168,10 @@ func usesPlaceholder(command []string, name string) bool {
 //
 // While the agy fallback is effective (ThrottleOrders.AgyFallback) a
 // Research pane is pinned to anthropic (apiPaneChooseRoute), and a Build
-// pane routed to google-ai-ultra keeps that provider for accounting and the
-// journal but takes AgyFallback, its model, effort and floor from the
-// anthropic entries, and CrossFamily from anthropic's availability.
+// pane routed to google-ai-ultra records google-ai-ultra with AgyFallback on
+// the journal (counting toward anthropic's throttle cap because its main
+// session runs Claude), takes its model, effort and floor from the anthropic
+// entries, and takes CrossFamily from anthropic's availability.
 func (s *Scheduler) buildPaneModel(workflow, runID string) (paneModel, error) {
 	role := s.paneRoleFor(workflow)
 	usesModel := usesPlaceholder(role.command, modelPlaceholder)

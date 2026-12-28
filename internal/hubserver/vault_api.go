@@ -530,6 +530,8 @@ func vaultErrorStatus(err error) (status int, code string) {
 		return http.StatusForbidden, "path-not-allowed"
 	case errors.Is(err, hubvault.ErrAddMissingKeysUnregistered):
 		return http.StatusForbidden, "seed-mode-not-allowed"
+	case errors.Is(err, hubvault.ErrVaultPolicyDenied):
+		return http.StatusForbidden, "policy-denied"
 	case errors.Is(err, hubvault.ErrAlreadyExists):
 		return http.StatusConflict, "already-exists"
 	case errors.Is(err, hubvault.ErrCASConflict):

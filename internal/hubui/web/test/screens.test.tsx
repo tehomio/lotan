@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { AppShell } from "../src/components/AppShell";
+import { CommandPalette } from "../src/components/CommandPalette";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { Backlog } from "../src/screens/Backlog";
 import { Overview } from "../src/screens/Overview";
@@ -764,6 +765,72 @@ describe("Overview", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Forget client" }));
 
     expect((await within(dialog).findByRole("alert")).textContent).toMatch(/reconnected/);
+  });
+
+  it("excludes degraded supervisors from the Live supervisors KPI, shows the degraded count in its hint, and renders degraded status and reason on cards", () => {
+    const reason = "session recycle loop: 3 consecutive sessions recycled within 10m0s without completing a wake";
+    renderOverview(
+      hubWith("CLIENT_STATUS_LIVE", {
+        supervisors: [
+          supervisor({ supervisorId: "sup-live", host: "live-box", status: "SUPERVISOR_STATUS_LIVE", pendingApprovals: 1 }),
+          supervisor({
+            supervisorId: "sup-deg",
+            host: "degraded-box",
+            status: "SUPERVISOR_STATUS_DEGRADED",
+            managedRuntime: true,
+            degradedReason: reason,
+          }),
+          supervisor({ supervisorId: "sup-stale", host: "stale-box", status: "SUPERVISOR_STATUS_STALE" }),
+        ],
+      }),
+    );
+
+    const kpis = screen.getByRole("region", { name: "Fleet summary" });
+    const kpi = (label: string) => within(kpis).getByText(label).closest("div")!.querySelectorAll("dd");
+    expect(kpi("Live supervisors")[0].textContent).toBe("1/3");
+    expect(kpi("Live supervisors")[1].textContent).toBe("1 degraded · 1 approval");
+
+    const liveCard = screen.getByRole("link", { name: "live-box" }).closest("article")!;
+    expect(within(liveCard).getByText("live")).toBeTruthy();
+
+    const degCard = screen.getByRole("link", { name: "degraded-box" }).closest("article")!;
+    expect(within(degCard).getByText("degraded")).toBeTruthy();
+    expect(within(degCard).queryByText("stale")).toBeNull();
+    expect(within(degCard).getByText(reason)).toBeTruthy();
+
+    const staleCard = screen.getByRole("link", { name: "stale-box" }).closest("article")!;
+    expect(within(staleCard).getByText("stale")).toBeTruthy();
+  });
+});
+
+describe("CommandPalette", () => {
+  it("labels degraded supervisors as degraded instead of stale while keeping live and stale hints unchanged", () => {
+    render(
+      <HubContext.Provider
+        value={hubWith("CLIENT_STATUS_LIVE", {
+          supervisors: [
+            supervisor({ supervisorId: "sup-live", host: "live-box", status: "SUPERVISOR_STATUS_LIVE" }),
+            supervisor({ supervisorId: "sup-deg", host: "degraded-box", status: "SUPERVISOR_STATUS_DEGRADED" }),
+            supervisor({ supervisorId: "sup-stale", host: "stale-box", status: "SUPERVISOR_STATUS_STALE" }),
+          ],
+        })}
+      >
+        <CommandPalette open onOpenChange={() => {}} onSignOut={() => {}} />
+      </HubContext.Provider>,
+    );
+
+    const group = screen.getByRole("group", { name: "Supervisors" });
+    const liveOpt = within(group).getByRole("option", { name: /live-box/ });
+    expect(liveOpt.textContent).toContain("sup-live");
+    expect(liveOpt.textContent).not.toContain("stale");
+    expect(liveOpt.textContent).not.toContain("degraded");
+
+    const degOpt = within(group).getByRole("option", { name: /degraded-box/ });
+    expect(degOpt.textContent).toContain("sup-deg · degraded");
+    expect(degOpt.textContent).not.toContain("stale");
+
+    const staleOpt = within(group).getByRole("option", { name: /stale-box/ });
+    expect(staleOpt.textContent).toContain("sup-stale · stale");
   });
 });
 

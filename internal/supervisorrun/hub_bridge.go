@@ -642,6 +642,8 @@ func RuntimeStateProto(st RuntimeState, activeTurn bool) *hubpb.SupervisorRuntim
 		Context:           contextProto(st.Context),
 		ActiveSkills:      st.ActiveSkills,
 		ResetCounters:     map[string]int32{},
+		Degraded:          st.Degraded,
+		DegradedReason:    st.DegradedReason,
 	}
 	for _, p := range st.ActivePlugins {
 		out.ActivePlugins = append(out.ActivePlugins, &hubpb.SupervisorPlugin{Name: p.Name, Version: p.Version, Enabled: p.Enabled})

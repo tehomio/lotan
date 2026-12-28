@@ -112,8 +112,10 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 			RolloutMergeSHA: s.detail.RolloutMergeSHA, SupersededMergeSHA: s.detail.SupersededMergeSHA,
 			RolloutMergeMethod: s.detail.RolloutMergeMethod,
 			MergedAt:           s.detail.MergedAt, PreviousVersion: s.detail.PreviousVersion, FluxClosed: s.detail.FluxClosed,
-			EarlyGeneration: s.detail.EarlyGeneration,
-			Note:            s.detail.Note,
+			FluxChecksTriggeredPR:  s.detail.FluxChecksTriggeredPR,
+			FluxChecksTriggeredSHA: s.detail.FluxChecksTriggeredSHA,
+			EarlyGeneration:        s.detail.EarlyGeneration,
+			Note:                   s.detail.Note,
 		}
 		if s.detail.RolloutMergeSHA != "" {
 			// Keep RolloutPR only when a merge is recorded; an unmerged

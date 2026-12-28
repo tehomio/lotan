@@ -162,12 +162,16 @@ const (
 
 // The environment a leased agent finds its Vault access in. EnvVaultToken is
 // the variable a Vault client prefers over the token file, so a leased child
-// never inherits one.
+// never inherits one. EnvVaultConfigPath is injected by Run (after
+// [worker.env_policy] deny, unless opts.ExtraEnv sets it) so `vault` CLI
+// token operations stay inside the per-run guard directory instead of
+// $HOME/.vault-token.
 const (
-	EnvVaultAddr      = "VAULT_ADDR"
-	EnvVaultNamespace = "VAULT_NAMESPACE"
-	EnvVaultTokenFile = "VAULT_TOKEN_FILE"
-	EnvVaultToken     = "VAULT_TOKEN"
+	EnvVaultAddr       = "VAULT_ADDR"
+	EnvVaultNamespace  = "VAULT_NAMESPACE"
+	EnvVaultTokenFile  = "VAULT_TOKEN_FILE"
+	EnvVaultToken      = "VAULT_TOKEN"
+	EnvVaultConfigPath = "VAULT_CONFIG_PATH"
 )
 
 // The environment exported to a hub-leased worker pane so `bd` and
@@ -489,6 +493,24 @@ func Run(opts Options) int {
 	env := childEnv(opts)
 	clearUsageFile(errw, opts.RunID, UsageFilePath(opts.JournalFile))
 
+	// STEP 2b. Per-run Vault token-helper guard: isolates `vault` CLI token
+	// storage from $HOME/.vault-token unless the caller opted out via ExtraEnv.
+	// Injected after ScrubEnv / [worker.env_policy] deny so a broad deny rule
+	// (such as VAULT_*) cannot disable the guard. Fail-open with one diagnostic
+	// line on setup errors so the worker pane is never lost to a temp-dir fault.
+	var guard *vaultGuard
+	if _, optedOut := opts.ExtraEnv[EnvVaultConfigPath]; !optedOut {
+		var err error
+		guard, err = setupVaultGuard(opts.JournalFile)
+		if err != nil {
+			if _, werr := fmt.Fprintf(errw, "[%s] worker: could not set up vault guard: %v\n", opts.RunID, err); werr != nil {
+				log.Print("lotan: could not write diagnostic")
+			}
+		} else {
+			env = applyEnvDelta(env, map[string]string{EnvVaultConfigPath: guard.configPath}, nil)
+		}
+	}
+
 	// STEP 3. ONE regime, live from here through the eventual linger.
 	term := installTerminating()
 	defer term.release()
@@ -502,6 +524,7 @@ func Run(opts Options) int {
 	wrapped, sbx, sbErr := wrapSandbox(opts, argv, env)
 	cleanup := func() {
 		wrapped.Cleanup()
+		guard.Cleanup()
 		if opts.VaultTokenFile != "" {
 			_ = os.Remove(opts.VaultTokenFile)
 		}

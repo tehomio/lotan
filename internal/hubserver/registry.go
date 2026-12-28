@@ -547,8 +547,14 @@ func (r *Registry) List() *hubpb.ClientList {
 
 func (r *Registry) supervisorInfoLocked(sv *supervisor, now time.Time) *hubpb.SupervisorInfo {
 	status := hubpb.SupervisorStatus_SUPERVISOR_STATUS_STALE
+	degradedReason := ""
 	if r.isSupervisorLive(sv, now) {
-		status = hubpb.SupervisorStatus_SUPERVISOR_STATUS_LIVE
+		if sv.runtime != nil && sv.runtime.GetDegraded() {
+			status = hubpb.SupervisorStatus_SUPERVISOR_STATUS_DEGRADED
+			degradedReason = sv.runtime.GetDegradedReason()
+		} else {
+			status = hubpb.SupervisorStatus_SUPERVISOR_STATUS_LIVE
+		}
 	}
 	info := &hubpb.SupervisorInfo{
 		SupervisorId:     sv.id,
@@ -563,6 +569,7 @@ func (r *Registry) supervisorInfoLocked(sv *supervisor, now time.Time) *hubpb.Su
 		LastSeen:         formatTime(sv.lastSeen),
 		ManagedRuntime:   sv.managed,
 		CredentialRole:   sv.credentialRole,
+		DegradedReason:   degradedReason,
 	}
 	if sv.managed && sv.runtime != nil {
 		info.ContextTokens = sv.runtime.GetContext().GetEstimatedTokens()
@@ -618,6 +625,9 @@ func (r *Registry) HeartbeatSupervisorAs(hb *hubpb.SupervisorHeartbeat, repos []
 	sv.terminalMachine = machine
 	sv.terminalID = hb.GetTerminalId()
 	sv.managedRepos = slices.Clone(hb.GetManagedRepos())
+	if !sv.managed {
+		sv.runtime = nil
+	}
 	sv.lastSeen = now
 	sv.live = true
 	keepScope := existed && len(sv.credentialRepos) > 0 && slices.Contains(repos, repoAny)

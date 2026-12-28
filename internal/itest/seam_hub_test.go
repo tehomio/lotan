@@ -1437,6 +1437,8 @@ type forgePR struct {
 	Title  string
 	Ref    string
 	SHA    string
+	// BaseSHA is base.sha of the pull request; "" defaults to g.mainSHA (or forgeBaseSHA).
+	BaseSHA string
 	// Merged marks it merged at MergeSHA. Closed marks it closed without merging.
 	// Draft marks it as a draft pull request.
 	Merged   bool
@@ -1482,6 +1484,8 @@ type fakeGitHub struct {
 	heads          int
 	// mainSHA is main's head; "" is forgeBaseSHA.
 	mainSHA string
+	// repoFullName is the owner/name reported in head.repo and base.repo; "" defaults to "org/app".
+	repoFullName string
 	// ext serves the routes a scenario mounts beyond these (mount).
 	ext *http.ServeMux
 
@@ -1490,7 +1494,8 @@ type fakeGitHub struct {
 	actions []fakeActionsRun
 }
 
-// mount serves the routes of ext that the fake does not serve itself.
+// mount installs ext ahead of the fake's built-in routes, so ext can both add
+// endpoints and override built-in ones.
 func (g *fakeGitHub) mount(ext *http.ServeMux) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1568,7 +1573,17 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 	m.HandleFunc("GET /repos/org/app/commits/{sha}/status", g.authed(func(w http.ResponseWriter, _ *http.Request) {
 		g.json(w, http.StatusOK, map[string]any{"state": "success", "statuses": []any{}})
 	}))
+	m.HandleFunc("GET /repos/org/app/contents/{path...}", g.authed(func(w http.ResponseWriter, _ *http.Request) {
+		g.json(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+	}))
+	m.HandleFunc("GET /repos/org/app/actions/workflows/{wf}/runs", g.authed(func(w http.ResponseWriter, _ *http.Request) {
+		g.json(w, http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}})
+	}))
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		g.record(r.Method + " " + r.URL.Path + " (unhandled)")
+		http.NotFound(w, r)
+	})
+	g.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		ext := g.ext
 		g.mu.Unlock()
@@ -1578,10 +1593,8 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 				return
 			}
 		}
-		g.record(r.Method + " " + r.URL.Path + " (unhandled)")
-		http.NotFound(w, r)
-	})
-	g.Server = httptest.NewServer(m)
+		m.ServeHTTP(w, r)
+	}))
 	t.Cleanup(g.Close)
 	return g
 }
@@ -1643,11 +1656,13 @@ func (g *fakeGitHub) wire(p forgePR) map[string]any {
 	for _, l := range p.Labels {
 		labels = append(labels, map[string]any{"name": l})
 	}
+	repo := cmp.Or(g.repoFullName, "org/app")
 	out := map[string]any{
 		"number": p.Number, "node_id": fmt.Sprintf("PR_kwDO%d", p.Number), "title": p.Title, "body": p.Body, "state": "open", "draft": p.Draft,
-		"html_url": "https://github.example/org/app/pull/" + strconv.Itoa(p.Number),
+		"html_url": "https://github.example/" + repo + "/pull/" + strconv.Itoa(p.Number),
 		"user":     map[string]any{"login": cmp.Or(p.Author, "dev")}, "labels": labels,
-		"head": map[string]any{"ref": p.Ref, "sha": p.SHA}, "base": map[string]any{"ref": "main", "sha": forgeBaseSHA},
+		"head":      map[string]any{"ref": p.Ref, "sha": p.SHA, "repo": map[string]any{"full_name": repo}},
+		"base":      map[string]any{"ref": "main", "sha": cmp.Or(p.BaseSHA, g.mainSHA, forgeBaseSHA), "repo": map[string]any{"full_name": repo}},
 		"mergeable": state != "dirty", "mergeable_state": state,
 	}
 	if p.Merged {
@@ -7520,6 +7535,7 @@ type fakeVaultIT struct {
 	kv           map[string]*itVaultKVEntry
 	aclPolicies  map[string]string
 	authRoles    map[string]map[string]any
+	denyPaths    map[string]bool
 	secrets      []string
 }
 
@@ -7531,10 +7547,21 @@ func newFakeVaultIT(t *testing.T, brokerToken string) *fakeVaultIT {
 		kv:          map[string]*itVaultKVEntry{},
 		aclPolicies: map[string]string{},
 		authRoles:   map[string]map[string]any{},
+		denyPaths:   map[string]bool{},
 	}
 	v.Server = httptest.NewServer(http.HandlerFunc(v.serve))
 	t.Cleanup(v.Close)
 	return v
+}
+
+func (v *fakeVaultIT) setDenyPath(urlPath string, deny bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !deny {
+		delete(v.denyPaths, urlPath)
+		return
+	}
+	v.denyPaths[urlPath] = true
 }
 
 func (v *fakeVaultIT) setPolicy(name, hcl string) {
@@ -7695,6 +7722,11 @@ func (v *fakeVaultIT) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	v.opTokensUsed = append(v.opTokensUsed, tok)
+	if v.denyPaths[r.URL.Path] {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"errors":["permission denied"]}`)
+		return
+	}
 
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/sys/internal/ui/mounts/"); ok && r.Method == http.MethodGet {
 		mount := rest
@@ -7903,7 +7935,9 @@ repos = ["org/app"]
 source = "mechanical"
 mount = "kv"
 path = "app/deploy-token"
-reader_policy = "vso-deploy"
+reader_auth_role = "vso-deploy-role"
+reader_auth_mount = "kubernetes"
+reader_policy = "VSO-Deploy"
 generator = "random"
 encoding = "hex"
 length = 32
@@ -8005,10 +8039,12 @@ auto_seed_mechanical = true
 		}
 
 		type probeView struct {
-			Verdict      string   `json:"verdict"`
-			SecretExists bool     `json:"secretExists"`
-			Keys         []string `json:"keys"`
-			MissingKeys  []string `json:"missingKeys"`
+			Verdict       string   `json:"verdict"`
+			SecretExists  bool     `json:"secretExists"`
+			Keys          []string `json:"keys"`
+			MissingKeys   []string `json:"missingKeys"`
+			ReaderChecked bool     `json:"readerChecked"`
+			ReaderAllowed bool     `json:"readerAllowed"`
 		}
 		probeCLI := func(name string, args ...string) probeView {
 			t.Helper()
@@ -8070,6 +8106,23 @@ auto_seed_mechanical = true
 			t.Errorf("probe after seed = %+v, want present with keys [private_key public_key]", v)
 		}
 
+		// 7b. request-level mixed-case readerPolicy matches Vault's lowercased role policy and ACL
+		code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/vault/probe", supToken, map[string]any{
+			"secretId":     "app-ssh",
+			"checkKeys":    true,
+			"readerPolicy": "VSO-App-Pol",
+		})
+		outputs["probe-mixed-case-reader-policy"] = string(body)
+		if code != http.StatusOK {
+			t.Errorf("probe with mixed-case readerPolicy = %d %s, want 200", code, body)
+		} else {
+			var mv probeView
+			decodeJSON(t, "probe mixed-case readerPolicy", string(body), &mv)
+			if mv.Verdict != "present" || !mv.SecretExists || !mv.ReaderChecked || !mv.ReaderAllowed {
+				t.Errorf("probe with mixed-case readerPolicy = %+v, want verdict=present secretExists=true readerChecked=true readerAllowed=true", mv)
+			}
+		}
+
 		// 8. opt-in add-missing-keys preserves existing key and adds only missing key
 		origVal := "preserve-existing-" + strings.Repeat("Z9", 8)
 		fv.seedKV("kv/app/multi", map[string]any{"existing_key": origVal})
@@ -8092,6 +8145,22 @@ auto_seed_mechanical = true
 		if ver, _ := fv.readKV("kv/app/human-api"); ver != 0 {
 			t.Errorf("human secret was written to Vault (version %d), want 0", ver)
 		}
+
+		// 9b. Vault 403 during seeding maps to 403 policy-denied (not 502 vault-error) with zero writes.
+		fv.setDenyPath("/v1/kv/data/app/policy-denied-seed", true)
+		code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/vault/seed", supToken, map[string]any{
+			"mount":     "kv",
+			"path":      "app/policy-denied-seed",
+			"generator": "uuid",
+		})
+		outputs["seed-vault-policy-denied"] = string(body)
+		if code != http.StatusForbidden || !strings.Contains(string(body), "policy-denied") {
+			t.Errorf("seed with Vault 403 = %d %s, want 403 policy-denied", code, body)
+		}
+		if ver, _ := fv.readKV("kv/app/policy-denied-seed"); ver != 0 {
+			t.Errorf("policy-denied seed wrote to Vault (version %d), want 0", ver)
+		}
+		fv.setDenyPath("/v1/kv/data/app/policy-denied-seed", false)
 
 		// 10. ephemeral probe_policy and seed_policy tokens minted, used, and revoked
 		minted, revoked, opTokens := fv.ephemeralStats()
@@ -8127,7 +8196,9 @@ auto_seed_mechanical = true
 			e.Setenv("LOTAN_HUB_SUPERVISOR_TOKEN_FILE", "")
 		}()
 
-		// 1. Reader policy missing -> 409 vault-preflight-failed (reader-missing), zero adapter runs.
+		// 1. Auth role binds lowercased "vso-deploy" matching config reader_policy="VSO-Deploy",
+		//    but ACL policy is missing -> 409 vault-preflight-failed (reader-missing), zero adapter runs.
+		fv.setAuthRole("kubernetes", "vso-deploy-role", []string{"vso-deploy"})
 		code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", supToken, map[string]any{
 			"adapter":   "marker-strict",
 			"deploySha": mainSHA,
@@ -8316,31 +8387,34 @@ auto_seed_mechanical = true
 	outputs["audit"] = string(auditRaw)
 	outputs["server-log"] = s.Output()
 
-	// Verify expected audit rows exist (vault.probe by supervisor & worker, vault.seed, denied deploy.exec).
+	// Verify expected audit rows exist (vault.probe by supervisor & worker, vault.seed ok & policy-denied, denied deploy.exec).
 	var auditDoc struct {
 		Entries []struct {
 			ActorRole string `json:"actorRole"`
 			Action    string `json:"action"`
+			Target    string `json:"target"`
 			Outcome   string `json:"outcome"`
 		} `json:"entries"`
 	}
 	decodeJSON(t, "hub audit", string(auditRaw), &auditDoc)
-	var sawSupProbe, sawWorkerProbe, sawSeed, sawDeniedDeploy bool
+	var sawSupProbe, sawWorkerProbe, sawSeed, sawDeniedSeed, sawDeniedDeploy bool
 	for _, row := range auditDoc.Entries {
 		switch {
 		case row.Action == "vault.probe" && row.ActorRole == "supervisor":
 			sawSupProbe = true
 		case row.Action == "vault.probe" && row.ActorRole == "worker":
 			sawWorkerProbe = true
-		case row.Action == "vault.seed":
+		case row.Action == "vault.seed" && row.Outcome == "ok":
 			sawSeed = true
+		case row.Action == "vault.seed" && row.Outcome == "denied" && row.Target == "kv/app/policy-denied-seed":
+			sawDeniedSeed = true
 		case row.Action == "deploy.exec" && row.Outcome == "denied":
 			sawDeniedDeploy = true
 		}
 	}
-	if !sawSupProbe || !sawWorkerProbe || !sawSeed || !sawDeniedDeploy {
-		t.Errorf("GET /api/v1/audit missing expected rows: supervisor vault.probe=%t worker vault.probe=%t vault.seed=%t denied deploy.exec=%t",
-			sawSupProbe, sawWorkerProbe, sawSeed, sawDeniedDeploy)
+	if !sawSupProbe || !sawWorkerProbe || !sawSeed || !sawDeniedSeed || !sawDeniedDeploy {
+		t.Errorf("GET /api/v1/audit missing expected rows: supervisor vault.probe=%t worker vault.probe=%t vault.seed ok=%t vault.seed policy-denied=%t denied deploy.exec=%t",
+			sawSupProbe, sawWorkerProbe, sawSeed, sawDeniedSeed, sawDeniedDeploy)
 	}
 	for _, secret := range fv.secretValues() {
 		if secret == "" {

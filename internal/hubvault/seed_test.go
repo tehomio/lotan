@@ -367,7 +367,7 @@ func TestClientSeedKVv1MountRefusedAndGuards(t *testing.T) {
 		}
 	}
 
-	// Non-200 from mounts endpoint fails closed with status error (not ErrUnsupportedKVVersion) and 0 writes.
+	// 403 from mounts endpoint fails closed with ErrVaultPolicyDenied (not ErrUnsupportedKVVersion) and 0 writes.
 	writesBefore := v.writes
 	_, err := c.Seed(ctx, SeedRequest{
 		Mount: "forbidden",
@@ -375,8 +375,8 @@ func TestClientSeedKVv1MountRefusedAndGuards(t *testing.T) {
 		Mode:  SeedModeCreateOnly,
 		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
 	})
-	if err == nil || errors.Is(err, ErrUnsupportedKVVersion) || !strings.Contains(err.Error(), "HTTP 403") {
-		t.Fatalf("Seed(forbidden mount) err = %v, want HTTP 403 status error", err)
+	if err == nil || errors.Is(err, ErrUnsupportedKVVersion) || !errors.Is(err, ErrVaultPolicyDenied) || !strings.Contains(err.Error(), "HTTP 403") {
+		t.Fatalf("Seed(forbidden mount) err = %v, want ErrVaultPolicyDenied with HTTP 403", err)
 	}
 	if v.writes != writesBefore {
 		t.Fatalf("Seed(forbidden mount) sent %d POST writes, want 0", v.writes-writesBefore)
@@ -406,5 +406,82 @@ func TestClientSeedKVv1MountRefusedAndGuards(t *testing.T) {
 		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
 	}); !errors.Is(err, ErrUnsupportedKVVersion) {
 		t.Fatalf("Seed(version=0) err = %v, want ErrUnsupportedKVVersion", err)
+	}
+}
+
+func TestClientSeedVault403MapsToPolicyDenied(t *testing.T) {
+	ctx := context.Background()
+	v := newFakeVault(t)
+	c := newClient(t, v)
+
+	// 1. create-only kv/write 403 -> ErrVaultPolicyDenied, nothing written.
+	v.rawHandlers["/v1/kv/data/app/deny-write"] = func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"errors":["permission denied"]}`))
+	}
+	if _, err := c.Seed(ctx, SeedRequest{
+		Mount: "kv",
+		Path:  "app/deny-write",
+		Mode:  SeedModeCreateOnly,
+		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
+	}); !errors.Is(err, ErrVaultPolicyDenied) {
+		t.Fatalf("Seed(create-only write 403) err = %v, want ErrVaultPolicyDenied", err)
+	}
+	if _, exists := v.kv["kv/app/deny-write"]; exists {
+		t.Fatal("denied create-only seed wrote secret to Vault")
+	}
+
+	// 2. add-missing-keys kv/data GET 403 -> ErrVaultPolicyDenied, 0 POST writes.
+	var addGetDenyPosts int
+	v.rawHandlers["/v1/kv/data/app/deny-read"] = func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			addGetDenyPosts++
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"errors":["permission denied"]}`))
+	}
+	if _, err := c.Seed(ctx, SeedRequest{
+		Mount: "kv",
+		Path:  "app/deny-read",
+		Mode:  SeedModeAddMissingKeys,
+		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
+	}); !errors.Is(err, ErrVaultPolicyDenied) {
+		t.Fatalf("Seed(add-missing-keys GET 403) err = %v, want ErrVaultPolicyDenied", err)
+	}
+	if addGetDenyPosts != 0 {
+		t.Fatalf("add-missing-keys GET 403 sent %d POST writes, want 0", addGetDenyPosts)
+	}
+
+	// 3. add-missing-keys kv/data GET 200 + POST 403 -> ErrVaultPolicyDenied.
+	v.rawHandlers["/v1/kv/data/app/deny-add-write"] = func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"data":{"data":{"existing":"keep"},"metadata":{"version":2}}}`))
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"errors":["permission denied"]}`))
+	}
+	if _, err := c.Seed(ctx, SeedRequest{
+		Mount: "kv",
+		Path:  "app/deny-add-write",
+		Mode:  SeedModeAddMissingKeys,
+		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID, ValueField: "added"},
+	}); !errors.Is(err, ErrVaultPolicyDenied) {
+		t.Fatalf("Seed(add-missing-keys POST 403) err = %v, want ErrVaultPolicyDenied", err)
+	}
+
+	// 4. Control: HTTP 500 on kv/write does NOT wrap ErrVaultPolicyDenied.
+	v.rawHandlers["/v1/kv/data/app/boom-write"] = func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"errors":["internal error"]}`))
+	}
+	_, err := c.Seed(ctx, SeedRequest{
+		Mount: "kv",
+		Path:  "app/boom-write",
+		Mode:  SeedModeCreateOnly,
+		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
+	})
+	if err == nil || errors.Is(err, ErrVaultPolicyDenied) || !strings.Contains(err.Error(), "HTTP 500") {
+		t.Fatalf("Seed(write 500) err = %v, want non-policy-denied HTTP 500 error", err)
 	}
 }
