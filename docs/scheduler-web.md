@@ -150,7 +150,7 @@ vault_policy = "lotan-deploy-homelab"   # needs [vault]; mints a short-lived VAU
 
 [flows.vault]                # defaults true when [vault] is present; all other flows default false
 enabled = true
-[flows.alerts]               # opt-in; needs >=1 enabled [alerts.sources.*] or [alerts.webhooks.*]
+[flows.alerts]               # opt-in; needs >=1 enabled [alerts.sources.*], [alerts.webhooks.*], or [watcher] enabled = true
 enabled = false
 [flows.unblock]              # opt-in; mechanical unblocking + hub drain admission
 enabled = false
@@ -173,6 +173,27 @@ noise_rewake_occurrences = 5 # 0 disables, else 1..1000
 noise_rewake_cooldown = "6h" # 1m..168h in whole minutes
 # [alerts.sources.<name>]    # transport = "http" | "mcp" ("command" refused); credential_env XOR credential_file XOR [..oidc]
 # [alerts.webhooks.<name>]   # POST /api/v1/alerts/webhook/<name>; secret_file XOR secret_env (re-read through symlinks)
+#
+# [watcher]                  # optional incident-response watcher (satisfies [flows.alerts] when enabled = true);
+#                            # default_check_interval (5m), job_timeout (45s), change_lookback (60m), change_providers,
+#                            # silence_provider, incident_retention_days (90), check_retention_days (14),
+#                            # notification_retention_days (30)
+# [watcher.self_monitor]     # enabled (true), runner_offline_after (5m), check_stale_multiplier (3)
+# [watcher.postmortem]       # enabled (true), on_severities (["sev1"]), recurrence_threshold (3),
+#                            # recurrence_window (336h), auto_file_bead (true), bead_labels
+# [watcher.topology]         # storm_window (5m); [watcher.topology.services.<name>] depends_on = [...] (must be acyclic)
+# [watcher.quiet_hours]      # enabled (false), timezone (IANA, default UTC), start/end (HH:MM), bypass_severities, morning_digest
+# [watcher.providers.<name>] # plugin (http|promql|loki|alertmanager|k8s|external-http|ext:*; external-exec/mcp forbidden on hub),
+#                            # runner_tags, endpoint, secret_ref XOR secret_file XOR secret_env, tag_prefix, timeout, params
+# [watcher.checks.<name>]    # enabled, repo, service, plugin, provider, runner_tags, interval, timeout,
+#                            # failure_threshold, severity (sev1|sev2|sev3|info), runbook_ref, remediation, params
+# [watcher.remediations.<name>] # enabled, repo, plugin, provider, action, runner_tags, require_approval (default true),
+#                            # cooldown, backoff_multiplier, max_attempts_per_window, attempt_window,
+#                            # circuit_breaker_duration, timeout, runbook_ref, fixed_params, allowed_params.<param>
+# [notifiers.<name>]         # enabled, plugin (discord|slack|webhook|external-http; external-exec/mcp forbidden on hub),
+#                            # webhook_url_file XOR webhook_url_env (re-read through symlinks), endpoint,
+#                            # secret_file XOR secret_env, hmac_secret_file XOR hmac_secret_env, hmac_header,
+#                            # events, min_severity, repos, repeat_interval (4h), timeout (10s)
 
 # [defects]                  # breaker/retention knobs of [supervisor.defects]: poll_interval, retention_days, drain_mode,
 #                            # max_drain_priority, max_open_defects_per_repo, max_daily_auto_prs_per_repo, storm_window,
