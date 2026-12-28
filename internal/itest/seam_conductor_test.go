@@ -2753,7 +2753,7 @@ func condSpecCheck(t *testing.T, ctx context.Context, e *Env) {
 
 // ---- IT-COND-12 --------------------------------------------------------------
 
-// @spec-ref: openspec/changes/agy-full-orchestration/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run
 func TestITCondMultiHarnessACPAndSteering(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{

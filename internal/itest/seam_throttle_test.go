@@ -1539,7 +1539,7 @@ model = "itest-claude-efficient"
 effort = "low"
 `
 
-// @spec-ref: openspec/changes/agy-full-orchestration/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
 func TestITThrAgyDualFamilyThrottleAndHandoff(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
