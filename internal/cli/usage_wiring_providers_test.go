@@ -528,6 +528,7 @@ func TestWiringAgyFamiliesThrottleIndependently(t *testing.T) {
 		{"both families halted halts the fleet", 96, 96, true, true, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			usageHome(t)
 			writeAgyUsageCLI(t, tc.gemUsed, tc.claudeUsed, gemReset, claudeReset)
 			cfg := wiringConfig(t, 900)
 			cfg.Worker.Harnesses = []string{config.WorkerHarnessAgy}
@@ -567,7 +568,7 @@ func TestWiringAgyFamiliesThrottleIndependently(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
-func TestObservesAgyUsageWhenAgyHarnessListedOrCacheEnabled(t *testing.T) {
+func TestProbeAgyOnceObservesWhenAgyHarnessListedOrCacheEnabled(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		mode      string
@@ -582,12 +583,22 @@ func TestObservesAgyUsageWhenAgyHarnessListedOrCacheEnabled(t *testing.T) {
 		{"api mode", config.UsageModeAPI, []string{config.WorkerHarnessAgy}, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			usageHome(t)
+			soon := time.Now().Add(time.Hour)
+			writeAgyUsageCLI(t, 10, 10, soon, soon)
 			cfg := config.DefaultConfig(t.TempDir())
 			cfg.Usage.Mode = tc.mode
 			cfg.Worker.Harness, cfg.Worker.Harnesses = tc.harnesses[0], tc.harnesses
 			cfg.Antigravity.PublishMixedCache = tc.publish
-			if got := observesAgyUsage(cfg); got != tc.want {
-				t.Fatalf("observesAgyUsage = %t, want %t", got, tc.want)
+			agy := probeAgyOnce(cfg)
+			if !tc.want {
+				if agy != nil {
+					t.Fatal("probeAgyOnce returned agy usage, want nil")
+				}
+				return
+			}
+			if agy == nil || !agy.ObservedFamily("gemini") || !agy.ObservedFamily("claude") {
+				t.Fatalf("probeAgyOnce = %+v, want agy usage that observed both families", agy)
 			}
 		})
 	}

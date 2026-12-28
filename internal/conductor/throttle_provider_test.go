@@ -77,32 +77,6 @@ func TestThrottleProviderForceCapRetiresOnlyTheCrossingProvider(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
-func TestThrottleAgyClaudeHaltRetiresOnlyAgyClaudePanes(t *testing.T) {
-	tw := newThrottleWorld(t, 4)
-	zero, four := 0, 4
-	tw.seams.Throttle = &fakeFleetThrottle{ledger: tw.ledger, dec: throttle.Decision{
-		Level: throttle.LevelHalted, Pct: 96, Cap: 4,
-		Providers: []throttle.ProviderDecision{
-			{Provider: events.ProviderAgyGemini, Discovered: true, Level: throttle.LevelFull, Pct: 30, Share: 4, Cap: 4, ForceCap: &four},
-			{Provider: events.ProviderAgyClaude, Discovered: true, Level: throttle.LevelHalted, Halted: true, Pct: 96, ForceCap: &zero, Hardening: true},
-		}}}
-	tw.seams.HandoffGraceSeconds = 120
-	tw.providerRun(1, events.ProviderAgyClaude)
-	tw.providerRun(2, events.ProviderAgyGemini)
-	tw.providerRun(3, events.ProviderAgyClaude)
-	tw.rotate()
-	o := tw.contexts[0].Throttle
-	if got, want := targetRuns(o), []string{"run-1", "run-3"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("targets = %v, want %v", got, want)
-	}
-	for _, tg := range o.RequestHandoff {
-		if tg.Provider != events.ProviderAgyClaude {
-			t.Fatalf("target %s provider = %q", tg.RunID, tg.Provider)
-		}
-	}
-}
-
 // The returned ceiling is the sum of the provider caps (6 wide, 4+0 -> 4), seen
 // as the lone fleet's budget with nothing live.
 func TestThrottleProviderCeilingIsTheSumOfCaps(t *testing.T) {

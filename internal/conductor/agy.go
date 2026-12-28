@@ -154,14 +154,12 @@ func (a *AgyUsage) Probe(ctx context.Context) bool {
 	a.mu.Lock()
 	if err == nil {
 		a.sample = sample
-		for _, family := range []string{"gemini", "claude"} {
-			for _, b := range agyBucketsForFamily(family) {
-				if _, ok := sample.Buckets[b.ID()]; ok {
-					if a.observed == nil {
-						a.observed = make(map[string]bool)
-					}
-					a.observed[family] = true
+		for b := range usage.AgyBucketCount {
+			if _, ok := sample.Buckets[b.ID()]; ok {
+				if a.observed == nil {
+					a.observed = make(map[string]bool)
 				}
+				a.observed[b.Family()] = true
 			}
 		}
 	}
