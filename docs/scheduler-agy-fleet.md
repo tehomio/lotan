@@ -97,11 +97,18 @@ The `agy` adapter (`internal/harness/agy.go`) enforces:
 
 ## Configuration
 
-All multi-harness and Antigravity worker keys are **local-only** (set them in
+`[worker] harnesses`, `[worker.profiles.*]`, `[antigravity] claude_review_order`
+and `[antigravity] publish_mixed_cache` are **local-only** (set them in
 `~/.lotan/config.toml`, `~/.lotan/overlay/config.toml`, or
 `~/.lotan/repos/<hash>/config.toml`, never in the committed
-`.agents/lotan.toml`). Run `lotan config --paths` to see the active config
-layers for a repository.
+`.agents/lotan.toml`; the committed layer is a default-deny allowlist and
+refuses them). `[antigravity] default_family` is the one Antigravity key that
+may be committed. Run `lotan config --paths` to see the active config layers
+for a repository.
+
+Worker commands expand only the known placeholders (`{bead}`, `{title}`,
+`{worktree}`, `{run_dir}`, `{journal}`, `{repo}`, `{grants}`, plus `{model}`
+and `{effort}`); an unknown placeholder such as `{prompt}` is rejected at spawn.
 
 ### `[worker]` harnesses and profiles
 
@@ -109,8 +116,8 @@ layers for a repository.
 # Pure agy workstation (local-only config)
 [worker]
 harnesses = ["agy"]
-command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", "{prompt}"]
-research_command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", "{prompt}"]
+command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", "{grants}"]
+research_command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", "{grants}"]
 ```
 
 ```toml
@@ -119,12 +126,12 @@ research_command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", 
 harnesses = ["agy", "pi"]
 
 [worker.profiles.agy]
-command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", "{prompt}"]
-research_command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", "{prompt}"]
+command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", "{grants}"]
+research_command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", "{grants}"]
 
 [worker.profiles.pi]
-command = ["pi", "--model", "{model}", "--thinking", "{effort}", "{prompt}"]
-research_command = ["pi", "--model", "{model}", "--thinking", "{effort}", "{prompt}"]
+command = ["pi", "--model", "{model}", "--thinking", "{effort}", "{grants}"]
+research_command = ["pi", "--model", "{model}", "--thinking", "{effort}", "{grants}"]
 ```
 
 | Key | Type | Default | Rules |
@@ -136,8 +143,8 @@ research_command = ["pi", "--model", "{model}", "--thinking", "{effort}", "{prom
 
 | Key | Type | Default | Rules |
 |---|---|---|---|
-| `[antigravity] publish_mixed_cache` | `bool` | `true` | Publishes polled Antigravity quota into the `antigravity` section of `~/.lotan/usage.json`. Also published automatically whenever `"agy"` is in `[worker] harnesses`. |
-| `[antigravity] default_family` | `string` | `""` | Optional `"gemini"` or `"claude"` default family for `agy` tier resolution. |
+| `[antigravity] publish_mixed_cache` | `bool` | `true` | Local-only. Publishes polled Antigravity quota into the `antigravity` section of `~/.lotan/usage.json`. Also published automatically whenever `"agy"` is in `[worker] harnesses`. |
+| `[antigravity] default_family` | `string` | `""` | Optional `"gemini"` or `"claude"` default family for `agy` tier resolution. May be set in the committed `.agents/lotan.toml` as well as local config. |
 | `[antigravity] claude_review_order` | `[]string` | `["agy", "pi"]` | Local-only, non-empty, unique subset of `{"agy", "pi"}`. Refused in committed `.agents/lotan.toml`. |
 
 ### `[usage]` and dual-family quota keys
@@ -190,8 +197,8 @@ closed sets with zero run, bead, or session IDs):
 | Metric | Kind | Unit | Purpose |
 |---|---|---|---|
 | `lotan.fleet.operations` | Counter | `{operation}` | Fleet lifecycle operations (`spawn`, `reap`, `revive`, `release`, handoffs, etc.) |
-| `lotan.fleet.harness.selections` | Counter | `{selection}` | Harness selection outcomes (`selected`, `failed`) |
-| `lotan.fleet.harness.failovers` | Counter | `{failover}` | Transitions from `harnesses[0]` to a secondary harness |
+| `lotan.fleet.harness.selections` | Counter | `{selection}` | Harness selection outcomes (`selected`, `failed`). Emitted by `harness.Select`; recorded only once per-pane harness selection is wired into the scheduler (no scheduler caller yet) |
+| `lotan.fleet.harness.failovers` | Counter | `{failover}` | Transitions from `harnesses[0]` to a secondary harness. Same caveat as `selections`: emitted only once per-pane `harness.Select` wiring lands |
 | `lotan.fleet.scale.target` | Gauge | `{slot}` | Per-provider slot target |
 | `lotan.fleet.scale.decisions` | Counter | `{decision}` | Throttle and scaling decisions (`allow`, `throttle`, `halt`, etc.) |
 | `lotan.fleet.worker.retries` | Counter | `{retry}` | Error classification and retry decisions |
@@ -284,10 +291,10 @@ and `lotan verify` enforce fail-closed per-harness runtime bundle completeness:
 | Config load exits `2`: `lists provider "...", which no harness in worker.harnesses ... can serve` | `agy-gemini`/`agy-claude` listed without `"agy"`, or `anthropic`/`google-ai-ultra`/`openai-codex` listed with only `["agy"]`. | Align `[usage] auth_keys` with `[worker] harnesses`, or unset `auth_keys` to use the harness-aware defaults. |
 | Config load exits `2`: `must run the acp subcommand` or `must not pass --server` | An `agy` command in `[worker]` or `[worker.profiles.agy]` omits `acp` or passes `--server`. | Use `["agy", "acp", ...]` without `--server` (`--process-per-session` is added automatically). |
 | Config load exits `2` on `worker.harnesses`, `worker.profiles.*`, or `antigravity.claude_review_order` | Key was placed in committed `.agents/lotan.toml`, or a secondary harness lacks `[worker.profiles.<name>]`. | Move the key to local config (`~/.lotan/config.toml` or `~/.lotan/repos/<hash>/config.toml`) and define `[worker.profiles.<name>]` for every harness after `harnesses[0]`. |
-| `lotan verify` fails with `incomplete pi runtime bundle` or `incomplete agy runtime bundle` | Required generated bundle file (`index.js`, `index.cjs`, `plugin.json`, or `hooks.json`) is missing or empty. | In a consumer/user scope, run `lotan update --assets-only` (or `lotan init --yes`). In a `tehomio/lotan` source checkout, run `mise run go:generate` to rebuild the harness bundles and `payload.tar.gz`. |
+| `lotan verify` fails with `incomplete pi runtime bundle` or `incomplete agy runtime bundle` | Required generated bundle file (`index.js`, `index.cjs`, `plugin.json`, or `hooks.json`) is missing or empty. | `lotan verify` checks the payload embedded in the `lotan` binary itself, so on-disk asset refreshes do not repair it. Consumer: reinstall or upgrade the `lotan` binary to a release with a complete embedded payload. `tehomio/lotan` source checkout: run `mise run go:generate` to rebuild the harness bundles and `payload.tar.gz`, then rebuild the binary. (`lotan update --assets-only` only fixes drift in rendered on-disk assets, not this check.) |
 | One `agy` family halts or triggers 95% forced handoff while the other runs normally | Dual-family throttling tracks `gemini-*` and `3p-*` independently; one family hit its threshold or a window became stale/absent (fail-closed). | Check `agy usage --json` and `~/.lotan/usage.json` (`antigravity` section). If `agy` is logged out or returning partial buckets, re-authenticate `agy`; the held family resumes once both of its windows report fresh headroom. |
 | Worker repeatedly replaced by watchdog (`run.respawned`, `by: watchdog`) or parked with `run.exhausted` (`reason: worker-watchdog`) | Wrapper PID died without reporting exit (SIGKILL/OOM past `dead_worker_grace_seconds`), or ACP `worker-heartbeat.json` stopped advancing past `stall.grace_seconds` with no off-screen activity. Runs at merge/deploy steps park immediately; other runs park after 2 replacements or if a killed pane stays open for 5 minutes. | Inspect `<StateDir>/runs/<run-id>/worker-stream.jsonl` via `lotan attach --run <run-id>`, check host memory/OOM logs and `dmesg`, verify `agy` health, then clear/resume the run once the root cause is resolved. Note: a worker with `rate_limited: true` in `worker-heartbeat.json` is not treated as unresponsive. |
 | ACP worker exits immediately without retrying, or exhausts retries | `internal/worker/retry.go` retries only `transient` classes (`rate_limit`, `overloaded`, `timeout`, `connection`, `startup_eof`) up to 4 attempts (1 s base, 30 s max, equal jitter). `fatal` classes (`auth`, `config`, `invalid_argv`, `sandbox_refusal`, `canceled`, `unknown`) and mid-run stream closes after progress fail fast. | Read the single-line error diagnostic in `worker-stream.jsonl` or the run journal. For `auth`, re-authenticate `agy`; for `invalid_argv`/`config`, check `[worker]` commands; for `sandbox_refusal`, run `lotan doctor`; for `rate_limit`/`overloaded`, check provider quota and reset times. |
 | `lotan attach --run` exits `2` with `cannot be combined with conductor-only flags` | `--run` was combined with `--max-priority`, `--interval`, `--max-ticks`, `--no-revive`, `--verbose`, or `--no-reload`. | Drop the conductor-only flags when using `--run`, or omit `--run` to attach to the conductor. |
-| `lotan attach --run <id> --steer ...` warns `no live ACP worker; steer will apply on next ACP spawn` or fails with size error | Either `worker-acp.json` is absent/stale (worker exited or is non-ACP), or the JSON steer payload exceeds 16 KiB (`SteerMaxBytes`). | Check `lotan status` to confirm the run is live and running an ACP worker; shorten steering messages to stay under 16 KiB. |
+| `lotan attach --run <id> --steer ...` warns `no live ACP worker; steer will apply on next ACP spawn` or fails with size error | Either `worker-acp.json` is absent/stale (worker exited or is non-ACP), or the JSON steer payload exceeds 16 KiB (`SteerMaxBytes`). | Check `lotan status` to confirm the run is live and running an ACP worker; shorten steering messages to stay under 16 KiB. Leftover steer files are removed when the worker exits. |
 | Cannot find a local fleet audit log file on disk | `internal/audit` emits `lotan.fleet.audit/v1` records to the OpenTelemetry log pipeline (`[telemetry]`). `FileSink` is not wired by the scheduler yet. | Query your configured OTLP log backend for `lotan.audit.schema = "lotan.fleet.audit/v1"`, or inspect per-run journals under `<StateDir>/runs/<run-id>/journal.jsonl` for local run history. |
