@@ -1287,6 +1287,35 @@ func AlertResolvedCause(source string, m AlertsFeedMessage) (cause string, ok bo
 	return alertCause(source, alertKey(source, alertFingerprint(source, m, channel))), true
 }
 
+// AlertIncidentFingerprint is the hub_incidents fingerprint of push alert m
+// of source: "alert:<source>|<key>", with the key AlertsFlow gives the alert,
+// so every repeat and the resolve of one alert fold onto one incident.
+func AlertIncidentFingerprint(source string, m AlertsFeedMessage) string {
+	channel := cmp.Or(m.ChannelName, m.ChannelID)
+	return alertCause(source, alertKey(source, alertFingerprint(source, m, channel)))
+}
+
+// AlertResolved reports whether push alert m reports a resolution.
+func AlertResolved(m AlertsFeedMessage) bool { return alertResolved(m) }
+
+// AlertIncidentSeverity maps an alert's severity word onto the incident
+// ledger's ladder: a paging word (or a storage or backup fault) is sev1, an
+// error-class word sev2, a warning sev3, anything else info.
+func AlertIncidentSeverity(m AlertsFeedMessage) string {
+	if storageFault(alertPages(m.Severity), m.Title, m.Body) {
+		return "sev1"
+	}
+	switch alertRank(m.Severity) {
+	case 4:
+		return "sev1"
+	case 3:
+		return "sev2"
+	case 2:
+		return "sev3"
+	}
+	return "info"
+}
+
 // alertCause is the Cause an alert's wakes carry and the flow clears.
 func alertCause(source, key string) string { return "alert:" + source + "|" + key }
 

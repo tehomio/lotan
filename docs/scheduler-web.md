@@ -945,6 +945,104 @@ one-line stderr warning once per process, and reports
 supervisor`, `lotan drain` and `lotan release owner` use the admin chain
 unchanged, while the worker loop keeps sending `[server] token_file`.
 
+### The incident watcher on the hub
+
+The hub is the incident control plane; it never probes a target itself.
+Watcher runners are its data plane: a client registering with
+`mode = "watcher-runner"` uses a `worker` token, must name its `repo_name`
+(the token must allow it, else `PERMISSION_DENIED`; an empty one is
+`INVALID_ARGUMENT`), advertises `watch_capabilities` (plugins, `[a-z0-9._-]`
+tags, `max_concurrent`), gets no `dispatch_mode` and is never enrolled in bead
+dispatch. A `mode = "worker"` client that also advertises
+`watch_capabilities` takes both bead leases and watch jobs on the same stream.
+Watch frames (`WatchJobAck`, `WatchJobResult`, `WatchRunnerCapacity`) drain on
+the stream's own queue, off the receive loop, so they never delay
+heartbeats.
+
+The `WatchDispatcher` sends each `WatchJob` to a runner registered for the
+job's repository that carries the job's plugin and every runner tag, with the
+most free slots. A job past its `deadline_at` is aborted (`AbortWatchJob`) and
+reported as `timeout`; a refusal is `refused`; a runner that disconnects ends
+its jobs as `error`. None of them is retried blind. A job a runner holds that
+the hub does not know (one issued before a hub restart) is aborted, and on
+startup every `hub_incident_actions` row still `dispatched` past its deadline
+becomes `aborted`. `spec_json` is `lotan.watcher.job/v1` (`watcher.JobSpec`):
+allowlisted params and `secret_ref` names only, plus, when
+`[watcher] silence_provider` is set, the maintenance silence the runner checks
+before it reports a failing probe or runs a remediation.
+
+The `WatcherCoordinator` runs every hub tick:
+
+- **Patrols.** Each enabled `[watcher.checks.*]` is dispatched every
+  `interval` as a `probe`. Every result is a `hub_incident_checks` row.
+  `failure_threshold` consecutive `failing`/`degraded` results open (or recur
+  on) the `check:<name>` incident; `ok` resolves it. A result the runner
+  reports `silenced` is recorded `suppressed` with `suppressed_by` and opens
+  nothing: no incident, card, remediation or notification.
+- **Blast radius.** With `[watcher.topology]`, a new incident on a service
+  whose transitive dependency already has an open root is linked under it
+  (`parent_incident_id`, a `correlated` event); a new root adopts the open
+  roots of its dependants that opened or reopened within `storm_window` and
+  withdraws their pending cards. A child raises no card, Tier 2 bead or
+  notification while its root is open. When an incident resolves, its open
+  children move up under its own open parent; otherwise they are unlinked and
+  their next observation counts as a new incident.
+- **Tier 0.** A new root collects recent changes within `change_lookback`:
+  the hub's own `deploy.exec`, `deploy.rollback`, `pr.merge`, `pr.closeout`,
+  `release_pr.merge` and `release_plan.promote` audit rows and deploy soaks,
+  plus a `change_query` job to each `change_providers` entry. They are merged
+  (bounded, scrubbed) into `evidence_json.recent_changes`, with one
+  `change_correlated` event per source. A check with
+  `params.diagnose_loki_query` also gets a `log_query` job whose summary
+  becomes the incident's diagnosis (`triaged`).
+- **Tier 1.** A new root whose check names a `remediation` passes the
+  playbook's `allowed_params` (a refusal is a `denied`
+  `incident.remediate` audit row and nothing else), the circuit breaker
+  (an open circuit records a `circuit_open` action and escalates),
+  `cooldown` times `backoff_multiplier` per consecutive failure (capped at
+  7 days), and `max_attempts_per_window`. A still-failing `open` root re-runs
+  the gate on each failing patrol, so Tier 1 resumes once a cooldown or a
+  maintenance silence ends. By default it then opens one `hub_approvals` card
+  of kind `incident-remediate` (`target_ref`
+  `<incident_id>:<playbook>:<attempt>`, reused after a restart), sets the
+  incident `awaiting_approval` and sends `approval_pending`. An approval
+  dispatches the `remediate` job; a rejection records the action `rejected`
+  and escalates with no job, and an approval whose playbook was since removed
+  or disabled records the action `failed` and escalates with no job. Only `require_approval = false` dispatches
+  unattended. A result with PreCheck, Execute and PostVerify all passing
+  resolves the incident; any failure, an exhausted window or a deadline
+  abort opens the circuit for `circuit_breaker_duration` and escalates.
+- **Tier 2.** One bead per incident, labelled `incident-fp:<key>` (filed,
+  or commented when still unfinished), carrying the forensic summary and the
+  Tier 1 history. The incident becomes `escalated`, an `incident_escalated`
+  notification goes out, and the supervisor gets an `incident-escalated`
+  wake.
+- **Postmortem.** A root that resolves with a severity in `on_severities`,
+  or with `recurrence_threshold` resolutions within `recurrence_window`,
+  files or updates one `postmortem-fp:<key>` bead (`postmortem_bead_id`,
+  with `bead_labels`), logs `postmortem_requested`, wakes the supervisor
+  (`incident-postmortem`) and sends `postmortem_due`. The bead's blast
+  radius counts the root's child incidents at resolution.
+- **Self-monitor.** No connected runner with an enabled check's
+  `runner_tags` for `runner_offline_after` (counted from hub start, or from
+  when the last matching runner dropped) opens the sev1
+  `self:runner-offline:<tags>` incident (`source_kind = "self"`). A check
+  without a real probe result (`ok`, `degraded`, `failing` or `suppressed`;
+  a job that times out, is refused or errors does not count) for
+  `check_stale_multiplier` intervals opens the sev2
+  `self:check-stale:<check>` incident. Both resolve on recovery.
+
+The `NotifierHub` delivers to each enabled `[notifiers.*]` whose `events`,
+`min_severity` and `repos` match. A repeat of the same dedup key within
+`repeat_interval` is skipped. Inside `[watcher.quiet_hours]` a notification
+that is neither sev1 nor in `bypass_severities` is stored `held_quiet` until
+the window ends, then delivered (as one digest per notifier with
+`morning_digest`); held rows survive a restart. Thin-supervisor
+`needs_decision` escalations route as `escalation_needs_decision`, most
+severe first. Every delivery is a `hub_notification_log` row (`sent` or
+`failed`). Every event field (title, summary, service, runbook, URL, dedup
+key and field keys and values) is scrubbed before it is stored or delivered.
+
 ### Running the hub in k3s
 
 The homelab runs one shared hub in the prod k3s cluster
@@ -1662,10 +1760,16 @@ state in `hub_release_prs` (migration v6):
   constant-time per-source Bearer token scoped strictly to that route and
   source (or an admin/authorized supervisor token; worker tokens are `403`),
   records an `alert.webhook` audit row, and returns
-  `{"source","received","processed","wakes"}`. When `[flows.defects]` is
-  enabled every repository is defect-managed: the batch goes exclusively to
-  the defects flow (an open `alert-fp:<key>` bead is adopted, never
-  duplicated) and `AlertsFlow` does not ingest it.
+  `{"source","received","processed","wakes"}`. `AlertsFlow` stays the owner
+  of every batch: with the incident engine hosted, each routed alert is first
+  recorded in `hub_incidents` (fingerprint `alert:<source>|<key>`, one row per
+  alert, a resolve resolves it; see
+  [The incident watcher on the hub](#the-incident-watcher-on-the-hub)). When
+  `[flows.defects]` is enabled every repository is defect-managed: the defects
+  flow subscribes to those incidents and owns their beads (an open
+  `alert-fp:<key>` bead is adopted, never duplicated), so the claimed alerts
+  skip `AlertsFlow`'s new-alert wake. A firing alert correlated under an open
+  root incident is suppressed (no bead, no wake).
 - The defect APIs answer `501 not-implemented` unless `[flows.defects]` is
   enabled. `POST /api/v1/defects/ingest/{source}` (registered only when
   `[defects.webhooks.*]` are configured; 1 MiB body, at most 100 events) maps

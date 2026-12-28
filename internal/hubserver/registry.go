@@ -102,6 +102,9 @@ func (r *Registry) PublishHubChange(kind ChangeKind, hubRepoID string) {
 const (
 	modeStandalone = "standalone"
 	modeWorker     = "worker"
+	// modeWatcherRunner is a beadless watcher runner: it runs WatchJobs only
+	// and is never enrolled in bead dispatch.
+	modeWatcherRunner = "watcher-runner"
 )
 
 // subscriberBuffer is the per-subscriber change buffer.
@@ -144,6 +147,9 @@ type client struct {
 	capabilities *hubpb.WorkerCapabilities
 	freeSlots    int32
 	activeLeases int32
+	// watchCaps is what the client can run as a watcher runner (or a
+	// watch-capable worker); nil when it advertised none.
+	watchCaps *hubpb.WatchRunnerCapabilities
 }
 
 type supervisor struct {
@@ -308,6 +314,7 @@ func (r *Registry) RegisterDispatchedAs(req *hubpb.RegisterRequest, hubRepoID st
 	}
 	c.repoKey, c.repoRoot, c.repoName, c.host, c.version = req.GetRepoKey(), req.GetRepoRoot(), req.GetRepoName(), req.GetHost(), req.GetClientVersion()
 	c.mode, c.hubRepoID, c.capabilities = cmp.Or(req.GetMode(), modeStandalone), hubRepoID, proto.CloneOf(req.GetCapabilities())
+	c.watchCaps = proto.CloneOf(req.GetWatchCapabilities())
 	c.freeSlots, c.activeLeases = 0, 0
 	c.session = sessionID
 	c.done = make(chan struct{})
@@ -365,6 +372,36 @@ func (r *Registry) Dispatched(clientID string) (hubRepoID, host string, caps *hu
 		return "", "", nil, ErrUnknownSession
 	}
 	return c.hubRepoID, c.host, proto.CloneOf(c.capabilities), nil
+}
+
+// Watched returns the mode, owner/repo name, host and watch capabilities a
+// client registered with (caps is nil when it advertised none), refreshed by
+// SetWatchCapacity.
+func (r *Registry) Watched(clientID string) (mode, repoName, host string, caps *hubpb.WatchRunnerCapabilities, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.clients[clientID]
+	if c == nil {
+		return "", "", "", nil, ErrUnknownSession
+	}
+	return c.mode, c.repoName, c.host, proto.CloneOf(c.watchCaps), nil
+}
+
+// SetWatchCapacity records the watch capabilities a watcher runner reports
+// with its capacity on its current session, publishing ChangeClients when
+// they changed. A report without capabilities keeps the registered ones.
+func (r *Registry) SetWatchCapacity(clientID, sessionID string, capacity *hubpb.WatchRunnerCapacity) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, err := r.lookupLocked(clientID, sessionID)
+	if err != nil {
+		return err
+	}
+	if caps := capacity.GetCapabilities(); caps != nil && !proto.Equal(caps, c.watchCaps) {
+		c.watchCaps = proto.CloneOf(caps)
+		r.publishLocked(Change{Kind: ChangeClients, ClientID: clientID})
+	}
+	return nil
 }
 
 // ClientVersion returns the client version a client registered with.

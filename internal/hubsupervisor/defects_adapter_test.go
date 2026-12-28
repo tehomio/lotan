@@ -89,6 +89,13 @@ type alertBeadHost struct {
 
 func newAlertBeadHost(t *testing.T, existing ...beads.Record) *alertBeadHost {
 	t.Helper()
+	return newAlertBeadHostWith(t, nil, existing...)
+}
+
+// newAlertBeadHostWith is newAlertBeadHost with the incident engine incidents
+// builds over the host's store hosted too (none when nil).
+func newAlertBeadHostWith(t *testing.T, incidents func(hubstore.Store, func() time.Time) *hubsupervisor.WatcherCoordinator, existing ...beads.Record) *alertBeadHost {
+	t.Helper()
 	st := newStore(t)
 	tracker := newFakeDoltTracker("r1", existing...)
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
@@ -106,8 +113,13 @@ func newAlertBeadHost(t *testing.T, existing ...beads.Record) *alertBeadHost {
 	cfg.Alerts.Enabled, cfg.Defects.Enabled = true, true
 	cfg.Defects.DrainMode = config.AlertDrainBeadOnly
 	sink, relay := &fakeSink{}, newFakeEscalations("sup-1")
+	var coord *hubsupervisor.WatcherCoordinator
+	if incidents != nil {
+		coord = incidents(st, func() time.Time { return now })
+	}
 	h := newHost(t, hubsupervisor.Options{
-		Config: cfg,
+		Incidents: coord,
+		Config:    cfg,
 		Flows: []supervisorflows.Flow{
 			&supervisorflows.AlertsFlow{StateStore: &hubsupervisor.HubAlertsStateStore{Store: st}},
 			&supervisorflows.DefectsFlow{Store: st, Beads: adapter, Targets: adapter.Targets},
