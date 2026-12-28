@@ -10,6 +10,7 @@ type fakeACPSession struct {
 	mu           sync.Mutex
 	pid          int
 	exitCode     int
+	startErr     error
 	abortBlock   bool
 	onSteer      func(text string)
 	steers       []string
@@ -35,6 +36,12 @@ func newFakeACPSession(pid int) *fakeACPSession {
 }
 
 func (f *fakeACPSession) Start(_ context.Context) error {
+	f.mu.Lock()
+	err := f.startErr
+	f.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	select {
 	case f.startedCh <- struct{}{}:
 	default:
@@ -141,3 +148,11 @@ func (c *fakeClock) Advance(d time.Duration) time.Time {
 	c.now = c.now.Add(d)
 	return c.now
 }
+
+type fakeNetTimeoutErr struct {
+	msg string
+}
+
+func (e fakeNetTimeoutErr) Error() string   { return e.msg }
+func (e fakeNetTimeoutErr) Timeout() bool   { return true }
+func (e fakeNetTimeoutErr) Temporary() bool { return true }

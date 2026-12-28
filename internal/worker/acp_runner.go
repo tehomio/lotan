@@ -118,6 +118,9 @@ type ACPRunOptions struct {
 	// Signals is watched alongside ctx.Done() for termination signals (e.g.
 	// SIGINT, SIGTERM, SIGHUP).
 	Signals <-chan os.Signal
+	// Retry configures bounded exponential-backoff retries when using
+	// RunACPWithRetry. Nil uses DefaultRetryPolicy().
+	Retry *RetryPolicy
 }
 
 // RunACP executes the unified ACP worker lifecycle loop:
@@ -397,7 +400,15 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 				hb.LastEventKind = string(ACPEventProcessExit)
 				flushHeartbeat(now, true)
 				_ = closeWithGrace(sess, abortGrace)
-				return nonZeroExitCode(sess.ExitCode(), 1), errors.New("acp session event stream closed unexpectedly")
+				streamErr := errors.New("acp session event stream closed unexpectedly")
+				if hb.EventSeq > 0 {
+					streamErr = &classifiedError{
+						class:    ErrorClassFatal,
+						category: CategoryUnknown,
+						err:      streamErr,
+					}
+				}
+				return nonZeroExitCode(sess.ExitCode(), 1), streamErr
 			}
 
 			evTime := ev.Timestamp
