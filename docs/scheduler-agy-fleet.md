@@ -116,8 +116,8 @@ and `{effort}`); an unknown placeholder such as `{prompt}` is rejected at spawn.
 # Pure agy workstation (local-only config)
 [worker]
 harnesses = ["agy"]
-command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", "{grants}"]
-research_command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", "{grants}"]
+command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", "Run the lotan-build skill for {bead}. {grants}"]
+research_command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", "Run the lotan-research skill for {bead}. {grants}"]
 ```
 
 ```toml
@@ -126,12 +126,12 @@ research_command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", 
 harnesses = ["agy", "pi"]
 
 [worker.profiles.agy]
-command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", "{grants}"]
-research_command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", "{grants}"]
+command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", "Run the lotan-build skill for {bead}. {grants}"]
+research_command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}", "Run the lotan-research skill for {bead}. {grants}"]
 
 [worker.profiles.pi]
-command = ["pi", "--model", "{model}", "--thinking", "{effort}", "{grants}"]
-research_command = ["pi", "--model", "{model}", "--thinking", "{effort}", "{grants}"]
+command = ["pi", "--model", "{model}", "--thinking", "{effort}", "Run the lotan-build skill for {bead}. {grants}"]
+research_command = ["pi", "--model", "{model}", "--thinking", "{effort}", "Run the lotan-research skill for {bead}. {grants}"]
 ```
 
 | Key | Type | Default | Rules |
@@ -198,7 +198,7 @@ closed sets with zero run, bead, or session IDs):
 |---|---|---|---|
 | `lotan.fleet.operations` | Counter | `{operation}` | Fleet lifecycle operations (`spawn`, `reap`, `revive`, `release`, handoffs, etc.) |
 | `lotan.fleet.harness.selections` | Counter | `{selection}` | Harness selection outcomes (`selected`, `failed`). Emitted by `harness.Select`; recorded only once per-pane harness selection is wired into the scheduler (no scheduler caller yet) |
-| `lotan.fleet.harness.failovers` | Counter | `{failover}` | Transitions from `harnesses[0]` to a secondary harness. Same caveat as `selections`: emitted only once per-pane `harness.Select` wiring lands |
+| `lotan.fleet.harness.failovers` | Counter | `{failover}` | Transitions from `harnesses[0]` to a secondary harness. Emitted today on the agy-fallback path (a Build pane routed to `google-ai-ultra` with a run ID records `agy` → the effective harness, `reason=agy_fallback`, plus a `harness.failover` audit event); the `harness.Select` path records it once per-pane selection is wired |
 | `lotan.fleet.scale.target` | Gauge | `{slot}` | Per-provider slot target |
 | `lotan.fleet.scale.decisions` | Counter | `{decision}` | Throttle and scaling decisions (`allow`, `throttle`, `halt`, etc.) |
 | `lotan.fleet.worker.retries` | Counter | `{retry}` | Error classification and retry decisions |
