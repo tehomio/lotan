@@ -39,6 +39,10 @@ func TestNewQuestionWakesSupervisorBeforeAnyPane(t *testing.T) {
 		t.Fatalf("launched %q at once, want the supervisor LLM to triage first", keys)
 	}
 	g.prompt() // bootstrap
+	// Ephemeral question-triage wakes are never persisted to PendingWakes.
+	if pending := g.state().PendingWakes; len(pending) != 0 {
+		t.Fatalf("PendingWakes while triage wake is queued = %+v, want empty", pending)
+	}
 	g.settle()
 	wake := g.prompt()
 	for _, want := range []string{

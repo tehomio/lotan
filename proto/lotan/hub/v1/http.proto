@@ -77,6 +77,9 @@ enum SupervisorStatus {
   SUPERVISOR_STATUS_LIVE = 1;
   // Silent for longer than the hub's stale threshold.
   SUPERVISOR_STATUS_STALE = 2;
+  // Connected and heartbeating, but not working wakes (for example stuck in a
+  // recycle loop).
+  SUPERVISOR_STATUS_DEGRADED = 3;
 }
 
 // SupervisorHeartbeat is the body a supervisor posts to register or refresh
@@ -147,6 +150,8 @@ message SupervisorInfo {
   // Escalations in the digest (open, not needs-you, not triaging, plus
   // recently closed). Never counts as waiting.
   int32 digest_escalations = 21;
+  // Why the supervisor is degraded; empty when not degraded.
+  string degraded_reason = 22;
 }
 
 // SupervisorList is every registered supervisor.

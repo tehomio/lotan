@@ -1008,6 +1008,8 @@ func (s *Scheduler) workerHold(t *leaseTick) string {
 		// Phase 10.6 left a mount below the hard floor: accept no new lease,
 		// and publish the hold, while running leases carry on.
 		return s.diskHold
+	case s.throttleHold() != "":
+		return s.throttleHold()
 	}
 	if _, err := s.Config.RequireWorkerCommand(); err != nil {
 		return err.Error()

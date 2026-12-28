@@ -213,6 +213,19 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		}
 	}
 
+	var vaultCfg config.Config
+	vaultCfgLoaded := false
+	if rs.inRepo && cfgErr == nil {
+		vaultCfg = cfg
+		vaultCfgLoaded = true
+	} else if !rs.inRepo {
+		if ucfg, uerr := resolveUserConfig(opts); uerr == nil {
+			vaultCfg = ucfg
+			vaultCfgLoaded = true
+		}
+	}
+	warnings = append(warnings, verifyVaultTokenWarnings(rs.layout.HomeDir, vaultCfg, vaultCfgLoaded)...)
+
 	tel := runVerifyTelemetry(cfg, cfgErr)
 	doc := newVerifyPayload(report, nil, target, tel, tp, tc, findings)
 	doc.Scope = string(rs.scope)

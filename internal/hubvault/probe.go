@@ -42,7 +42,7 @@ var ErrUnsupportedKVVersion = errors.New("hubvault: vault mount is not a KV v2 s
 
 // errMountLookupForbidden is returned by requireKVv2Mount when Vault answers
 // 403 on /v1/sys/internal/ui/mounts/<mount>/<subpath>. Probe maps this to a
-// policy-denied/probe-token verdict while Seed remains fail-closed.
+// policy-denied/probe-token verdict while Seed wraps it as ErrVaultPolicyDenied.
 var errMountLookupForbidden = errors.New("hubvault: vault sys/internal/ui/mounts: HTTP 403")
 
 // ValidateVaultMount checks that mount is a valid Vault secrets or auth engine
@@ -307,8 +307,9 @@ func (c *Client) Probe(ctx context.Context, req ProbeRequest) (ProbeResult, erro
 			return ProbeResult{}, err
 		}
 	}
-	if req.ReaderPolicy != "" {
-		if err := validateSecretPath(req.ReaderPolicy); err != nil {
+	readerPolicy := strings.ToLower(req.ReaderPolicy)
+	if readerPolicy != "" {
+		if err := validateSecretPath(readerPolicy); err != nil {
 			return ProbeResult{}, fmt.Errorf("hubvault: invalid reader policy: %w", err)
 		}
 	}
@@ -418,7 +419,7 @@ func (c *Client) Probe(ctx context.Context, req ProbeRequest) (ProbeResult, erro
 		}
 
 		// 3. Optional reader auth-role and ACL policy evaluation.
-		if !probeTokenDenied && (req.ReaderPolicy != "" || req.ReaderAuthRole != "") {
+		if !probeTokenDenied && (readerPolicy != "" || req.ReaderAuthRole != "") {
 			res.ReaderChecked = true
 			res.ReaderExists = true
 			var (
@@ -466,8 +467,11 @@ func (c *Client) Probe(ctx context.Context, req ProbeRequest) (ProbeResult, erro
 							}
 						}
 						if res.EvalError == "" {
+							for i, p := range combined {
+								combined[i] = strings.ToLower(p)
+							}
 							policySet = dedupeSortedStrings(combined)
-							if req.ReaderPolicy != "" && !slices.Contains(policySet, req.ReaderPolicy) {
+							if readerPolicy != "" && !slices.Contains(policySet, readerPolicy) {
 								rolePolicyMismatch = true
 								res.ReaderAllowed = false
 								res.Detail = "auth role does not bind expected reader_policy"
@@ -485,7 +489,7 @@ func (c *Client) Probe(ctx context.Context, req ProbeRequest) (ProbeResult, erro
 					return statusError("auth/role", rStatus)
 				}
 			} else {
-				policySet = []string{req.ReaderPolicy}
+				policySet = []string{readerPolicy}
 			}
 
 			if !probeTokenDenied && res.ReaderExists && res.EvalError == "" && !rolePolicyMismatch {
@@ -544,7 +548,7 @@ func (c *Client) Probe(ctx context.Context, req ProbeRequest) (ProbeResult, erro
 
 				if !probeTokenDenied && res.EvalError == "" {
 					switch {
-					case req.ReaderPolicy != "" && slices.Contains(res.MissingPolicies, req.ReaderPolicy):
+					case readerPolicy != "" && slices.Contains(res.MissingPolicies, readerPolicy):
 						res.ReaderExists = false
 						res.Detail = "reader ACL policy not found"
 					case req.ReaderAuthRole != "" && len(policySet) > 0 && len(res.EvaluatedPolicies) == 0 && len(res.MissingPolicies) == len(policySet):
@@ -617,8 +621,8 @@ func isVersionDeleted(destroyed bool, deletionTime string, now time.Time) (bool,
 
 // requireKVv2Mount verifies via Vault's /v1/sys/internal/ui/mounts/<mount>/<subpath>
 // endpoint that mount is a KV v2 secrets engine. HTTP 403 returns
-// errMountLookupForbidden (which Probe maps to policy-denied/probe-token while
-// other callers remain fail-closed); other non-200 statuses fail closed with
+// errMountLookupForbidden (which Probe maps to policy-denied/probe-token and
+// Seed maps to ErrVaultPolicyDenied); other non-200 statuses fail closed with
 // statusError; a 200 whose type != "kv", options["version"] != "2", or
 // mismatched data.path returns ErrUnsupportedKVVersion.
 func (c *Client) requireKVv2Mount(ctx context.Context, mount, subpath, token string) error {

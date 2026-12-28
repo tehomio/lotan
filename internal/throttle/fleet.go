@@ -50,11 +50,12 @@ func (c *FleetController) Advance(width int) (Decision, error) {
 	}
 	type step struct {
 		discovered bool
-		dec        Decision
+		scoped     *Ledger
 		st         State
+		obs        PooledObservation
+		dec        Decision
 	}
 	steps := make([]step, len(c.providers))
-	var lines []string
 	for i, p := range c.providers {
 		if i > 0 && (p.Discovered == nil || !p.Discovered()) {
 			continue
@@ -64,16 +65,9 @@ func (c *FleetController) Advance(width int) (Decision, error) {
 		if err != nil {
 			return Decision{}, err
 		}
-		next, dec, recs := AdvancePooled(st, p.Observe(), width, now)
-		if err := scoped.Append(recs...); err != nil {
-			return Decision{}, err
-		}
-		for _, line := range dec.Transitions {
-			l := p.Key + ": " + line
-			lines = append(lines, l)
-			c.notify(l)
-		}
-		steps[i] = step{discovered: true, dec: dec, st: next}
+		obs := p.Observe()
+		_, dec, _ := AdvancePooled(st, obs, width, now)
+		steps[i] = step{discovered: true, scoped: scoped, st: st, obs: obs, dec: dec}
 	}
 
 	weights := make([]ProviderWeight, len(c.providers))
@@ -82,6 +76,24 @@ func (c *FleetController) Advance(width int) (Decision, error) {
 			Eligible: steps[i].discovered && !steps[i].dec.Halted}
 	}
 	shares := Shares(width, weights)
+
+	var lines []string
+	for i, p := range c.providers {
+		s := &steps[i]
+		if !s.discovered {
+			continue
+		}
+		next, dec, recs := AdvancePooled(s.st, s.obs, shares[i], now)
+		if err := s.scoped.Append(recs...); err != nil {
+			return Decision{}, err
+		}
+		for _, line := range dec.Transitions {
+			l := p.Key + ": " + line
+			lines = append(lines, l)
+			c.notify(l)
+		}
+		s.st, s.dec = next, dec
+	}
 
 	fleet := Decision{Transitions: lines, Halted: true}
 	best := -1

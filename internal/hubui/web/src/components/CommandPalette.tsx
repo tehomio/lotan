@@ -19,7 +19,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useState, type KeyboardEvent } from "react";
-import { isLive, isSupervisorLive, repoLabel, useHub } from "../hub";
+import { isLive, isSupervisorDegraded, isSupervisorLive, repoLabel, useHub } from "../hub";
 import { navigate, pathOf } from "../router";
 import { REPO_TABS } from "../screens/RepoPage";
 import { setThemeMode } from "../theme";
@@ -98,7 +98,8 @@ function usePaletteItems(onSignOut: () => void): PaletteItem[] {
     }
     for (const s of supervisors) {
       const label = s.host || s.supervisorId;
-      const hint = [s.supervisorId, isSupervisorLive(s) ? "" : "stale"].filter(Boolean).join(" · ");
+      const statusHint = isSupervisorLive(s) ? "" : isSupervisorDegraded(s) ? "degraded" : "stale";
+      const hint = [s.supervisorId, statusHint].filter(Boolean).join(" · ");
       items.push({
         id: `sup-${s.supervisorId}`,
         group: "Supervisors",
