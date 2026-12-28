@@ -34,6 +34,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/itest"
 	"github.com/tehomio/lotan/internal/usage"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 // Fixtures under testdata/throttle/.
@@ -1471,5 +1472,173 @@ func runITThr05DiskInspectAndReclaim(t *testing.T, ctx context.Context) {
 	}
 	if !status.Disk.Enabled || status.Disk.HoldActive || status.Disk.LastReclaimBytes != applied.TotalReclaimedBytes || status.Disk.LastReclaimAt == "" {
 		t.Errorf("status disk = %+v, want enabled, no hold and the applied pass's %d reclaimed bytes", status.Disk, applied.TotalReclaimedBytes)
+	}
+}
+
+// ---- IT-THR-05 ---------------------------------------------------------------
+
+const thrAgyDualTiers = `default_provider = "agy-gemini"
+
+[tiers.frontier.agy-gemini]
+model = "itest-gemini-frontier"
+effort = "high"
+
+[tiers.frontier.agy-claude]
+model = "itest-claude-frontier"
+effort = "high"
+
+[tiers.capable.agy-gemini]
+model = "itest-gemini-capable"
+effort = "medium"
+
+[tiers.capable.agy-claude]
+model = "itest-claude-capable"
+effort = "medium"
+
+[tiers.efficient.agy-gemini]
+model = "itest-gemini-efficient"
+effort = "low"
+
+[tiers.efficient.agy-claude]
+model = "itest-claude-efficient"
+effort = "low"
+
+[personas.build-orchestrator]
+tier = "capable"
+effort = "medium"
+[personas.workflow-mechanic]
+tier = "efficient"
+[personas.release-mechanic]
+tier = "efficient"
+`
+
+const thrAgyFamiliesTiers = `default_family = "gemini"
+
+[tiers.frontier.gemini]
+model = "itest-gemini-frontier"
+effort = "high"
+
+[tiers.frontier.claude]
+model = "itest-claude-frontier"
+effort = "high"
+
+[tiers.capable.gemini]
+model = "itest-gemini-capable"
+effort = "medium"
+
+[tiers.capable.claude]
+model = "itest-claude-capable"
+effort = "medium"
+
+[tiers.efficient.gemini]
+model = "itest-gemini-efficient"
+effort = "low"
+
+[tiers.efficient.claude]
+model = "itest-claude-efficient"
+effort = "low"
+`
+
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
+func TestITThrAgyDualFamilyThrottleAndHandoff(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-THR-05",
+		Boundary: "throttle",
+		SpecRefs: []string{
+			"openspec/specs/lotan/throttling/spec.md#Each provider has its own throttle level",
+			"openspec/specs/lotan/throttling/spec.md#Hardening and the forced handoff act per provider",
+		},
+	})
+
+	w := newCondWorld(t, ctx, condOpts{
+		beads: []BdBead{
+			condBead("agy-c1", "First bead routed to agy-claude", "task", ""),
+			condBead("agy-g1", "Second bead routed to agy-gemini while agy-claude halts", "task", ""),
+		},
+		worker: `harnesses = ["agy"]
+command = ["agy", "acp", "--model", "{model}", "--effort", "{effort}"]`,
+		extra: `[scheduler]
+max_panes = 2
+
+[usage]
+auth_keys = ["agy-gemini", "agy-claude"]
+provider_weights = { agy-gemini = 1, agy-claude = 1 }
+`,
+	})
+	// Install the dual-family tier ladders in the user core root (consumer repo).
+	coreAdapters := filepath.Join(w.Home, ".lotan", "user-assets", ".lotan", "adapters")
+	writeFile(t, filepath.Join(coreAdapters, "adapter.toml"), readFixture(t, thrAdapterFixture), 0o644)
+	writeFile(t, filepath.Join(coreAdapters, "tiers.toml"), thrAgyDualTiers, 0o644)
+	writeFile(t, filepath.Join(coreAdapters, "agy-tiers.toml"), thrAgyFamiliesTiers, 0o644)
+
+	// 1. Dual-family admission: seed agy usage so agy-claude (5% used) has
+	// lower utilization than agy-gemini (40% used), drain agy-c1 and run one
+	// full conductor rotation (`lotan loop --no-reload --max-ticks 1`).
+	resetAt := time.Now().UTC().Add(2 * time.Hour)
+	w.InstallShim("agy", &AgyState{
+		UsageJSON: agyUsageEnvelope(0.60, 0.90, 0.95, 0.95, resetAt),
+	})
+	w.must(t, 0, "drain", "add", "agy-c1")
+	w.must(t, 0, "loop", "--no-reload", "--max-ticks", "1")
+	WaitFor(t, condTickTimeout, "agy-c1 worker.started", func() bool {
+		return condCount(w.journal(t, "agy-c1"), "worker.started") == 1
+	})
+	spawnedC1, ok := condFind(w.journal(t, "agy-c1"), "run.spawned")
+	if !ok || condStr(spawnedC1, "provider") != "agy-claude" {
+		t.Fatalf("agy-c1 run.spawned provider = %q, want agy-claude (events=%v)", condStr(spawnedC1, "provider"), condNames(w.journal(t, "agy-c1")))
+	}
+	startedC1, _ := condFind(w.journal(t, "agy-c1"), "worker.started")
+	c1PID := int(startedC1.Data["pid"].(float64))
+	c1Spawn := condStr(spawnedC1, "spawn")
+	c1RunDir := filepath.Join(w.StateDir, "runs", "agy-c1")
+	// Seed worker-acp.json in the run directory so the scheduler delivers the
+	// forced handoff through steer-*.json.
+	if err := worker.WriteACPMarker(c1RunDir, worker.ACPMarker{
+		PID:       c1PID,
+		Spawn:     c1Spawn,
+		Harness:   "agy",
+		Model:     "itest-claude-capable",
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("WriteACPMarker agy-c1: %v", err)
+	}
+
+	// 2. 95% 3p-5h forced handoff via steer-*.json while agy-gemini stays open:
+	// push 3p-5h to 95% used (remaining 0.05) and keep gemini-5h at 10% used
+	// (remaining 0.90). Drain agy-g1 and rotate.
+	w.InstallShim("agy", &AgyState{
+		UsageJSON: agyUsageEnvelope(0.90, 0.95, 0.05, 0.90, resetAt),
+	})
+	w.must(t, 0, "drain", "add", "agy-g1")
+	w.must(t, 0, "loop", "--no-reload", "--max-ticks", "1")
+
+	// agy-c1 must receive a forced handoff via a 0600 steer-*.json file.
+	claimed, err := worker.ClaimSteerFiles(c1RunDir)
+	if err != nil {
+		t.Fatalf("ClaimSteerFiles(agy-c1): %v", err)
+	}
+	foundHandoff := false
+	for _, c := range claimed {
+		// ClaimSteerFiles enforces private 0600 mode via fspath.CheckPrivateFile.
+		if c.Err != nil {
+			t.Fatalf("claimed steer %s invalid: %v", c.ID, c.Err)
+		}
+		if c.Message.Kind == "handoff" {
+			foundHandoff = true
+		}
+		c.Remove()
+	}
+	if !foundHandoff {
+		t.Fatalf("agy-c1 received no handoff steer file after 95%% 3p-5h; journal=%v", condNames(w.journal(t, "agy-c1")))
+	}
+
+	// agy-g1 must still be admitted on agy-gemini independently of agy-claude's halt.
+	WaitFor(t, condTickTimeout, "agy-g1 worker.started", func() bool {
+		return condCount(w.journal(t, "agy-g1"), "worker.started") == 1
+	})
+	spawnedG1, ok := condFind(w.journal(t, "agy-g1"), "run.spawned")
+	if !ok || condStr(spawnedG1, "provider") != "agy-gemini" {
+		t.Fatalf("agy-g1 run.spawned provider = %q, want agy-gemini (events=%v)", condStr(spawnedG1, "provider"), condNames(w.journal(t, "agy-g1")))
 	}
 }
