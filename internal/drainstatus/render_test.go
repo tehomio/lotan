@@ -203,3 +203,54 @@ func TestDrainStatusReportsFleetIdleWaitingForDecisions(t *testing.T) {
 		}
 	})
 }
+
+func TestFleetIdleLineFoldsMultilineAndScrubsControls(t *testing.T) {
+	injected := "ep-1.2: Approve?\nno hub drain is active on acme/app\x1b[31m RED\r\nnext\u2028part"
+	got := FleetIdleLine([]string{injected, "\r\n\t \x1b\x07\u202e"})
+	want := "the fleet is idle, it waits for: ep-1.2: Approve? no hub drain is active on acme/app[31m RED next part\n"
+	if got != want {
+		t.Fatalf("FleetIdleLine = %q, want %q", got, want)
+	}
+	if strings.Count(got, "\n") != 1 || !strings.HasSuffix(got, "\n") {
+		t.Fatalf("FleetIdleLine must render as exactly one line, got %q", got)
+	}
+
+	report := Report{
+		Schema: Schema,
+		Mode:   "drains",
+		Entries: []Entry{{
+			ID: "ep-1", Kind: "epic", Title: "Waiting epic", Status: "open", Priority: 1, Rank: 1,
+			Total: 1, Closed: 0, Workable: 0,
+		}},
+		IdleWaitingFor: []string{injected},
+	}
+	text := report.Text()
+	if strings.Contains(text, "\nno hub drain is active on acme/app") {
+		t.Fatalf("Report.Text() allowed an injected line:\n%s", text)
+	}
+	if !strings.Contains(text, want) {
+		t.Fatalf("Report.Text() missing folded idle line %q:\n%s", want, text)
+	}
+
+	if empty := FleetIdleLine([]string{"\n\r\t \x1b\x07\u202e"}); empty != "" {
+		t.Fatalf("FleetIdleLine(control-only) = %q, want empty", empty)
+	}
+}
+
+func TestIdleWaitReasonsFoldsAndDeduplicatesMultilineDecisions(t *testing.T) {
+	entries := []Entry{{
+		ID: "ep-1", Kind: "epic", Title: "Waiting epic", Status: "open", Priority: 1, Rank: 1,
+		Total: 2, Closed: 0, Workable: 0,
+		NeedsHuman: []string{"ep-1.2"},
+		NoAuto:     []string{"ep-1.3"},
+	}}
+	got := IdleWaitReasons(entries, false, []string{
+		"ep-1.2:\nApprove?\r\nSpend?\x1b[31m",
+		"ep-1.2: Approve? Spend?[31m",
+		"\x1b\n\t",
+	})
+	want := []string{"ep-1.2: Approve? Spend?[31m", "ep-1.3 (no-auto)"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("IdleWaitReasons = %#v, want %#v", got, want)
+	}
+}

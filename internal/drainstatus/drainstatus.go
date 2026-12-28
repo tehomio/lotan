@@ -516,7 +516,7 @@ func IdleWaitReasons(entries []Entry, activeInProgress bool, extraDecisions []st
 	var reasons []string
 	seenText := map[string]bool{}
 	addReason := func(s string) {
-		s = strings.TrimSpace(s)
+		s = foldIdleReason(s)
 		if s == "" || seenText[s] {
 			return
 		}
@@ -538,7 +538,7 @@ func IdleWaitReasons(entries []Entry, activeInProgress bool, extraDecisions []st
 
 	seenBead := map[string]bool{}
 	addBead := func(id, label string) {
-		id = strings.TrimSpace(id)
+		id = foldIdleReason(id)
 		if id == "" || seenBead[id] || coveredByExtra(id) {
 			return
 		}
