@@ -163,14 +163,7 @@ func (c briefContext) tryBriefACP(st *store.Store, runID string, run model.RunSt
 		return false, exitOK
 	}
 	runDir := c.cfg.RunDir(runID)
-	marker, err := worker.ReadACPMarker(runDir)
-	if err != nil {
-		return false, exitOK
-	}
-	if run.SpawnToken != "" && marker.Spawn != run.SpawnToken {
-		return false, exitOK
-	}
-	if !pidAlive(marker.PID) {
+	if !hasLiveACPWorker(runDir, run.SpawnToken) {
 		return false, exitOK
 	}
 	msg, err := worker.WriteSteerFile(runDir, "brief", text)
@@ -184,6 +177,20 @@ func (c briefContext) tryBriefACP(st *store.Store, runID string, run model.RunSt
 		return true, exitUsage
 	}
 	return true, exitOK
+}
+
+// hasLiveACPWorker reports whether runDir holds a valid worker-acp.json whose
+// spawn token matches spawnToken (when non-empty) and whose recorded PID is
+// alive in the caller's PID namespace.
+func hasLiveACPWorker(runDir, spawnToken string) bool {
+	marker, err := worker.ReadACPMarker(runDir)
+	if err != nil {
+		return false
+	}
+	if spawnToken != "" && marker.Spawn != spawnToken {
+		return false
+	}
+	return pidAlive(marker.PID)
 }
 
 // pidAlive reports whether pid exists in the caller's pid namespace.

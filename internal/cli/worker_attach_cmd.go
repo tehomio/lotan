@@ -124,6 +124,13 @@ func runWorkerAttach(runID string, wa workerAttachOpts, opts options, stdout, st
 		if err != nil {
 			return conductError(stderr, err)
 		}
+		var spawnToken string
+		if run, loadErr := store.New(cfg, questionClock).LoadRun(runID); loadErr == nil {
+			spawnToken = run.SpawnToken
+		}
+		if !hasLiveACPWorker(runDir, spawnToken) {
+			_, _ = fmt.Fprintf(stderr, "%s: %s: no live ACP worker; steer will apply on next ACP spawn\n", config.Program, runID)
+		}
 		doc := map[string]any{
 			"run":      runID,
 			"steer_id": msg.ID,
@@ -522,7 +529,7 @@ func (t *streamTailer) drain() ([]worker.ACPStreamRecord, error) {
 	for {
 		idx := bytes.IndexByte(buf, '\n')
 		if idx < 0 {
-			if len(buf) > 0 {
+			if len(buf) > 0 && int64(len(buf)) <= worker.ACPStreamMaxBytes {
 				t.partial = append([]byte(nil), buf...)
 			}
 			break

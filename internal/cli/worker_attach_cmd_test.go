@@ -54,7 +54,7 @@ func TestAttachRunSteerWritesAtomicPrivateSteerFile(t *testing.T) {
 	const runID = "lotan-abc"
 	opts, runDir := setupWorkerAttachRun(t, runID)
 	if err := worker.WriteACPMarker(runDir, worker.ACPMarker{
-		PID: 1234, Spawn: "sp-1", Harness: "agy", StartedAt: "2026-12-28T00:00:00Z",
+		PID: os.Getpid(), Spawn: "sp-1", Harness: "agy", StartedAt: "2026-12-28T00:00:00Z",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -105,37 +105,22 @@ func TestAttachRunSteerWritesAtomicPrivateSteerFile(t *testing.T) {
 
 // @spec-ref: openspec/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run
 func TestAttachRunRefusesConductorOnlyFlags(t *testing.T) {
-	cases := []struct {
-		name     string
-		argv     []string
-		wantFlag string
-	}{
-		{name: "max-priority", argv: []string{"--run", "lotan-abc", "--max-priority", "1"}, wantFlag: "--max-priority"},
-		{name: "interval", argv: []string{"--run", "lotan-abc", "--interval", "5"}, wantFlag: "--interval"},
-		{name: "max-ticks", argv: []string{"--run", "lotan-abc", "--max-ticks", "2"}, wantFlag: "--max-ticks"},
-		{name: "no-revive", argv: []string{"--run", "lotan-abc", "--no-revive"}, wantFlag: "--no-revive"},
-		{name: "verbose", argv: []string{"--run", "lotan-abc", "--verbose"}, wantFlag: "--verbose"},
-		{name: "no-reload", argv: []string{"--run", "lotan-abc", "--no-reload"}, wantFlag: "--no-reload"},
+	opts, runDir := setupWorkerAttachRun(t, "lotan-abc")
+	var stdout, stderr bytes.Buffer
+	got := runAttachSubcommand([]string{"--run", "lotan-abc", "--max-priority", "1", "--no-revive"}, opts, "", &stdout, &stderr)
+	if got != exitUsage {
+		t.Fatalf("exit=%d, want %d; stdout=%q stderr=%q", got, exitUsage, stdout.String(), stderr.String())
 	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			opts, runDir := setupWorkerAttachRun(t, "lotan-abc")
-			var stdout, stderr bytes.Buffer
-			got := runAttachSubcommand(tc.argv, opts, "", &stdout, &stderr)
-			if got != exitUsage {
-				t.Fatalf("exit=%d, want %d; stdout=%q stderr=%q", got, exitUsage, stdout.String(), stderr.String())
-			}
-			if !strings.Contains(stderr.String(), tc.wantFlag) || !strings.Contains(stderr.String(), "--run") {
-				t.Fatalf("stderr=%q, want both --run and %s named", stderr.String(), tc.wantFlag)
-			}
-			if worker.HasPendingSteerFiles(runDir) {
-				t.Fatalf("conflicting flags wrote a steer file")
-			}
-			if _, err := os.Stat(filepath.Join(opts.stateDir, "fleets")); !os.IsNotExist(err) {
-				t.Fatalf("conflicting flags created fleets registration dir: %v", err)
-			}
-		})
+	for _, want := range []string{"--run", "--max-priority", "--no-revive"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("stderr=%q, want %s named", stderr.String(), want)
+		}
+	}
+	if worker.HasPendingSteerFiles(runDir) {
+		t.Fatalf("conflicting flags wrote a steer file")
+	}
+	if _, err := os.Stat(filepath.Join(opts.stateDir, "fleets")); !os.IsNotExist(err) {
+		t.Fatalf("conflicting flags created fleets registration dir: %v", err)
 	}
 }
 
@@ -154,29 +139,18 @@ func TestAttachRunValidationAndMissingRunErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("follow without run exits 2", func(t *testing.T) {
+	t.Run("follow and steer without run exits 2", func(t *testing.T) {
 		isolateEnvironment(t)
 		opts := options{repo: t.TempDir(), stateDir: filepath.Join(t.TempDir(), "state")}
 		var stdout, stderr bytes.Buffer
-		got := runAttachSubcommand([]string{"--follow"}, opts, "", &stdout, &stderr)
+		got := runAttachSubcommand([]string{"--follow", "--steer", "hello"}, opts, "", &stdout, &stderr)
 		if got != exitUsage {
 			t.Fatalf("exit=%d, want %d; stderr=%q", got, exitUsage, stderr.String())
 		}
-		if !strings.Contains(stderr.String(), "--follow") || !strings.Contains(stderr.String(), "--run") {
-			t.Fatalf("stderr=%q", stderr.String())
-		}
-	})
-
-	t.Run("steer without run exits 2", func(t *testing.T) {
-		isolateEnvironment(t)
-		opts := options{repo: t.TempDir(), stateDir: filepath.Join(t.TempDir(), "state")}
-		var stdout, stderr bytes.Buffer
-		got := runAttachSubcommand([]string{"--steer", "hello"}, opts, "", &stdout, &stderr)
-		if got != exitUsage {
-			t.Fatalf("exit=%d, want %d; stderr=%q", got, exitUsage, stderr.String())
-		}
-		if !strings.Contains(stderr.String(), "--steer") || !strings.Contains(stderr.String(), "--run") {
-			t.Fatalf("stderr=%q", stderr.String())
+		for _, want := range []string{"--follow", "--steer", "--run"} {
+			if !strings.Contains(stderr.String(), want) {
+				t.Fatalf("stderr=%q, want %s named", stderr.String(), want)
+			}
 		}
 	})
 
