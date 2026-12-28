@@ -1172,6 +1172,7 @@ answer "where does X live?".
 | `internal/throttle`, `internal/usage`, `internal/budget`, `internal/pressure` | Fleet sizing from subscription usage, API spend caps, memory pressure, and the disk hold |
 | `internal/disk` | Disk hygiene: filesystem probes, a two-tier hysteresis policy, reclaim (caches, Git maintenance, archives, `/tmp`) under a host-wide lock, and the persisted `disk-state.json`; the tick reaches it through the `scheduler.DiskHygiene` seam |
 | `internal/worker`, `internal/worktrees` | The pane wrapper and the worktree it runs in |
+| `internal/watchdog` | Pure worker-health assessment (`Assess`: `Healthy`, `Crashed`, `Unresponsive`) and the bounded replacement decision (`Decide`: `Replace` or `GiveUp`); it touches no pane, process, or file, and the tick's worker-health phase (`internal/scheduler/workerhealth.go`) is its caller |
 | `internal/health`, `internal/reload`, `internal/notify` | Failing-tick records, restart on binary change, operator notification |
 | `internal/closeout` | The epic closeout gate, shared with the hub |
 | `internal/acceptance` | Epic acceptance as a pure library: the `acceptance_json` state, `lotan.epic.acceptance.report/v1` report validation, `Evaluate` (pass, remediate with deduplicated child beads, or escalate under a round cap and guardrails), admin waivers pinned to a head SHA, and the `CheckMergeGate` merge gate. `hubcloseout.CheckMerge` calls the merge gate for the hub merge route, the `supervisorflows` closeout flow holds the squash-merge until acceptance passes or is waived at the PR head, and `internal/scheduler` gates standalone epic closeout on it |
@@ -1222,6 +1223,29 @@ Every tick is a full reconciliation. It compares the world with the journals
 and emits only the difference. Nothing lives in memory between ticks. A killed
 conductor restarts with the same knowledge, and `internal/reload` reuses this
 property to re-exec the loop when its binary changes.
+
+### Worker replacement
+
+The tick's worker-health phase replaces a worker that fails without
+reporting an exit while its pane stays open. `internal/watchdog` judges two
+shapes:
+
+- **Crashed.** The recorded wrapper pid is gone (`ESRCH`), and no
+  `worker.finished` or `worker.failed` arrived within
+  `guardrails.dead_worker_grace_seconds`.
+- **Unresponsive.** An ACP worker's `worker-heartbeat.json` for the current
+  spawn token has not advanced for `stall.grace_seconds`, and the worker shows
+  no other sign of activity. A rate-limited worker is never unresponsive.
+
+The scheduler journals `run.respawned` (`by: watchdog`) and ends the pane.
+Revive then re-dispatches the run with a fresh spawn token. The journal
+bounds replacements per episode; the next failure journals `run.exhausted`
+(reason `worker-watchdog`), and park hands the run to a person. A run at a
+merge or deploy step, or with revive off, is parked without replacement. The
+watchdog treats an inconclusive probe as alive: replacing a live worker
+discards work in flight. Reported exits stay with the dead-worker phase,
+vanished panes with revive, and fully silent panes with the spawn-budget
+backstop. See [the input-failures reference](./docs/scheduler-input-failures-2.md).
 
 ### Refuse or degrade
 
