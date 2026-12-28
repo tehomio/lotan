@@ -982,10 +982,11 @@ The `WatcherCoordinator` runs every hub tick:
 - **Blast radius.** With `[watcher.topology]`, a new incident on a service
   whose transitive dependency already has an open root is linked under it
   (`parent_incident_id`, a `correlated` event); a new root adopts the open
-  roots of its dependants that opened within `storm_window` and withdraws
-  their pending cards. A child raises no card, Tier 2 bead or notification
-  while its root is open. When the root resolves, the children are unlinked
-  and their next observation counts as a new incident.
+  roots of its dependants that opened or reopened within `storm_window` and
+  withdraws their pending cards. A child raises no card, Tier 2 bead or
+  notification while its root is open. When an incident resolves, its open
+  children move up under its own open parent; otherwise they are unlinked and
+  their next observation counts as a new incident.
 - **Tier 0.** A new root collects recent changes within `change_lookback`:
   the hub's own `deploy.exec`, `deploy.rollback`, `pr.merge`, `pr.closeout`,
   `release_pr.merge` and `release_plan.promote` audit rows and deploy soaks,
@@ -996,14 +997,18 @@ The `WatcherCoordinator` runs every hub tick:
   becomes the incident's diagnosis (`triaged`).
 - **Tier 1.** A new root whose check names a `remediation` passes the
   playbook's `allowed_params` (a refusal is a `denied`
-  `incident.remediate` audit row and nothing else), the circuit breaker,
-  `cooldown` times `backoff_multiplier` per consecutive failure, and
-  `max_attempts_per_window`. By default it then opens one `hub_approvals` card
+  `incident.remediate` audit row and nothing else), the circuit breaker
+  (an open circuit records a `circuit_open` action and escalates),
+  `cooldown` times `backoff_multiplier` per consecutive failure (capped at
+  7 days), and `max_attempts_per_window`. A still-failing `open` root re-runs
+  the gate on each failing patrol, so Tier 1 resumes once a cooldown or a
+  maintenance silence ends. By default it then opens one `hub_approvals` card
   of kind `incident-remediate` (`target_ref`
   `<incident_id>:<playbook>:<attempt>`, reused after a restart), sets the
   incident `awaiting_approval` and sends `approval_pending`. An approval
   dispatches the `remediate` job; a rejection records the action `rejected`
-  and escalates with no job. Only `require_approval = false` dispatches
+  and escalates with no job, and an approval whose playbook was since removed
+  or disabled records the action `failed` and escalates with no job. Only `require_approval = false` dispatches
   unattended. A result with PreCheck, Execute and PostVerify all passing
   resolves the incident; any failure, an exhausted window or a deadline
   abort opens the circuit for `circuit_breaker_duration` and escalates.
@@ -1016,9 +1021,11 @@ The `WatcherCoordinator` runs every hub tick:
   or with `recurrence_threshold` resolutions within `recurrence_window`,
   files or updates one `postmortem-fp:<key>` bead (`postmortem_bead_id`,
   with `bead_labels`), logs `postmortem_requested`, wakes the supervisor
-  (`incident-postmortem`) and sends `postmortem_due`.
+  (`incident-postmortem`) and sends `postmortem_due`. The bead's blast
+  radius counts the root's child incidents at resolution.
 - **Self-monitor.** No connected runner with an enabled check's
-  `runner_tags` for `runner_offline_after` opens the sev1
+  `runner_tags` for `runner_offline_after` (counted from hub start, or from
+  when the last matching runner dropped) opens the sev1
   `self:runner-offline:<tags>` incident (`source_kind = "self"`). A check
   without a result for `check_stale_multiplier` intervals opens the sev2
   `self:check-stale:<check>` incident. Both resolve on recovery.
@@ -1031,7 +1038,8 @@ the window ends, then delivered (as one digest per notifier with
 `morning_digest`); held rows survive a restart. Thin-supervisor
 `needs_decision` escalations route as `escalation_needs_decision`, most
 severe first. Every delivery is a `hub_notification_log` row (`sent` or
-`failed`).
+`failed`). Every event field (title, summary, service, runbook, URL, dedup
+key and field keys and values) is scrubbed before it is stored or delivered.
 
 ### Running the hub in k3s
 

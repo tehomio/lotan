@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +171,7 @@ const goodParams = `{"remediation_params":{"download_id":"0123456789abcdef"}}`
 
 func TestWatchJobsMatchRunnerAndTimeOutWithoutBlindRetry(t *testing.T) {
 	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: true, Checks: map[string]hubsupervisor.WatchCheck{"api": watchCheck("api")}}, hubsupervisor.QuietHours{})
+	e.tick() // no runner yet: the check stays due instead of waiting an interval
 	foreign := attachWatchRunner(e.d, "run-foreign", "other/repo", inCluster, []string{"http"})
 	untagged := attachWatchRunner(e.d, "run-lan", repoID, []string{"lan"}, []string{"http"})
 	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
@@ -351,6 +353,12 @@ func TestOptInPlaybookRunsUnattendedAndFailureTripsTheCircuit(t *testing.T) {
 	}
 	if open, _ := e.tracker.Unfinished(); len(open) != 1 {
 		t.Fatalf("beads = %v; want one", open)
+	}
+	// The open circuit is recorded and escalates the reopened episode.
+	in = e.incident("check:prowlarr")
+	acts, _ := e.st.ListIncidentActions(e.ctx, hubstore.IncidentActionFilter{IncidentID: in.IncidentID, Status: "circuit_open"})
+	if in.Status != "escalated" || len(acts) != 1 || len(e.events(in.IncidentID, "escalated")) != 2 {
+		t.Fatalf("incident %s, circuit_open actions %v; want the reopened episode escalated with the circuit recorded", in.Status, acts)
 	}
 }
 
@@ -535,6 +543,19 @@ func TestSelfMonitorOpensRunnerOfflineAndStaleCheckIncidents(t *testing.T) {
 	if in := e.incident("self:check-stale:api"); in.Status != "resolved" {
 		t.Fatalf("stale incident = %s; want resolved once the check reports", in.Status)
 	}
+
+	// A connected runner that drops counts from the drop, not from startup.
+	r.detach()
+	e.clock.Advance(time.Second)
+	e.tick()
+	if in := e.incident("self:runner-offline:in-cluster"); in.Status != "resolved" {
+		t.Fatalf("offline incident %s one second after the runner dropped; want runner_offline_after to elapse first", in.Status)
+	}
+	e.clock.Advance(5 * time.Minute)
+	e.tick()
+	if in := e.incident("self:runner-offline:in-cluster"); in.Status != "open" {
+		t.Fatalf("offline incident = %s; want reopened after runner_offline_after", in.Status)
+	}
 }
 
 func TestMaintenanceSilenceSuppressesIncidentCardAndAlerts(t *testing.T) {
@@ -627,6 +648,11 @@ func TestNotifierHubHoldsQuietHoursAndPagesSev1(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("sent rows = %d; want the sev1 and the flushed sev3", len(rows))
 	}
+	// The night DST starts, the window still ends at 07:00 local.
+	q := hubsupervisor.QuietHours{Enabled: true, Location: la, Start: "23:00", End: "07:00"}
+	if until, ok := q.QuietUntil(time.Date(2026, 3, 7, 23, 30, 0, 0, la)); !ok || !until.Equal(time.Date(2026, 3, 8, 7, 0, 0, 0, la)) {
+		t.Fatalf("quiet until %v (%v); want 07:00 PDT on the DST night", until.In(la), ok)
+	}
 }
 
 func TestNotifierHubRoutesNeedsDecisionEscalationsMostSevereFirst(t *testing.T) {
@@ -691,5 +717,170 @@ func TestAlertWebhookRecordsTheIncidentAndDefectsFilesOneBead(t *testing.T) {
 	fire("wh:3:0", "resolved")
 	if in, _ := a.st.GetIncident(ctx, incs[0].IncidentID); in.Status != "resolved" {
 		t.Fatalf("incident after resolve = %s; want resolved", in.Status)
+	}
+}
+
+func TestHeldTier1ResumesOnceItsHoldExpiresAndBackoffNeverOverflows(t *testing.T) {
+	chk := watchCheck("prowlarr")
+	chk.Remediation = "sync"
+	pb := syncPlaybook()
+	pb.Unattended, pb.CircuitBreakerDuration, pb.MaxAttemptsPerWindow = true, 0, 0
+	setup := func(t *testing.T) (*watchEnv, *fakeWatchRunner) {
+		e := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: true,
+			Checks: map[string]hubsupervisor.WatchCheck{"prowlarr": chk}, Remediations: map[string]hubsupervisor.WatchRemediation{"sync": pb}}, hubsupervisor.QuietHours{})
+		return e, attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
+	}
+	failing := &hubpb.WatchJobResult{EvidenceJson: goodParams}
+
+	t.Run("cooldown expiry", func(t *testing.T) {
+		e, r := setup(t)
+		e.probe(r, "prowlarr", "failing", failing)
+		e.report(r, e.lastJob(r, watcher.JobKindRemediate, ""), &hubpb.WatchJobResult{Status: "ok", PreCheckPassed: true, PostVerifyPassed: true})
+		e.clock.Advance(time.Minute)
+		e.probe(r, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: goodParams}) // reopens inside the 30m cooldown
+		if n := len(r.jobs(watcher.JobKindRemediate)); n != 1 || e.incident("check:prowlarr").Status != "open" {
+			t.Fatalf("remediate jobs = %d; want the cooldown to hold Tier 1 on an open incident", n)
+		}
+		e.clock.Advance(30 * time.Minute)
+		e.probe(r, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: goodParams})
+		if n := len(r.jobs(watcher.JobKindRemediate)); n != 2 {
+			t.Fatalf("remediate jobs = %d; want Tier 1 to resume once the cooldown expired", n)
+		}
+	})
+
+	t.Run("silence expiry", func(t *testing.T) {
+		e, r := setup(t)
+		e.probe(r, "prowlarr", "failing", failing)
+		e.report(r, e.lastJob(r, watcher.JobKindRemediate, ""), &hubpb.WatchJobResult{Status: "suppressed", Silenced: true, SilenceReason: "maint"})
+		e.clock.Advance(time.Minute)
+		e.probe(r, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: goodParams})
+		if n := len(r.jobs(watcher.JobKindRemediate)); n != 2 {
+			t.Fatalf("remediate jobs = %d; want Tier 1 to resume after the silenced attempt", n)
+		}
+	})
+
+	t.Run("long failure streak", func(t *testing.T) {
+		e, r := setup(t)
+		up, err := e.st.UpsertIncident(e.ctx, hubstore.Incident{HubRepoID: repoID, Fingerprint: "check:prowlarr", Source: "prowlarr", SourceKind: "probe",
+			Service: "prowlarr", CheckName: "prowlarr", Severity: "sev3", Title: "prowlarr failing", LastSeenAt: watchStart.Add(-2 * time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.st.ResolveIncident(e.ctx, up.Incident.IncidentID, "test", "ok", watchStart.Add(-90*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 40 { // 30m * 2^40 overflows int64 nanoseconds
+			if err := e.st.UpsertIncidentAction(e.ctx, hubstore.IncidentAction{ActionID: "f" + strconv.Itoa(i), IncidentID: up.Incident.IncidentID, HubRepoID: repoID,
+				Playbook: "sync", Plugin: "http", TargetRef: "prowlarr", Tier: 1, Status: "failed", StartedAt: watchStart.Add(-time.Hour - time.Duration(i)*time.Minute)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.probe(r, "prowlarr", "failing", failing)
+		blocked, _ := e.st.ListIncidentActions(e.ctx, hubstore.IncidentActionFilter{IncidentID: up.Incident.IncidentID, Status: "cooldown_blocked"})
+		if n := len(r.jobs(watcher.JobKindRemediate)); n != 0 || len(blocked) != 1 {
+			t.Fatalf("remediate jobs = %d, cooldown_blocked = %d; want the backed-off cooldown to hold", n, len(blocked))
+		}
+	})
+}
+
+func TestApprovedCardForMissingOrDisabledPlaybookFailsClosed(t *testing.T) {
+	disabled := syncPlaybook()
+	disabled.Enabled = false
+	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Remediations: map[string]hubsupervisor.WatchRemediation{"sync": disabled}}, hubsupervisor.QuietHours{})
+	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
+	for _, playbook := range []string{"gone", "sync"} {
+		up, err := e.st.UpsertIncident(e.ctx, hubstore.Incident{HubRepoID: repoID, Fingerprint: "check:" + playbook, Source: playbook, SourceKind: "probe",
+			CheckName: playbook, Severity: "sev2", Title: playbook + " failing", LastSeenAt: watchStart})
+		if err != nil {
+			t.Fatal(err)
+		}
+		card, err := e.st.PutApproval(e.ctx, hubstore.Approval{HubRepoID: repoID, Kind: hubsupervisor.IncidentRemediateKind,
+			TargetRef: up.Incident.IncidentID + ":" + playbook + ":1", Summary: "run " + playbook, CreatedAt: watchStart})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.st.UpsertIncidentAction(e.ctx, hubstore.IncidentAction{ActionID: "a-" + playbook, IncidentID: up.Incident.IncidentID, HubRepoID: repoID,
+			Playbook: playbook, Plugin: "http", TargetRef: playbook, Tier: 1, Status: "pending_approval", ApprovalID: card.ApprovalID, StartedAt: watchStart}); err != nil {
+			t.Fatal(err)
+		}
+		e.decide(card, hubstore.ApprovalApproved, "oidc:admin")
+
+		act, _ := e.st.GetIncidentAction(e.ctx, "a-"+playbook)
+		if in := e.incident("check:" + playbook); act.Status != "failed" || in.Status != "escalated" || in.BeadID == "" {
+			t.Fatalf("%s: action %s, incident %+v; want the action failed and the incident escalated to a bead", playbook, act.Status, in)
+		}
+	}
+	if n := len(r.jobs(watcher.JobKindRemediate)); n != 0 {
+		t.Fatalf("remediate jobs = %d; want none for a missing or disabled playbook", n)
+	}
+}
+
+func TestBlastRadiusAdoptsReopenedChildAndReparentsGrandchildren(t *testing.T) {
+	db := watchCheck("db")
+	db.Severity = "sev1"
+	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: true,
+		Checks: map[string]hubsupervisor.WatchCheck{"db": db, "api": watchCheck("api"), "web": watchCheck("web")},
+		Topology: hubsupervisor.WatcherTopology{StormWindow: 5 * time.Minute, Services: map[string][]string{
+			"web": {"api"}, "api": {"db"},
+		}},
+		Postmortem: hubsupervisor.WatcherPostmortem{Enabled: true, OnSeverities: []string{"sev1"}, AutoFileBead: true},
+	}, hubsupervisor.QuietHours{})
+	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
+
+	// web's first episode is long gone; it reopens just before api fails.
+	e.probe(r, "web", "failing", nil)
+	e.clock.Advance(time.Minute)
+	e.probe(r, "web", "ok", nil)
+	e.clock.Advance(10 * time.Minute)
+	e.probe(r, "web", "failing", nil)
+	e.clock.Advance(time.Minute)
+	e.probe(r, "api", "failing", nil)
+	api := e.incident("check:api")
+	if web := e.incident("check:web"); web.ParentIncidentID != api.IncidentID {
+		t.Fatalf("reopened web parent = %q; want adopted under api %s", web.ParentIncidentID, api.IncidentID)
+	}
+
+	// db fails and adopts api (and with it web); api recovers first.
+	e.clock.Advance(time.Minute)
+	e.probe(r, "db", "failing", nil)
+	root := e.incident("check:db")
+	e.clock.Advance(time.Minute)
+	e.probe(r, "api", "ok", nil)
+	if web := e.incident("check:web"); web.ParentIncidentID != root.IncidentID {
+		t.Fatalf("web parent after api resolved = %q; want re-parented under the open root %s", web.ParentIncidentID, root.IncidentID)
+	}
+
+	e.clock.Advance(time.Minute)
+	e.probe(r, "db", "ok", nil)
+	open, _ := e.tracker.Unfinished()
+	if len(open) != 1 || !strings.Contains(open[0].Description, "blast radius 2 child incident(s)") {
+		t.Fatalf("postmortem beads = %+v; want one counting the two children", open)
+	}
+	if web := e.incident("check:web"); web.ParentIncidentID != "" {
+		t.Fatalf("web parent after the root resolved = %q; want unlinked", web.ParentIncidentID)
+	}
+}
+
+func TestNotifierHubScrubsEveryEventFieldBeforePersistingOrDelivering(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	ops := &fakeNotifier{name: "ops"}
+	reg := watcher.NewRegistry()
+	_ = reg.Register(ops)
+	nh := hubsupervisor.NewNotifierHub(hubsupervisor.NotifierHubOptions{
+		Routes:  map[string]hubsupervisor.NotifierRoute{"ops": {Enabled: true, Plugin: "ops"}},
+		Plugins: reg, Store: st, Now: func() time.Time { return watchStart },
+	})
+	const secret = "s3cr3tvalue42"
+	if _, err := nh.Notify(ctx, hubsupervisor.NotifyEvent{Kind: hubsupervisor.NotifyIncidentOpened, Severity: "sev2", HubRepoID: repoID, Title: "t",
+		URL: "https://admin:" + secret + "@grafana/d", RunbookRef: "runbook?token=" + secret, DedupKey: "k|password=" + secret,
+		Fields: map[string]string{"api_key=" + secret: "Bearer " + secret},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := st.ListNotifications(ctx, hubstore.NotificationFilter{})
+	delivered, _ := json.Marshal(ops.got(""))
+	if len(rows) != 1 || strings.Contains(rows[0].PayloadJSON+rows[0].DedupKey, secret) || strings.Contains(string(delivered), secret) {
+		t.Fatalf("rows %+v, delivered %s; want the secret scrubbed everywhere", rows, delivered)
 	}
 }

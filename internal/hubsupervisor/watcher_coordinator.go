@@ -310,6 +310,9 @@ type WatcherCoordinator struct {
 	// offlineSince is when a runner-tag group was first seen without a
 	// connected runner.
 	offlineSince map[string]time.Time
+	// connected marks the runner-tag groups that have had a connected
+	// runner since the coordinator started.
+	connected map[string]bool
 	// reevaluate holds the children unlinked from a resolved root: their next
 	// observation is treated as a new episode.
 	reevaluate map[string]bool
@@ -368,7 +371,7 @@ func NewWatcherCoordinator(o WatcherCoordinatorOptions) (*WatcherCoordinator, er
 	s.Postmortem.RecurrenceWindow = cmp.Or(s.Postmortem.RecurrenceWindow, 336*time.Hour)
 	s.Topology.StormWindow = cmp.Or(s.Topology.StormWindow, 5*time.Minute)
 	c := &WatcherCoordinator{
-		o: o, started: o.Now(), patrols: map[string]*patrolState{}, offlineSince: map[string]time.Time{}, reevaluate: map[string]bool{},
+		o: o, started: o.Now(), patrols: map[string]*patrolState{}, offlineSince: map[string]time.Time{}, connected: map[string]bool{}, reevaluate: map[string]bool{},
 	}
 	if o.Dispatcher != nil {
 		o.Dispatcher.SetOutcomeHandler(c.HandleOutcome)
@@ -508,7 +511,6 @@ func (c *WatcherCoordinator) patrol(ctx context.Context, name string, chk WatchC
 	if st.inFlight || (!st.last.IsZero() && now.Sub(st.last) < interval) || c.o.Dispatcher == nil {
 		return nil
 	}
-	st.last = now
 	repo := c.repoOf(ctx, chk.Repo)
 	prov := c.o.Settings.Providers[chk.Provider]
 	params := maps.Clone(prov.Params)
@@ -526,12 +528,14 @@ func (c *WatcherCoordinator) patrol(ctx context.Context, name string, chk WatchC
 	})
 	switch {
 	case errors.Is(err, ErrNoWatchRunner):
-		// Self-monitoring reports the missing runners.
+		// Self-monitoring reports the missing runners; the check stays due so
+		// it runs as soon as a runner connects.
 		return nil
 	case err != nil:
+		st.last = now
 		return fmt.Errorf("watcher: dispatching check %s: %w", name, err)
 	}
-	st.inFlight = true
+	st.last, st.inFlight = now, true
 	return nil
 }
 
@@ -628,11 +632,18 @@ func (c *WatcherCoordinator) probeResult(ctx context.Context, o WatchOutcome) er
 			return err
 		}
 		row.IncidentID = ch.Incident.IncidentID
-		if ch.Opened && !ch.Correlated {
+		switch {
+		case ch.Correlated:
+		case ch.Opened:
 			c.diagnose(ctx, ch.Incident, repo, chk)
 			if chk.Remediation != "" {
 				c.evaluateRemediation(ctx, ch.Incident, repo, chk.Remediation, evidenceParams(r.GetEvidenceJson()))
 			}
+		case ch.Incident.Status == incidentOpen && chk.Remediation != "":
+			// A still-failing open incident (Tier 1 held by cooldown, attempt
+			// window or a maintenance silence) re-runs the gate, so Tier 1
+			// resumes once the hold expires.
+			c.evaluateRemediation(ctx, ch.Incident, repo, chk.Remediation, evidenceParams(r.GetEvidenceJson()))
 		}
 	}
 	c.o.Metrics.RecordCheck(ctx, repo.HubRepoID, name, status, float64(r.GetDurationMs())/1000)
@@ -772,12 +783,12 @@ func (c *WatcherCoordinator) adoptChildren(ctx context.Context, root hubstore.In
 		return
 	}
 	since := c.now().Add(-c.o.Settings.Topology.StormWindow)
-	others, err := c.o.Store.ListIncidents(ctx, hubstore.IncidentFilter{HubRepoID: root.HubRepoID, ActiveOnly: true, RootsOnly: true, FirstSeenSince: since})
+	others, err := c.o.Store.ListIncidents(ctx, hubstore.IncidentFilter{HubRepoID: root.HubRepoID, ActiveOnly: true, RootsOnly: true})
 	if err != nil {
 		return
 	}
 	for _, o := range others {
-		if o.IncidentID == root.IncidentID || o.Service == "" || !c.dependsOn(o.Service)[root.Service] {
+		if o.IncidentID == root.IncidentID || o.Service == "" || !c.dependsOn(o.Service)[root.Service] || !c.episodeSince(ctx, o, since) {
 			continue
 		}
 		if err := c.o.Store.LinkIncidentParent(ctx, o.IncidentID, root.IncidentID, IncidentActor,
@@ -786,6 +797,20 @@ func (c *WatcherCoordinator) adoptChildren(ctx context.Context, root hubstore.In
 		}
 		c.withdrawPending(ctx, o, "suppressed under root incident "+root.IncidentID)
 	}
+}
+
+// episodeSince reports whether inc's current episode started at or after
+// since: first detected then, or reopened then (first_seen_at is immutable
+// across reopens).
+func (c *WatcherCoordinator) episodeSince(ctx context.Context, inc hubstore.Incident, since time.Time) bool {
+	if !inc.FirstSeenAt.Before(since) {
+		return true
+	}
+	if inc.ResolvedCount == 0 {
+		return false
+	}
+	n, err := c.o.Store.CountIncidentEventsSince(ctx, inc.IncidentID, []string{"reopened"}, since)
+	return err == nil && n > 0
 }
 
 // withdrawPending withdraws inc's pending Tier 1 card and suppresses its
@@ -1017,7 +1042,18 @@ func (c *WatcherCoordinator) evaluateRemediation(ctx context.Context, inc hubsto
 	if !ok || !pb.Enabled {
 		return
 	}
-	if err := c.gateRemediation(ctx, inc, repo, playbook, pb, proposed, IncidentActor); err != nil {
+	err := c.gateRemediation(ctx, inc, repo, playbook, pb, proposed, IncidentActor)
+	if errors.Is(err, errTier1Circuit) {
+		now := c.now()
+		_ = c.o.Store.UpsertIncidentAction(ctx, hubstore.IncidentAction{
+			ActionID: newWatchID(), IncidentID: inc.IncidentID, HubRepoID: inc.HubRepoID, Playbook: playbook, Plugin: pb.Plugin,
+			TargetRef: cmp.Or(inc.CheckName, inc.Service, inc.Fingerprint), Tier: 1, Actor: IncidentActor, StartedAt: now,
+			Status: actionCircuitOpen, ErrorMessage: "circuit open until " + inc.CircuitOpenUntil.UTC().Format(time.RFC3339), CompletedAt: &now, ParamsJSON: "{}",
+		})
+		c.escalate(ctx, inc, "Tier 1 "+playbook+" not attempted: its circuit is open until "+inc.CircuitOpenUntil.UTC().Format(time.RFC3339))
+		return
+	}
+	if err != nil {
 		c.o.Log.Debug("watcher: Tier 1 not started", "incident", inc.IncidentID, "playbook", playbook, "err", err)
 	}
 }
@@ -1051,7 +1087,7 @@ func (c *WatcherCoordinator) gateRemediation(ctx context.Context, inc hubstore.I
 	}
 	if latest, ok, err := c.o.Store.LatestIncidentAction(ctx, inc.HubRepoID, playbook, targetRef); err == nil && ok {
 		fails, _ := c.o.Store.ConsecutiveIncidentActionFailures(ctx, inc.HubRepoID, playbook, targetRef)
-		wait := time.Duration(float64(pb.Cooldown) * math.Pow(float64(max(pb.BackoffMultiplier, 1)), float64(fails)))
+		wait := backoffWait(pb.Cooldown, pb.BackoffMultiplier, fails)
 		if now.Before(latest.StartedAt.Add(wait)) {
 			act.Status, act.ErrorMessage, act.CompletedAt = actionCooldownBlocked, "cooldown until "+latest.StartedAt.Add(wait).Format(time.RFC3339), &now
 			_ = c.o.Store.UpsertIncidentAction(ctx, act)
@@ -1073,6 +1109,21 @@ func (c *WatcherCoordinator) gateRemediation(ctx context.Context, inc hubstore.I
 	}
 	c.requestApproval(ctx, inc, repo, pb, act)
 	return nil
+}
+
+// maxRemediationBackoff caps the backed-off Tier 1 cooldown.
+const maxRemediationBackoff = 7 * 24 * time.Hour
+
+// backoffWait is cooldown * multiplier^fails, clamped to
+// [cooldown, max(cooldown, maxRemediationBackoff)] so a long failure streak
+// never overflows into a negative (bypassed) wait.
+func backoffWait(cooldown time.Duration, multiplier, fails int) time.Duration {
+	ceiling := max(cooldown, maxRemediationBackoff)
+	w := float64(cooldown) * math.Pow(float64(max(multiplier, 1)), float64(max(fails, 0)))
+	if math.IsNaN(w) || w >= float64(ceiling) {
+		return ceiling
+	}
+	return max(time.Duration(w), cooldown)
 }
 
 func jsonText(v any) string {
@@ -1292,8 +1343,18 @@ func (c *WatcherCoordinator) ApprovalDecided(ctx context.Context, a hubstore.App
 	now := c.now()
 	c.event(ctx, inc, "approval_decided", "incident card "+a.Status+" by "+cmp.Or(a.DecidedBy, "unknown"),
 		map[string]any{"approval_id": a.ApprovalID, "status": a.Status, "decided_by": a.DecidedBy})
-	pb := c.o.Settings.Remediations[act.Playbook]
+	pb, pbOK := c.o.Settings.Remediations[act.Playbook]
 	act.Actor = cmp.Or(a.DecidedBy, act.Actor)
+	if a.Status == hubstore.ApprovalApproved && (!pbOK || !pb.Enabled) {
+		// The playbook was removed or disabled after the card opened: fail
+		// closed, no job.
+		why := "Tier 1 " + act.Playbook + " approved but the playbook is no longer configured or enabled"
+		act.Status, act.CompletedAt, act.ErrorMessage = actionFailed, &now, "playbook missing or disabled"
+		_ = c.o.Store.UpsertIncidentAction(ctx, act)
+		c.audit(ctx, inc.HubRepoID, act.Actor, inc.IncidentID+":"+act.Playbook, hubstore.AuditDenied, why)
+		c.escalate(ctx, inc, why)
+		return
+	}
 	if a.Status != hubstore.ApprovalApproved {
 		act.Status, act.CompletedAt, act.ErrorMessage = actionRejected, &now, watcher.ScrubSummary(cmp.Or(a.DecisionNote, "rejected"))
 		_ = c.o.Store.UpsertIncidentAction(ctx, act)
@@ -1411,9 +1472,10 @@ func (c *WatcherCoordinator) forensics(ctx context.Context, inc hubstore.Inciden
 }
 
 // resolve resolves inc: its pending card is withdrawn, an incident_resolved
-// notification goes out (not for a suppressed child), a root's children are
-// unlinked to be re-evaluated on their next observation, and a root's
-// postmortem trigger is evaluated.
+// notification goes out (not for a suppressed child), its active children
+// move up under its open parent or are unlinked to be re-evaluated on their
+// next observation, and a root's postmortem trigger is evaluated with the
+// pre-unlink child count as its blast radius.
 func (c *WatcherCoordinator) resolve(ctx context.Context, inc hubstore.Incident, why string) hubstore.Incident {
 	child := c.underOpenRoot(ctx, inc)
 	c.withdrawPending(ctx, inc, "incident resolved: "+why)
@@ -1426,17 +1488,21 @@ func (c *WatcherCoordinator) resolve(ctx context.Context, inc hubstore.Incident,
 	if !child {
 		c.notify(ctx, c.incidentEvent(out, repo.RepoName, NotifyIncidentResolved))
 	}
-	if out.ParentIncidentID != "" {
-		return out
-	}
-	if kids, err := c.o.Store.ListChildIncidents(ctx, out.IncidentID); err == nil {
-		for _, k := range kids {
-			if err := c.o.Store.UnlinkIncidentParent(ctx, k.IncidentID, IncidentActor, c.now()); err == nil && active(k) {
-				c.reevaluate[k.IncidentID] = true
-			}
+	// Children of a resolved incident move up to its still-open parent, or
+	// are unlinked to be re-evaluated on their next observation.
+	kids, _ := c.o.Store.ListChildIncidents(ctx, out.IncidentID)
+	for _, k := range kids {
+		if child && active(k) && c.o.Store.LinkIncidentParent(ctx, k.IncidentID, out.ParentIncidentID, IncidentActor,
+			"re-parented under "+out.ParentIncidentID+" after "+out.IncidentID+" resolved", c.now()) == nil {
+			continue
+		}
+		if err := c.o.Store.UnlinkIncidentParent(ctx, k.IncidentID, IncidentActor, c.now()); err == nil && active(k) {
+			c.reevaluate[k.IncidentID] = true
 		}
 	}
-	c.postmortem(ctx, out, repo.RepoName)
+	if out.ParentIncidentID == "" {
+		c.postmortem(ctx, out, repo.RepoName, len(kids))
+	}
 	return out
 }
 
@@ -1444,7 +1510,7 @@ func (c *WatcherCoordinator) resolve(ctx context.Context, inc hubstore.Incident,
 // postmortem_requested, wakes the supervisor and notifies postmortem_due when
 // a resolved root's severity is in on_severities or its resolutions in the
 // recurrence window reach the threshold.
-func (c *WatcherCoordinator) postmortem(ctx context.Context, inc hubstore.Incident, repoName string) {
+func (c *WatcherCoordinator) postmortem(ctx context.Context, inc hubstore.Incident, repoName string, blastRadius int) {
 	pm := c.o.Settings.Postmortem
 	if !pm.Enabled {
 		return
@@ -1469,8 +1535,7 @@ func (c *WatcherCoordinator) postmortem(ctx context.Context, inc hubstore.Incide
 		if inc.ResolvedAt != nil {
 			mttr = inc.ResolvedAt.Sub(inc.FirstSeenAt)
 		}
-		children, _ := c.o.Store.ListChildIncidents(ctx, inc.IncidentID)
-		desc := c.forensics(ctx, inc, why) + fmt.Sprintf("\nPostmortem: MTTR %s; blast radius %d child incident(s). File the preventative fix that removes this toil.\n", mttr.Truncate(time.Second), len(children))
+		desc := c.forensics(ctx, inc, why) + fmt.Sprintf("\nPostmortem: MTTR %s; blast radius %d child incident(s). File the preventative fix that removes this toil.\n", mttr.Truncate(time.Second), blastRadius)
 		id, _, err := c.o.Beads.FileIncidentBead(ctx, inc.HubRepoID, IncidentBeadSpec{
 			Title:       watcher.TruncateUTF8("Postmortem: "+inc.Title, 200),
 			Description: watcher.TruncateUTF8(desc, maxBeadDescription),
@@ -1540,12 +1605,18 @@ func (c *WatcherCoordinator) selfMonitor(ctx context.Context, now time.Time) err
 		fp := "self:runner-offline:" + cmp.Or(strings.Join(g.tags, ","), "any")
 		if n > 0 {
 			delete(c.offlineSince, gk)
+			c.connected[gk] = true
 			errs = append(errs, c.resolveSelf(ctx, g.repo.HubRepoID, fp, "a matching watcher runner reconnected"))
 			continue
 		}
 		since, ok := c.offlineSince[gk]
 		if !ok {
+			// A group never connected since startup counts from startup; one
+			// that was connected counts from the tick it went offline.
 			since = c.started
+			if c.connected[gk] {
+				since = now
+			}
 			c.offlineSince[gk] = since
 		}
 		if now.Sub(since) < sm.RunnerOfflineAfter {

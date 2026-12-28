@@ -207,12 +207,31 @@ func (q QuietHours) QuietUntil(now time.Time) (time.Time, bool) {
 	if !in {
 		return time.Time{}, false
 	}
-	day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
-	until := day.Add(time.Duration(end) * time.Minute)
+	// Wall-clock construction keeps the end at HH:MM local across DST.
+	until := time.Date(local.Year(), local.Month(), local.Day(), end/60, end%60, 0, 0, loc)
 	if !until.After(local) {
-		until = day.AddDate(0, 0, 1).Add(time.Duration(end) * time.Minute)
+		until = time.Date(local.Year(), local.Month(), local.Day()+1, end/60, end%60, 0, 0, loc)
 	}
 	return until.UTC(), true
+}
+
+// scrubEvent scrubs every free-text field of ev before it is persisted in
+// hub_notification_log or delivered.
+func scrubEvent(ev NotifyEvent) NotifyEvent {
+	ev.Title = watcher.ScrubSummary(ev.Title)
+	ev.Summary = watcher.ScrubSummary(ev.Summary)
+	ev.Service = watcher.ScrubSummary(ev.Service)
+	ev.RunbookRef = watcher.ScrubSummary(ev.RunbookRef)
+	ev.URL = watcher.ScrubSummary(ev.URL)
+	ev.DedupKey = watcher.ScrubSummary(ev.DedupKey)
+	if len(ev.Fields) > 0 {
+		fields := make(map[string]string, len(ev.Fields))
+		for k, v := range ev.Fields {
+			fields[watcher.ScrubSummary(k)] = watcher.ScrubSummary(v)
+		}
+		ev.Fields = fields
+	}
+	return ev
 }
 
 // Notify routes ev to every matching notifier: a repeat of the same dedup key
@@ -225,8 +244,7 @@ func (n *NotifierHub) Notify(ctx context.Context, ev NotifyEvent) ([]hubstore.No
 	}
 	now := n.o.Now().UTC()
 	ev.Severity = normSeverity(ev.Severity)
-	ev.Title = watcher.ScrubSummary(ev.Title)
-	ev.Summary = watcher.ScrubSummary(ev.Summary)
+	ev = scrubEvent(ev)
 	if ev.OccurredAt.IsZero() {
 		ev.OccurredAt = now
 	}
