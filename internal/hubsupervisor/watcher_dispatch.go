@@ -300,7 +300,7 @@ func (d *WatchDispatcher) JobResult(ctx context.Context, clientID, sessionID str
 // is trusted to run the job, not to size what the hub stores.
 func scrubResult(r *hubpb.WatchJobResult) *hubpb.WatchJobResult {
 	out := &hubpb.WatchJobResult{
-		JobId: r.GetJobId(), Attempt: r.GetAttempt(), Status: r.GetStatus(), Severity: r.GetSeverity(),
+		JobId: r.GetJobId(), Attempt: r.GetAttempt(), Status: knownStatus(r.GetStatus()), Severity: r.GetSeverity(),
 		Summary: watcher.ScrubSummary(r.GetSummary()), FingerprintHint: watcher.TruncateUTF8(r.GetFingerprintHint(), 128),
 		DurationMs: r.GetDurationMs(), CompletedAt: r.GetCompletedAt(), Error: watcher.ScrubSummary(r.GetError()),
 		Truncated: r.GetTruncated(), PreCheckPassed: r.GetPreCheckPassed(), PostVerifyPassed: r.GetPostVerifyPassed(),
@@ -312,6 +312,17 @@ func scrubResult(r *hubpb.WatchJobResult) *hubpb.WatchJobResult {
 		out.Truncated = out.Truncated || trunc
 	}
 	return out
+}
+
+// knownStatus keeps a runner's status to the watcher.Status values; anything
+// else is an error.
+func knownStatus(s string) string {
+	switch watcher.Status(s) {
+	case watcher.StatusOK, watcher.StatusDegraded, watcher.StatusFailing, watcher.StatusSuppressed,
+		watcher.StatusError, watcher.StatusTimeout, watcher.StatusRefused:
+		return s
+	}
+	return WatchStatusError
 }
 
 // matches reports whether runner r can run a job of repoName needing plugin
@@ -360,6 +371,9 @@ func (d *WatchDispatcher) MatchingRunners(repoName, plugin string, tags []string
 // client id) and returns the job's reference; ErrNoWatchRunner when none can
 // take it. The outcome arrives later on the outcome handler.
 func (d *WatchDispatcher) Dispatch(_ context.Context, req WatchRequest) (WatchJobRef, error) {
+	if strings.TrimSpace(req.RepoName) == "" {
+		return WatchJobRef{}, errors.New("hubsupervisor: a watch job needs a repository")
+	}
 	spec, err := req.Spec.Encode()
 	if err != nil {
 		return WatchJobRef{}, err

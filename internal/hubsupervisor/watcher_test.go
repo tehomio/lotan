@@ -3,6 +3,7 @@ package hubsupervisor_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,7 +15,10 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/telemetry"
 	"github.com/tehomio/lotan/internal/watcher"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 // watchEnv is the incident engine over a real hub store: a WatchDispatcher
@@ -266,7 +270,21 @@ func TestTier1PlaybookOpensOneCardAndDispatchesOnlyAfterApproval(t *testing.T) {
 		t.Fatalf("approval_pending notifications = %v; want one for the card", got)
 	}
 
-	e.decide(cards[0], hubstore.ApprovalApproved, "oidc:admin")
+	// The decision event is lost (a full Host queue or a restart): the next
+	// Tick reconciles the decided card, and a late event changes nothing.
+	if err := e.st.ResolveApproval(e.ctx, hubstore.ApprovalDecision{ApprovalID: cards[0].ApprovalID, Status: hubstore.ApprovalApproved, DecidedBy: "oidc:admin", Now: e.clock.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	e.tick()
+	if n := len(r.jobs(watcher.JobKindRemediate)); n != 1 {
+		t.Fatalf("remediate jobs after the reconciling ticks = %d; want one", n)
+	}
+	decided, err := e.st.GetApproval(e.ctx, cards[0].ApprovalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.host.ApprovalDecided(e.ctx, decided)
 	jobs := r.jobs(watcher.JobKindRemediate)
 	if len(jobs) != 1 || jobs[0].GetApprovalId() != cards[0].ApprovalID {
 		t.Fatalf("remediate jobs = %v; want one carrying the approval", jobs)
@@ -530,13 +548,23 @@ func TestSelfMonitorOpensRunnerOfflineAndStaleCheckIncidents(t *testing.T) {
 	if in := e.incident("self:runner-offline:in-cluster"); in.Status != "resolved" {
 		t.Fatalf("offline incident = %s; want resolved on reconnect", in.Status)
 	}
-	e.clock.Advance(46 * time.Second) // the probe times out
-	e.tick()
-	e.clock.Advance(3 * time.Minute)
-	e.tick()
+	// Interval by interval, every probe times out: a synthesized timeout is
+	// no result, so the stale sev2 opens and never falsely resolves.
+	for i := range 4 {
+		e.clock.Advance(46 * time.Second) // the probe times out
+		e.tick()
+		if in, err := e.st.GetIncidentByFingerprint(e.ctx, repoID, "self:check-stale:api"); err != nil || in.Status != "open" {
+			t.Fatalf("interval %d: stale incident = %+v, %v; want open while every probe times out", i, in, err)
+		}
+		e.clock.Advance(14 * time.Second) // the next interval dispatches again
+		e.tick()
+	}
+	if n := len(r.jobs(watcher.JobKindProbe)); n < 4 {
+		t.Fatalf("probe jobs = %d; want one per interval", n)
+	}
 	stale := e.incident("self:check-stale:api")
-	if stale.Severity != "sev2" || stale.Status != "open" {
-		t.Fatalf("stale incident = %+v; want an open sev2", stale)
+	if stale.Severity != "sev2" || stale.Status != "open" || stale.ResolvedCount != 0 {
+		t.Fatalf("stale incident = %+v; want an open sev2 never resolved by a timeout", stale)
 	}
 	e.report(r, e.lastJob(r, watcher.JobKindProbe, "api"), &hubpb.WatchJobResult{Status: "ok"})
 	e.tick()
@@ -882,5 +910,112 @@ func TestNotifierHubScrubsEveryEventFieldBeforePersistingOrDelivering(t *testing
 	delivered, _ := json.Marshal(ops.got(""))
 	if len(rows) != 1 || strings.Contains(rows[0].PayloadJSON+rows[0].DedupKey, secret) || strings.Contains(string(delivered), secret) {
 		t.Fatalf("rows %+v, delivered %s; want the secret scrubbed everywhere", rows, delivered)
+	}
+}
+
+// openGauge collects lotan.incident.open by (repo, severity, state).
+func openGauge(t *testing.T, r *sdkmetric.ManualReader) map[string]int64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	if err := r.Collect(context.Background(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]int64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			g, ok := m.Data.(metricdata.Gauge[int64])
+			if m.Name != telemetry.MetricIncidentOpen || !ok {
+				continue
+			}
+			for _, dp := range g.DataPoints {
+				repo, _ := dp.Attributes.Value(telemetry.AttrIncidentRepo)
+				sev, _ := dp.Attributes.Value(telemetry.AttrIncidentSeverity)
+				state, _ := dp.Attributes.Value(telemetry.AttrIncidentState)
+				out[repo.AsString()+"|"+sev.AsString()+"|"+state.AsString()] = dp.Value
+			}
+		}
+	}
+	return out
+}
+
+func TestOpenIncidentGaugeReturnsToZeroWhenItsLastIncidentResolves(t *testing.T) {
+	ctx := context.Background()
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(ctx) })
+	clock := &fakeClock{now: watchStart}
+	c, err := hubsupervisor.NewWatcherCoordinator(hubsupervisor.WatcherCoordinatorOptions{
+		Store: newStore(t), Now: clock.Now, Metrics: telemetry.NewIncidentRecorder(mp.Meter("test"), nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alert := hubsupervisor.AlertObservation{HubRepoID: repoID, Source: "am", Fingerprint: "fp-1", Service: "api", Severity: "sev2", Title: "api down"}
+	if _, err := c.RecordAlert(ctx, alert); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	key := repoID + "|sev2|open"
+	if got := openGauge(t, reader); got[key] != 1 {
+		t.Fatalf("open gauge = %v; want %s = 1", got, key)
+	}
+	alert.Resolved = true
+	if _, err := c.RecordAlert(ctx, alert); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := openGauge(t, reader); got[key] != 0 {
+		t.Fatalf("open gauge = %v; want %s back to 0 once its last incident resolved", got, key)
+	}
+}
+
+// resolveFailingStore fails every incident resolution.
+type resolveFailingStore struct{ hubstore.Store }
+
+var errResolveDown = errors.New("store down")
+
+func (resolveFailingStore) ResolveIncident(context.Context, string, string, string, time.Time) (hubstore.Incident, error) {
+	return hubstore.Incident{}, errResolveDown
+}
+
+func TestWatcherOperatorSeamsReturnTheirFailures(t *testing.T) {
+	ctx := context.Background()
+	chk := watchCheck("api")
+	c, err := hubsupervisor.NewWatcherCoordinator(hubsupervisor.WatcherCoordinatorOptions{
+		Settings: hubsupervisor.WatcherSettings{Enabled: true, Checks: map[string]hubsupervisor.WatchCheck{"api": chk}},
+		Store:    resolveFailingStore{newStore(t)}, Now: (&fakeClock{now: watchStart}).Now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := c.RecordAlert(ctx, hubsupervisor.AlertObservation{HubRepoID: repoID, Source: "am", Fingerprint: "fp-1", Severity: "sev3", Title: "down"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ResolveIncident(ctx, ch.Incident.IncidentID, "operator-1", ""); !errors.Is(err, errResolveDown) {
+		t.Fatalf("ResolveIncident = %v; want the store failure", err)
+	}
+	if err := c.RunCheck(ctx, "api"); !errors.Is(err, hubsupervisor.ErrNoWatchRunner) {
+		t.Fatalf("RunCheck without a dispatcher = %v; want ErrNoWatchRunner", err)
+	}
+
+	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: true, Checks: map[string]hubsupervisor.WatchCheck{"api": chk}}, hubsupervisor.QuietHours{})
+	if err := e.c.RunCheck(e.ctx, "api"); !errors.Is(err, hubsupervisor.ErrNoWatchRunner) {
+		t.Fatalf("RunCheck without a runner = %v; want ErrNoWatchRunner", err)
+	}
+	e.tick() // Tick still treats a missing runner as "stays due"
+	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
+	if err := e.c.RunCheck(e.ctx, "api"); err != nil {
+		t.Fatalf("RunCheck = %v; want the job dispatched", err)
+	}
+	if err := e.c.RunCheck(e.ctx, "api"); !errors.Is(err, hubsupervisor.ErrCheckInFlight) {
+		t.Fatalf("RunCheck while in flight = %v; want ErrCheckInFlight", err)
+	}
+	if n := len(r.jobs(watcher.JobKindProbe)); n != 1 {
+		t.Fatalf("probe jobs = %d; want one", n)
 	}
 }

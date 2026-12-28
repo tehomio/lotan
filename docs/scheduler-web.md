@@ -1027,7 +1027,9 @@ The `WatcherCoordinator` runs every hub tick:
   `runner_tags` for `runner_offline_after` (counted from hub start, or from
   when the last matching runner dropped) opens the sev1
   `self:runner-offline:<tags>` incident (`source_kind = "self"`). A check
-  without a result for `check_stale_multiplier` intervals opens the sev2
+  without a real probe result (`ok`, `degraded`, `failing` or `suppressed`;
+  a job that times out, is refused or errors does not count) for
+  `check_stale_multiplier` intervals opens the sev2
   `self:check-stale:<check>` incident. Both resolve on recovery.
 
 The `NotifierHub` delivers to each enabled `[notifiers.*]` whose `events`,

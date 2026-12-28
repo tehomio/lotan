@@ -452,6 +452,10 @@ func (s *Service) attachWatch(ctx context.Context, c *conn) (chan<- *hubpb.Conne
 	if err != nil || (mode != modeWatcherRunner && (mode != modeWorker || caps == nil)) {
 		return nil, func() {}
 	}
+	if mode == modeWorker && strings.TrimSpace(repoName) == "" {
+		// A worker runs only its own repository's watch jobs.
+		return nil, func() {}
+	}
 	detach := w.AttachRunner(WatchRunner{
 		ClientID: c.clientID, SessionID: c.sessionID, Mode: mode, RepoName: repoName, Host: host, Capabilities: caps,
 		Send: func(msg *hubpb.ConnectResponse) error {

@@ -551,7 +551,7 @@ func (h *Host) RunFlow(ctx context.Context, name string) error {
 // or rejected) when the incident engine is hosted, are queued; others are
 // ignored. If the
 // buffer is full, the decision is dropped with a warning and settled on the
-// next periodic deploy or release pipeline tick.
+// next periodic deploy, release pipeline or incident engine tick.
 func (h *Host) QueueApprovalDecided(a hubstore.Approval) {
 	if a.Kind != supervisorflows.DeployCardKind && !h.releaseApproval(a) && !h.incidentApproval(a) {
 		return

@@ -1096,7 +1096,8 @@ which journals the agent's lifetime and forwards signals.
   it by a deadline, and reports every outcome to the `WatcherCoordinator`. It
   is never a bead dispatcher. It re-scrubs and re-bounds each runner result,
   because the hub trusts a runner to run a job, not to size what the hub
-  stores. `WatcherCoordinator` (run slot and wake flow `watcher`) runs the
+  stores. A job without a repository is rejected, and a `worker`-mode runner
+  registered without one never attaches. `WatcherCoordinator` (run slot and wake flow `watcher`) runs the
   `[watcher.checks.*]` patrols and folds their results and every push alert
   into the incident ledger. It links blast-radius children under an open root
   over `[watcher.topology]` and suppresses their cards, beads and
@@ -1105,12 +1106,17 @@ which journals the agent's lifetime and forwards signals.
   playbook's `allowed_params` allowlist, cooldown with backoff, attempt window
   and circuit breaker. It then needs an `incident-remediate` approval card
   unless the playbook sets `require_approval = false`. `Host` routes decided
-  `incident-remediate` cards to `WatcherCoordinator.ApprovalDecided`. Tier 2
+  `incident-remediate` cards to `WatcherCoordinator.ApprovalDecided`, and
+  every `Tick` applies the same logic to any `pending_approval` action whose
+  card was already decided, withdrawn or deleted, so a dropped decision event
+  never strands an incident in `awaiting_approval`. Tier 2
   files or updates one `incident-fp:<key>` bead and wakes the supervisor
   (`incident-escalated`). It also runs the `[watcher.postmortem]` loop
   (`postmortem-fp:<key>` bead, `incident-postmortem` wake) and
   `[watcher.self_monitor]`, which opens the hub's own `self:*` incidents for
-  an offline runner group or a stale check. `NotifierHub` is the one outbound
+  an offline runner group or a stale check (only a real probe outcome, not a
+  `timeout`, `refused` or `error` job end, counts as a fresh result).
+  `NotifierHub` is the one outbound
   path for incident events, pending incident approvals, postmortems and
   thin-supervisor `needs_decision` escalations. It routes each to the
   matching `[notifiers.*]` by event, minimum severity and repository,
@@ -2169,6 +2175,13 @@ unavailable instead of running the agent unsandboxed.
   Any other result, a refusal, a lost runner or a deadline abort opens the
   circuit for `circuit_breaker_duration` and escalates. A job no matching
   runner can take (`ErrNoWatchRunner`) fails its remediation the same way.
+  The operator seams return their failures: `ResolveIncident` returns the
+  store error, and `RunCheck` returns `ErrCheckInFlight` while the check's
+  job runs and an error wrapping `ErrNoWatchRunner` when no dispatcher or
+  runner can take it (a patrol `Tick` keeps the check due instead). An admin
+  `Remediate` on an incident awaiting approval keeps its pending card when
+  the circuit, cooldown or attempt window would hold the run. A runner's
+  result status outside the `watcher.Status` values is stored as `error`.
 
 ### Warn and continue
 
@@ -2186,8 +2199,10 @@ unavailable instead of running the agent unsandboxed.
   `304` loses no run.
 - **Notifications.** `internal/notify` never returns an error to the caller.
 - **Incident engine.** `WatcherCoordinator.Tick` runs every pass (deadline
-  sweep, expired-remediation reconcile, patrols, self-monitor, notification
-  flush) and joins their errors; one failing part never skips the others. A
+  sweep, expired-remediation and decided-card reconcile, patrols,
+  self-monitor, notification flush, open-incident gauge, which returns a
+  `(repo, severity, status)` series to 0 once it has no active incident) and
+  joins their errors; one failing part never skips the others. A
   Tier 2 or postmortem bead that cannot be filed is logged and the incident
   still escalates, notifies and wakes. `NotifierHub` records a failed or
   unregistered-plugin delivery as a `failed` `hub_notification_log` row and
