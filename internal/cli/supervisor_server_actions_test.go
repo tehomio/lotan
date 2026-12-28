@@ -49,6 +49,7 @@ func (r *actionHubRecorder) got() (method, uri, auth, body string, hits int) {
 }
 
 // @spec-ref: openspec/specs/lotan/cli/spec.md#Server-backed PR override merge, branch sync, and dependency filters in `lotan supervisor pr`
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Server-backed `lotan supervisor pr ready` CLI verb
 // @spec-ref: openspec/specs/lotan/cli/spec.md#Thin supervisor read-only inspection and governed remediation CLI verbs
 func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) {
 	for _, tc := range []struct {
@@ -99,6 +100,20 @@ func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) 
 			name: "pr closeout", wantMethod: "POST", wantURI: "/api/v1/repos/r1/prs/12/closeout",
 			args: []string{"pr", "closeout", "--hub-repo", "r1", "--head-sha", "abc", "12"}, wantBody: `{"headSha":"abc"}`,
 			reply: `{"accepted":true,"number":12}`, wantText: "closeout of #12 accepted",
+		},
+		{
+			name: "pr ready", wantMethod: "POST", wantURI: "/api/v1/repos/r1/prs/12/ready",
+			args:     []string{"pr", "ready", "--hub-repo", "r1", "--head-sha", "abcdef1", "--reason", "green after fix", "--bead", "b-7", "--approval", "pr-ready-0123456789abcdef", "12"},
+			wantBody: `{"headSha":"abcdef1","reason":"green after fix","beadId":"b-7","approvalId":"pr-ready-0123456789abcdef"}`,
+			reply:    `{"ready":true,"number":12,"headSha":"abcdef1","alreadyReady":false,"beadId":"b-7","approvalId":"pr-ready-0123456789abcdef"}`,
+			wantText: "marked #12 ready at abcdef1",
+		},
+		{
+			name: "pr ready already", wantMethod: "POST", wantURI: "/api/v1/repos/r1/prs/12/ready",
+			args:     []string{"pr", "ready", "--hub-repo", "r1", "--head-sha", "abcdef1", "--reason", "confirm", "12"},
+			wantBody: `{"headSha":"abcdef1","reason":"confirm"}`,
+			reply:    `{"ready":true,"number":12,"headSha":"abcdef1","alreadyReady":true}`,
+			wantText: "#12 was already ready at abcdef1",
 		},
 		{
 			name: "deploy run", wantMethod: "POST", wantURI: "/api/v1/repos/r1/deploy",
@@ -317,6 +332,13 @@ func TestSupervisorServerActionsExitNonZeroWithTheHubsReason(t *testing.T) {
 	if code != exitHubRefused || !strings.Contains(out, `"exitCode":3`) || !strings.Contains(errOut, "deploy-failed") {
 		t.Fatalf("failed deploy = exit %d stdout %q stderr %q", code, out, errOut)
 	}
+
+	// approval-required refusal prints a hint naming the approval id.
+	startActionHub(t, http.StatusConflict, `{"error":"approval-required","message":"PR #12 carries gate:draft-pr","approvalId":"pr-ready-0123456789abcdef","approval":"pending"}`)
+	code, out, errOut = runCapture(t, "supervisor", "pr", "ready", "--hub-repo", "r1", "--head-sha", "abcdef1", "--reason", "green", "12")
+	if code != exitHubRefused || out != "" || !strings.Contains(errOut, "approval-required") || !strings.Contains(errOut, "pr-ready-0123456789abcdef") {
+		t.Fatalf("approval-required = exit %d stdout %q stderr %q, want exit %d naming approval-required and approvalId", code, out, errOut, exitHubRefused)
+	}
 }
 
 func TestSupervisorServerActionsFailWithoutAReachableHub(t *testing.T) {
@@ -348,6 +370,10 @@ func TestSupervisorServerActionsRefuseMalformedCommandsBeforeCallingTheHub(t *te
 		{"bead", "create", "--hub-repo", "r1", "--title", "t", "--metadata", "[1]"},     // metadata is not an object
 		{"bead", "create", "--hub-repo", "r1", "--title", "t", "--due", "next tuesday"}, // due is not a date
 		{"bead", "unblock", "--hub-repo", "r1", "b-1"},                                  // no reason
+		{"pr", "ready", "--hub-repo", "r1", "--head-sha", "abc", "12"},                  // no reason
+		{"pr", "ready", "--hub-repo", "r1", "--reason", "ok", "12"},                     // no head-sha
+		{"pr", "ready", "--head-sha", "abc", "--reason", "ok", "12"},                    // no hub-repo
+		{"pr", "ready", "--hub-repo", "r1", "--head-sha", "abc", "--reason", "ok", "0"}, // non-positive PR number
 		{"bead", "unblock", "--hub-repo", "r1", "--reason", "go"},                       // no bead
 		{"pr", "merge", "--hub-repo", "r1", "--head-sha", "abc", "not-a-number"},        // bad PR number
 		{"pr", "merge", "--hub-repo", "r1", "12"},                                       // no head sha

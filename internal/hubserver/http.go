@@ -627,6 +627,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/merge", s.handlePRMerge)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/closeout", s.handlePRCloseout)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/update-branch", s.handlePRUpdateBranch)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/ready", s.handlePRReady)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive", s.handleEpicAcceptanceWaive)
 	m.HandleFunc("GET /api/v1/repos/{repoId}/release-train", s.handleReleaseTrain)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-train/open", s.handleReleaseTrainOpen)

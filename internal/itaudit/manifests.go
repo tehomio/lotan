@@ -695,6 +695,7 @@ var repoManifest = Manifest{
 		"POST /api/v1/repos/{repoId}/prs/{number}/merge":                          {Auth: AuthAdmin, Coverage: "it:IT-HUB-02,IT-HUB-21,IT-HUB-24"},
 		"POST /api/v1/repos/{repoId}/prs/{number}/closeout":                       {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
 		"POST /api/v1/repos/{repoId}/prs/{number}/update-branch":                  {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
+		"POST /api/v1/repos/{repoId}/prs/{number}/ready":                          {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
 		"POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive":             {Auth: AuthAdmin, Coverage: "it:IT-HUB-13"},
 		"GET /api/v1/repos/{repoId}/release-train":                                {Auth: AuthAdmin, Coverage: "it:IT-HUB-02,IT-HUB-21"},
 		"POST /api/v1/repos/{repoId}/release-train/open":                          {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
