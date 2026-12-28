@@ -313,3 +313,22 @@ func TestAgyProvidersValidateAgainstTheAgyTierLadder(t *testing.T) {
 		}
 	})
 }
+
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
+func TestWorkerProfilesMergeFieldByFieldAcrossLayers(t *testing.T) {
+	root, explicit := writeLayers(t, "", agyPiWorker, "[worker.profiles.pi]\nresearch_command = ['pi', '--research']\n")
+	cfg, err := Load(root, explicit)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	pi := cfg.Worker.Profiles["pi"]
+	if want := (StringList{"pi", "--model", "{model}", "{grants}"}); !reflect.DeepEqual(pi.Command, want) {
+		t.Errorf("pi command = %q, want the first layer's %q", pi.Command, want)
+	}
+	if want := (StringList{"pi", "--research"}); !reflect.DeepEqual(pi.ResearchCommand, want) {
+		t.Errorf("pi research_command = %q, want %q", pi.ResearchCommand, want)
+	}
+	if len(cfg.Worker.Profiles["agy"].Command) == 0 {
+		t.Error("agy profile lost by the later layer")
+	}
+}

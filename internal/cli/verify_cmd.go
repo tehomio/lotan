@@ -147,7 +147,7 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 			findings = append(findings, *finding)
 		}
 		if !overlayRefused && cfgErr == nil && piHarness(cfg) {
-			if finding := verifyPiSettings(rs.layout.RepoRoot, true, roots, cfg.Usage.AuthKeys); finding != nil {
+			if finding := verifyPiSettings(rs.layout.RepoRoot, true, roots, piAuthKeys(cfg)); finding != nil {
 				findings = append(findings, *finding)
 			}
 		}
@@ -177,7 +177,7 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 			findings = append(findings, *finding)
 		}
 		if !overlayRefused && cfgErr == nil && piHarness(cfg) {
-			if finding := verifyPiSettings(rs.layout.RepoRoot, false, assetroots.Roots{}, cfg.Usage.AuthKeys); finding != nil {
+			if finding := verifyPiSettings(rs.layout.RepoRoot, false, assetroots.Roots{}, piAuthKeys(cfg)); finding != nil {
 				findings = append(findings, *finding)
 			}
 		}
@@ -511,6 +511,18 @@ func verifySandbox(cfg config.Config, consumer bool) (*verifyFinding, *verifyFin
 // piHarness reports whether Pi is among the configured worker harnesses (the default).
 func piHarness(cfg config.Config) bool {
 	return cfg.Worker.Harness == "" || cfg.Worker.HasHarness(config.WorkerHarnessPi)
+}
+
+// piAuthKeys is the auth_keys providers Pi can route: agy providers are served
+// by the agy harness and never rendered into .pi/settings.json.
+func piAuthKeys(cfg config.Config) []string {
+	var keys []string
+	for _, p := range cfg.Usage.AuthKeys {
+		if config.ProviderHarnessCompatible(p, config.WorkerHarnessPi) {
+			keys = append(keys, p)
+		}
+	}
+	return keys
 }
 
 // verifyPiSettings compares .pi/settings.json with what activating the repo's
