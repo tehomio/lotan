@@ -657,6 +657,12 @@ func answerForWake(s *RuntimeState, cand EscalationRecord) (AnswerMemory, bool) 
 	return AnswerMemory{}, false
 }
 
+// wakeSuggestedAction extracts FactSuggestedAction from e.Facts.
+func wakeSuggestedAction(e supervisorflows.WakeException) string {
+	action, _ := e.Facts[supervisorflows.FactSuggestedAction].(string)
+	return strings.TrimSpace(action)
+}
+
 // wakeRecord is the needs_decision escalation exception e opens, classified
 // from its facts.
 func wakeRecord(e supervisorflows.WakeException, tracked bool, now time.Time) EscalationRecord {
@@ -668,8 +674,8 @@ func wakeRecord(e supervisorflows.WakeException, tracked bool, now time.Time) Es
 		Disposition: EscalationDispositionNeedsDecision,
 		CreatedAt:   now.UTC(), UpdatedAt: now.UTC(),
 	}
-	if action, _ := e.Facts[supervisorflows.FactSuggestedAction].(string); strings.TrimSpace(action) != "" {
-		rec.SuggestedAction = scrubEscalationText(strings.TrimSpace(action), maxEscalationFieldBytes)
+	if action := wakeSuggestedAction(e); action != "" {
+		rec.SuggestedAction = scrubEscalationText(action, maxEscalationFieldBytes)
 	} else if e.Severity == supervisorflows.WakeApproval {
 		rec.SuggestedAction = EscalationActionReply
 	}

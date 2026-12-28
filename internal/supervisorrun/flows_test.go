@@ -540,9 +540,26 @@ func TestOwnerDecisionWakesOpenEscalationWithoutWakingLLM(t *testing.T) {
 		if err := g.runner.Send(context.Background(), Input{Kind: InputWake, Exception: &e}); err != nil {
 			t.Fatal(err)
 		}
-		recs := g.escalations(func(r []EscalationRecord) bool { return len(r) == 1 })
-		if !recs[0].NeedsDecision() || recs[0].Kind != supervisorflows.WakeParkedNeedsHuman {
-			t.Fatalf("escalation = %+v, want needs_decision parked-needs-human", recs[0])
+		planBlocked := supervisorflows.WakeException{
+			Kind: "release-plan-blocked", Severity: supervisorflows.WakeEscalate,
+			Repo: "tehomio/lotan", Target: "plan-1",
+			Summary: "Release plan plan-1 is approved but blocked by release_hold",
+			Facts: map[string]any{
+				supervisorflows.FactSuggestedAction: supervisorflows.OwnerDecisionAction,
+				supervisorflows.FactRecommendation:  "Lift release_hold or cancel plan-1.",
+			},
+		}.Normalize("release-pipeline", g.clock.Now())
+		if err := g.runner.Send(context.Background(), Input{Kind: InputWake, Exception: &planBlocked}); err != nil {
+			t.Fatal(err)
+		}
+		recs := g.escalations(func(r []EscalationRecord) bool { return len(r) == 2 })
+		for _, rec := range recs {
+			if !rec.NeedsDecision() {
+				t.Fatalf("escalation %s = %+v, want needs_decision", rec.Kind, rec)
+			}
+		}
+		if recs[0].Kind != supervisorflows.WakeParkedNeedsHuman || recs[1].SuggestedAction != supervisorflows.OwnerDecisionAction {
+			t.Fatalf("escalations = %+v, want parked-needs-human and owner-decision release-plan-blocked", recs)
 		}
 		g.settle()
 		g.sync()
