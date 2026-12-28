@@ -11,7 +11,7 @@ suite — runbooks, orchestration prose, role definitions, executable formulas,
 the scripts and schema those formulas use, and the adapter render inputs — as
 **one gzipped tar**, `payload.tar.gz`. The `lotan` subcommands `init`
 (tevel-g0xvi.13), `verify` (tevel-g0xvi.8) and `update` (tevel-g0xvi.11)
-consume it through `Entries()`, `Digest()` and `Roots()` and nothing else.
+consume it through `Entries()`, `Digest()`, `Roots()` and `HarnessBundle()` and nothing else.
 
 ## Roots and exclusions
 
@@ -178,6 +178,25 @@ runs against whatever archive is already on disk, so it can be stale: that is
 accepted, because running `mise run go:generate` (not a comparison of the
 archive with the source tree) is the guarantee that the archive is current.
 
+### Per-harness runtime bundle completeness
+
+Each worker harness that ships a runtime bundle declares its required entries
+once, in `archive.HarnessBundles`: `pi` needs
+`.lotan/harness/pi/extensions/lotan/index.js`; `agy` needs
+`.lotan/harness/gemini/plugins/lotan/{plugin.json,hooks.json,index.cjs}`. A
+required file that is missing or empty fails closed, with an error naming the
+harness and every offending path:
+
+- `go generate` (`gen`) refuses to write an archive whose collected tree lacks
+  any harness's bundle, and `gen -check` refuses an incomplete tree or an
+  incomplete archive. Both check every harness, not only the configured ones.
+- `payload.HarnessBundle(harness)` returns copies of the embedded entries under
+  that harness's bundle directory after the same check, and errors on a harness
+  with no bundle.
+- `lotan verify` (in a repository whose config loads) calls it for each of `pi`
+  and `agy` listed in `[worker] harnesses` and reports a failing `harness-bundle`
+  finding when the embedded payload is incomplete.
+
 Nobody owns, prepares or commits the archive or the bundle: a plan lists no
 file for either, and a contract written before this change that says to
 regenerate or commit one is satisfied by the Go suite passing.
@@ -342,6 +361,7 @@ Consumers (`internal/install`'s `Verify` and `Shadowed`, through the `verify` co
 - `Digest(e) string` — lowercase hex sha256 of the content.
 - `Roots() []string` — a copy of `archive.Roots`.
 - `Compressed() []byte` — a copy of the embedded bytes.
+- `HarnessBundle(harness string) ([]archive.Entry, error)` — the embedded entries of one harness's runtime bundle, after the completeness check under [Per-harness runtime bundle completeness](#per-harness-runtime-bundle-completeness).
 
 ### Per-scope expected set
 

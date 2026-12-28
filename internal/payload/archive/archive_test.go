@@ -622,3 +622,98 @@ func TestIsCoreFormulaAcceptsLotanPrefixesOnly(t *testing.T) {
 		}
 	}
 }
+
+func bundleFixture() []Entry {
+	var es []Entry
+	for _, b := range HarnessBundles {
+		for _, name := range b.Required {
+			es = append(es, Entry{Path: b.Dir + "/" + name, Content: []byte("x")})
+		}
+	}
+	es = append(es, Entry{Path: ".lotan/personas/p.md", Content: []byte("p")})
+	return es
+}
+
+func TestHarnessBundleFailsClosed(t *testing.T) {
+	const (
+		piIndex  = ".lotan/harness/pi/extensions/lotan/index.js"
+		agyIndex = ".lotan/harness/gemini/plugins/lotan/index.cjs"
+		agyHooks = ".lotan/harness/gemini/plugins/lotan/hooks.json"
+	)
+	drop := func(p string) func([]Entry) []Entry {
+		return func(es []Entry) []Entry {
+			var out []Entry
+			for _, e := range es {
+				if e.Path != p {
+					out = append(out, e)
+				}
+			}
+			return out
+		}
+	}
+	empty := func(p string) func([]Entry) []Entry {
+		return func(es []Entry) []Entry {
+			out := append([]Entry(nil), es...)
+			for i := range out {
+				if out[i].Path == p {
+					out[i].Content = nil
+				}
+			}
+			return out
+		}
+	}
+	tests := []struct {
+		name    string
+		mutate  func([]Entry) []Entry
+		harness string
+		wantErr []string // substrings; none means accepted
+	}{
+		{"complete pi", nil, HarnessPi, nil},
+		{"complete agy", nil, HarnessAgy, nil},
+		{"unknown harness", nil, "codex", []string{`harness "codex" has no runtime bundle`}},
+		{"missing pi index.js", drop(piIndex), HarnessPi, []string{"pi runtime bundle", piIndex + " (missing)"}},
+		{"missing agy index.cjs", drop(agyIndex), HarnessAgy, []string{"agy runtime bundle", agyIndex + " (missing)"}},
+		{"empty agy index.cjs", empty(agyIndex), HarnessAgy, []string{agyIndex + " (empty)"}},
+		{"names every missing agy file", func(es []Entry) []Entry { return drop(agyHooks)(drop(agyIndex)(es)) }, HarnessAgy, []string{agyIndex, agyHooks}},
+		{"pi bundle does not need the agy files", drop(agyIndex), HarnessPi, nil},
+		{"agy bundle does not need the pi files", drop(piIndex), HarnessAgy, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			es := bundleFixture()
+			if tc.mutate != nil {
+				es = tc.mutate(es)
+			}
+			got, err := HarnessBundle(es, tc.harness)
+			if len(tc.wantErr) == 0 {
+				if err != nil || len(got) == 0 {
+					t.Fatalf("got %v, %v; want the bundle entries", got, err)
+				}
+				for _, e := range got {
+					if !strings.Contains(e.Path, "/harness/") {
+						t.Fatalf("bundle carries a foreign entry %q", e.Path)
+					}
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("accepted %v", got)
+			}
+			for _, w := range tc.wantErr {
+				if !strings.Contains(err.Error(), w) {
+					t.Fatalf("error %q lacks %q", err, w)
+				}
+			}
+		})
+	}
+}
+
+func TestVerifyHarnessBundlesChecksEveryHarness(t *testing.T) {
+	if err := VerifyHarnessBundles(bundleFixture()); err != nil {
+		t.Fatal(err)
+	}
+	err := VerifyHarnessBundles([]Entry{{Path: ".lotan/personas/p.md", Content: []byte("p")}})
+	if err == nil || !strings.Contains(err.Error(), "pi runtime bundle") || !strings.Contains(err.Error(), "agy runtime bundle") {
+		t.Fatalf("want both harnesses named, got %v", err)
+	}
+}
