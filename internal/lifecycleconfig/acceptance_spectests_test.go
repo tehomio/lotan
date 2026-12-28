@@ -18,6 +18,7 @@ func defaultSpecTests() SpecTests {
 		SpecGlob:         Point[string]{"openspec/specs/**/spec.md", Core},
 		TestGlobs:        Point[[]string]{[]string{}, Core},
 		RunCommand:       Point[*string]{nil, Core},
+		CheckCommand:     Point[*string]{nil, Core},
 		CoverageMode:     Point[string]{"diff", Core},
 		RequireEverySpec: Point[bool]{false, Core},
 		WaiverFile:       Point[*string]{nil, Core},
@@ -42,6 +43,7 @@ func TestResolveAcceptanceAndSpecTestsLayerPrecedence(t *testing.T) {
 		SpecGlob:         Point[string]{DefaultSpecGlob, Core},
 		TestGlobs:        Point[[]string]{[]string{"**/*_test.go"}, Repo},
 		RunCommand:       Point[*string]{nil, HomeLocal},
+		CheckCommand:     Point[*string]{nil, Core},
 		CoverageMode:     Point[string]{"all", Global},
 		RequireEverySpec: Point[bool]{true, HomeLocal},
 		WaiverFile:       Point[*string]{strPtr(".agents/spec-waivers.toml"), Repo},
@@ -90,6 +92,7 @@ func TestResolveAcceptanceAndSpecTestsRefusals(t *testing.T) {
 		{"absolute spec glob", "[spec_tests]\nspec_glob = \"/specs/**\"\n", "spec_tests.spec_glob"},
 		{"bad coverage mode", "[spec_tests]\ncoverage_mode = \"some\"\n", "spec_tests.coverage_mode"},
 		{"multi-line run command", "[spec_tests]\nrun_command = \"a\\nb\"\n", "spec_tests.run_command"},
+		{"multi-line check command", "[spec_tests]\ncheck_command = \"a\\nb\"\n", "spec_tests.check_command"},
 		{"absolute waiver file", "[spec_tests]\nwaiver_file = \"/etc/waivers.toml\"\n", "spec_tests.waiver_file"},
 		{"traversal waiver file", "[spec_tests]\nwaiver_file = \"../waivers.toml\"\n", "spec_tests.waiver_file"},
 		{"unknown spec_tests key", "[spec_tests]\nbogus = 1\n", "bogus"},
@@ -101,4 +104,59 @@ func TestResolveAcceptanceAndSpecTestsRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle `[spec_tests]` table fields, validation, and layering
+func TestResolveSpecTestsCheckCommandLayeringAndClear(t *testing.T) {
+	t.Run("home-local overrides lower layers without executing", func(t *testing.T) {
+		opts := layeredFixture(t,
+			"[spec_tests]\ncheck_command = \"global-check\"\n",
+			"[spec_tests]\ncheck_command = \"repo-check\"\n",
+			"[spec_tests]\ncheck_command = \"python3 scripts/spec_check.py\"\n")
+		got, err := ResolveSpecTestsLayered(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := Point[*string]{strPtr("python3 scripts/spec_check.py"), HomeLocal}
+		if !reflect.DeepEqual(got.CheckCommand, want) {
+			t.Fatalf("CheckCommand = %+v, want %+v", got.CheckCommand, want)
+		}
+	})
+
+	t.Run("repo overrides global", func(t *testing.T) {
+		opts := layeredFixture(t,
+			"[spec_tests]\ncheck_command = \"global-check\"\n",
+			"[spec_tests]\ncheck_command = \"repo-check\"\n",
+			"")
+		got, err := ResolveSpecTestsLayered(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := Point[*string]{strPtr("repo-check"), Repo}
+		if !reflect.DeepEqual(got.CheckCommand, want) {
+			t.Fatalf("CheckCommand = %+v, want %+v", got.CheckCommand, want)
+		}
+	})
+
+	t.Run("empty string clears lower layer", func(t *testing.T) {
+		opts := layeredFixture(t,
+			"[spec_tests]\ncheck_command = \"global-check\"\n",
+			"[spec_tests]\ncheck_command = \"repo-check\"\n",
+			"[spec_tests]\ncheck_command = \"\"\n")
+		got, err := ResolveSpecTestsLayered(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := Point[*string]{nil, HomeLocal}
+		if !reflect.DeepEqual(got.CheckCommand, want) {
+			t.Fatalf("CheckCommand = %+v, want %+v", got.CheckCommand, want)
+		}
+	})
+
+	t.Run("multiline check_command is refused", func(t *testing.T) {
+		opts := layeredFixture(t, "", "", "[spec_tests]\ncheck_command = \"python3 a.py\\npython3 b.py\"\n")
+		if _, err := ResolveSpecTestsLayered(opts); err == nil || !strings.Contains(err.Error(), "spec_tests.check_command") {
+			t.Fatalf("ResolveSpecTestsLayered() error = %v, want refusal naming spec_tests.check_command", err)
+		}
+	})
 }

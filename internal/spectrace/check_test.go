@@ -425,3 +425,97 @@ func TestCheckReportIsDeterministic(t *testing.T) {
 		}
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability
+func TestCheckReportsDuplicateRequirements(t *testing.T) {
+	const dupSpec = "openspec/specs/app/dup/spec.md"
+	const dupTest = "tests/test_dup.py"
+
+	t.Run("exact duplicate heading", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRepo(t, dir, map[string]string{
+			dupSpec: "# dup\n\n## Requirements\n\n### Requirement: Token rotation\nFirst.\n\n### Requirement: Token rotation\nSecond.\n",
+			dupTest: "# @spec-ref: " + dupSpec + "#Token rotation\n",
+		})
+		r := check(t, dir, spectrace.Options{CoverageMode: spectrace.CoverageAll})
+		if r.ExitCode != spectrace.ExitFindings || len(r.Findings) != 1 {
+			t.Fatalf("exit=%d findings=%+v, want 1 duplicate-requirement finding", r.ExitCode, r.Findings)
+		}
+		f := r.Findings[0]
+		if f.Severity != spectrace.SeverityError || f.Rule != spectrace.RuleDuplicateRequirement ||
+			f.File != dupSpec || f.Line != 8 || f.SpecRef != dupSpec+"#Token rotation" {
+			t.Fatalf("finding = %+v, want error duplicate-requirement at %s:8 for %s#Token rotation", f, dupSpec, dupSpec)
+		}
+	})
+
+	t.Run("whitespace-normalized duplicate heading", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRepo(t, dir, map[string]string{
+			dupSpec: "# dup\n\n## Requirements\n\n### Requirement: Token rotation\nFirst.\n\n### Requirement:   Token\t  rotation  \nSecond.\n",
+			dupTest: "# @spec-ref: " + dupSpec + "#Token rotation\n",
+		})
+		r := check(t, dir, spectrace.Options{CoverageMode: spectrace.CoverageAll})
+		if r.ExitCode != spectrace.ExitFindings || len(r.Findings) != 1 {
+			t.Fatalf("exit=%d findings=%+v, want 1 duplicate-requirement finding", r.ExitCode, r.Findings)
+		}
+		f := r.Findings[0]
+		if f.Severity != spectrace.SeverityError || f.Rule != spectrace.RuleDuplicateRequirement ||
+			f.File != dupSpec || f.Line != 8 || f.SpecRef != dupSpec+"#Token rotation" {
+			t.Fatalf("finding = %+v, want error duplicate-requirement at %s:8 for %s#Token rotation", f, dupSpec, dupSpec)
+		}
+	})
+
+	t.Run("duplicate heading inside fenced code block is ignored", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRepo(t, dir, map[string]string{
+			dupSpec: "# dup\n\n## Requirements\n\n### Requirement: Token rotation\nFirst.\n\n```md\n### Requirement: Token rotation\n```\n\n~~~md\n### Requirement: Token   rotation\n~~~\n",
+			dupTest: "# @spec-ref: " + dupSpec + "#Token rotation\n",
+		})
+		r := check(t, dir, spectrace.Options{CoverageMode: spectrace.CoverageAll})
+		wantFindings(t, r, nil)
+	})
+}
+
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor
+func TestCheckIndexesAndDiffsNestedSpecs(t *testing.T) {
+	const spec3 = "openspec/specs/a/b/c/spec.md"
+	const spec4 = "openspec/specs/a/b/c/d/spec.md"
+	const nestedTest = "tests/test_nested.py"
+
+	base := map[string]string{
+		spec3: "# c\n\n## Requirements\n\n### Requirement: Deep three\nThree levels.\n",
+		spec4: "# d\n\n## Requirements\n\n### Requirement: Deep four\nFour levels.\n",
+		nestedTest: "# @spec-ref: " + spec3 + "#Deep three\n" +
+			"# @spec-ref: " + spec4 + "#Deep four\n",
+	}
+
+	dir, git := gitRepo(t, base)
+	r := check(t, dir, spectrace.Options{CoverageMode: spectrace.CoverageAll, RequireEverySpec: true})
+	wantFindings(t, r, nil)
+	if r.SpecsTotal != 2 || r.SpecsCovered != 2 || r.RequirementsTotal != 2 || r.RequirementsCovered != 2 {
+		t.Fatalf("counters = %+v", r)
+	}
+
+	// Modify a requirement in the 3-level spec without updating its test, and
+	// add an uncovered requirement to the 4-level spec.
+	writeRepo(t, dir, map[string]string{
+		spec3: "# c\n\n## Requirements\n\n### Requirement: Deep three\nThree levels revised.\n",
+		spec4: base[spec4] + "\n### Requirement: Deep four extra\nExtra.\n",
+	})
+	git("add", "-A")
+	git("commit", "-q", "-m", "nested spec edits")
+
+	wantFindings(t, check(t, dir, spectrace.Options{DiffBase: "main"}), []string{
+		"spec-drift " + spec3 + "#Deep three",
+		"uncovered-requirement " + spec4 + "#Deep four extra",
+	})
+
+	// Update the test file to cover the added requirement and review the drift.
+	writeRepo(t, dir, map[string]string{
+		nestedTest: base[nestedTest] + "# @spec-ref: " + spec4 + "#Deep four extra\n",
+	})
+	git("add", "-A")
+	git("commit", "-q", "-m", "cover nested edits")
+
+	wantFindings(t, check(t, dir, spectrace.Options{DiffBase: "main", RequireEverySpec: true}), nil)
+}

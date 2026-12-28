@@ -136,6 +136,9 @@ type index struct {
 	// canonical are the spec files matched by the spec glob, as opposed to
 	// capabilities only an active delta adds.
 	canonical map[string]bool
+	// problems holds structural defects discovered while indexing canonical
+	// specs (such as duplicate requirement headings in one file).
+	problems []problem
 }
 
 // deltaTarget maps openspec/changes/<change>/specs/<rest>/spec.md to
@@ -174,7 +177,14 @@ func buildIndex(fsys fs.FS, specGlob string) (*index, error) {
 		idx.canonical[f] = true
 		for _, s := range requirementSpans(src) {
 			key := refKey(f, s.Title)
-			if _, dup := idx.reqs[key]; dup {
+			if prev, dup := idx.reqs[key]; dup {
+				idx.problems = append(idx.problems, problem{
+					Rule:    RuleDuplicateRequirement,
+					File:    f,
+					Line:    s.Start,
+					Ref:     key,
+					Message: fmt.Sprintf("duplicate requirement %q (first defined on line %d)", s.Title, prev.Line),
+				})
 				continue
 			}
 			idx.reqs[key] = &Requirement{Key: key, SpecFile: f, Title: s.Title, Source: f, Line: s.Start}
