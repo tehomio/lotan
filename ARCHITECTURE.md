@@ -1232,17 +1232,34 @@ shapes:
 
 - **Crashed.** The recorded wrapper pid is gone (`ESRCH`), and no
   `worker.finished` or `worker.failed` arrived within
-  `guardrails.dead_worker_grace_seconds`.
+  `guardrails.dead_worker_grace_seconds`. The pid is probed only when the run
+  has a spawn token and `worker.started` arrived for the current attach.
+  Adopting a pane with a different wrapper clears the predecessor's pid in the
+  fold, so a dead predecessor never reads as this pane's crash.
 - **Unresponsive.** An ACP worker's `worker-heartbeat.json` for the current
   spawn token has not advanced for `stall.grace_seconds`, and the worker shows
-  no other sign of activity. A rate-limited worker is never unresponsive.
+  no other sign of activity. A rate-limited worker is never unresponsive, and
+  a heartbeat without a readable stamp is never stale.
 
-The scheduler journals `run.respawned` (`by: watchdog`) and ends the pane.
-Revive then re-dispatches the run with a fresh spawn token. The journal
-bounds replacements per episode; the next failure journals `run.exhausted`
-(reason `worker-watchdog`), and park hands the run to a person. A run at a
-merge or deploy step, or with revive off, is parked without replacement. The
-watchdog treats an inconclusive probe as alive: replacing a live worker
+Before acting, the scheduler re-checks the run against its freshly read
+journal. A worker that reported its exit after the board snapshot is left to
+the dead-worker and reap phases.
+
+The scheduler then journals `run.respawned` (`by: watchdog`) and ends the
+pane. Revive re-dispatches the run with a fresh spawn token. The journal
+bounds replacements per episode. In these cases the scheduler instead
+journals `run.exhausted` (reason `worker-watchdog`), and park hands the run to
+a person:
+
+- The next failure after the bound.
+- A run at a merge or deploy step, or with revive off.
+- A pane the scheduler refuses to end: the home pane, or a pane that is not
+  one of this fleet's worker panes. No `run.respawned` is written, so the run
+  is never stranded behind a pending replacement.
+- A pane ended for replacement that is still open after a five-minute grace
+  (`workerReplacementGrace`), for example a close that silently did nothing.
+
+The watchdog treats an inconclusive probe as alive: replacing a live worker
 discards work in flight. Reported exits stay with the dead-worker phase,
 vanished panes with revive, and fully silent panes with the spawn-budget
 backstop. See [the input-failures reference](./docs/scheduler-input-failures-2.md).
