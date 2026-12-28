@@ -121,6 +121,7 @@ func TestWorkerHarnessesRefusals(t *testing.T) {
 			[]string{"[worker.profiles.pi] command"}},
 		"profile for an unlisted harness": {"[worker]\nharnesses = ['pi']\n[worker.profiles.claude]\ncommand = ['claude']\n", []string{"[worker.profiles.claude]", "harnesses"}},
 		"agy --server":                    {"[worker]\nharnesses = ['agy']\n[worker.profiles.agy]\ncommand = ['agy', 'acp', '--server']\n", []string{"[worker]", "--server"}},
+		"agy --server=<value>":            {"[worker]\nharness = 'agy'\ncommand = ['agy', 'acp', '--server=http://127.0.0.1:9999', '{grants}']\n", []string{"[worker]", "--server"}},
 		"agy without acp":                 {"[worker]\nharness = 'agy'\ncommand = ['agy', '--model', '{model}']\n", []string{"[worker]", "acp"}},
 		"agy executable":                  {"[worker]\nharness = 'agy'\ncommand = ['pi', 'acp']\n", []string{"[worker]", "agy"}},
 		"profile argv is checked for its harness": {"[worker]\nharnesses = ['agy', 'pi']\n[worker.profiles.agy]\ncommand = " + agyCommand + "\n[worker.profiles.pi]\ncommand = ['claude']\n",

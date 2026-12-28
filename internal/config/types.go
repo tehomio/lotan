@@ -1524,6 +1524,12 @@ func requireHarnessCommand(harness string, argv []string, binding string) ([]str
 	return argv, nil
 }
 
+// IsAgyServerFlag reports whether arg is agy's --server flag, bare or as
+// --server=<value>.
+func IsAgyServerFlag(arg string) bool {
+	return arg == "--server" || strings.HasPrefix(arg, "--server=")
+}
+
 // requireAgyACP checks an agy argv: argv[0] is agy or a literal absolute path
 // to it, argv[1] is the acp subcommand, and --server is never passed.
 func requireAgyACP(argv []string, binding string) error {
@@ -1534,7 +1540,7 @@ func requireAgyACP(argv []string, binding string) error {
 	if len(argv) < 2 || argv[1] != "acp" {
 		return errs.Configf("[worker] %s for harness agy must run the acp subcommand (agy acp ...)", binding)
 	}
-	if slices.Contains(argv[2:], "--server") {
+	if slices.ContainsFunc(argv[2:], IsAgyServerFlag) {
 		return errs.Configf("[worker] %s for harness agy must not pass --server: the worker runs agy acp per session", binding)
 	}
 	return nil

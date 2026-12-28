@@ -18,7 +18,6 @@ const EnvAgyFamily = "LOTAN_AGY_FAMILY"
 const (
 	agySubcommand        = "acp"
 	agyProcessPerSession = "--process-per-session"
-	agyServerFlag        = "--server"
 	agyModelFlag         = "--model"
 	agyEffortFlag        = "--effort"
 	agyAddDirFlag        = "--add-dir"
@@ -62,7 +61,7 @@ func (agyAdapter) BuildLaunch(tmpl []string, lc LaunchContext) ([]string, map[st
 	// build treats its first template element as the executable; the real
 	// executable and the acp subcommand lead the argv, ahead of the flags.
 	argv = append([]string{tmpl[0]}, argv...)
-	if slices.ContainsFunc(argv[2:], isAgyServerFlag) {
+	if slices.ContainsFunc(argv[2:], config.IsAgyServerFlag) {
 		return nil, nil, errors.New("harness: agy acp must not pass --server")
 	}
 	return argv, agyEnv(lc), nil
@@ -102,14 +101,10 @@ func requireAgyACPTemplate(tmpl []string) error {
 	if len(tmpl) < 2 || tmpl[1] != agySubcommand {
 		return errors.New("harness: agy command must run the acp subcommand (agy acp ...)")
 	}
-	if slices.ContainsFunc(tmpl[2:], isAgyServerFlag) {
+	if slices.ContainsFunc(tmpl[2:], config.IsAgyServerFlag) {
 		return errors.New("harness: agy acp must not pass --server")
 	}
 	return nil
-}
-
-func isAgyServerFlag(arg string) bool {
-	return arg == agyServerFlag || strings.HasPrefix(arg, agyServerFlag+"=")
 }
 
 // AgyACPLaunchSpec is a worker's expanded `agy acp` argv split into what the
@@ -162,6 +157,9 @@ func ParseAgyACPWorkerArgv(argv []string) (AgyACPLaunchSpec, error) {
 		case agyEffortFlag:
 			spec.Effort = value
 		default:
+			if arg == agyProcessPerSession && slices.Contains(spec.SubprocessArgv[2:], arg) {
+				continue
+			}
 			spec.SubprocessArgv = append(spec.SubprocessArgv, arg)
 			if agyValueFlags[name] && !inline {
 				spec.SubprocessArgv = append(spec.SubprocessArgv, value)
