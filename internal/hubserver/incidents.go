@@ -513,7 +513,7 @@ func (s *Server) incidentTransition(w http.ResponseWriter, r *http.Request, acti
 		return
 	}
 	id := r.PathValue("incidentId")
-	ev := AuditEvent{Repo: repo.HubRepoID, Action: action, Target: id, Detail: map[string]any{"note": body.Note}}
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: action, Target: id, Detail: map[string]any{"note": security.ScrubLine(body.Note, maxActionReasonBytes)}}
 	if _, ok := s.incidentOf(w, r, st, repo, &ev); !ok {
 		return
 	}

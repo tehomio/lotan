@@ -824,10 +824,17 @@ func TestHeldTier1ResumesOnceItsHoldExpiresAndBackoffNeverOverflows(t *testing.T
 func TestApprovedCardForMissingOrDisabledPlaybookOrWatcherFailsClosed(t *testing.T) {
 	disabled := syncPlaybook()
 	disabled.Enabled = false
+	// "gone" (no such playbook) and "sync" (a disabled one) run under an
+	// enabled watcher so the playbook guards, not the watcher guard, refuse;
 	// "live" is an enabled playbook under `[watcher] enabled = false`.
-	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Remediations: map[string]hubsupervisor.WatchRemediation{"sync": disabled, "live": syncPlaybook()}}, hubsupervisor.QuietHours{})
-	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
-	for _, playbook := range []string{"gone", "sync", "live"} {
+	enabled := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: true, Remediations: map[string]hubsupervisor.WatchRemediation{"sync": disabled}}, hubsupervisor.QuietHours{})
+	off := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: false, Remediations: map[string]hubsupervisor.WatchRemediation{"live": syncPlaybook()}}, hubsupervisor.QuietHours{})
+	runners := []*fakeWatchRunner{attachWatchRunner(enabled.d, "run-1", repoID, inCluster, []string{"http"}), attachWatchRunner(off.d, "run-1", repoID, inCluster, []string{"http"})}
+	for _, c := range []struct {
+		playbook string
+		e        *watchEnv
+	}{{"gone", enabled}, {"sync", enabled}, {"live", off}} {
+		playbook, e := c.playbook, c.e
 		up, err := e.st.UpsertIncident(e.ctx, hubstore.Incident{HubRepoID: repoID, Fingerprint: "check:" + playbook, Source: playbook, SourceKind: "probe",
 			CheckName: playbook, Severity: "sev2", Title: playbook + " failing", LastSeenAt: watchStart})
 		if err != nil {
@@ -849,8 +856,10 @@ func TestApprovedCardForMissingOrDisabledPlaybookOrWatcherFailsClosed(t *testing
 			t.Fatalf("%s: action %s, incident %+v; want the action failed and the incident escalated to a bead", playbook, act.Status, in)
 		}
 	}
-	if n := len(r.jobs(watcher.JobKindRemediate)); n != 0 {
-		t.Fatalf("remediate jobs = %d; want none for a missing or disabled playbook or watcher", n)
+	for _, r := range runners {
+		if n := len(r.jobs(watcher.JobKindRemediate)); n != 0 {
+			t.Fatalf("remediate jobs = %d; want none for a missing or disabled playbook or watcher", n)
+		}
 	}
 }
 

@@ -210,6 +210,9 @@ func TestManualRemediateAndRunCheckGoThroughTheCoordinator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(rows) == 0 {
+		t.Fatal("no audit rows to check for a leaked parameter value")
+	}
 	for _, row := range rows {
 		if strings.Contains(row.Reason, "987654321") || strings.Contains(row.DetailJSON, "987654321") {
 			t.Fatalf("audit row %s %s leaks a parameter value: %q %s", row.Action, row.Outcome, row.Reason, row.DetailJSON)
@@ -260,32 +263,68 @@ func TestManualRemediateAndRunCheckGoThroughTheCoordinator(t *testing.T) {
 }
 
 func TestManualRemediateWithoutRunnerFailsClosedWithoutTrippingTheCircuit(t *testing.T) {
-	h := newHTTPEnv(t)
-	url := h.incidentURL + "/remediate"
-	h.runner.detach()
+	// Every way no runner can take the job (none attached, one held, one with
+	// no free slot) refuses the same: 503 no-runner, no job, and the pending
+	// card, its action and the incident stand untouched.
+	for _, c := range []struct {
+		name  string
+		setup func(h *httpEnv)
+	}{
+		{"detached", func(h *httpEnv) { h.runner.detach() }},
+		{"held", func(h *httpEnv) {
+			h.d.RunnerCapacity(h.ctx, h.runner.clientID, h.runner.session, &hubpb.WatchRunnerCapacity{HoldReason: "maintenance"})
+		}},
+		{"full", func(h *httpEnv) {
+			h.d.RunnerCapacity(h.ctx, h.runner.clientID, h.runner.session, &hubpb.WatchRunnerCapacity{
+				Capabilities: &hubpb.WatchRunnerCapabilities{Plugins: []string{"http"}, Tags: inCluster, MaxConcurrent: 1},
+			})
+			if _, err := h.d.Dispatch(h.ctx, hubsupervisor.WatchRequest{RepoName: repoID, Plugin: "http", Tags: inCluster, Kind: watcher.JobKindProbe, Spec: watcher.JobSpec{}}); err != nil {
+				t.Fatalf("filling the runner: %v", err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHTTPEnv(t)
+			url := h.incidentURL + "/remediate"
+			c.setup(h)
 
-	if code, resp := h.do(http.MethodPost, url, h.admin, `{"params":{"download_id":"0123456789abcdef"}}`); code != http.StatusServiceUnavailable || !strings.Contains(resp, "no-runner") {
-		t.Fatalf("remediate without a runner = %d %s, want 503 no-runner", code, resp)
-	}
-	rows, _ := h.st.ListAudit(h.ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "incident.remediate.request"})
-	if len(rows) != 1 || rows[0].Outcome != hubstore.AuditFailed {
-		t.Fatalf("remediate audit = %+v; want one failed row", rows)
-	}
-	// Nothing was recorded: no new action (so no cooldown), no circuit, no
-	// escalation, and the pending card with its pending action still stands.
-	acts, _ := h.st.ListIncidentActions(h.ctx, hubstore.IncidentActionFilter{IncidentID: h.incidentID})
-	in := h.incident("check:prowlarr")
-	if card, _ := h.st.GetApproval(h.ctx, h.cards()[0].ApprovalID); len(acts) != 1 || acts[0].Status != "pending_approval" || in.CircuitOpenUntil != nil || in.Status != "awaiting_approval" || in.BeadID != "" || card.Status != hubstore.ApprovalPending {
-		t.Fatalf("actions %+v, incident %+v, card %s; want only the pending card action and no circuit", acts, in, card.Status)
-	}
+			if code, resp := h.do(http.MethodPost, url, h.admin, `{"params":{"download_id":"0123456789abcdef"}}`); code != http.StatusServiceUnavailable || !strings.Contains(resp, "no-runner") {
+				t.Fatalf("remediate without a runner = %d %s, want 503 no-runner", code, resp)
+			}
+			if n := len(h.runner.jobs(watcher.JobKindRemediate)); n != 0 {
+				t.Fatalf("a refused remediation dispatched %d jobs", n)
+			}
+			rows, err := h.st.ListAudit(h.ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "incident.remediate.request"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 || rows[0].Outcome != hubstore.AuditFailed {
+				t.Fatalf("remediate audit = %+v; want one failed row", rows)
+			}
+			// Nothing was recorded: no new action (so no cooldown), no circuit, no
+			// escalation, and the pending card with its pending action still stands.
+			acts, err := h.st.ListIncidentActions(h.ctx, hubstore.IncidentActionFilter{IncidentID: h.incidentID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			card, err := h.st.GetApproval(h.ctx, h.cards()[0].ApprovalID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := h.incident("check:prowlarr")
+			if len(acts) != 1 || acts[0].Status != "pending_approval" || in.CircuitOpenUntil != nil || in.Status != "awaiting_approval" || in.BeadID != "" || card.Status != hubstore.ApprovalPending {
+				t.Fatalf("actions %+v, incident %+v, card %s; want only the pending card action and no circuit", acts, in, card.Status)
+			}
 
-	// With a runner back the same request goes straight through.
-	h.runner = attachWatchRunner(h.d, "run-2", repoID, inCluster, []string{"http"})
-	if code, resp := h.do(http.MethodPost, url, h.admin, `{"params":{"download_id":"0123456789abcdef"}}`); code != http.StatusAccepted {
-		t.Fatalf("remediate with a runner = %d %s, want 202", code, resp)
-	}
-	if n := len(h.runner.jobs(watcher.JobKindRemediate)); n != 1 {
-		t.Fatalf("remediate jobs = %d, want one", n)
+			// With a runner that can take it the same request goes straight through.
+			h.runner = attachWatchRunner(h.d, "run-2", repoID, inCluster, []string{"http"})
+			if code, resp := h.do(http.MethodPost, url, h.admin, `{"params":{"download_id":"0123456789abcdef"}}`); code != http.StatusAccepted {
+				t.Fatalf("remediate with a runner = %d %s, want 202", code, resp)
+			}
+			if n := len(h.runner.jobs(watcher.JobKindRemediate)); n != 1 {
+				t.Fatalf("remediate jobs = %d, want one", n)
+			}
+		})
 	}
 }
 

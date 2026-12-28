@@ -198,6 +198,7 @@ var _ WatcherStore = hubstore.Store(nil)
 type WatchJobDispatcher interface {
 	Dispatch(ctx context.Context, req WatchRequest) (WatchJobRef, error)
 	MatchingRunners(repoName, plugin string, tags []string) int
+	AvailableRunners(repoName, plugin string, tags []string) int
 	Sweep(ctx context.Context)
 	SetOutcomeHandler(fn func(ctx context.Context, o WatchOutcome))
 }
@@ -1352,9 +1353,11 @@ func (c *WatcherCoordinator) remediationTags(pb WatchRemediation) []string {
 	return c.o.Settings.Providers[pb.Provider].RunnerTags
 }
 
-// runnerFor reports whether a connected runner matches playbook pb for repo.
+// runnerFor reports whether a connected runner could take a job of playbook pb
+// for repo now: it matches, is not held and has a free slot, exactly what
+// Dispatch requires.
 func (c *WatcherCoordinator) runnerFor(repo hubstore.Repo, pb WatchRemediation) bool {
-	return c.o.Dispatcher != nil && c.o.Dispatcher.MatchingRunners(repo.RepoName, pb.Plugin, c.remediationTags(pb)) > 0
+	return c.o.Dispatcher != nil && c.o.Dispatcher.AvailableRunners(repo.RepoName, pb.Plugin, c.remediationTags(pb)) > 0
 }
 
 // dispatchRemediation sends the Tier 1 job; a send failure fails the action.
@@ -1947,7 +1950,10 @@ func (c *WatcherCoordinator) Remediate(ctx context.Context, incidentID, actor st
 	}
 	pb.Unattended = true
 	// Refuse before anything is withdrawn or recorded when no runner can take
-	// the job: it must not set a cooldown or trip the circuit.
+	// the job (a held or full runner cannot): it must not set a cooldown, trip
+	// the circuit or touch the pending card. A runner lost between this check
+	// and the dispatch leaves the card withdrawn and the incident open, which
+	// a repeat request settles.
 	if repo := c.repoOf(ctx, inc.HubRepoID); !c.runnerFor(repo, pb) {
 		return fmt.Errorf("watcher: no connected runner matches playbook %q: %w", chk.Remediation, ErrNoWatchRunner)
 	}
