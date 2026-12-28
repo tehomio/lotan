@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -204,7 +205,7 @@ func redactAuditJSON(b []byte) string {
 			return string(out)
 		}
 	}
-	out, _ := json.Marshal(map[string]string{"redacted": redact.Secrets(string(b))})
+	out, _ := json.Marshal(map[string]string{"redacted": security.ScrubText(string(b), 0)})
 	return string(out)
 }
 
@@ -218,9 +219,29 @@ func redactJSONStrings(v any) any {
 		}
 		return t
 	case map[string]any:
+		// Keys visit in order so a collision after scrubbing keeps the first
+		// value and suffixes later ones instead of dropping a field.
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
 		out := make(map[string]any, len(t))
-		for k, e := range t {
-			out[security.ScrubLine(k, 0)] = redactJSONStrings(e)
+		for _, k := range keys {
+			sk := security.ScrubLine(k, 0)
+			for n := 2; ; n++ {
+				if _, taken := out[sk]; !taken {
+					break
+				}
+				sk = fmt.Sprintf("%s#%d", security.ScrubLine(k, 0), n)
+			}
+			// A credential-named key hides its string value whatever the
+			// value looks like (as redact.Secrets did on the encoded text).
+			if s, ok := t[k].(string); ok && s != "" && redact.Secrets(k+"=x") != redact.Secrets(k)+"=x" {
+				out[sk] = redact.Placeholder
+			} else {
+				out[sk] = redactJSONStrings(t[k])
+			}
 		}
 		return out
 	}

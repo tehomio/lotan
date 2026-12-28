@@ -297,11 +297,18 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	var (
 		watchDispatcher *hubsupervisor.WatchDispatcher
 		incidents       *hubsupervisor.WatcherCoordinator
+		// srv is created below (hubserver.New needs these); the approvals hook
+		// reads it late, like the closures that follow.
+		srv *hubserver.Server
 	)
 	incidentMetrics := telemetry.NewIncidentRecorder(tel.Meter(), telemetry.NewIncidentLabelLimiter())
 	if supCfg != nil {
 		watchDispatcher = hubsupervisor.NewWatchDispatcher(hubsupervisor.WatchDispatcherOptions{Metrics: incidentMetrics, Log: log})
-		if incidents, err = supCfg.incidentEngine(store, watchDispatcher, trackers, incidentMetrics, log); err != nil {
+		if incidents, err = supCfg.incidentEngine(store, watchDispatcher, trackers, incidentMetrics, func(hubRepoID string) {
+			if srv != nil {
+				srv.Registry().PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
+			}
+		}, log); err != nil {
 			_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
 			return 1
 		}
@@ -315,7 +322,6 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	// assigned before srv.Serve and the loops start, ahead of any request or
 	// loop that runs them.
 	var (
-		srv      *hubserver.Server
 		host     *hubsupervisor.Host
 		closer   *hubcloseout.Runner
 		epicTips *epicTips

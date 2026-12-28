@@ -608,7 +608,9 @@ func (s *Server) handleWatcherRunCheck(w http.ResponseWriter, r *http.Request) {
 
 type incidentRemediateRequest struct {
 	Params map[string]any `json:"params"`
-	Note   string         `json:"note"`
+	// Note is the admin's reason; it is recorded (scrubbed) in the audit row
+	// only, the backend receives the actor and parameters.
+	Note string `json:"note"`
 }
 
 // handleIncidentRemediate serves POST /api/v1/repos/{repoId}/incidents/{incidentId}/remediate

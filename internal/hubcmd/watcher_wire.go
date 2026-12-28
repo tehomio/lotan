@@ -183,14 +183,15 @@ func incidentBeadTracker(trackers hubdispatch.TrackerFunc) func(hubstore.Repo) (
 // NotifierHub) for the hub: patrol checks and Tier 1 jobs go through
 // dispatcher, state lives in store (the NotifyStore, so every write publishes
 // an `incidents` SSE event), Tier 2 and postmortem beads are filed through
-// trackers.
-func (c SupervisorConfig) incidentEngine(store hubstore.Store, dispatcher *hubsupervisor.WatchDispatcher, trackers hubdispatch.TrackerFunc, metrics *telemetry.IncidentRecorder, log *slog.Logger) (*hubsupervisor.WatcherCoordinator, error) {
+// trackers. onApprovals publishes the `approvals` SSE event of an incident
+// card the engine opens or withdraws.
+func (c SupervisorConfig) incidentEngine(store hubstore.Store, dispatcher *hubsupervisor.WatchDispatcher, trackers hubdispatch.TrackerFunc, metrics *telemetry.IncidentRecorder, onApprovals func(hubRepoID string), log *slog.Logger) (*hubsupervisor.WatcherCoordinator, error) {
 	notifier, err := c.notifierHub(store, metrics, log)
 	if err != nil {
 		return nil, err
 	}
 	o := hubsupervisor.WatcherCoordinatorOptions{
-		Settings: c.watcherSettings(), Store: store, Notifier: notifier, Metrics: metrics, Log: log,
+		Settings: c.watcherSettings(), Store: store, Notifier: notifier, Metrics: metrics, OnApprovalsChange: onApprovals, Log: log,
 	}
 	if dispatcher != nil {
 		o.Dispatcher = dispatcher

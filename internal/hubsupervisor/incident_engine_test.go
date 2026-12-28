@@ -31,6 +31,8 @@ type httpEnv struct {
 	runner      *fakeWatchRunner
 	incidentURL string
 	incidentID  string
+	// stream is the admin's SSE stream, open before the incident's card.
+	stream *bufio.Scanner
 }
 
 const httpAdminToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -56,6 +58,7 @@ func newHTTPEnvOver(t *testing.T, enabled bool) *httpEnv {
 		Incidents:       hubsupervisor.IncidentEngine{Coordinator: func() *hubsupervisor.WatcherCoordinator { return e.c }},
 		ApprovalDecided: e.host.ApprovalDecided,
 	})
+	e.approvals.bind(func(hubRepoID string) { srv.Registry().PublishHubChange(hubserver.ChangeApprovals, hubRepoID) })
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	sup, _, err := hubserver.MintToken(e.ctx, e.st, "sup", hubserver.RoleSupervisor, []string{"*"}, e.clock.Now())
@@ -72,6 +75,7 @@ func newHTTPEnvOver(t *testing.T, enabled bool) *httpEnv {
 		}
 		h.incidentID = up.Incident.IncidentID
 	} else {
+		h.stream = h.events(httpAdminToken)
 		// Two failing probes open the incident and its approval card.
 		e.probe(h.runner, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: goodParams})
 		e.clock.Advance(time.Minute)
@@ -116,8 +120,8 @@ func (h *httpEnv) events(token string) *bufio.Scanner {
 	return bufio.NewScanner(resp.Body)
 }
 
-// awaitIncidents reads the stream until an `incidents` event for repoID.
-func awaitIncidents(t *testing.T, sc *bufio.Scanner) {
+// awaitEvent reads the stream until an event of kind for repoID.
+func awaitEvent(t *testing.T, sc *bufio.Scanner, kind string) {
 	t.Helper()
 	event := ""
 	for sc.Scan() {
@@ -125,7 +129,7 @@ func awaitIncidents(t *testing.T, sc *bufio.Scanner) {
 		switch {
 		case strings.HasPrefix(line, "event: "):
 			event = strings.TrimPrefix(line, "event: ")
-		case strings.HasPrefix(line, "data: ") && event == "incidents":
+		case strings.HasPrefix(line, "data: ") && event == kind:
 			var d struct {
 				HubRepoID string `json:"hubRepoId"`
 			}
@@ -134,7 +138,7 @@ func awaitIncidents(t *testing.T, sc *bufio.Scanner) {
 			}
 		}
 	}
-	t.Fatalf("event stream ended before an incidents event: %v", sc.Err())
+	t.Fatalf("event stream ended before a %s event: %v", kind, sc.Err())
 }
 
 func TestIncidentRemediateCardIsApprovedOverHTTPAndDispatchesTheWatchJob(t *testing.T) {
@@ -153,7 +157,7 @@ func TestIncidentRemediateCardIsApprovedOverHTTPAndDispatchesTheWatchJob(t *test
 		t.Fatalf("a refused approval dispatched %d jobs", n)
 	}
 
-	stream := h.events(h.admin)
+	awaitEvent(t, h.stream, "approvals") // opening the card published its approvals change
 	if code, body := h.do(http.MethodPost, decide, h.admin, `{"decision":"approve"}`); code != http.StatusOK {
 		t.Fatalf("admin approval = %d %s, want 200", code, body)
 	}
@@ -161,7 +165,7 @@ func TestIncidentRemediateCardIsApprovedOverHTTPAndDispatchesTheWatchJob(t *test
 	if len(jobs) != 1 || jobs[0].GetApprovalId() != cards[0].ApprovalID {
 		t.Fatalf("remediate jobs = %v; want exactly one carrying the approval", jobs)
 	}
-	awaitIncidents(t, stream) // the coordinator's writes reach SSE through the NotifyStore
+	awaitEvent(t, h.stream, "incidents") // the coordinator's writes reach SSE through the NotifyStore
 	h.report(h.runner, jobs[0], &hubpb.WatchJobResult{Status: "ok", PreCheckPassed: true, PostVerifyPassed: true})
 
 	code, body := h.do(http.MethodGet, h.incidentURL, h.supervisor, "")
@@ -223,8 +227,10 @@ func TestManualRemediateAndRunCheckGoThroughTheCoordinator(t *testing.T) {
 	if code, _ := h.do(http.MethodPost, url, h.supervisor, `{"params":{"download_id":"0123456789abcdef"}}`); code != http.StatusForbidden {
 		t.Fatalf("supervisor remediate = %d, want 403", code)
 	}
-	// The admin's call is the approval: the pending card is withdrawn and the
-	// Tier 1 job goes out.
+	// The admin's call is the approval: the pending card is withdrawn (and its
+	// approvals change published, after the one of opening it) and the Tier 1
+	// job goes out.
+	awaitEvent(t, h.stream, "approvals")
 	if code, resp := h.do(http.MethodPost, url, h.admin, `{"params":{"download_id":"0123456789abcdef"}}`); code != http.StatusAccepted {
 		t.Fatalf("remediate = %d %s, want 202", code, resp)
 	}
@@ -234,6 +240,7 @@ func TestManualRemediateAndRunCheckGoThroughTheCoordinator(t *testing.T) {
 	if card, _ := h.st.GetApproval(h.ctx, h.cards()[0].ApprovalID); card.Status != hubstore.ApprovalWithdrawn {
 		t.Fatalf("card after a manual remediation = %s, want withdrawn", card.Status)
 	}
+	awaitEvent(t, h.stream, "approvals")
 	// A second request while the attempt runs is held.
 	if code, resp := h.do(http.MethodPost, url, h.admin, `{"params":{"download_id":"0123456789abcdef"}}`); code != http.StatusConflict || !strings.Contains(resp, "remediation-held") {
 		t.Fatalf("remediate while running = %d %s, want 409 remediation-held", code, resp)

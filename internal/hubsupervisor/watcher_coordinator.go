@@ -294,6 +294,10 @@ type WatcherCoordinatorOptions struct {
 	// Wake delivers a supervisor wake; Host sets it to its EmitWake when nil.
 	Wake    func(ctx context.Context, e supervisorflows.WakeException)
 	Metrics *telemetry.IncidentRecorder
+	// OnApprovalsChange is called with the repository after the coordinator
+	// opens or withdraws an incident-remediate card (the Hub's `approvals`
+	// SSE update); nil publishes nothing.
+	OnApprovalsChange func(hubRepoID string)
 	// Tick is Host's cadence for the coordinator; zero is DefaultWatcherTick.
 	Tick time.Duration
 	Now  func() time.Time
@@ -926,6 +930,13 @@ func (c *WatcherCoordinator) episodeSince(ctx context.Context, inc hubstore.Inci
 	return err == nil && n > 0
 }
 
+// approvalsChanged publishes the approvals change of an incident card.
+func (c *WatcherCoordinator) approvalsChanged(hubRepoID string) {
+	if c.o.OnApprovalsChange != nil {
+		c.o.OnApprovalsChange(hubRepoID)
+	}
+}
+
 // withdrawPending withdraws inc's pending Tier 1 card and suppresses its
 // action, returning an awaiting incident to open.
 func (c *WatcherCoordinator) withdrawPending(ctx context.Context, inc hubstore.Incident, why string) {
@@ -936,8 +947,12 @@ func (c *WatcherCoordinator) withdrawPending(ctx context.Context, inc hubstore.I
 	now := c.now()
 	for _, a := range acts {
 		if a.ApprovalID != "" {
-			if err := c.o.Store.WithdrawApproval(ctx, a.ApprovalID, IncidentActor, why, now); err != nil && !errors.Is(err, hubstore.ErrApprovalNotPending) {
-				c.o.Log.Warn("watcher: withdrawing an incident card failed", "approval", a.ApprovalID, "err", err)
+			if err := c.o.Store.WithdrawApproval(ctx, a.ApprovalID, IncidentActor, why, now); err != nil {
+				if !errors.Is(err, hubstore.ErrApprovalNotPending) {
+					c.o.Log.Warn("watcher: withdrawing an incident card failed", "approval", a.ApprovalID, "err", err)
+				}
+			} else {
+				c.approvalsChanged(inc.HubRepoID)
 			}
 		}
 		a.Status, a.ErrorMessage, a.CompletedAt = actionSuppressed, why, &now
@@ -1320,6 +1335,7 @@ func (c *WatcherCoordinator) requestApproval(ctx context.Context, inc hubstore.I
 			c.o.Log.Warn("watcher: opening an incident-remediate card failed", "incident", inc.IncidentID, "err", err)
 			return
 		}
+		c.approvalsChanged(inc.HubRepoID)
 	}
 	if existing, err := c.o.Store.GetIncidentActionByApproval(ctx, card.ApprovalID); err == nil {
 		act = existing

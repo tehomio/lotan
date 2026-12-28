@@ -36,6 +36,8 @@ type watchEnv struct {
 	notes   *fakeNotifier
 	tracker *fakeDoltTracker
 	sink    *fakeSink
+	// approvals is the coordinator's OnApprovalsChange hook, bound late.
+	approvals *fakeApprovalsHook
 }
 
 var watchStart = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
@@ -65,8 +67,9 @@ func newWatchEnvOver(t *testing.T, wrap func(hubstore.Store) hubstore.Store, s h
 		QuietHours: quiet, Plugins: reg, Store: st, Now: clock.Now,
 	})
 	tracker := newFakeDoltTracker("r1")
+	approvals := &fakeApprovalsHook{}
 	c, err := hubsupervisor.NewWatcherCoordinator(hubsupervisor.WatcherCoordinatorOptions{
-		Settings: s, Store: st, Dispatcher: d, Notifier: nh, Now: clock.Now,
+		Settings: s, Store: st, Dispatcher: d, Notifier: nh, Now: clock.Now, OnApprovalsChange: approvals.changed,
 		Beads: &hubsupervisor.DoltIncidentBeads{Repos: st, Trackers: func(hubstore.Repo) (hubsupervisor.IncidentBeadTracker, error) { return tracker, nil }},
 	})
 	if err != nil {
@@ -74,7 +77,7 @@ func newWatchEnvOver(t *testing.T, wrap func(hubstore.Store) hubstore.Store, s h
 	}
 	sink := &fakeSink{}
 	host := newHost(t, hubsupervisor.Options{Incidents: c, Sink: sink, Now: clock.Now})
-	return &watchEnv{t: t, ctx: context.Background(), st: st, clock: clock, d: d, c: c, host: host, notes: notes, tracker: tracker, sink: sink}
+	return &watchEnv{t: t, ctx: context.Background(), st: st, clock: clock, d: d, c: c, host: host, notes: notes, tracker: tracker, sink: sink, approvals: approvals}
 }
 
 func (e *watchEnv) tick() {
@@ -991,15 +994,6 @@ func TestOpenIncidentGaugeReturnsToZeroWhenItsLastIncidentResolves(t *testing.T)
 	if got := openGauge(t, reader); got[key] != 0 {
 		t.Fatalf("open gauge = %v; want %s back to 0 once its last incident resolved", got, key)
 	}
-}
-
-// resolveFailingStore fails every incident resolution.
-type resolveFailingStore struct{ hubstore.Store }
-
-var errResolveDown = errors.New("store down")
-
-func (resolveFailingStore) ResolveIncident(context.Context, string, string, string, time.Time) (hubstore.Incident, error) {
-	return hubstore.Incident{}, errResolveDown
 }
 
 func TestWatcherOperatorSeamsReturnTheirFailures(t *testing.T) {
