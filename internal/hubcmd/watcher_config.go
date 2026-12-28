@@ -706,6 +706,9 @@ func parseWatcherProvider(prefix string, raw watcherProviderTable) (WatcherProvi
 			return WatcherProviderConfig{}, err
 		}
 	}
+	if raw.Plugin != "external-http" && (raw.SecretFile != "" || raw.SecretEnv != "") {
+		return WatcherProviderConfig{}, fmt.Errorf("%s: secret_file and secret_env are only allowed when plugin = \"external-http\" (use secret_ref for target service credentials)", prefix)
+	}
 	secretFile, err := validateExclusiveSecretSources(prefix, raw.SecretRef, raw.SecretFile, raw.SecretEnv)
 	if err != nil {
 		return WatcherProviderConfig{}, err
@@ -743,7 +746,7 @@ func parseWatcherCheck(
 	if raw.Enabled != nil {
 		enabled = *raw.Enabled
 	}
-	repo := strings.TrimSpace(raw.Repo)
+	repo := strings.ToLower(strings.TrimSpace(raw.Repo))
 	if hasControl(raw.Repo) || (enabled && repo == "") {
 		return WatcherCheckConfig{}, fmt.Errorf("%s.repo must be a non-empty repository without control characters", prefix)
 	}
@@ -828,7 +831,7 @@ func parseWatcherRemediation(
 	if raw.Enabled != nil {
 		enabled = *raw.Enabled
 	}
-	repo := strings.TrimSpace(raw.Repo)
+	repo := strings.ToLower(strings.TrimSpace(raw.Repo))
 	if hasControl(raw.Repo) || (enabled && repo == "") {
 		return WatcherRemediationConfig{}, fmt.Errorf("%s.repo must be a non-empty repository without control characters", prefix)
 	}

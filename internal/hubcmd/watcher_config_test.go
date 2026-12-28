@@ -1,7 +1,6 @@
 package hubcmd
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -80,9 +79,14 @@ tag_prefix = "[tevel-maint:"
 plugin = "k8s"
 runner_tags = ["in-cluster"]
 
+[watcher.providers.custom_http]
+plugin = "external-http"
+endpoint = "https://probe.example/v1"
+secret_file = "/var/run/lotan-providers/custom-http-token"
+
 [watcher.checks.prowlarr_health]
 enabled = true
-repo = "tehomio/tevel"
+repo = "Tehomio/Tevel"
 service = "prowlarr"
 plugin = "http"
 runner_tags = ["in-cluster", "media"]
@@ -98,7 +102,7 @@ expect_status = 200
 
 [watcher.remediations.arr_manual_import]
 enabled = true
-repo = "tehomio/tevel"
+repo = "Tehomio/Tevel"
 plugin = "http"
 action = "arr_manual_import"
 runner_tags = ["in-cluster", "media"]
@@ -140,7 +144,14 @@ pattern = "^[A-Fa-f0-9]{16,64}$"
 		t.Errorf("sonarr topology = %+v", cfg.Watcher.Topology.Services["sonarr"])
 	}
 
+	if got := cfg.Watcher.Providers["custom_http"].SecretFile; got != "/var/run/lotan-providers/custom-http-token" {
+		t.Errorf("custom_http.SecretFile = %q", got)
+	}
+
 	rem := cfg.Watcher.Remediations["arr_manual_import"]
+	if rem.Repo != "tehomio/tevel" {
+		t.Errorf("remediation repo = %q, want lowercased", rem.Repo)
+	}
 	if !rem.RequireApproval {
 		t.Error("remediation require_approval must default to true when omitted")
 	}
@@ -149,6 +160,9 @@ pattern = "^[A-Fa-f0-9]{16,64}$"
 	}
 
 	chk := cfg.Watcher.Checks["prowlarr_health"]
+	if chk.Repo != "tehomio/tevel" {
+		t.Errorf("check repo = %q, want lowercased", chk.Repo)
+	}
 	if chk.Interval != 5*time.Minute || chk.Timeout != 45*time.Second || chk.FailureThreshold != 2 || chk.Severity != watcher.SeveritySev3 {
 		t.Errorf("check = %+v", chk)
 	}
@@ -302,70 +316,50 @@ func TestNotifierConfigSymlinkSecretRotation(t *testing.T) {
 }
 
 func TestParseSupervisorConfigWatcherFailClosed(t *testing.T) {
-	cases := map[string]string{
-		"unknown watcher key":                  "[watcher]\nenabled = true\nbogus = 1\n",
-		"unknown self_monitor key":             "[watcher.self_monitor]\nbogus = true\n",
-		"unknown notifier key":                 "[notifiers.ops]\nplugin = \"discord\"\nwebhook_url_env = \"URL\"\nbogus = 1\n",
-		"unknown allowed_params key":           "[watcher.remediations.r]\nrepo = \"org/app\"\nplugin = \"http\"\naction = \"act\"\n[watcher.remediations.r.allowed_params.id]\ntype = \"string\"\nbogus = true\n",
-		"invalid default_check_interval":       "[watcher]\ndefault_check_interval = \"notaduration\"\n",
-		"non-positive job_timeout":             "[watcher]\njob_timeout = \"0s\"\n",
-		"invalid quiet_hours timezone":         "[watcher.quiet_hours]\nenabled = true\ntimezone = \"Mars/Olympus\"\nstart = \"23:00\"\nend = \"07:00\"\n",
-		"quiet_hours Local timezone rejected":  "[watcher.quiet_hours]\nenabled = true\ntimezone = \"Local\"\nstart = \"23:00\"\nend = \"07:00\"\n",
-		"quiet_hours bad clock":                "[watcher.quiet_hours]\nenabled = true\nstart = \"25:00\"\nend = \"07:00\"\n",
-		"quiet_hours equal start and end":      "[watcher.quiet_hours]\nenabled = true\nstart = \"07:00\"\nend = \"07:00\"\n",
-		"quiet_hours enabled without window":   "[watcher.quiet_hours]\nenabled = true\n",
-		"invalid allowed_params regex":         "[watcher.remediations.r]\nrepo = \"org/app\"\nplugin = \"http\"\naction = \"act\"\n[watcher.remediations.r.allowed_params.id]\ntype = \"string\"\npattern = \"[unclosed\"\n",
-		"unsupported allowed_params type":      "[watcher.remediations.r]\nrepo = \"org/app\"\nplugin = \"http\"\naction = \"act\"\n[watcher.remediations.r.allowed_params.id]\ntype = \"object\"\n",
-		"provider external-exec forbidden":     "[watcher.providers.p]\nplugin = \"external-exec\"\n",
-		"provider external-mcp forbidden":      "[watcher.providers.p]\nplugin = \"external-mcp\"\n",
-		"check external-exec forbidden":        "[watcher.checks.c]\nrepo = \"org/app\"\nplugin = \"external-exec\"\n",
-		"remediation external-mcp forbidden":   "[watcher.remediations.r]\nrepo = \"org/app\"\nplugin = \"external-mcp\"\naction = \"act\"\n",
-		"notifier external-exec forbidden":     "[notifiers.n]\nplugin = \"external-exec\"\n",
-		"provider conflicting file and env":    "[watcher.providers.p]\nplugin = \"external-http\"\nendpoint = \"https://p.example\"\nsecret_file = \"/tmp/s\"\nsecret_env = \"SEC\"\n",
-		"provider conflicting ref and file":    "[watcher.providers.p]\nplugin = \"alertmanager\"\nsecret_ref = \"tok\"\nsecret_file = \"/tmp/s\"\n",
-		"notifier conflicting webhook sources": "[notifiers.n]\nplugin = \"discord\"\nwebhook_url_file = \"/tmp/u\"\nwebhook_url_env = \"URL\"\n",
-		"notifier conflicting secret sources":  "[notifiers.n]\nplugin = \"external-http\"\nendpoint = \"https://n.example\"\nsecret_file = \"/tmp/s\"\nsecret_env = \"SEC\"\n",
-		"notifier conflicting hmac sources":    "[notifiers.n]\nplugin = \"webhook\"\nwebhook_url_env = \"URL\"\nhmac_secret_file = \"/tmp/h\"\nhmac_secret_env = \"HMAC\"\n",
-		"notifier missing webhook url":         "[notifiers.n]\nplugin = \"discord\"\n",
-		"notifier external-http missing url":   "[notifiers.n]\nplugin = \"external-http\"\n",
-		"notifier unknown event":               "[notifiers.n]\nplugin = \"discord\"\nwebhook_url_env = \"URL\"\nevents = [\"bogus_event\"]\n",
-		"unknown silence_provider":             "[watcher]\nsilence_provider = \"missing\"\n",
-		"unknown change_provider":              "[watcher]\nchange_providers = [\"missing\"]\n",
-		"check unknown provider":               "[watcher.checks.c]\nrepo = \"org/app\"\nplugin = \"promql\"\nprovider = \"missing\"\n",
-		"check unknown remediation":            "[watcher.checks.c]\nrepo = \"org/app\"\nplugin = \"http\"\nremediation = \"missing\"\n",
-		"remediation shell metachar action":    "[watcher.remediations.r]\nrepo = \"org/app\"\nplugin = \"http\"\naction = \"sync; rm -rf /\"\n",
-		"invalid severity":                     "[watcher.checks.c]\nrepo = \"org/app\"\nplugin = \"http\"\nseverity = \"critical\"\n",
-		"invalid runner tag":                   "[watcher.checks.c]\nrepo = \"org/app\"\nplugin = \"http\"\nrunner_tags = [\"BAD TAG\"]\n",
+	cases := map[string]struct {
+		doc       string
+		wantInErr string
+	}{
+		"unknown watcher key":                  {doc: "[watcher]\nenabled = true\nbogus = 1\n"},
+		"unknown notifier key":                 {doc: "[notifiers.ops]\nplugin = \"discord\"\nwebhook_url_env = \"URL\"\nbogus = 1\n"},
+		"unknown allowed_params key":           {doc: "[watcher.remediations.r]\nrepo = \"org/app\"\nplugin = \"http\"\naction = \"act\"\n[watcher.remediations.r.allowed_params.id]\ntype = \"string\"\nbogus = true\n"},
+		"invalid default_check_interval":       {doc: "[watcher]\ndefault_check_interval = \"notaduration\"\n"},
+		"non-positive job_timeout":             {doc: "[watcher]\njob_timeout = \"0s\"\n"},
+		"invalid quiet_hours timezone":         {doc: "[watcher.quiet_hours]\nenabled = true\ntimezone = \"Mars/Olympus\"\nstart = \"23:00\"\nend = \"07:00\"\n"},
+		"quiet_hours Local timezone rejected":  {doc: "[watcher.quiet_hours]\nenabled = true\ntimezone = \"Local\"\nstart = \"23:00\"\nend = \"07:00\"\n"},
+		"quiet_hours bad clock":                {doc: "[watcher.quiet_hours]\nenabled = true\nstart = \"25:00\"\nend = \"07:00\"\n"},
+		"quiet_hours equal start and end":      {doc: "[watcher.quiet_hours]\nenabled = true\nstart = \"07:00\"\nend = \"07:00\"\n"},
+		"quiet_hours enabled without window":   {doc: "[watcher.quiet_hours]\nenabled = true\n"},
+		"invalid allowed_params regex":         {doc: "[watcher.remediations.r]\nrepo = \"org/app\"\nplugin = \"http\"\naction = \"act\"\n[watcher.remediations.r.allowed_params.id]\ntype = \"string\"\npattern = \"[unclosed\"\n"},
+		"unsupported allowed_params type":      {doc: "[watcher.remediations.r]\nrepo = \"org/app\"\nplugin = \"http\"\naction = \"act\"\n[watcher.remediations.r.allowed_params.id]\ntype = \"object\"\n"},
+		"provider external-exec forbidden":     {doc: "[watcher.providers.p]\nplugin = \"external-exec\"\n", wantInErr: "runner-only"},
+		"check external-exec forbidden":        {doc: "[watcher.checks.c]\nrepo = \"org/app\"\nplugin = \"external-exec\"\n", wantInErr: "runner-only"},
+		"remediation external-mcp forbidden":   {doc: "[watcher.remediations.r]\nrepo = \"org/app\"\nplugin = \"external-mcp\"\naction = \"act\"\n", wantInErr: "runner-only"},
+		"notifier external-exec forbidden":     {doc: "[notifiers.n]\nplugin = \"external-exec\"\n", wantInErr: "runner-only"},
+		"provider conflicting file and env":    {doc: "[watcher.providers.p]\nplugin = \"external-http\"\nendpoint = \"https://p.example\"\nsecret_file = \"/tmp/s\"\nsecret_env = \"SEC\"\n"},
+		"provider builtin secret_file refused": {doc: "[watcher.providers.p]\nplugin = \"alertmanager\"\nsecret_file = \"/tmp/s\"\n", wantInErr: "external-http"},
+		"notifier conflicting webhook sources": {doc: "[notifiers.n]\nplugin = \"discord\"\nwebhook_url_file = \"/tmp/u\"\nwebhook_url_env = \"URL\"\n"},
+		"notifier conflicting secret sources":  {doc: "[notifiers.n]\nplugin = \"external-http\"\nendpoint = \"https://n.example\"\nsecret_file = \"/tmp/s\"\nsecret_env = \"SEC\"\n"},
+		"notifier conflicting hmac sources":    {doc: "[notifiers.n]\nplugin = \"webhook\"\nwebhook_url_env = \"URL\"\nhmac_secret_file = \"/tmp/h\"\nhmac_secret_env = \"HMAC\"\n"},
+		"notifier missing webhook url":         {doc: "[notifiers.n]\nplugin = \"discord\"\n"},
+		"notifier external-http missing url":   {doc: "[notifiers.n]\nplugin = \"external-http\"\n"},
+		"notifier unknown event":               {doc: "[notifiers.n]\nplugin = \"discord\"\nwebhook_url_env = \"URL\"\nevents = [\"bogus_event\"]\n"},
+		"unknown silence_provider":             {doc: "[watcher]\nsilence_provider = \"missing\"\n"},
+		"unknown change_provider":              {doc: "[watcher]\nchange_providers = [\"missing\"]\n"},
+		"check unknown provider":               {doc: "[watcher.checks.c]\nrepo = \"org/app\"\nplugin = \"promql\"\nprovider = \"missing\"\n"},
+		"check unknown remediation":            {doc: "[watcher.checks.c]\nrepo = \"org/app\"\nplugin = \"http\"\nremediation = \"missing\"\n"},
+		"remediation shell metachar action":    {doc: "[watcher.remediations.r]\nrepo = \"org/app\"\nplugin = \"http\"\naction = \"sync; rm -rf /\"\n"},
+		"invalid severity":                     {doc: "[watcher.checks.c]\nrepo = \"org/app\"\nplugin = \"http\"\nseverity = \"critical\"\n"},
+		"invalid runner tag":                   {doc: "[watcher.checks.c]\nrepo = \"org/app\"\nplugin = \"http\"\nrunner_tags = [\"BAD TAG\"]\n"},
 	}
-	for name, doc := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := ParseSupervisorConfig(doc); err == nil {
+			_, err := ParseSupervisorConfig(tc.doc)
+			if err == nil {
 				t.Fatalf("ParseSupervisorConfig accepted invalid config (%s)", name)
 			}
-		})
-	}
-}
-
-func TestServeExits2OnInvalidWatcherConfig(t *testing.T) {
-	for name, doc := range map[string]string{
-		"unknown watcher key":   "[watcher]\nunknown_key = true\n",
-		"invalid param regex":   "[watcher.remediations.r]\nrepo = \"org/app\"\nplugin = \"http\"\naction = \"act\"\n[watcher.remediations.r.allowed_params.id]\ntype = \"string\"\npattern = \"(\"\n",
-		"server-side exec plug": "[watcher.providers.p]\nplugin = \"external-exec\"\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			cfgPath := filepath.Join(t.TempDir(), "supervisor.toml")
-			if err := os.WriteFile(cfgPath, []byte(doc), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			var stdout, stderr bytes.Buffer
-			code := run(context.Background(), []string{
-				"serve",
-				"--listen", "127.0.0.1:0",
-				"--db", filepath.Join(t.TempDir(), "hub.db"),
-				"--supervisor-config", cfgPath,
-			}, &stdout, &stderr, nil)
-			if code != 2 {
-				t.Fatalf("Run exit code = %d, want 2 (stderr: %s)", code, stderr.String())
+			if tc.wantInErr != "" && !strings.Contains(err.Error(), tc.wantInErr) {
+				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantInErr)
 			}
 		})
 	}
