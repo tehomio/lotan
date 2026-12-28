@@ -427,10 +427,15 @@ func (a *Actions) KillPane(ctx context.Context, hc *hcrpc.Client, run, paneID, r
 const paneReadTimeout = 2 * time.Second
 
 // PaneDigest returns, ordered by run id, one entry per active run (only the
-// runs in runIDs when it is non-empty): the pane it owns, the lowercase hex
-// SHA-256 of that pane's screen and whether the run has a pending question.
-// A run without a pane, or whose screen is empty or unreadable, has an empty
-// digest. Panes are read concurrently, each bounded by paneReadTimeout.
+// runs in runIDs when it is non-empty): the pane it owns, a lowercase hex
+// SHA-256 progress digest and whether the run has a pending question.
+//
+// A run whose <RunDir>/worker-heartbeat.json is an ACP worker's heartbeat for
+// the run's spawn token, with a state digest, digests that state digest and
+// its screen is not read, pane or no pane (a headless ACP worker has none).
+// Otherwise the digest hashes the pane's screen; a run without a pane, or
+// whose screen is empty or unreadable, has an empty digest. Panes are read
+// concurrently, each bounded by paneReadTimeout.
 func (a *Actions) PaneDigest(ctx context.Context, runIDs []string) (*hubpb.PaneDigestResponse, error) {
 	board, err := a.Store.LoadBoard()
 	if err != nil {
@@ -450,17 +455,35 @@ func (a *Actions) PaneDigest(ctx context.Context, runIDs []string) (*hubpb.PaneD
 		}
 		d := &hubpb.PaneScreenDigest{RunId: run.RunID, PendingQuestion: asking[run.RunID]}
 		out.Panes = append(out.Panes, d)
-		if run.PaneID == nil || *run.PaneID == "" {
+		if run.PaneID != nil {
+			d.PaneId = *run.PaneID
+		}
+		if digest, ok := a.heartbeatDigest(run); ok {
+			d.Sha256 = digest
 			continue
 		}
-		d.PaneId = *run.PaneID
-		if a.ScreenReader == nil {
+		if d.PaneId == "" || a.ScreenReader == nil {
 			continue
 		}
 		wg.Go(func() { d.Sha256 = a.screenDigest(ctx, d.PaneId) })
 	}
 	wg.Wait()
 	return out, nil
+}
+
+// heartbeatDigest returns the lowercase hex SHA-256 of the state digest in
+// run's ACP worker heartbeat; ok is false when there is no heartbeat, it
+// does not parse, it names another spawn or its state digest is empty.
+func (a *Actions) heartbeatDigest(run model.RunState) (string, bool) {
+	if !config.ValidRunID(run.RunID) {
+		return "", false
+	}
+	hb, err := worker.ReadACPHeartbeat(a.Config.RunDir(run.RunID))
+	if err != nil || hb.Spawn != run.SpawnToken || hb.StateDigest == "" {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(hb.StateDigest))
+	return hex.EncodeToString(sum[:]), true
 }
 
 // screenDigest reads paneID's screen and returns its lowercase hex SHA-256,
