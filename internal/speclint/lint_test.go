@@ -235,6 +235,16 @@ Placeholder ok: /home/<user>/projects/repo/file.go
 			t.Errorf("expected rule %q in %v\n%s", want, rules, rep.Text())
 		}
 	}
+	var pathLeakLines []int
+	for _, f := range rep.Findings {
+		if f.Rule == RulePathLeak {
+			pathLeakLines = append(pathLeakLines, f.Line)
+		}
+	}
+	if len(pathLeakLines) != 1 {
+		t.Errorf("expected 1 %s finding (machine path only, not <user> placeholder), got %d at lines %v\n%s",
+			RulePathLeak, len(pathLeakLines), pathLeakLines, rep.Text())
+	}
 }
 
 // @spec-ref: openspec/specs/lotan/testing/spec.md#OpenSpec storage taxonomy and structural quality standard

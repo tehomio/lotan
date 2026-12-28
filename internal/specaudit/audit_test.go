@@ -85,10 +85,21 @@ reason = "external-repo: verified in consumer repository"
 	if rep.WaiverFile != ".agents/spec-waivers.toml" {
 		t.Fatalf("WaiverFile = %q, want .agents/spec-waivers.toml", rep.WaiverFile)
 	}
-	if len(rep.Rubrics) != 6 {
-		t.Fatalf("len(Rubrics) = %d, want 6", len(rep.Rubrics))
+	builtin, err := specstd.Builtin()
+	if err != nil {
+		t.Fatalf("specstd.Builtin: %v", err)
 	}
-	for _, c := range rep.Rubrics {
+	wantRubrics := builtin.Rubrics()
+	if len(wantRubrics) == 0 {
+		t.Fatal("specstd.Builtin returned no rubric rules")
+	}
+	if len(rep.Rubrics) != len(wantRubrics) {
+		t.Fatalf("len(Rubrics) = %d, want %d", len(rep.Rubrics), len(wantRubrics))
+	}
+	for i, c := range rep.Rubrics {
+		if c.ID != wantRubrics[i].ID {
+			t.Errorf("rubric[%d].ID = %q, want %q", i, c.ID, wantRubrics[i].ID)
+		}
 		if len(c.Sources) == 0 || c.Sources[0].Title == "" {
 			t.Errorf("rubric %q missing hydrated source: %+v", c.ID, c.Sources)
 		}
@@ -232,6 +243,40 @@ reason = "Suppressed for this test."
 `,
 	})
 
+	// With builtin limits (no overlay), the 85-char requirement does not trigger requirement-length.
+	builtin, err := specstd.Builtin()
+	if err != nil {
+		t.Fatalf("specstd.Builtin: %v", err)
+	}
+	baseRep, err := Audit(dir, Options{Standards: builtin})
+	if err != nil {
+		t.Fatalf("Audit with builtin standards: %v", err)
+	}
+	if _, ok := findingSeverities(baseRep)[RuleRequirementLength]; ok {
+		t.Fatalf("expected %s not to fire with builtin limits, got:\n%s", RuleRequirementLength, baseRep.Text())
+	}
+
+	// Tightening max_requirement_chars alone makes the 85-char requirement fire as a warning.
+	tightenOverlay := filepath.Join(t.TempDir(), "tighten-standards.toml")
+	if err := os.WriteFile(tightenOverlay, []byte(`schema_version = 1
+
+[limits]
+max_requirement_chars = 40
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tightRep, err := Audit(dir, Options{StandardsPath: tightenOverlay})
+	if err != nil {
+		t.Fatalf("Audit with tightened limits: %v", err)
+	}
+	if tightRep.ExitCode() != 0 {
+		t.Fatalf("ExitCode = %d, want 0 for warning-only tightened limit:\n%s", tightRep.ExitCode(), tightRep.Text())
+	}
+	if got := findingSeverities(tightRep)[RuleRequirementLength]; got != speclint.SeverityWarning {
+		t.Fatalf("expected %s warning under max_requirement_chars=40, got %q:\n%s", RuleRequirementLength, got, tightRep.Text())
+	}
+
+	// Auto-discovered overlay promotes rfc2119-keyword, suppresses requirement-length, and allows custom-cat:.
 	rep, err := Audit(dir, Options{})
 	if err != nil {
 		t.Fatalf("Audit with overlay: %v", err)
@@ -369,15 +414,54 @@ func TestAuditRefusesSymlinkEscapingRootForReadmeAndWaiver(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
+// @spec-ref: openspec/specs/lotan/testing/spec.md#OpenSpec storage taxonomy and structural quality standard
+func TestAuditSurfacesLintErrorWithExitCode1(t *testing.T) {
+	dir := t.TempDir()
+	noPurpose := `# Example Specification
+
+## Requirements
+
+### Requirement: Example behavior
+
+The system SHALL perform the example action deterministically.
+
+#### Scenario: Happy path
+
+- **WHEN** the caller invokes the example action
+- **THEN** the system succeeds
+`
+	writeFiles(t, dir, map[string]string{
+		"openspec/specs/lotan/cap/spec.md": noPurpose,
+	})
+
+	rep, err := Audit(dir, Options{})
+	if err != nil {
+		t.Fatalf("Audit: %v", err)
+	}
+	if rep.ExitCode() != 1 || !rep.HasErrors() {
+		t.Fatalf("expected ExitCode=1 and HasErrors=true, got exit=%d:\n%s", rep.ExitCode(), rep.Text())
+	}
+	sevs := findingSeverities(rep)
+	if sevs[speclint.RuleSectionsRequired] != speclint.SeverityError {
+		t.Fatalf("expected %s error, got %q:\n%s", speclint.RuleSectionsRequired, sevs[speclint.RuleSectionsRequired], rep.Text())
+	}
+}
+
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Optional `.agents/spec-standards.toml` repository standards overlay
 func TestAuditOverlayCustomRegexRules(t *testing.T) {
 	dir := t.TempDir()
+	// Rules are declared in reverse ID order (z-no-todo before a-no-fixme) and
+	// alpha/spec.md places FIXME on line 18 before TODO on line 19 while
+	// beta/spec.md triggers both on line 18, so raw emission order is unsorted
+	// by both line and rule ID.
 	writeFiles(t, dir, map[string]string{
-		"openspec/specs/lotan/cap/spec.md": cleanSpec + "\nTODO: remove this\n",
+		"openspec/specs/lotan/alpha/spec.md": cleanSpec + "\nFIXME: earlier line\nTODO: later line\n",
+		"openspec/specs/lotan/beta/spec.md":  cleanSpec + "\nTODO: FIXME: same line\n",
 		".agents/spec-standards.toml": `schema_version = 1
 
 [[rules]]
-id = "no-todo"
+id = "z-no-todo"
 category = "hygiene"
 mode = "machine"
 severity = "error"
@@ -388,6 +472,19 @@ check = "regex-forbid"
 [rules.params]
 pattern = "TODO:"
 message = "unresolved TODO marker"
+
+[[rules]]
+id = "a-no-fixme"
+category = "hygiene"
+mode = "machine"
+severity = "error"
+summary = "Specs must not contain FIXME markers."
+rationale = "Unresolved FIXMEs leave contracts ambiguous."
+sources = ["iso:29148"]
+check = "regex-forbid"
+[rules.params]
+pattern = "FIXME:"
+message = "unresolved FIXME marker"
 `,
 	})
 
@@ -396,28 +493,28 @@ message = "unresolved TODO marker"
 		t.Fatalf("Audit: %v", err)
 	}
 	if rep.ExitCode() != 1 {
-		t.Fatalf("expected exit 1 for custom regex-forbid rule, got:\n%s", rep.Text())
-	}
-	var found bool
-	for _, f := range rep.Findings {
-		if f.Rule == "no-todo" && f.Severity == speclint.SeverityError {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("expected no-todo error finding, got:\n%s", rep.Text())
+		t.Fatalf("expected exit 1 for custom regex-forbid rules, got:\n%s", rep.Text())
 	}
 
-	// Ensure deterministic sorting of findings.
-	if !slices.IsSortedFunc(rep.Findings, func(a, b Finding) int {
-		if a.Path != b.Path {
-			return strings.Compare(a.Path, b.Path)
+	type findingKey struct {
+		Path string
+		Line int
+		Rule string
+	}
+	got := make([]findingKey, 0, len(rep.Findings))
+	for _, f := range rep.Findings {
+		if f.Severity != speclint.SeverityError {
+			t.Errorf("finding %+v severity = %q, want error", f, f.Severity)
 		}
-		if a.Line != b.Line {
-			return a.Line - b.Line
-		}
-		return strings.Compare(a.Rule, b.Rule)
-	}) {
-		t.Errorf("findings not sorted deterministically")
+		got = append(got, findingKey{Path: f.Path, Line: f.Line, Rule: f.Rule})
+	}
+	want := []findingKey{
+		{Path: "openspec/specs/lotan/alpha/spec.md", Line: 18, Rule: "a-no-fixme"},
+		{Path: "openspec/specs/lotan/alpha/spec.md", Line: 19, Rule: "z-no-todo"},
+		{Path: "openspec/specs/lotan/beta/spec.md", Line: 18, Rule: "a-no-fixme"},
+		{Path: "openspec/specs/lotan/beta/spec.md", Line: 18, Rule: "z-no-todo"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("findings = %+v, want %+v\n%s", got, want, rep.Text())
 	}
 }
