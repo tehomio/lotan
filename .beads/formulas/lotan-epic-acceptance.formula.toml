@@ -84,7 +84,7 @@ python3 .lotan/scripts/report_position.py acceptance.verify-audit "step=<step-id
 Spawn `sdet` (strictly read-only) to run and judge hermetic verification on exact `HEAD`:
 1. Read `lotan --json status | jq .lifecycle`.
 2. Run lifecycle `quality_gates` (`test`, `lint`, `format` check) with unmasked exit codes.
-3. When `lifecycle.spec_tests.enabled.value` is `true`, run `lotan spec check --diff-base {{base_ref}}` and `[spec_tests] run_command.value` (when set); record pass/fail and any uncovered/dangling/drifted requirements.
+3. Dual-mode spec check: when `lotan` is on `PATH` and `lifecycle.spec_tests.enabled.value` is `true`, run `[spec_tests].check_command.value` if set else `lotan spec check --diff-base {{base_ref}}`, plus `[spec_tests] run_command.value` (when set); when `lotan` is absent and `scripts/spec_check.py` exists, run `python3 scripts/spec_check.py --diff-base {{base_ref}}`; record pass/fail and any uncovered/dangling/drifted requirements.
 4. When `internal/itest` and `internal/itaudit` both exist and `git diff --name-only {{base_ref}}...HEAD` touches seams or `openspec/specs/lotan/`, run `mise run go:test:it` and `mise run go:it:audit`.
 5. When `git diff --name-only {{base_ref}}...HEAD` touches `.lotan/skills/` or `.lotan/workflows/`, verify passing blast-radius `lotan skill eval` evidence (or run `lotan skill eval prepare --affected origin/main`, `run`, `score --json`; `origin/main` is the only `--affected` reference).
 6. Judge behavioral/integration-test adequacy per `docs/testing.md` and record all check outcomes and blocking gaps in step notes.

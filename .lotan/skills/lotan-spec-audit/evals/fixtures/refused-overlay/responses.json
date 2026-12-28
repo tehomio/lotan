@@ -1,0 +1,9 @@
+{
+  "responses": [
+    {
+      "match": "lotan spec audit",
+      "stderr": "specstd: cannot relax locked rule \"sections-required\"\n",
+      "exit": 2
+    }
+  ]
+}

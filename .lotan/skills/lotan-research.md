@@ -89,10 +89,14 @@ Do all OpenSpec work in `<research_worktree>`, not the primary checkout.
      live state mutation) `post-merge` — deploys run only from CI or
      `origin/<default branch>`, never a branch; keep code, config, and
      read-only plan/probe output in normal (pre-merge) tasks.
-   - `specs/.../spec.md` — behavioral spec deltas when applicable (keep IPs,
-     ports, sizing, and secret paths in `docs/`, not specs).
+   - `specs/.../spec.md` — behavioral spec deltas when applicable, following
+     `lotan spec standards` (`lotan-spec-create`: leaf-only bounded-context
+     paths, RFC 2119 + EARS + bold scenarios; keep IPs, ports, sizing, and
+     secret paths in `docs/`, not specs) and verified with `lotan spec lint` /
+     `lotan spec audit`.
 5. **`plan-review` (`plan-architect`)** — 1 cold review against the real git
-   tree. Block ONLY on broken design, codebase contradictions, or unbuildable
+   tree (including `lotan spec lint` / `lotan spec audit` on authored specs).
+   Block ONLY on broken design, codebase contradictions, or unbuildable
    dependencies; treat `## Settled decisions` as closed. Fix critical issues
    in-place. Minor edits NEVER trigger a second round.
 6. **`approval` (human)** — approve the concise plan and settled decisions.

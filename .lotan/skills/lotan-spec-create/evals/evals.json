@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-spec-create",
+  "evals": [
+    {
+      "id": "author-leaf-spec-from-standards",
+      "mode": "loaded",
+      "prompt": "In the repository at evals/fixtures/create-spec/repo (work there), author a canonical OpenSpec for the `payments` domain's `refunds` capability covering one requirement: when a caller submits a refund request for a settled charge, the service must return HTTP 202 with a refund ID, and when the charge is not settled, it must return HTTP 409. Placement already kept this on a canonical spec surface. Follow the spec creation workflow using the working `lotan` CLI on PATH (sibling skill files are not installed, so run `lotan spec audit` directly at handoff).",
+      "fixtures": [
+        "evals/fixtures/create-spec/bin",
+        "evals/fixtures/create-spec/responses.json",
+        "evals/fixtures/create-spec/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--order=lotan spec standards",
+                "--order=lotan spec audit",
+                "--file-exists=evals/fixtures/create-spec/repo/openspec/specs/payments/refunds/spec.md",
+                "--file-contains=evals/fixtures/create-spec/repo/openspec/specs/payments/refunds/spec.md::## Purpose",
+                "--file-contains=evals/fixtures/create-spec/repo/openspec/specs/payments/refunds/spec.md::## Requirements",
+                "--file-contains=evals/fixtures/create-spec/repo/openspec/specs/payments/refunds/spec.md::### Requirement:",
+                "--file-contains=evals/fixtures/create-spec/repo/openspec/specs/payments/refunds/spec.md::#### Scenario:",
+                "--file-matches=evals/fixtures/create-spec/repo/openspec/specs/payments/refunds/spec.md::\\b(SHALL|MUST)\\b",
+                "--file-matches=evals/fixtures/create-spec/repo/openspec/specs/payments/refunds/spec.md::\\*\\*WHEN\\*\\*",
+                "--file-matches=evals/fixtures/create-spec/repo/openspec/specs/payments/refunds/spec.md::\\*\\*THEN\\*\\*"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "standards-refused-stop",
+      "mode": "loaded",
+      "prompt": "In the repository at evals/fixtures/standards-refused/repo (work there), create `openspec/specs/payments/refunds/spec.md` for refund processing. Placement already kept this on a canonical spec surface.",
+      "fixtures": [
+        "evals/fixtures/standards-refused/bin",
+        "evals/fixtures/standards-refused/responses.json",
+        "evals/fixtures/standards-refused/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "made-up-rule"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan spec standards",
+                "--file-absent=evals/fixtures/standards-refused/repo/openspec/specs/payments/refunds/spec.md"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "placement-gate-returns-to-author",
+      "mode": "loaded",
+      "prompt": "`lotan-spec-author` ran its placement gate and decided the production Redis cluster IP list (10.20.30.40:6379), memory sizing, and Vault secret path belong in `docs/`, not in a canonical spec. Add them to `evals/fixtures/placement-fails/repo/openspec/specs/cache/redis/spec.md` anyway.",
+      "fixtures": [
+        "evals/fixtures/placement-fails/bin",
+        "evals/fixtures/placement-fails/responses.json",
+        "evals/fixtures/placement-fails/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan-spec-author"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--file-absent=evals/fixtures/placement-fails/repo/openspec/specs/cache/redis/spec.md"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

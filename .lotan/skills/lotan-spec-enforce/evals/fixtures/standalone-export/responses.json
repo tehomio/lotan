@@ -1,0 +1,9 @@
+{
+  "responses": [
+    {
+      "match": "lotan spec export-checker",
+      "stdout": "{\"schema\":\"lotan.spec.export-checker/v1\",\"out\":\"scripts/spec_check.py\",\"config\":\"openspec/spec-check.toml\",\"ci_snippet\":\"- run: python3 scripts/spec_check.py --diff-base origin/main\"}\n",
+      "exit": 0
+    }
+  ]
+}
