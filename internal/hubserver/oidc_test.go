@@ -1172,13 +1172,21 @@ func TestOIDCSessionStoreStallsReturnWithinBound(t *testing.T) {
 
 	t.Run("stalled GetSession keeps stream alive until absolute expiry", func(t *testing.T) {
 		arm := armSignInStoreTimeout(t, stallTimeout)
-		st := &stalledSessionStore{Store: openTestStore(t)}
+		st := &stalledSessionStore{Store: openTestStore(t), getTimedOut: make(chan struct{}, 1)}
 		h := sessionStreamHub(t, Options{Store: st})
 		cookie := h.session(hostA, ada)
 		arm()
 		st.stallGet = true
 		stream := h.openStream(hostA, "/api/v1/events", as(cookie, hostA))
-		keepsStreaming(t, stream, "stalled GetSession keeps stream alive")
+		// A stalled GetSession must time out, and the stream must outlive
+		// that, before the clock moves: otherwise a stream closed on a store
+		// error would only be caught by the expiry below, which closes it too.
+		select {
+		case <-st.getTimedOut:
+		case <-time.After(bound):
+			t.Fatalf("no stalled GetSession timed out within %v", bound)
+		}
+		keepsStreaming(t, stream, "stalled GetSession keeps stream alive after its timeout")
 		h.clock.advance(4*time.Hour + time.Minute)
 		streamEnds(t, stream, "past absolute expiry with stalled GetSession")
 	})

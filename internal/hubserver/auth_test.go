@@ -496,9 +496,7 @@ func shortenSignInAuditTimeout(t *testing.T, d time.Duration) {
 // shortenSignInStoreTimeout sets signInStoreTimeout to d for one test.
 func shortenSignInStoreTimeout(t *testing.T, d time.Duration) {
 	t.Helper()
-	prev := signInStoreTimeout
-	signInStoreTimeout = d
-	t.Cleanup(func() { signInStoreTimeout = prev })
+	armSignInStoreTimeout(t, d)()
 }
 
 // armSignInStoreTimeout registers the restore of signInStoreTimeout for the
