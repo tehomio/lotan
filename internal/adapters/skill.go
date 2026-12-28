@@ -22,9 +22,9 @@ const (
 )
 
 // SessionHandoffSkill is the passively advertised session handoff skill. Like
-// every core skill it renders into each rendered root; the user scope also
-// publishes its Gemini/Antigravity plugin wrapper (RenderUserGeminiSkills) so
-// an interactive agy session reaches it from any directory.
+// every core skill it renders into each rendered root and, in the user scope,
+// into the Gemini/Antigravity plugin (RenderUserGeminiSkills), so an
+// interactive agy session reaches it from any directory.
 const SessionHandoffSkill = "lotan-session-handoff"
 
 // UserScopeSkills are the lifecycle skills whose wrappers (in a repository and
@@ -49,9 +49,8 @@ var UserScopeSkills = []string{
 }
 
 // UserGeminiSkillWrapperPath is the payload-relative slot of the user-scope
-// Gemini/Antigravity plugin wrapper for the named supervisor or session handoff
-// skill. Because it
-// lies under the ".lotan/harness/gemini/" harness prefix, user-scope install
+// Gemini/Antigravity plugin wrapper for the named core skill or workflow.
+// Because it lies under the ".lotan/harness/gemini/" harness prefix, user-scope install
 // places it at ~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md.
 func UserGeminiSkillWrapperPath(name string) string {
 	return ".lotan/harness/gemini/plugins/lotan/skills/" + name + "/SKILL.md"
@@ -131,47 +130,61 @@ func relLink(from, to string) string {
 }
 
 // RenderUserGeminiSkills renders the user-scope Gemini/Antigravity plugin
-// wrapper for every supervisor skill (.lotan/skills/lotan-supervisor.md and
-// .lotan/skills/lotan-supervisor-*.md, flat files only) and the session handoff
-// skill (SessionHandoffSkill) present in entries, at UserGeminiSkillWrapperPath,
-// sorted by path. Each wrapper uses the skill template with an absolute
-// `<coreRoot>/.lotan/skills/<name>.md` pointer, so agy resolves the user core
-// from any cwd; a blank coreRoot names the default user core root,
-// `~/.lotan/user-assets`. It returns nothing when entries carry none of those
-// sources.
+// wrapper for every core skill (.lotan/skills/<name>.md) and workflow
+// (.lotan/workflows/<name>.md) present in entries, flat non-excluded files
+// discovered exactly as the adapter renderer discovers them, at
+// UserGeminiSkillWrapperPath, sorted by path. Each wrapper uses the skill
+// template with the source's own description, forwarded
+// disable-model-invocation: true and, for a UserScopeSkills skill, the
+// lint-first preamble, and points at the absolute
+// `<coreRoot>/.lotan/{skills,workflows}/<name>.md` source (a UserScopeSkills
+// wrapper as a Markdown link, as in the user render), so agy resolves the user
+// core from any cwd; a blank coreRoot names the default user core root,
+// `~/.lotan/user-assets`. A skill and a workflow of the same name collide on one
+// wrapper slot and are refused, as Render refuses them. It returns nothing when
+// entries carry no skill or workflow source.
 func RenderUserGeminiSkills(entries []archive.Entry, coreRoot string) ([]archive.Entry, error) {
+	coreRoot = strings.TrimRight(coreRoot, "/")
 	if coreRoot == "" {
 		coreRoot = "~/.lotan/user-assets"
 	}
-	const prefix = lotanCore + "/skills/"
-	var names []string
-	for _, e := range entries {
-		rest, ok := strings.CutPrefix(e.Path, prefix)
-		if !ok || strings.Contains(rest, "/") || !strings.HasSuffix(rest, ".md") {
-			continue
+	type source struct{ kind, name string }
+	var sources []source
+	owners := map[string]string{}
+	for _, kind := range []string{"skills", "workflows"} {
+		names, err := discover(entries, kind)
+		if err != nil {
+			return nil, err
 		}
-		name := strings.TrimSuffix(rest, ".md")
-		if name != "lotan-supervisor" && !strings.HasPrefix(name, "lotan-supervisor-") && name != SessionHandoffSkill {
-			continue
+		for _, name := range names {
+			dest := UserGeminiSkillWrapperPath(name)
+			owner := kind + ":" + name
+			if prev, dup := owners[dest]; dup {
+				return nil, fmt.Errorf("adapters: adapter output collision at %s: %s and %s", dest, prev, owner)
+			}
+			owners[dest] = owner
+			sources = append(sources, source{kind, name})
 		}
-		names = append(names, name)
 	}
-	if len(names) == 0 {
+	if len(sources) == 0 {
 		return nil, nil
 	}
-	slices.Sort(names)
 	r, _, err := newRenderer(entries, nil)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]archive.Entry, 0, len(names))
-	for _, name := range names {
-		dest := UserGeminiSkillWrapperPath(name)
-		mapping := map[string]string{"name": name, "metadata": ""}
-		if err := r.skillTokens(mapping, "skills", name, "", dest); err != nil {
+	out := make([]archive.Entry, 0, len(sources))
+	for _, src := range sources {
+		dest := UserGeminiSkillWrapperPath(src.name)
+		mapping := map[string]string{"name": src.name, "metadata": ""}
+		if err := r.skillTokens(mapping, src.kind, src.name, "", dest); err != nil {
 			return nil, err
 		}
-		mapping["pointer"] = "`" + coreRoot + "/" + lotanCore + "/skills/" + name + ".md`"
+		abs := coreRoot + "/" + lotanCore + "/" + src.kind + "/" + src.name + ".md"
+		mapping["pointer"] = "`" + abs + "`"
+		if mapping["preamble"] != "" {
+			mapping["pointer"] = "[`" + abs + "`](" + abs + ")"
+		}
 		content, err := renderTemplate(r.tmpls["skills"], mapping)
 		if err != nil {
 			return nil, err
