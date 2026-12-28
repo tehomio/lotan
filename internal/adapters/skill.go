@@ -144,6 +144,7 @@ func relLink(from, to string) string {
 // wrapper slot and are refused, as Render refuses them. It returns nothing when
 // entries carry no skill or workflow source.
 func RenderUserGeminiSkills(entries []archive.Entry, coreRoot string) ([]archive.Entry, error) {
+	coreRoot = strings.TrimRight(coreRoot, "/")
 	if coreRoot == "" {
 		coreRoot = "~/.lotan/user-assets"
 	}

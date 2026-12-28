@@ -4,8 +4,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/tehomio/lotan/internal/payload/archive"
 )
 
 const tokenSkillTmpl = "---\nname: \"{{name}}\"\ndescription: {{description}}\n{{metadata}}---\n" + GeneratedMarker + "\n{{preamble}}Read {{pointer}} now.\n"
@@ -47,20 +45,24 @@ func TestSkillWrapperRefusesMismatchedFrontmatter(t *testing.T) {
 
 // The user-scope Gemini plugin carries a wrapper for every core skill and
 // workflow, each pointing at its absolute source.
-// @spec-ref: openspec/changes/agy-full-orchestration/specs/lotan/payload/spec.md#User-scope Gemini plugin publishes all core skills and workflows
+// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope Gemini plugin publishes all core skills and workflows
 // @spec-ref: openspec/specs/lotan/cli/spec.md#User-scope `lotan install` publishes supervisor skills for `agy`
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Core `lotan-session-handoff` skill in the payload and every render
+// @spec-ref: openspec/specs/lotan/cli/spec.md#User-scope `lotan init`, `update`, and `verify` publish `lotan-session-handoff` for `agy`
 func TestRenderUserGeminiSkills(t *testing.T) {
 	research := "---\nname: lotan-research\ndescription: Research \"things\".\n---\n\n# Research\n"
+	handoff := "---\nname: lotan-session-handoff\ndescription: Hands off sessions. Not for commits.\n---\n\n# Handoff\n"
 	build := "---\nname: lotan-build\ndescription: Build one bead.\n---\n\n# Build\n"
 	deploy := "---\nname: lotan-supervisor-deploy\ndescription: Request deploys.\ndisable-model-invocation: true\n---\n\n# Deploy\n"
 	files := map[string]*string{
-		templateFiles["skills"]:                    s(tokenSkillTmpl),
-		".lotan/skills/lotan-research.md":          s(research),
-		".lotan/skills/lotan-research/evals/x.md":  s("# nested\n"),
-		".lotan/skills/lotan-supervisor-deploy.md": s(deploy),
-		".lotan/skills/lotan-skill-author.md":      s(routerSource),
-		".lotan/skills/openspec-propose.md":        s("excluded"),
-		".lotan/workflows/lotan-build.md":          s(build),
+		templateFiles["skills"]:                                      s(tokenSkillTmpl),
+		".lotan/skills/lotan-research.md":                            s(research),
+		".lotan/skills/lotan-session-handoff.md":                     s(handoff),
+		".lotan/skills/lotan-session-handoff/references/template.md": s("# t\n"),
+		".lotan/skills/lotan-supervisor-deploy.md":                   s(deploy),
+		".lotan/skills/lotan-skill-author.md":                        s(routerSource),
+		".lotan/skills/openspec-propose.md":                          s("excluded"),
+		".lotan/workflows/lotan-build.md":                            s(build),
 	}
 	out, err := RenderUserGeminiSkills(fixture(files), "/u/core")
 	if err != nil {
@@ -73,7 +75,7 @@ func TestRenderUserGeminiSkills(t *testing.T) {
 		paths = append(paths, e.Path)
 	}
 	var want []string
-	for _, name := range []string{"lotan-build", "lotan-research", "lotan-skill-author", "lotan-supervisor-deploy", "s1", "w1"} {
+	for _, name := range []string{"lotan-build", "lotan-research", SessionHandoffSkill, "lotan-skill-author", "lotan-supervisor-deploy", "s1", "w1"} {
 		want = append(want, UserGeminiSkillWrapperPath(name))
 	}
 	if !slices.Equal(paths, want) {
@@ -82,6 +84,7 @@ func TestRenderUserGeminiSkills(t *testing.T) {
 	for name, wants := range map[string][]string{
 		"lotan-build":             {`description: "Build one bead."`, "Read `/u/core/.lotan/workflows/lotan-build.md` now."},
 		"lotan-research":          {`description: "Research \"things\"."`, "Read `/u/core/.lotan/skills/lotan-research.md` now."},
+		SessionHandoffSkill:       {`description: "Hands off sessions. Not for commits."`, "Read `/u/core/.lotan/skills/lotan-session-handoff.md` now."},
 		"lotan-supervisor-deploy": {"disable-model-invocation: true\n---\n", "Read `/u/core/.lotan/skills/lotan-supervisor-deploy.md` now."},
 		"lotan-skill-author":      {"lotan skill lint", "Read [`/u/core/.lotan/skills/lotan-skill-author.md`](/u/core/.lotan/skills/lotan-skill-author.md) now."},
 		"w1":                      {`description: "Adapter for the canonical w1 workflow."`, "Read `/u/core/.lotan/workflows/w1.md` now."},
@@ -119,38 +122,6 @@ func TestRenderUserGeminiSkills(t *testing.T) {
 	// A skill and a workflow of one name share a wrapper slot: refused, as Render refuses it.
 	if _, err := RenderUserGeminiSkills(fixture(map[string]*string{".lotan/workflows/s1.md": s("x")}), "/u/core"); err == nil || !strings.Contains(err.Error(), "collision") {
 		t.Fatalf("RenderUserGeminiSkills with a skill/workflow name collision: err = %v", err)
-	}
-}
-
-// @spec-ref: openspec/specs/lotan/payload/spec.md#Core `lotan-session-handoff` skill in the payload and every render
-// @spec-ref: openspec/specs/lotan/cli/spec.md#User-scope `lotan init`, `update`, and `verify` publish `lotan-session-handoff` for `agy`
-func TestRenderUserGeminiSkillsIncludesSessionHandoff(t *testing.T) {
-	handoff := "---\nname: lotan-session-handoff\ndescription: Hands off sessions. Not for commits.\n---\n\n# Handoff\n"
-	out, err := RenderUserGeminiSkills(fixture(map[string]*string{
-		templateFiles["skills"]:                                      s(tokenSkillTmpl),
-		".lotan/skills/lotan-session-handoff.md":                     s(handoff),
-		".lotan/skills/lotan-session-handoff/references/template.md": s("# t\n"),
-		".lotan/skills/lotan-skill-author.md":                        s(routerSource),
-	}), "/u/core")
-	if err != nil {
-		t.Fatal(err)
-	}
-	i := slices.IndexFunc(out, func(e archive.Entry) bool { return e.Path == UserGeminiSkillWrapperPath(SessionHandoffSkill) })
-	if i < 0 {
-		t.Fatalf("RenderUserGeminiSkills = %+v, want the handoff wrapper", out)
-	}
-	body := string(out[i].Content)
-	for _, want := range []string{
-		`description: "Hands off sessions. Not for commits."`,
-		GeneratedMarker,
-		"Read `/u/core/.lotan/skills/lotan-session-handoff.md` now.",
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("handoff wrapper lacks %q:\n%s", want, body)
-		}
-	}
-	if strings.Contains(body, "disable-model-invocation") || strings.Contains(body, "lotan skill lint") {
-		t.Errorf("handoff wrapper is hidden or carries the lint preamble:\n%s", body)
 	}
 }
 

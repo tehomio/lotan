@@ -251,7 +251,7 @@ func TestVerifyReportsObsoleteUserPrivateWrappersOnly(t *testing.T) {
 // payload dropped is retired by a user reconcile; an unmarked file is not.
 // The reconcile publishes and verify accepts the wrappers of the current core
 // skills and workflows.
-// @spec-ref: openspec/changes/agy-full-orchestration/specs/lotan/payload/spec.md#User-scope Gemini plugin publishes all core skills and workflows
+// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope Gemini plugin publishes all core skills and workflows
 func TestReconcileRetiresDroppedGeminiSkillWrapper(t *testing.T) {
 	user := Target{Scope: ScopeUser, Root: t.TempDir(), Harness: testHarnessDirs(t)}
 	entries, err := ExpectedEntries(user)

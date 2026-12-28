@@ -19,7 +19,7 @@ import (
 // @spec-ref: openspec/specs/lotan/payload/spec.md#The payload and user renders carry the `context-*` suite and `frontier-research-update`
 // @spec-ref: openspec/specs/lotan/payload/spec.md#The payload carries the default tier ladder
 // @spec-ref: openspec/specs/lotan/cli/spec.md#User-scope installs publish inlined `agy` and Pi persona agents with absolute references
-// @spec-ref: openspec/changes/agy-full-orchestration/specs/lotan/payload/spec.md#User-scope Gemini plugin publishes all core skills and workflows
+// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope Gemini plugin publishes all core skills and workflows
 func TestExpectedEntriesUserScopeIsAbsoluteAndRendered(t *testing.T) {
 	base, err := payload.Entries()
 	if err != nil {
