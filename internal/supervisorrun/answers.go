@@ -135,7 +135,7 @@ func recordFacts(r EscalationRecord) map[string]any {
 		f[supervisorflows.FactBead] = r.BeadID
 	}
 	if r.SuggestedAction != "" {
-		f["suggested_action"] = r.SuggestedAction
+		f[supervisorflows.FactSuggestedAction] = r.SuggestedAction
 	}
 	return f
 }

@@ -69,6 +69,11 @@ const (
 	FactApproval = "approval"
 	// FactWorkflow is the CI workflow name the wake concerns.
 	FactWorkflow = "workflow"
+	// FactSuggestedAction is the suggested operator action carried on a wake
+	// (for example OwnerDecisionAction).
+	FactSuggestedAction = "suggested_action"
+	// FactRecommendation is one-sentence operator guidance carried on a wake.
+	FactRecommendation = "recommendation"
 )
 
 // What can be at risk (FactAtRisk values).
@@ -184,7 +189,7 @@ func Subject(flow, kind, repo, target string, facts map[string]any) string {
 	if normWord(flow) == "question" && normWord(kind) == "worker-question" {
 		return repo + "|question|" + strings.TrimSpace(target)
 	}
-	if IsOwnerDecisionKind(flow, kind, factString(facts, "suggested_action")) {
+	if IsOwnerDecisionKind(flow, kind, factString(facts, FactSuggestedAction)) {
 		normKind := normWord(kind)
 		target = strings.TrimSpace(target)
 		var id string

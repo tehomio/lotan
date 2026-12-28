@@ -18,7 +18,7 @@ import (
 	"github.com/tehomio/lotan/internal/term"
 )
 
-// `lotan release run status|attach|soak|review|resume|cancel|unfreeze|confirm` shows
+// `lotan release run status|attach|soak|review|rerun-failed-jobs|resume|cancel|unfreeze|confirm` shows
 // and steers the hub's release runs (supervisor-release-control design §10).
 // The hub owns every run; this file only reads the run routes and posts the
 // plan's control document, the supervisor's verdicts and a person's
@@ -27,14 +27,15 @@ import (
 const (
 	releaseRunVerb = "run"
 
-	releaseRunStatusVerb   = "status"
-	releaseRunAttachVerb   = "attach"
-	releaseRunSoakVerb     = "soak"
-	releaseRunReviewVerb   = "review"
-	releaseRunResumeVerb   = "resume"
-	releaseRunCancelVerb   = "cancel"
-	releaseRunUnfreezeVerb = "unfreeze"
-	releaseRunConfirmVerb  = "confirm"
+	releaseRunStatusVerb          = "status"
+	releaseRunAttachVerb          = "attach"
+	releaseRunSoakVerb            = "soak"
+	releaseRunReviewVerb          = "review"
+	releaseRunRerunFailedJobsVerb = "rerun-failed-jobs"
+	releaseRunResumeVerb          = "resume"
+	releaseRunCancelVerb          = "cancel"
+	releaseRunUnfreezeVerb        = "unfreeze"
+	releaseRunConfirmVerb         = "confirm"
 
 	releaseRunSoakExtend = "extend"
 	releaseRunSoakFail   = "fail"
@@ -57,10 +58,11 @@ const (
 
 var releaseRunFullSHA = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 
-// releaseRunHumanVerbs need an admin token: the hub refuses a supervisor
-// token for them.
+// releaseRunHumanVerbs always need an admin token: the hub refuses a supervisor
+// token for them. (`resume` without `--retry` accepts a supervisor token when
+// the failed gate is green; `resume --retry` is checked alongside this map.)
 var releaseRunHumanVerbs = map[string]bool{
-	releaseRunResumeVerb: true, releaseRunCancelVerb: true, releaseRunUnfreezeVerb: true, releaseRunConfirmVerb: true,
+	releaseRunCancelVerb: true, releaseRunUnfreezeVerb: true, releaseRunConfirmVerb: true,
 }
 
 type releaseRunView struct {
@@ -133,9 +135,9 @@ func runReleaseRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	}
 	switch verb {
 	case releaseRunStatusVerb, releaseRunAttachVerb, releaseRunSoakVerb, releaseRunReviewVerb,
-		releaseRunResumeVerb, releaseRunCancelVerb, releaseRunUnfreezeVerb, releaseRunConfirmVerb:
+		releaseRunRerunFailedJobsVerb, releaseRunResumeVerb, releaseRunCancelVerb, releaseRunUnfreezeVerb, releaseRunConfirmVerb:
 	default:
-		return refuseUsage(stderr, fmt.Sprintf("release run: want status, attach, soak, review, resume, cancel, unfreeze or confirm, got %q", verb), releaseRunUsage)
+		return refuseUsage(stderr, fmt.Sprintf("release run: want status, attach, soak, review, rerun-failed-jobs, resume, cancel, unfreeze or confirm, got %q", verb), releaseRunUsage)
 	}
 	label := releaseSubcommand + " " + releaseRunVerb + " " + verb
 	soakAction := ""
@@ -154,6 +156,7 @@ func runReleaseRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		hubRepo, runID, step, note, reason, head, verdict, findings, findingsFile string
 		planID, controlFile                                                       string
 		pr, minutes                                                               int
+		workflowRunID                                                             int64
 		retry                                                                     bool
 	)
 	asJSON := opts.json
@@ -165,7 +168,8 @@ func runReleaseRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	fs.BoolVar(&asJSON, "json", opts.json, "print the hub's lotan.release.run/v1 JSON document")
 	declareReleaseRunVerbFlags(fs, verb, &releaseRunFlagTargets{
 		step: &step, note: &note, reason: &reason, head: &head, verdict: &verdict, findings: &findings,
-		findingsFile: &findingsFile, pr: &pr, minutes: &minutes, retry: &retry, plan: &planID, controlFile: &controlFile,
+		findingsFile: &findingsFile, pr: &pr, minutes: &minutes, workflowRunID: &workflowRunID,
+		retry: &retry, plan: &planID, controlFile: &controlFile,
 	})
 	if code, ok := parseNoPositional(fs, argv, releaseRunUsage, stdout, stderr); !ok {
 		return code
@@ -230,11 +234,27 @@ func runReleaseRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		if findings != "" {
 			body["findings"] = findings
 		}
+	case releaseRunRerunFailedJobsVerb:
+		r := strings.TrimSpace(reason)
+		switch {
+		case workflowRunID <= 0:
+			return usageErr("--workflow-run must be a positive workflow run id")
+		case r == "":
+			return usageErr("--reason is required")
+		}
+		body["workflowRunId"], body["reason"] = workflowRunID, r
 	case releaseRunResumeVerb:
 		if retry {
 			body["retry"] = true
 		}
-		if n := strings.TrimSpace(note); n != "" {
+		n, r := strings.TrimSpace(note), strings.TrimSpace(reason)
+		if n != "" && r != "" {
+			return usageErr("--note and --reason cannot be combined")
+		}
+		if n == "" {
+			n = r
+		}
+		if n != "" {
 			body["note"] = n
 		}
 	case releaseRunCancelVerb, releaseRunUnfreezeVerb:
@@ -276,9 +296,14 @@ func runReleaseRun(argv []string, opts options, stdout, stderr io.Writer) int {
 			printCompactJSON(stdout, he.body)
 		}
 		msg := he.Error()
+		needsAdmin := releaseRunHumanVerbs[verb] || (verb == releaseRunResumeVerb && retry)
 		switch {
-		case he.status == http.StatusForbidden && releaseRunHumanVerbs[verb]:
-			msg += "; " + verb + " needs an admin token: run it from an operator shell, not the supervisor"
+		case he.status == http.StatusForbidden && needsAdmin:
+			adminVerb := verb
+			if verb == releaseRunResumeVerb && retry {
+				adminVerb = "resume --retry"
+			}
+			msg += "; " + adminVerb + " needs an admin token: run it from an operator shell, not the supervisor"
 		case he.status == http.StatusConflict && he.code == releaseRunCodeContentsApproved:
 			msg += "; a person approved this run's contents: to change them, a person cancels the run and the document is attached again"
 		default:
@@ -325,6 +350,8 @@ func runReleaseRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		path = repoPath(repoID, "release-runs", id, "soak")
 	case releaseRunReviewVerb:
 		path = repoPath(repoID, "release-runs", id, "reviews")
+	case releaseRunRerunFailedJobsVerb:
+		path = repoPath(repoID, "release-runs", id, "rerun-failed-jobs")
 	case releaseRunResumeVerb:
 		path = repoPath(repoID, "release-runs", id, "resume")
 	case releaseRunCancelVerb:
@@ -362,6 +389,7 @@ type releaseRunFlagTargets struct {
 	step, note, reason, head, verdict, findings, findingsFile *string
 	plan, controlFile                                         *string
 	pr, minutes                                               *int
+	workflowRunID                                             *int64
 	retry                                                     *bool
 }
 
@@ -379,9 +407,13 @@ func declareReleaseRunVerbFlags(fs *pflag.FlagSet, verb string, t *releaseRunFla
 		fs.StringVar(t.verdict, "verdict", "", "pass or fail")
 		fs.StringVar(t.findings, "findings", "", "what the combined change does that neither side did alone (required for fail)")
 		fs.StringVar(t.findingsFile, "findings-file", "", "read the findings from this file")
+	case releaseRunRerunFailedJobsVerb:
+		fs.Int64Var(t.workflowRunID, "workflow-run", 0, "GitHub Actions workflow run id whose failed jobs should be rerun (required)")
+		fs.StringVar(t.reason, "reason", "", "why the failed jobs are being rerun (required)")
 	case releaseRunResumeVerb:
 		fs.BoolVar(t.retry, "retry", false, "start the next attempt instead of continuing at the stored step")
-		fs.StringVar(t.note, "note", "", "optional note recorded with the decision")
+		fs.StringVar(t.note, "note", "", "note recorded with the decision (required for supervisor resume)")
+		fs.StringVar(t.reason, "reason", "", "alias for --note (required for supervisor resume)")
 	case releaseRunCancelVerb:
 		fs.StringVar(t.reason, "reason", "", "why the run is cancelled")
 	case releaseRunUnfreezeVerb:
@@ -595,7 +627,8 @@ func releaseRunUsage(w io.Writer) {
        %[1]s release run soak extend --minutes N --reason TEXT [--hub-repo R] [--run ID] [--json]
        %[1]s release run soak fail --reason TEXT [--hub-repo R] [--run ID] [--json]
        %[1]s release run review --pr N --head SHA --verdict pass|fail [--findings TEXT | --findings-file PATH] [--hub-repo R] [--run ID] [--json]
-       %[1]s release run resume [--retry] [--note TEXT] [--hub-repo R] [--run ID] [--json]
+       %[1]s release run rerun-failed-jobs --workflow-run ID --reason TEXT [--hub-repo R] [--run ID] [--json]
+       %[1]s release run resume [--retry] [--note TEXT | --reason TEXT] [--hub-repo R] [--run ID] [--json]
        %[1]s release run cancel [--reason TEXT] [--hub-repo R] [--run ID] [--json]
        %[1]s release run unfreeze [--reason TEXT] [--hub-repo R] [--run ID] [--json]
        %[1]s release run confirm [--step ID] [--note TEXT] [--hub-repo R] [--run ID] [--json]

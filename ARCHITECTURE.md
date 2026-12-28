@@ -300,7 +300,8 @@ which journals the agent's lifetime and forwards signals.
   `internal/hubserver/release_attach.go`), an admin's unfreeze of a frozen plan
   (`POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze` in
   `internal/hubserver/release_runs.go`), release runs (list and show, combined-change
-  review verdicts, soak extend or fail, resume, cancel, unfreeze, and step confirm under
+  review verdicts, soak extend or fail, resume, rerun-failed-jobs, cancel, unfreeze,
+  and step confirm under
   `/api/v1/repos/{repoId}/release-runs*` in
   `internal/hubserver/release_runs.go`, refreshed by `ChangeReleaseRuns`
   `release-runs` SSE events), the audit log, lease abort, defect and soak
@@ -342,7 +343,8 @@ which journals the agent's lifetime and forwards signals.
   as needs-you when it is `sev1` (severity stays for alerts) or an owner-only
   decision (`supervisorflows.IsOwnerDecisionKind`: worker questions,
   `parked-needs-human`, `blocker-held`, or `owner-decision` action) regardless
-  of severity; the rest, plus the recently closed, is the digest.
+  of severity; owner-only decisions also skip the runner's triage wait. The
+  rest, plus the recently closed, is the digest.
   `SupervisorInfo` (`proto/lotan/hub/v1/http.proto`) carries both counts, and
   the dashboard shows needs-you apart from the digest. `SupervisorRuntimeState`
   also carries `degraded` and `degraded_reason` (`proto/lotan/hub/v1/hub.proto`).
@@ -555,12 +557,17 @@ which journals the agent's lifetime and forwards signals.
   promotion (`POST /api/v1/repos/{repoId}/release-plans/{planId}/promote`),
   release-qualification waivers
   (`POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive`), release
-  run resume, cancel, unfreeze and step confirm, release-plan unfreeze, defect
+  run cancel, unfreeze and step confirm, release-plan unfreeze, defect
   resume, epic acceptance waivers, manual security rotation
   (`POST /api/v1/repos/{repoId}/security/rotate`), and blanket deploy grant and
   revocation (`PUT` and `DELETE` on `deploy-auth`, each audited in
   `hub_action_audit`) are human-only (admin); a supervisor or worker token gets
-  `403`, audited as `denied` (`AuditDenied`). Each
+  `403`, audited as `denied` (`AuditDenied`). A repo-scoped supervisor token
+  may call `POST /api/v1/repos/{repoId}/release-runs/{runId}/rerun-failed-jobs`
+  and `POST /api/v1/repos/{repoId}/release-runs/{runId}/resume` (the latter
+  only with `retry=false`, a non-empty reason, and a green failed `main_ci` or
+  `qualification` gate before any rollout, rollback or operator step); worker
+  tokens get `403` audited as denied. Each
   supervisor action re-checks the repository scope in its handler, and a
   supervisor may reset a branch only `MaxBranchResets` times (default 1)
   before an admin must override. Rolling 24-hour budgets in
@@ -623,7 +630,8 @@ which journals the agent's lifetime and forwards signals.
   release-train open, waivers,
   supervisor-held approvals, supervisor messages and control, release-owner
   take and return, bead create, update and close, release-run resume,
-  operator-step confirm and release-plan unfreeze), an admin's
+  failed-jobs rerun, operator-step confirm and release-plan unfreeze), an
+  admin's
   question or escalation answer, and
   approving any approval card whose kind is not in the (empty)
   `operatorApprovableKinds` allowlist (`dangerousApprovalAdmitted`, admin
@@ -1540,7 +1548,18 @@ unavailable instead of running the agent unsandboxed.
   is kept; `ReleaseTrainWatcher` takes the same lock (`Lock`) for its
   `patch-only` rewrite, and keeps a standing hold's `updated_by`. Automatic rollback is skipped, and the run needs a human, when
   database rollback is unproven, an operator step ran or the revert conflicts.
-  A failed operator step never retries. The next attempt starts only after the
+  A failed operator step never retries. While a run is `retrying` after a
+  failed `main_ci` step, `ReleaseController` re-reads workflow runs at that
+  failed commit. If every run at that commit is green, no rollout merged, no
+  admin owns the release, and no plan hold stands, the hub marks the fix step
+  succeeded and resumes the run into `merging` (`EventResume`) without a
+  waiver. `ReleaseController.RerunFailedJobs`
+  (`POST /api/v1/repos/{repoId}/release-runs/{runId}/rerun-failed-jobs`) reruns
+  failed jobs of a completed failed workflow run for an attempt's commit,
+  before any rollout, rollback or operator step, with no human hold or held
+  plan. It claims one `releasecontrol.StepCIRerun` row atomically in
+  `hub_release_steps` before calling the forge, capping failed-jobs reruns at
+  one per attempt. The next attempt starts only after the
   run's labelled fix PRs merge, nothing else landed, and no fix touches
   `gate_paths`, adds a migration or follows a person's hold; a run has at most
   three attempts, which replace the RC cycle cap. A finishing run lifts its
@@ -1591,8 +1610,14 @@ unavailable instead of running the agent unsandboxed.
   closed. A missing reader, an unreadable or in-progress workflow probe, or an
   empty probe slice blocks rollout and extends or escalates the soak; it never
   passes.
-  `POST .../resume` with `"retry": true` starts the next attempt instead of
-  continuing at the stored step. Approving a `release-plan-approve` card
+  `POST .../resume` with `"retry": true` is admin-only and starts the next
+  attempt instead of continuing at the stored step. A repo-scoped supervisor
+  token may call `POST .../resume` with `"retry": false` and a non-empty reason
+  only from `retrying` or `needs_human`. The failed step must be `main_ci` or
+  `qualification` and green at the exact failed commit (never on a waiver),
+  before any rollout, rollback or operator step, with no admin owner, human
+  `release_hold`, or held plan. Every refusal writes an audit row and returns
+  its typed error code (`403` or `409`). Approving a `release-plan-approve` card
   first asks the plan source (`ReleasePlanApprovalChecker`); a refused plan
   (for example an undeclared coupling) answers `409` naming the item and
   leaves the card pending, and a hub with release control but no checker
@@ -2362,12 +2387,14 @@ unavailable instead of running the agent unsandboxed.
   reports a `supervisorflows.QuietCleared` cause, which
   `supervisorflows.ClosesOnClear` lets close only a non-sev1, runner- and
   hub-side. The
-  hub holds a new or worsened needs-you candidate (sev1 or owner-only decision)
-  out of needs-you until
+  hub holds a new or worsened needs-you candidate (`sev1` or an owner-only
+  decision under `supervisorflows.IsOwnerDecisionKind`, such as
+  `suggested_action = "owner-decision"`, `worker-question`,
+  `parked-needs-human`, or `blocker-held`) out of needs-you until
   `StaleReconciler.CheckOne` confirms its cause still holds (30-second
   timeout). The check fails open: after `hubserver.EscalationCheckGrace`
-  (15 seconds) it counts as needs-you anyway, and a failed read leaves
-  it open and stamped checked. The registry sweep runs at least four times
+  (15 seconds) the candidate counts as needs-you anyway, and a failed read
+  leaves it open and stamped checked. The registry sweep runs at least four times
   per grace and publishes that flip without a push. A cause-gone close needs
   positive evidence: a flow clears only a cause it saw disappear, and a
   `workflow:<name>` cause closes only when the latest default-branch run of

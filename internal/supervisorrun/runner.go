@@ -972,7 +972,7 @@ func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeExcepti
 			return
 		}
 	}
-	if !isWorkerQuestion && supervisorflows.IsOwnerDecisionKind(e.Flow, e.Kind, "") {
+	if !isWorkerQuestion && supervisorflows.IsOwnerDecisionKind(e.Flow, e.Kind, wakeSuggestedAction(e)) {
 		r.cfg.Logf("server flow %s: %s (escalation %s) requires an owner decision; not waking the LLM", e.Flow, e.Kind, id)
 		return
 	}

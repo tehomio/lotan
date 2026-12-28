@@ -619,7 +619,8 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 		s.Escalations = append(s.Escalations, cand)
 		return seedResult{ID: cand.ID, WhatChanged: what}
 	}
-	if !triageDeadline.IsZero() && cand.Severity != supervisorflows.Sev1 {
+	if !triageDeadline.IsZero() && cand.Severity != supervisorflows.Sev1 &&
+		!supervisorflows.IsOwnerDecisionKind(cand.Flow, cand.Kind, cand.SuggestedAction) {
 		cand.Disposition = EscalationDispositionTriaging
 		cand.TriageDeadlineAt = triageDeadline.UTC()
 	}
@@ -656,6 +657,12 @@ func answerForWake(s *RuntimeState, cand EscalationRecord) (AnswerMemory, bool) 
 	return AnswerMemory{}, false
 }
 
+// wakeSuggestedAction extracts FactSuggestedAction from e.Facts.
+func wakeSuggestedAction(e supervisorflows.WakeException) string {
+	action, _ := e.Facts[supervisorflows.FactSuggestedAction].(string)
+	return strings.TrimSpace(action)
+}
+
 // wakeRecord is the needs_decision escalation exception e opens, classified
 // from its facts.
 func wakeRecord(e supervisorflows.WakeException, tracked bool, now time.Time) EscalationRecord {
@@ -667,8 +674,13 @@ func wakeRecord(e supervisorflows.WakeException, tracked bool, now time.Time) Es
 		Disposition: EscalationDispositionNeedsDecision,
 		CreatedAt:   now.UTC(), UpdatedAt: now.UTC(),
 	}
-	if e.Severity == supervisorflows.WakeApproval {
+	if action := wakeSuggestedAction(e); action != "" {
+		rec.SuggestedAction = scrubEscalationText(action, maxEscalationFieldBytes)
+	} else if e.Severity == supervisorflows.WakeApproval {
 		rec.SuggestedAction = EscalationActionReply
+	}
+	if recText, _ := e.Facts[supervisorflows.FactRecommendation].(string); strings.TrimSpace(recText) != "" {
+		rec.Recommendation = scrubEscalationText(strings.TrimSpace(recText), maxEscalationRecommendationBytes)
 	}
 	facts := e.Facts
 	sev, atRisk, impact := supervisorflows.Classify(e.Flow, e.Kind, e.Severity, facts)

@@ -407,8 +407,8 @@ func TestRegistryNeedsYouIncludesOwnerDecisionsRegardlessOfSeverity(t *testing.T
 		Disposition: "needs_decision", Summary: "parked bead b-1 needs human decision",
 	}
 	decision := &hubpb.SupervisorEscalation{
-		Id: "d-waiver", Flow: "supervisor", Kind: "waiver-gate", SuggestedAction: "owner-decision", Severity: "sev2",
-		Disposition: "needs_decision", Summary: "Waiver required for deploy",
+		Id: "d-waiver", Flow: "release-pipeline", Kind: "release-plan-blocked", SuggestedAction: "owner-decision", Severity: "sev2",
+		Disposition: "needs_decision", Summary: "Release plan blocked by release_hold",
 	}
 	held := &hubpb.SupervisorEscalation{
 		Id: "h-blocker", Flow: "unblock", Kind: "blocker-held", Severity: "sev2",
@@ -418,36 +418,48 @@ func TestRegistryNeedsYouIncludesOwnerDecisionsRegardlessOfSeverity(t *testing.T
 		Id: "r-routine", Flow: "unblock", Kind: "epic-wedged", Severity: "sev2",
 		Disposition: "needs_decision", Summary: "routine sev2 stays in digest",
 	}
+	retryingRelease := &hubpb.SupervisorEscalation{
+		Id: "r-diag", Flow: "release-run", Kind: "release-needs-human", Severity: "sev2",
+		Disposition: "needs_decision", Summary: "retrying diagnosis card without owner-decision stays in digest",
+	}
 	parkedDisp := &hubpb.SupervisorEscalation{
 		Id: "q-parked", Flow: "question", Kind: "worker-question", Severity: "sev2",
 		Disposition: "parked",
 	}
 
-	push(q, parked, decision, held, routine, parkedDisp)
-	hooks := []string{<-hooked, <-hooked, <-hooked, <-hooked}
-	slices.Sort(hooks)
+	push(q, parked, decision, held, routine, retryingRelease, parkedDisp)
 	wantHooks := []string{"d-waiver", "h-blocker", "p-human", "q-cost"}
+	hooks := make([]string, 0, len(wantHooks))
+	for range wantHooks {
+		select {
+		case id := <-hooked:
+			hooks = append(hooks, id)
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for hooks: received %v, want %v", hooks, wantHooks)
+		}
+	}
+	slices.Sort(hooks)
 	if !slices.Equal(hooks, wantHooks) {
 		t.Fatalf("hooked = %v, want %v", hooks, wantHooks)
 	}
 
 	// Before check/grace, nothing counts as needs-you yet.
-	if n, digest := counts(); n != 0 || digest != 6 {
-		t.Fatalf("before check: needs_you=%d digest=%d, want 0, 6", n, digest)
+	if n, digest := counts(); n != 0 || digest != 7 {
+		t.Fatalf("before check: needs_you=%d digest=%d, want 0, 7", n, digest)
 	}
 
 	// Check q-cost explicitly; the rest fail open after EscalationCheckGrace.
 	r.MarkEscalationChecked("s1", "q-cost", clock.t)
-	if n, digest := counts(); n != 1 || digest != 5 {
-		t.Fatalf("after checking q-cost: needs_you=%d digest=%d, want 1, 5", n, digest)
+	if n, digest := counts(); n != 1 || digest != 6 {
+		t.Fatalf("after checking q-cost: needs_you=%d digest=%d, want 1, 6", n, digest)
 	}
 	clock.t = clock.t.Add(EscalationCheckGrace)
-	if n, digest := counts(); n != 4 || digest != 2 {
-		t.Fatalf("after grace: needs_you=%d digest=%d, want 4, 2", n, digest)
+	if n, digest := counts(); n != 4 || digest != 3 {
+		t.Fatalf("after grace: needs_you=%d digest=%d, want 4, 3", n, digest)
 	}
 
 	// Verify stamped runtime state: owner decisions are needs_you with severity still sev2;
-	// routine sev2 and parked disposition stay needs_you=false.
+	// routine sev2, non-owner-decision release card, and parked disposition stay needs_you=false.
 	st, err := r.SupervisorRuntime("s1")
 	if err != nil {
 		t.Fatal(err)
@@ -462,15 +474,14 @@ func TestRegistryNeedsYouIncludesOwnerDecisionsRegardlessOfSeverity(t *testing.T
 			t.Errorf("%s: needs_you=%v severity=%q, want true and sev2", id, e.GetNeedsYou(), e.GetSeverity())
 		}
 	}
-	if byID["r-routine"].GetNeedsYou() {
-		t.Error("routine sev2 unexpectedly marked needs_you")
-	}
-	if byID["q-parked"].GetNeedsYou() {
-		t.Error("parked owner decision unexpectedly marked needs_you")
+	for _, id := range []string{"r-routine", "r-diag", "q-parked"} {
+		if byID[id].GetNeedsYou() {
+			t.Errorf("%s unexpectedly marked needs_you", id)
+		}
 	}
 
 	// Re-pushing the same state does not re-trigger the hook (shown once).
-	push(q, parked, decision, held, routine, parkedDisp)
+	push(q, parked, decision, held, routine, retryingRelease, parkedDisp)
 	select {
 	case id := <-hooked:
 		t.Fatalf("unexpected re-hook for unchanged escalation %q", id)
@@ -482,9 +493,9 @@ func TestRegistryNeedsYouIncludesOwnerDecisionsRegardlessOfSeverity(t *testing.T
 		Id: "q-cost", Flow: "question", Kind: "worker-question", Severity: "sev2",
 		Disposition: "answered", Answer: "approved",
 	}
-	push(qAnswered, parked, decision, held, routine, parkedDisp)
-	if n, digest := counts(); n != 3 || digest != 3 {
-		t.Fatalf("after answering q-cost: needs_you=%d digest=%d, want 3, 3", n, digest)
+	push(qAnswered, parked, decision, held, routine, retryingRelease, parkedDisp)
+	if n, digest := counts(); n != 3 || digest != 4 {
+		t.Fatalf("after answering q-cost: needs_you=%d digest=%d, want 3, 4", n, digest)
 	}
 	st, _ = r.SupervisorRuntime("s1")
 	for _, e := range st.GetEscalations() {
@@ -494,9 +505,9 @@ func TestRegistryNeedsYouIncludesOwnerDecisionsRegardlessOfSeverity(t *testing.T
 	}
 
 	// Closing p-human removes it from needs_you.
-	push(qAnswered, decision, held, routine, parkedDisp)
-	if n, digest := counts(); n != 2 || digest != 3 {
-		t.Fatalf("after closing p-human: needs_you=%d digest=%d, want 2, 3", n, digest)
+	push(qAnswered, decision, held, routine, retryingRelease, parkedDisp)
+	if n, digest := counts(); n != 2 || digest != 4 {
+		t.Fatalf("after closing p-human: needs_you=%d digest=%d, want 2, 4", n, digest)
 	}
 }
 
