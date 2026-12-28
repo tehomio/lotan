@@ -1068,8 +1068,9 @@ does not compile.
 - **`payload.tar.gz`.** `internal/payload` embeds a deterministic gzip tar of
   the agent-asset suite: `.lotan/` personas, skills, workflows, schemas,
   scripts, adapter inputs, and `.beads/formulas`. The `lotan` commands `init`,
-  `verify`, and `update` install and check it. `internal/adapters` renders the
-  harness adapters from it. `internal/cli` resolves `init`, `verify`,
+  `verify`, and `update` install and check it, and `lotan spec export-checker`
+  reads `.lotan/scripts/spec_check.py` from it through `payload.Entry`.
+  `internal/adapters` renders the harness adapters from it. `internal/cli` resolves `init`, `verify`,
   `activate`, and `tiers resolve` by the detected scope: the Lotan source
   checkout (`config.IsLotanSource`), a consumer repository, or outside any
   repository (the user scope). The removed `--stealth` flag is hidden and
@@ -1182,10 +1183,10 @@ answer "where does X live?".
 | `internal/telemetry`, `internal/journalotel`, `internal/sessiontrace` | OTLP providers, journal-to-log mirroring, and run spans |
 | `internal/skillaudit`, `internal/personaaudit`, `internal/contextaudit` and their `*lint`, `*test`, `*eval`, `*std` siblings | Offline audits of skills, personas, and context files |
 | `internal/researchstd` | Embedded research-source catalog (`sources.toml`) cited by the `skill`, `persona`, `context`, and `spec` standards manifests behind `lotan standards status` and `lotan standards check` |
-| `internal/specstd` | Embedded spec-authoring standards manifest (`standards.toml`), hydrated from `internal/researchstd`, and fail-closed `.agents/spec-standards.toml` overlay loader (`Resolve`, `Load`, `Merge`) that only tightens limits and rules |
-| `internal/speclint` | Static structural and hygiene linter (`Lint`) for canonical OpenSpec files (`openspec/specs/**/spec.md`) against the locked `specstd` rules (required sections, unique requirement titles, required scenarios, valid relative links, path and secret leaks, and kebab-case paths); confines bounded reads to the repository root with `os.Root`, runs offline without executing commands, and reports `lotan.spec.lint/v1` |
-| `internal/specaudit` | Offline spec auditor (`Audit`) over `internal/speclint` and the resolved `internal/specstd` manifest (including `.agents/spec-standards.toml` overlays); checks locked and advisory spec, domain `README`, and TOML waiver-file rules (auto-discovering `waiver_file` from `.agents/lifecycle.toml` `[spec_tests]` or `.agents/spec-waivers.toml`), refuses unrecognized machine checks, attaches hydrated `internal/researchstd` rubric criteria when requested, and reports `lotan.spec.audit/v1` |
-| `internal/spectrace` | Offline, language-neutral spec-to-test traceability behind `lotan spec check`: OpenSpec `### Requirement:` headings (plus active change deltas) against `@spec-ref:`/`@spec-waiver:`/`@spec-drift-reviewed:` test comments, Go `itest.Register` `SpecRefs` and a TOML waiver file, checked both ways under the lifecycle `[spec_tests]` policy; reports `lotan.spec.check/v1`. `.lotan/scripts/spec_check.py` (bundled in `payload.tar.gz`) mirrors comment-based traceability and adds core structural spec lint in zero-dependency Python 3.11+ for repositories without `lotan`. `internal/spectrace/python_parity_test.go` locks its traceability findings and exit codes to `internal/spectrace` |
+| `internal/specstd` | Embedded spec-authoring standards manifest (`standards.toml`), hydrated from `internal/researchstd`, and fail-closed `.agents/spec-standards.toml` overlay loader (`Resolve`, `Load`, `Merge`) that only tightens limits and rules; backs `lotan spec standards` (`lotan.spec.standards/v1`) |
+| `internal/speclint` | Static structural and hygiene linter (`Lint`) behind `lotan spec lint` for canonical OpenSpec files (`openspec/specs/**/spec.md`) against the locked `specstd` rules (required sections, unique requirement titles, required scenarios, valid relative links, path and secret leaks, and kebab-case paths); confines bounded reads to the repository root with `os.Root`, runs offline without executing commands, and reports `lotan.spec.lint/v1`. `internal/speclint/python_lint_parity_test.go` locks `.lotan/scripts/spec_check.py` structural lint findings and exit codes to `internal/speclint` |
+| `internal/specaudit` | Offline spec auditor (`Audit`) behind `lotan spec audit` over `internal/speclint` and the resolved `internal/specstd` manifest (including `.agents/spec-standards.toml` overlays); checks locked and advisory spec, domain `README`, and TOML waiver-file rules (auto-discovering `waiver_file` from `.agents/lifecycle.toml` `[spec_tests]` or `.agents/spec-waivers.toml`), refuses unrecognized machine checks, attaches hydrated `internal/researchstd` rubric criteria when requested, and reports `lotan.spec.audit/v1` |
+| `internal/spectrace` | Offline, language-neutral spec-to-test traceability behind `lotan spec check`: OpenSpec `### Requirement:` headings (plus active change deltas) against `@spec-ref:`/`@spec-waiver:`/`@spec-drift-reviewed:` test comments, Go `itest.Register` `SpecRefs` and a TOML waiver file, checked both ways under the lifecycle `[spec_tests]` policy; reports `lotan.spec.check/v1`. `.lotan/scripts/spec_check.py` (bundled in `payload.tar.gz` and exported or drift-checked by `lotan spec export-checker`, `lotan.spec.export-checker/v1`) mirrors comment-based traceability and adds core structural spec lint in zero-dependency Python 3.11+ for repositories without `lotan`. `internal/spectrace/python_parity_test.go` locks its traceability findings and exit codes to `internal/spectrace` |
 
 ## 4. Cross-cutting contracts and error-handling strategy
 
@@ -1870,10 +1871,17 @@ unavailable instead of running the agent unsandboxed.
   waiver, malformed annotation, or unreviewed drift on a bound requirement,
   and 2 on invalid options, an unreadable repository, or a Git failure. It
   skips with 0 only when `[spec_tests]` is disabled and no flag forces the
-  check. `.lotan/scripts/spec_check.py` enforces the same 0/1/2 exit-code
-  contract for traceability and structural lint (with `--strict-warnings`
-  promoting advisory warnings to exit 1). CI runs `lotan spec check` on every
-  pull request against the base branch and on every push to `main`.
+  check. The rest of the offline `lotan spec` family (`standards`, `lint`,
+  `audit`, `export-checker` in `internal/cli/spec_cmd.go`) follows the same
+  0/1/2 contract: 0 on clean, warnings only, or matching checker; 1 on error
+  findings or checker drift; 2 on usage, invalid overlay, refusal, or
+  operational failure. `lotan spec export-checker` confines writes to the
+  repository root, refuses symlinks and overwrites without `--force`, writes
+  with `O_NOFOLLOW`, and never modifies `.github/`. `.lotan/scripts/spec_check.py`
+  enforces the same 0/1/2 exit-code contract for traceability and structural
+  lint (with `--strict-warnings` promoting advisory warnings to exit 1). CI
+  runs `mise run go:specs:lint` (`lotan spec audit`) and `lotan spec check` on
+  every pull request against the base branch and on every push to `main`.
 - The alert webhook route answers `401` to a missing or unmatched secret,
   `403` to a worker or out-of-scope supervisor, `413` to a body over 1 MiB,
   `400` to invalid JSON, a missing `alerts` array, more than 200 alerts, or an
