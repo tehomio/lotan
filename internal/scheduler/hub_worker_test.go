@@ -966,3 +966,34 @@ func TestRemoveRunVaultFilesRemovesVaultProbeIPCFiles(t *testing.T) {
 		t.Fatalf("files left after RemoveRunVaultFiles = %v, want [journal.jsonl]", left)
 	}
 }
+
+// Regression test for lotan-q81xw.6: the usage throttle cap and its admission
+// hold reason must reach lotan-server through WorkerCapacity.FreeSlots and
+// HoldReason, and leases arriving while held must be refused with that hold.
+func TestHubWorkerAdvertisesThrottleCapAndHoldReason(t *testing.T) {
+	w, hw, _ := newWorkerWorld(t)
+	w.S.Config.Zellij.MaxPanes = 8
+	w.S.Config.Guardrails.MaxSpawnsPerTick = 8
+
+	// Under cap 2 with 0 active panes, only 2 free slots reach the hub (not 8).
+	capTwo := 2
+	w.tickAs(throttleCtx(ThrottleOrders{Level: "80%"}), &capTwo)
+	if c := hw.Capacity(); c.GetFreeSlots() != 2 || c.GetHoldReason() != "" {
+		t.Fatalf("capacity under cap 2 = free=%d hold=%q, want free=2 hold=\"\"", c.GetFreeSlots(), c.GetHoldReason())
+	}
+
+	// When the throttle cap holds admission (budget 0, AdmissionHold set),
+	// FreeSlots is 0, HoldReason names the throttle hold, and a pending lease
+	// is refused with that reason.
+	const hold = "throttle cap 2 of 8: anthropic 80%"
+	zero := 0
+	hw.Lease(lease("lease-over-cap", "tevel-h1"))
+	w.tickAs(throttleCtx(ThrottleOrders{Level: "80%", AdmissionHold: hold}), &zero)
+	if c := hw.Capacity(); c.GetFreeSlots() != 0 || c.GetHoldReason() != hold {
+		t.Fatalf("capacity under throttle hold = free=%d hold=%q, want free=0 hold=%q", c.GetFreeSlots(), c.GetHoldReason(), hold)
+	}
+	gotAcks := acks(hw.TakeOutbox())
+	if len(gotAcks) != 1 || gotAcks[0].GetAccepted() || gotAcks[0].GetReason() != hold {
+		t.Fatalf("refusal acks = %v, want one refusal with reason %q", gotAcks, hold)
+	}
+}

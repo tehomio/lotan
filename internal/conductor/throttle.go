@@ -80,7 +80,7 @@ func (c *Conductor) throttleCeiling(reg fleets.Registration, ceiling int) int {
 		c.orders.Providers = providerOrders(dec.Providers)
 		c.orders.RequestHandoff = c.retireProviderTargets(reg, dec)
 		if fallback.active {
-			capacity -= pauseAgyFallbackOnAnthropicHalt(c.orders)
+			capacity -= adjustAgyFallbackForAnthropic(c.orders)
 		}
 	} else if dec.ForceCap != nil {
 		c.orders.RequestHandoff = c.retireTargets(reg, *dec.ForceCap, dec.Pending)
@@ -146,7 +146,7 @@ func (c *Conductor) retireProviderTargets(reg fleets.Registration, dec throttle.
 			continue
 		}
 		p := pd.Provider
-		of := func(run model.RunState) bool { return providerOf(run.Provider, primary) == p }
+		of := func(run model.RunState) bool { return accountingProvider(run, primary) == p }
 		pending := 0
 		for _, h := range dec.Pending {
 			if providerOf(h.Provider, primary) == p {
@@ -174,6 +174,16 @@ func providerOf(p, primary string) string {
 		return primary
 	}
 	return p
+}
+
+// accountingProvider is the provider whose throttle cap and force cap run
+// counts toward: anthropic for an agy-fallback run (whose main session is a
+// Claude orchestrator), else run.Provider (defaulting to primary when empty).
+func accountingProvider(run model.RunState, primary string) string {
+	if run.AgyFallback {
+		return events.ProviderAnthropic
+	}
+	return providerOf(run.Provider, primary)
 }
 
 func (c *Conductor) markProviderHardened(provider, primary string, forceCap int) {
@@ -436,33 +446,52 @@ func (c *Conductor) recordAgyFallback(event string, data map[string]any) {
 	}
 }
 
-// pauseAgyFallbackOnAnthropicHalt halts google-ai-ultra (Share and Cap 0)
-// when anthropic is halted, since a fallback pane needs a Claude orchestrator,
-// and recomputes the fleet halt over the discovered providers so an unaffected
-// provider keeps running. It returns the cap withdrawn from google-ai-ultra.
-func pauseAgyFallbackOnAnthropicHalt(orders *scheduler.ThrottleOrders) int {
-	anthropicHalted := false
-	for _, p := range orders.Providers {
-		if p.Provider == events.ProviderAnthropic {
-			anthropicHalted = p.Halted
+// adjustAgyFallbackForAnthropic binds google-ai-ultra to anthropic's throttle
+// while the agy fallback is effective, because every fallback Build pane runs a
+// Claude orchestrator and spends anthropic's window:
+//   - When anthropic is halted (95%), google-ai-ultra is halted too (Share and
+//     Cap 0) and fleet Halted is recomputed over discovered providers so any
+//     unaffected non-Claude provider keeps running.
+//   - When anthropic is throttled (75%, 80%, 90%), google-ai-ultra contributes
+//     no extra slots above anthropic's cap: its cap is withdrawn from the fleet
+//     ceiling and its per-provider Cap is clamped to anthropic's Cap so
+//     fallback panes may still run within anthropic's cap.
+//
+// It returns the cap withdrawn from the fleet ceiling.
+func adjustAgyFallbackForAnthropic(orders *scheduler.ThrottleOrders) int {
+	var anth *scheduler.ProviderOrders
+	for i := range orders.Providers {
+		if orders.Providers[i].Provider == events.ProviderAnthropic {
+			anth = &orders.Providers[i]
+			break
 		}
 	}
-	if !anthropicHalted {
+	if anth == nil || (!anth.Halted && anth.Level == throttle.LevelFull.String()) {
 		return 0
 	}
 	withdrawn := 0
-	halted := true
+	if anth.Halted {
+		halted := true
+		for i := range orders.Providers {
+			p := &orders.Providers[i]
+			if p.Provider == events.ProviderGoogleAIUltra {
+				withdrawn = p.Cap
+				p.Halted, p.Share, p.Cap = true, 0, 0
+			}
+			if p.Discovered && !p.Halted {
+				halted = false
+			}
+		}
+		orders.Halted = halted
+		return withdrawn
+	}
 	for i := range orders.Providers {
 		p := &orders.Providers[i]
 		if p.Provider == events.ProviderGoogleAIUltra {
 			withdrawn = p.Cap
-			p.Halted, p.Share, p.Cap = true, 0, 0
-		}
-		if p.Discovered && !p.Halted {
-			halted = false
+			p.Cap = min(p.Cap, anth.Cap)
 		}
 	}
-	orders.Halted = halted
 	return withdrawn
 }
 

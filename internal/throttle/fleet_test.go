@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -226,5 +227,31 @@ func TestFleetControllerUnwritableLedgerErrors(t *testing.T) {
 	c := NewFleetController(l, []FleetProvider{{Key: "anthropic", Weight: 1, Observe: fleetObs(85)}}, nil, nil)
 	if _, err := c.Advance(6); err == nil {
 		t.Fatal("want error")
+	}
+}
+
+func TestFleetControllerJournalsPerProviderShareCapAndHardening(t *testing.T) {
+	l := NewLedger(filepath.Join(t.TempDir(), "l.jsonl"), func() time.Time { return fleetNow })
+	c := NewFleetController(l, []FleetProvider{
+		{Key: "anthropic", Weight: 1, Observe: fleetObs(80)},
+		{Key: "google-ai-ultra", Weight: 1, Observe: fleetObs(12), Discovered: fleetUp},
+	}, func() time.Time { return fleetNow }, nil)
+	d, err := c.Advance(8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := d.Providers[0]
+	if a.Share != 4 || a.Cap != 2 || a.ForceCap == nil || *a.ForceCap != 3 {
+		t.Fatalf("anthropic decision = %+v, want share 4 cap 2 force_cap 3", a)
+	}
+	wantLine := "anthropic: usage throttle: level 80% (80% used) cap 2 of 4, hardening to 3"
+	foundLine := false
+	for _, line := range d.Transitions {
+		if strings.Contains(line, wantLine) {
+			foundLine = true
+		}
+	}
+	if !foundLine {
+		t.Fatalf("transitions = %q, want %q (not total fleet width 8)", d.Transitions, wantLine)
 	}
 }
