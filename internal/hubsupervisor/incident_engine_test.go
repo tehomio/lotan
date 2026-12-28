@@ -1,0 +1,230 @@
+package hubsupervisor_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/watcher"
+)
+
+// httpEnv is the incident engine behind a real hub HTTP server: the
+// coordinator over a NotifyStore, hubserver.Options.Incidents bound to it
+// through IncidentEngine and the approval hook bound to the host, as
+// lotan-server wires them.
+type httpEnv struct {
+	*watchEnv
+	base        string
+	admin       string
+	supervisor  string
+	runner      *fakeWatchRunner
+	incidentURL string
+	incidentID  string
+}
+
+const httpAdminToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func newHTTPEnv(t *testing.T) *httpEnv {
+	t.Helper()
+	chk := watchCheck("prowlarr")
+	chk.Remediation = "sync"
+	e := newWatchEnvOver(t, func(st hubstore.Store) hubstore.Store { return hubserver.NewNotifyStore(st) },
+		hubsupervisor.WatcherSettings{
+			Enabled: true, Checks: map[string]hubsupervisor.WatchCheck{"prowlarr": chk},
+			Remediations: map[string]hubsupervisor.WatchRemediation{"sync": syncPlaybook()},
+		}, hubsupervisor.QuietHours{})
+	srv := hubserver.New(hubserver.Options{
+		AuthToken: httpAdminToken, Store: e.st, Now: e.clock.Now,
+		Incidents:       hubsupervisor.IncidentEngine{Coordinator: func() *hubsupervisor.WatcherCoordinator { return e.c }},
+		ApprovalDecided: e.host.ApprovalDecided,
+	})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	sup, _, err := hubserver.MintToken(e.ctx, e.st, "sup", hubserver.RoleSupervisor, []string{"*"}, e.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &httpEnv{watchEnv: e, base: ts.URL, admin: httpAdminToken, supervisor: sup}
+	h.runner = attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
+	// Two failing probes open the incident and its approval card.
+	e.probe(h.runner, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: goodParams})
+	e.clock.Advance(time.Minute)
+	e.probe(h.runner, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: goodParams})
+	in := e.incident("check:prowlarr")
+	h.incidentID = in.IncidentID
+	h.incidentURL = "/api/v1/repos/" + repoID + "/incidents/" + in.IncidentID
+	return h
+}
+
+func (h *httpEnv) do(method, path, token, body string) (int, string) {
+	h.t.Helper()
+	req, err := http.NewRequestWithContext(h.ctx, method, h.base+path, strings.NewReader(body))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+// events opens the SSE stream as token.
+func (h *httpEnv) events(token string) *bufio.Scanner {
+	h.t.Helper()
+	ctx, cancel := context.WithCancel(h.ctx)
+	h.t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.base+"/api/v1/events", nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(func() { _ = resp.Body.Close() })
+	return bufio.NewScanner(resp.Body)
+}
+
+// awaitIncidents reads the stream until an `incidents` event for repoID.
+func awaitIncidents(t *testing.T, sc *bufio.Scanner) {
+	t.Helper()
+	event := ""
+	for sc.Scan() {
+		line := sc.Text()
+		switch {
+		case strings.HasPrefix(line, "event: "):
+			event = strings.TrimPrefix(line, "event: ")
+		case strings.HasPrefix(line, "data: ") && event == "incidents":
+			var d struct {
+				HubRepoID string `json:"hubRepoId"`
+			}
+			if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &d) == nil && d.HubRepoID == repoID {
+				return
+			}
+		}
+	}
+	t.Fatalf("event stream ended before an incidents event: %v", sc.Err())
+}
+
+func TestIncidentRemediateCardIsApprovedOverHTTPAndDispatchesTheWatchJob(t *testing.T) {
+	h := newHTTPEnv(t)
+	cards := h.cards()
+	if len(cards) != 1 || len(h.runner.jobs(watcher.JobKindRemediate)) != 0 {
+		t.Fatalf("cards %v, remediate jobs %d; want one card and no job before approval", cards, len(h.runner.jobs(watcher.JobKindRemediate)))
+	}
+	decide := "/api/v1/approvals/" + cards[0].ApprovalID + "/decide"
+
+	// A supervisor token cannot decide the card.
+	if code, body := h.do(http.MethodPost, decide, h.supervisor, `{"decision":"approve"}`); code != http.StatusForbidden {
+		t.Fatalf("supervisor approval = %d %s, want 403", code, body)
+	}
+	if n := len(h.runner.jobs(watcher.JobKindRemediate)); n != 0 {
+		t.Fatalf("a refused approval dispatched %d jobs", n)
+	}
+
+	stream := h.events(h.admin)
+	if code, body := h.do(http.MethodPost, decide, h.admin, `{"decision":"approve"}`); code != http.StatusOK {
+		t.Fatalf("admin approval = %d %s, want 200", code, body)
+	}
+	jobs := h.runner.jobs(watcher.JobKindRemediate)
+	if len(jobs) != 1 || jobs[0].GetApprovalId() != cards[0].ApprovalID {
+		t.Fatalf("remediate jobs = %v; want exactly one carrying the approval", jobs)
+	}
+	awaitIncidents(t, stream) // the coordinator's writes reach SSE through the NotifyStore
+	h.report(h.runner, jobs[0], &hubpb.WatchJobResult{Status: "ok", PreCheckPassed: true, PostVerifyPassed: true})
+
+	code, body := h.do(http.MethodGet, h.incidentURL, h.supervisor, "")
+	if code != http.StatusOK {
+		t.Fatalf("incident detail = %d %s", code, body)
+	}
+	var detail struct {
+		Incident struct{ Status string }
+		Actions  []struct{ Status, Actor string }
+	}
+	if err := json.Unmarshal([]byte(body), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Incident.Status != "resolved" || len(detail.Actions) != 1 || detail.Actions[0].Status != "succeeded" {
+		t.Fatalf("incident detail = %s; want resolved by one succeeded action", body)
+	}
+	audit, _ := h.st.ListAudit(h.ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "approval.decide"})
+	if len(audit) != 1 || audit[0].Outcome != hubstore.AuditOK {
+		t.Fatalf("approval.decide audit = %+v; want one ok row", audit)
+	}
+	if rows, _ := h.st.ListAudit(h.ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: hubsupervisor.AuditIncidentRemediate}); len(rows) != 1 {
+		t.Fatalf("incident.remediate audit = %+v; want the dispatch audited", rows)
+	}
+}
+
+func TestManualRemediateAndRunCheckGoThroughTheCoordinator(t *testing.T) {
+	h := newHTTPEnv(t)
+	url := h.incidentURL + "/remediate"
+
+	// The allowlist gates the admin's request: unlisted or malformed
+	// parameters are refused before any job.
+	for _, body := range []string{`{"params":{"download_id":"nope"}}`, `{"params":{"download_id":"0123456789abcdef","extra":"x"}}`, `{}`} {
+		if code, resp := h.do(http.MethodPost, url, h.admin, body); code != http.StatusBadRequest || !strings.Contains(resp, "invalid-params") {
+			t.Fatalf("remediate %s = %d %s, want 400 invalid-params", body, code, resp)
+		}
+	}
+	if n := len(h.runner.jobs(watcher.JobKindRemediate)); n != 0 {
+		t.Fatalf("refused parameters dispatched %d jobs", n)
+	}
+	// A supervisor can never run a playbook.
+	if code, _ := h.do(http.MethodPost, url, h.supervisor, `{"params":{"download_id":"0123456789abcdef"}}`); code != http.StatusForbidden {
+		t.Fatalf("supervisor remediate = %d, want 403", code)
+	}
+	// The admin's call is the approval: the pending card is withdrawn and the
+	// Tier 1 job goes out.
+	if code, resp := h.do(http.MethodPost, url, h.admin, `{"params":{"download_id":"0123456789abcdef"}}`); code != http.StatusAccepted {
+		t.Fatalf("remediate = %d %s, want 202", code, resp)
+	}
+	if n := len(h.runner.jobs(watcher.JobKindRemediate)); n != 1 {
+		t.Fatalf("remediate jobs = %d, want one", n)
+	}
+	if card, _ := h.st.GetApproval(h.ctx, h.cards()[0].ApprovalID); card.Status != hubstore.ApprovalWithdrawn {
+		t.Fatalf("card after a manual remediation = %s, want withdrawn", card.Status)
+	}
+	// A second request while the attempt runs is held.
+	if code, resp := h.do(http.MethodPost, url, h.admin, `{"params":{"download_id":"0123456789abcdef"}}`); code != http.StatusConflict || !strings.Contains(resp, "remediation-held") {
+		t.Fatalf("remediate while running = %d %s, want 409 remediation-held", code, resp)
+	}
+
+	// Run-check: a check of this repository dispatches a probe and answers
+	// 202; the job is in flight until it reports.
+	checkURL := "/api/v1/repos/" + repoID + "/watcher/run-check"
+	probes := len(h.runner.jobs(watcher.JobKindProbe))
+	if code, resp := h.do(http.MethodPost, checkURL, h.supervisor, `{"check":"prowlarr"}`); code != http.StatusAccepted {
+		t.Fatalf("run-check = %d %s, want 202", code, resp)
+	}
+	if n := len(h.runner.jobs(watcher.JobKindProbe)); n != probes+1 {
+		t.Fatalf("probe jobs = %d, want %d", n, probes+1)
+	}
+	if code, resp := h.do(http.MethodPost, checkURL, h.admin, `{"check":"prowlarr"}`); code != http.StatusConflict || !strings.Contains(resp, "check-in-flight") {
+		t.Fatalf("run-check in flight = %d %s, want 409", code, resp)
+	}
+	if code, _ := h.do(http.MethodPost, checkURL, h.admin, `{"check":"unknown"}`); code != http.StatusNotFound {
+		t.Fatalf("run-check of an unknown check = %d, want 404", code)
+	}
+
+	// Runners come from the dispatcher, scoped by repository name.
+	code, resp := h.do(http.MethodGet, "/api/v1/watcher/runners", h.supervisor, "")
+	if code != http.StatusOK || !strings.Contains(resp, `"clientId":"run-1"`) || !strings.Contains(resp, `"in-cluster"`) {
+		t.Fatalf("runners = %d %s, want the attached runner", code, resp)
+	}
+}

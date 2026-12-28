@@ -1186,6 +1186,10 @@ func humanOnlyRoute(method string, seg []string) bool {
 		if len(seg) >= 6 && seg[4] == "security" && seg[5] == "rotate" {
 			return true
 		}
+		// A manual Tier 1 incident remediation runs a playbook on a runner.
+		if len(seg) == 7 && seg[4] == "incidents" && seg[6] == "remediate" {
+			return true
+		}
 		// Resume, cancel and step confirmation of a release run.
 		if len(seg) == 7 && seg[4] == "release-runs" && (seg[6] == "resume" || seg[6] == "cancel") {
 			return true
@@ -1219,7 +1223,7 @@ func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string
 		}
 		if len(seg) >= 5 {
 			switch seg[4] {
-			case "drains", "beads", "prs", "release-train", "release-plans", "release-qualifications", "release-promotions", "release-owner", "release-runs", "deploy", "deploy-auth", "defects", "soaks", "rollback", "devops", "security", "vault":
+			case "drains", "beads", "prs", "release-train", "release-plans", "release-qualifications", "release-promotions", "release-owner", "release-runs", "deploy", "deploy-auth", "defects", "soaks", "rollback", "devops", "security", "vault", "incidents", "watcher":
 				return true, seg[3], "", ""
 			}
 		}
@@ -1240,6 +1244,10 @@ func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string
 		return true, "", "", ""
 	case "approvals", "audit":
 		return true, "", "", ""
+	case "watcher":
+		// The connected runners list (GET; handleWatcherRunners filters it
+		// to the repositories the token's scope covers).
+		return len(seg) == 4 && seg[3] == "runners", "", "", ""
 	case "release-prs":
 		return len(seg) == 3, "", "", ""
 	}
@@ -1317,6 +1325,13 @@ func (s *Server) supervisorAdmitted(w http.ResponseWriter, r *http.Request, p Pr
 		name, err := s.reg.RepoName(clientID)
 		if err != nil || !p.AllowsRepo(name) {
 			return deny(fmt.Sprintf("token is not authorized for the repository of client %q", clientID))
+		}
+		return true
+	case seg[2] == "watcher":
+		// GET /watcher/runners: a collection whose handler answers only the
+		// runners of the token's repositories.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			return deny(errForbiddenSupervisor.Error())
 		}
 		return true
 	case seg[2] == "supervisors":
@@ -1438,6 +1453,10 @@ func (s *Server) scopedAdminAdmitted(w http.ResponseWriter, r *http.Request, p P
 				return true
 			}
 			return deny(supervisorRefusal(seg[3]))
+		}
+	case "watcher":
+		if get && n == 4 && seg[3] == "runners" {
+			return true // handleWatcherRunners filters
 		}
 	case "approvals":
 		switch {
