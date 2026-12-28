@@ -384,14 +384,68 @@ func TestSuppressScrubsTheNoteAndRefusesAResolvedIncident(t *testing.T) {
 			pat, slack, skTok, "31m", "\x1b", "\\u001b", "\r", "\\r", "\\n",
 			"sk-1234567890abcdef123456", "ghp_1234567890abcdef123456", "567890abcdef123456",
 			"supersecretbearervalue999", "567890-abcdef1234", "567890abcdef1234",
-			"[31m", "[0m", "[1m", "]0;", "osc-title",
+			"[31m", "[0m", "[1m", "]0;", "osc-title", "evil", "1m",
 		} {
 			if strings.Contains(got, bad) {
 				t.Fatalf("%s leaks %q: %s", what, bad, got)
 			}
 		}
 	}
-	code, resp := h.do(http.MethodPost, h.incidentURL+"/suppress", h.admin, string(noteJSON))
+	// An unknown parameter key is caller text: ESC and TAB must not survive
+	// as printable "\\x1b[\\t31m" in the 400 body or the audit reason, and the
+	// token riding in the key is redacted.
+	keyTok := "sk-" + strings.Repeat("Kp7", 8)
+	keyBody, err := json.Marshal(map[string]any{"params": map[string]any{"evil\x1b[\t31m" + keyTok: "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, resp := h.do(http.MethodPost, h.incidentURL+"/remediate", h.admin, string(keyBody))
+	if code != http.StatusBadRequest {
+		t.Fatalf("remediate with an unknown key = %d %s, want 400", code, resp)
+	}
+	clean("unknown-key response", resp)
+	// A hostile note on an approval decision is scrubbed before it is stored,
+	// audited or echoed; the unknown approval id is scrubbed in the 404 too.
+	cardID := h.cards()[0].ApprovalID
+	decideBody, err := json.Marshal(map[string]string{"decision": "reject", "note": "no \x1b[\t31m" + skTok + " \x1b]0;evil\x07" + pat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, resp = h.do(http.MethodPost, "/api/v1/approvals/"+cardID+"/decide", h.admin, string(decideBody))
+	if code != http.StatusOK {
+		t.Fatalf("approval decide = %d %s, want 200", code, resp)
+	}
+	clean("decide response", resp)
+	card, err := h.st.GetApproval(h.ctx, cardID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean("decision_note", card.DecisionNote)
+	code, resp = h.do(http.MethodPost, "/api/v1/approvals/"+url.PathEscape("x\x1b[\t31m"+skTok)+"/decide", h.admin, `{"decision":"reject"}`)
+	if code != http.StatusNotFound {
+		t.Fatalf("decide of an unknown approval = %d %s, want 404", code, resp)
+	}
+	clean("decide 404 response", resp)
+	auditRows, err := h.st.ListAudit(h.ctx, hubstore.AuditFilter{HubRepoID: repoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range auditRows {
+		clean("audit "+row.Action+" reason", row.Reason+row.Target)
+	}
+	// An nF sequence (ESC, intermediate, final) ends at its final byte: the
+	// text after "ESC ( ]" is not an OSC payload and survives.
+	nfJSON, err := json.Marshal(map[string]string{"note": "a\x1b(]keep"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, resp = h.do(http.MethodPost, h.incidentURL+"/suppress", h.admin, string(nfJSON)); code != http.StatusOK {
+		t.Fatalf("suppress with an nF note = %d %s, want 200", code, resp)
+	}
+	if by := h.incident("check:prowlarr").SuppressedBy; !strings.Contains(by, "akeep") {
+		t.Fatalf("suppressed_by = %q; want the text after an nF sequence kept", by)
+	}
+	code, resp = h.do(http.MethodPost, h.incidentURL+"/suppress", h.admin, string(noteJSON))
 	if code != http.StatusOK {
 		t.Fatalf("suppress = %d %s, want 200", code, resp)
 	}

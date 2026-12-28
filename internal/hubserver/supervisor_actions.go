@@ -3321,12 +3321,15 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("note over %d bytes", maxActionReasonBytes))
 		return
 	}
+	body.Note = security.ScrubLine(body.Note, maxActionReasonBytes)
 	id := r.PathValue("approvalId")
+	safeID := security.SafeIdentifier(id, 64) // echoed only where the id matched no record or none the caller may see
 	ev := AuditEvent{Action: actionApprovalDecide, Target: id, Reason: body.Note, Detail: map[string]any{"decision": status}}
 	a, err := st.GetApproval(r.Context(), id)
 	switch {
 	case errors.Is(err, hubstore.ErrApprovalNotFound):
-		s.fail(w, r, ev, http.StatusNotFound, "approval-not-found", "no such approval: "+id)
+		ev.Target = safeID
+		s.fail(w, r, ev, http.StatusNotFound, "approval-not-found", "no such approval: "+safeID)
 		return
 	case err != nil:
 		s.failInternal(w, r, ev, err)
@@ -3341,7 +3344,8 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		s.failInternal(w, r, ev, aerr)
 		return
 	case !allowed:
-		s.deny(w, r, ev, http.StatusNotFound, "approval-not-found", "no such approval: "+id)
+		ev.Target = safeID
+		s.deny(w, r, ev, http.StatusNotFound, "approval-not-found", "no such approval: "+safeID)
 		return
 	}
 	if !s.dangerousApprovalAdmitted(w, r, a.Kind, status, ev) {

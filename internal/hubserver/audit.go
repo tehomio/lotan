@@ -89,7 +89,7 @@ func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 	_, err := s.opts.Store.AppendAudit(ctx, hubstore.AuditEntry{
 		At: s.auth.now(), ActorRole: p.Role, ActorName: actorName, ActorTokenID: p.TokenID, ActorSubject: p.Subject,
 		HubRepoID: s.auditRepoRef(ctx, ev.Repo), Action: ev.Action, Target: security.ScrubLine(ev.Target, 0),
-		Outcome: ev.Outcome, Reason: redact.Secrets(ev.Reason), DetailJSON: detail,
+		Outcome: ev.Outcome, Reason: security.ScrubLine(ev.Reason, 0), DetailJSON: detail,
 	})
 	if err != nil {
 		return fmt.Errorf("audit %s: %w", ev.Action, err)
@@ -211,7 +211,7 @@ func redactAuditJSON(b []byte) string {
 func redactJSONStrings(v any) any {
 	switch t := v.(type) {
 	case string:
-		return redact.Secrets(t)
+		return security.ScrubText(t, 0)
 	case []any:
 		for i := range t {
 			t[i] = redactJSONStrings(t[i])

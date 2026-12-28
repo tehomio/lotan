@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/tehomio/lotan/internal/security"
 )
 
 // ParamType identifies the allowed JSON/TOML scalar or list type for one
@@ -89,7 +91,7 @@ func (s ParamSchema) Validate(params map[string]any) (map[string]any, error) {
 	}
 	for _, k := range sortedAnyKeys(params) {
 		if _, ok := s[k]; !ok {
-			return nil, fmt.Errorf("watcher: unknown parameter %q", k)
+			return nil, fmt.Errorf("watcher: unknown parameter %s", security.SafeIdentifier(k, 64))
 		}
 	}
 

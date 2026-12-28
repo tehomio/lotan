@@ -31,7 +31,7 @@ var summaryLineBreaks = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ")
 // split a credential past the redactor), replaces exact known secrets (and
 // their base64 encodings), and applies redact.SecretsAndPII.
 func ScrubText(s string, secrets ...string) string {
-	s = term.ScrubTerminalText(term.StripEscapeSequences(strings.ToValidUTF8(s, "")))
+	s = strings.ToValidUTF8(term.ScrubTerminalText(term.StripEscapeSequences(s)), "")
 	if len(secrets) > 0 {
 		ordered := orderSecretsLongestFirst(secrets)
 		for _, sec := range ordered {

@@ -90,10 +90,11 @@ var terminalControl = regexp.MustCompile(`[\x{00}-\x{08}\x{0b}-\x{1f}\x{7f}-\x{9
 
 // Parser states of the escape-sequence scanner behind StripEscapeSequences.
 const (
-	stGround = iota // not in a sequence
-	stEscape        // after ESC: intermediates, then a final byte or an introducer
-	stCSI           // after ESC [ or U+009B: parameters, intermediates, a final byte
-	stString        // after OSC/DCS/SOS/PM/APC: payload up to BEL or ST
+	stGround   = iota // not in a sequence
+	stEscape          // after ESC: intermediates, then a final byte or an introducer
+	stEscInter        // after ESC and an intermediate byte (nF): the next 0x30-0x7e byte is the final
+	stCSI             // after ESC [ or U+009B: parameters, intermediates, a final byte
+	stString          // after OSC/DCS/SOS/PM/APC: payload up to BEL or ST
 )
 
 // controlAt decodes the control-relevant value at text[i]: the code point, or,
@@ -159,10 +160,19 @@ func sequenceEnd(text string, i, state int) int {
 		case stEscape:
 			switch {
 			case c >= 0x20 && c <= 0x2f:
+				state = stEscInter
 			case c == '[':
 				state = stCSI
 			case c == ']' || c == 'P' || c == 'X' || c == '^' || c == '_':
 				state = stString
+			case c >= 0x30 && c <= 0x7e:
+				return i + size
+			default:
+				return i
+			}
+		case stEscInter:
+			switch {
+			case c >= 0x20 && c <= 0x2f:
 			case c >= 0x30 && c <= 0x7e:
 				return i + size
 			default:
