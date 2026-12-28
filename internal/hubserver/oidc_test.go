@@ -1113,6 +1113,12 @@ func TestOIDCSessionStoreStallsReturnWithinBound(t *testing.T) {
 	// Well under the real 3s bound, so only the shortened timeout answers in time.
 	const bound = 2 * time.Second
 
+	// The shortened store timeout. Operations that are not stalled still run
+	// under it (the callback's CreateSession after a stalled lookup, the
+	// stream's authenticating lookup), so it must outlast a slow SQLite write
+	// on a loaded CI machine yet stay well under bound and the real 3s.
+	const stallTimeout = 500 * time.Millisecond
+
 	t.Run("stalled CreateSession returns 503", func(t *testing.T) {
 		shortenSignInStoreTimeout(t, 20*time.Millisecond)
 		st := &stalledSessionStore{Store: openTestStore(t), stallCreate: true}
@@ -1125,13 +1131,14 @@ func TestOIDCSessionStoreStallsReturnWithinBound(t *testing.T) {
 	})
 
 	t.Run("stalled LookupSessionByHash on callback and api", func(t *testing.T) {
-		shortenSignInStoreTimeout(t, 20*time.Millisecond)
+		arm := armSignInStoreTimeout(t, stallTimeout)
 		st := &stalledSessionStore{Store: openTestStore(t)}
 		h := startOIDCHub(t, "", Options{Store: st})
 		priorCookie := h.session(hostA, ada)
 		path, hdr := h.startSignIn(hostA, ada, "", "")
 		hdr["Cookie"] = hdr["Cookie"] + "; " + priorCookie
 
+		arm()
 		st.stallLookup = true
 		res := doBounded(t, http.MethodGet, h.base+path, hostA, hdr, bound)
 		if res.status != http.StatusFound {
@@ -1144,13 +1151,14 @@ func TestOIDCSessionStoreStallsReturnWithinBound(t *testing.T) {
 	})
 
 	t.Run("stalled RevokeSessionByHash on callback and sign-out", func(t *testing.T) {
-		shortenSignInStoreTimeout(t, 20*time.Millisecond)
+		arm := armSignInStoreTimeout(t, stallTimeout)
 		st := &stalledSessionStore{Store: openTestStore(t)}
 		h := startOIDCHub(t, "", Options{Store: st})
 		priorCookie := h.session(hostA, ada)
 		path, hdr := h.startSignIn(hostA, ada, "", "")
 		hdr["Cookie"] = hdr["Cookie"] + "; " + priorCookie
 
+		arm()
 		st.stallRevokeHash = true
 		res := doBounded(t, http.MethodGet, h.base+path, hostA, hdr, bound)
 		if res.status != http.StatusFound {
@@ -1163,10 +1171,11 @@ func TestOIDCSessionStoreStallsReturnWithinBound(t *testing.T) {
 	})
 
 	t.Run("stalled GetSession keeps stream alive until absolute expiry", func(t *testing.T) {
-		shortenSignInStoreTimeout(t, 20*time.Millisecond)
+		arm := armSignInStoreTimeout(t, stallTimeout)
 		st := &stalledSessionStore{Store: openTestStore(t)}
 		h := sessionStreamHub(t, Options{Store: st})
 		cookie := h.session(hostA, ada)
+		arm()
 		st.stallGet = true
 		stream := h.openStream(hostA, "/api/v1/events", as(cookie, hostA))
 		keepsStreaming(t, stream, "stalled GetSession keeps stream alive")
