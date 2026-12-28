@@ -377,11 +377,12 @@ func TestSuppressScrubsTheNoteAndRefusesAResolvedIncident(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	keyTok := "sk-" + strings.Repeat("Kp7", 8)
 	// clean fails if a raw credential, escape byte or line break survived.
 	clean := func(what, got string) {
 		t.Helper()
 		for _, bad := range []string{
-			pat, slack, skTok, "31m", "\x1b", "\\u001b", "\r", "\\r", "\\n",
+			pat, slack, skTok, keyTok, "31m", "\x1b", "\\u001b", "\r", "\\r", "\\n",
 			"sk-1234567890abcdef123456", "ghp_1234567890abcdef123456", "567890abcdef123456",
 			"supersecretbearervalue999", "567890-abcdef1234", "567890abcdef1234",
 			"[31m", "[0m", "[1m", "]0;", "osc-title", "evil", "1m",
@@ -391,15 +392,34 @@ func TestSuppressScrubsTheNoteAndRefusesAResolvedIncident(t *testing.T) {
 			}
 		}
 	}
+	// A runner's evidence rides through ScrubEvidence on its way into the
+	// incident: raw C1 introducers (invalid UTF-8 0x9b CSI, 0x9d OSC) must be
+	// stripped before any JSON round-trip rewrites them to U+FFFD, or "31m"
+	// and "0;title" glue onto the token and the credential leaks.
+	rawEv, err := json.Marshal(map[string]any{"body": "err: @@c1@@", "n": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// json.Marshal cannot emit invalid UTF-8, so splice the raw bytes in after.
+	rawEvidence := strings.Replace(string(rawEv), "@@c1@@", "\x9b31m"+pat+" \x9d0;title\x9c"+skTok, 1)
+	h.clock.Advance(time.Minute)
+	h.probe(h.runner, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: rawEvidence})
+	code, resp := h.do(http.MethodGet, "/api/v1/repos/"+repoID+"/watcher/checks", h.admin, "")
+	if code != http.StatusOK {
+		t.Fatalf("watcher checks = %d %s, want 200", code, resp)
+	}
+	clean("watcher checks after raw-C1 evidence", resp)
+	if !strings.Contains(resp, "err: [REDACTED] [REDACTED]") {
+		t.Fatalf("watcher checks = %s; want the raw-C1 credentials redacted", resp)
+	}
 	// An unknown parameter key is caller text: ESC and TAB must not survive
 	// as printable "\\x1b[\\t31m" in the 400 body or the audit reason, and the
 	// token riding in the key is redacted.
-	keyTok := "sk-" + strings.Repeat("Kp7", 8)
 	keyBody, err := json.Marshal(map[string]any{"params": map[string]any{"evil\x1b[\t31m" + keyTok: "x"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	code, resp := h.do(http.MethodPost, h.incidentURL+"/remediate", h.admin, string(keyBody))
+	code, resp = h.do(http.MethodPost, h.incidentURL+"/remediate", h.admin, string(keyBody))
 	if code != http.StatusBadRequest {
 		t.Fatalf("remediate with an unknown key = %d %s, want 400", code, resp)
 	}
@@ -426,12 +446,29 @@ func TestSuppressScrubsTheNoteAndRefusesAResolvedIncident(t *testing.T) {
 		t.Fatalf("decide of an unknown approval = %d %s, want 404", code, resp)
 	}
 	clean("decide 404 response", resp)
-	auditRows, err := h.st.ListAudit(h.ctx, hubstore.AuditFilter{HubRepoID: repoID})
+	// The 404 row carries no hub_repo_id, so query without a repo filter.
+	auditRows, err := h.st.ListAudit(h.ctx, hubstore.AuditFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	var sawDecideOK, sawDecide404 bool
 	for _, row := range auditRows {
-		clean("audit "+row.Action+" reason", row.Reason+row.Target)
+		clean("audit "+row.Action+" reason/target/detail", row.Reason+row.Target+row.DetailJSON)
+		if row.Action != "approval.decide" {
+			continue
+		}
+		switch row.Outcome {
+		case hubstore.AuditOK:
+			sawDecideOK = true
+		case hubstore.AuditFailed:
+			sawDecide404 = true
+			if row.Target != "[REDACTED]" {
+				t.Fatalf("404 approval.decide audit target = %q, want [REDACTED]", row.Target)
+			}
+		}
+	}
+	if !sawDecideOK || !sawDecide404 {
+		t.Fatalf("approval.decide audit rows ok=%v failed=%v, want both: %+v", sawDecideOK, sawDecide404, auditRows)
 	}
 	// An nF sequence (ESC, intermediate, final) ends at its final byte: the
 	// text after "ESC ( ]" is not an OSC payload and survives.

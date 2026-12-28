@@ -271,7 +271,7 @@ func (s *Server) handleIncidentList(w http.ResponseWriter, r *http.Request) {
 	}
 	if status := q.Get("status"); status != "" {
 		if !slices.Contains(incidentStatuses, status) {
-			writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("unknown incident status %q", status))
+			writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("unknown incident status %q", security.SafeIdentifier(status, 64)))
 			return
 		}
 		f.Statuses = []string{status}

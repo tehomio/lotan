@@ -220,7 +220,7 @@ func redactJSONStrings(v any) any {
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for k, e := range t {
-			out[redact.Secrets(k)] = redactJSONStrings(e)
+			out[security.ScrubLine(k, 0)] = redactJSONStrings(e)
 		}
 		return out
 	}
