@@ -22,14 +22,15 @@ var extraSecretRE = regexp.MustCompile(
 	`(?:(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{8,}|hvs\.[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{16}|xox[abposr]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{30,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|` +
 		`(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{12,}|shp(?:at|ca|pa|ss)_[A-Fa-f0-9]{32}|do[por]_v1_[A-Fa-f0-9]{64}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`)
 
-// scrubOnce runs the terminal scrubber, then redact.Secrets plus the extra
+// scrubOnce strips whole escape sequences (so "[31m" parameter bytes cannot
+// split or glue onto a token), runs the terminal scrubber, then redact.Secrets plus the extra
 // shapes, then the terminal scrubber again so a control sequence spliced into
 // a token cannot hide it from the first pass or survive the redaction.
 func scrubOnce(s string) string {
-	s = term.ScrubTerminalText(s)
+	s = term.ScrubTerminalText(term.StripEscapeSequences(s))
 	s = redact.Secrets(s)
 	s = extraSecretRE.ReplaceAllString(s, redact.Placeholder)
-	return term.ScrubTerminalText(s)
+	return term.ScrubTerminalText(term.StripEscapeSequences(s))
 }
 
 // ScrubText returns s with terminal control sequences and every recognised
@@ -217,7 +218,7 @@ func leakExternalID(v string) string {
 // error never quotes the text. Stores call it on every persisted string and
 // JSON document as the fail-closed backstop behind ScrubFinding.
 func AssertNoRawSecret(text string) error {
-	for _, t := range [...]string{text, term.ScrubTerminalText(text)} {
+	for _, t := range [...]string{text, term.ScrubTerminalText(text), term.ScrubTerminalText(term.StripEscapeSequences(text))} {
 		if redact.Secrets(t) != t || extraSecretRE.MatchString(t) {
 			return ErrRawSecret
 		}

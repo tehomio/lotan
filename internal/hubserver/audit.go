@@ -1,6 +1,7 @@
 package hubserver
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -76,12 +77,7 @@ func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 		if err != nil {
 			return fmt.Errorf("audit %s: encode detail: %w", ev.Action, err)
 		}
-		detail = redact.Secrets(string(b))
-		if !json.Valid([]byte(detail)) {
-			// A redaction that broke the JSON keeps the row's detail an object.
-			b, _ = json.Marshal(map[string]string{"redacted": detail})
-			detail = string(b)
-		}
+		detail = redactAuditJSON(b)
 	}
 	p, ok := PrincipalFrom(ctx)
 	actorName := strings.TrimSpace(p.Name)
@@ -192,6 +188,43 @@ func (s *Server) auditRequestTarget(r *http.Request) string {
 		}
 	}
 	return r.Method + " /" + strings.Join(parts, "/")
+}
+
+// redactAuditJSON redacts each string (and key) inside the JSON document b and
+// re-encodes it. Redacting the encoded text instead lets a pattern such as
+// "Bearer <token>" run on past the closing quote and corrupt the document. A
+// document that cannot be decoded is redacted whole and wrapped, so the row's
+// detail stays valid JSON.
+func redactAuditJSON(b []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err == nil {
+		if out, err := json.Marshal(redactJSONStrings(v)); err == nil {
+			return string(out)
+		}
+	}
+	out, _ := json.Marshal(map[string]string{"redacted": redact.Secrets(string(b))})
+	return string(out)
+}
+
+func redactJSONStrings(v any) any {
+	switch t := v.(type) {
+	case string:
+		return redact.Secrets(t)
+	case []any:
+		for i := range t {
+			t[i] = redactJSONStrings(t[i])
+		}
+		return t
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, e := range t {
+			out[redact.Secrets(k)] = redactJSONStrings(e)
+		}
+		return out
+	}
+	return v
 }
 
 func encodeAuditDetail(v any, declared string) ([]byte, error) {

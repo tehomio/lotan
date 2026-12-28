@@ -88,6 +88,32 @@ import (
 // rather than by this sentence.
 var terminalControl = regexp.MustCompile(`[\x{00}-\x{08}\x{0b}-\x{1f}\x{7f}-\x{9f}]`)
 
+// escapeSequence matches one COMPLETE terminal escape sequence: a CSI (ESC [
+// or U+009B, parameter and intermediate bytes, a final byte), an OSC (ESC ] or
+// U+009D through its BEL, ESC \\ or U+009C terminator; an unterminated OSC runs
+// to the next terminator-class byte or the end, as a terminal would treat it),
+// or any other ESC-introduced sequence (ESC, optional intermediates, one
+// final byte). ScrubTerminalText deletes only the single control code points,
+// which leaves a sequence's parameter bytes ("[31m", "]0;title") behind as
+// printable text that can glue onto, or split, a credential.
+var escapeSequence = regexp.MustCompile(`(?:\x1b\[|\x{9b})[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x{9d})[^\x07\x1b\x{9c}]*(?:\x07|\x1b\\|\x{9c})?|\x1b[ -/]*[0-~]`)
+
+// StripEscapeSequences deletes every complete terminal escape sequence from
+// text (see escapeSequence), repeating until none is left so a sequence
+// spliced into another cannot survive as a fusion. It only deletes, so the
+// bytes it keeps are verbatim (TRAP 3) and it always terminates. Run it BEFORE
+// credential redaction: removing just the ESC byte would leave "[31m" glued
+// into a token. Lone control characters are ScrubTerminalText's job.
+func StripEscapeSequences(text string) string {
+	for {
+		stripped := escapeSequence.ReplaceAllString(text, "")
+		if stripped == text {
+			return text
+		}
+		text = stripped
+	}
+}
+
 // ScrubTerminalText strips the control characters a terminal would ACT on;
 // keeps newlines and tabs. That is every control CODE POINT terminalControl
 // matches, PLUS every ORPHAN C1 BYTE: a raw byte in 0x80-0x9f that is not

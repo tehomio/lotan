@@ -356,10 +356,25 @@ func TestSuppressScrubsTheNoteAndRefusesAResolvedIncident(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Mid-token splices (the note is capped at 256 bytes, so they ride in a
+	// second note): an ESC sequence inside a token, around a prefix, and around
+	// a Bearer keyword, plus an OSC title.
+	note2 := "\u001b[31msk-1234567890abcdef123456\u001b[0m ghp_1234\u001b[31m567890abcdef123456\u001b[0m " +
+		"\u001b[31mBearer\u001b[0m supersecretbearervalue999 " +
+		"xoxb-1234\u001b[31m567890-abcdef1234\u001b[0m sk_live_1234\u001b[31m567890abcdef1234\u001b[0m \u001b]0;osc-title\u0007"
+	note2JSON, err := json.Marshal(map[string]string{"note": note2})
+	if err != nil {
+		t.Fatal(err)
+	}
 	// clean fails if a raw credential, escape byte or line break survived.
 	clean := func(what, got string) {
 		t.Helper()
-		for _, bad := range []string{pat, slack, "\x1b", "\\u001b", "\r", "\\r", "\\n"} {
+		for _, bad := range []string{
+			pat, slack, "\x1b", "\\u001b", "\r", "\\r", "\\n",
+			"sk-1234567890abcdef123456", "ghp_1234567890abcdef123456", "567890abcdef123456",
+			"supersecretbearervalue999", "567890-abcdef1234", "567890abcdef1234",
+			"[31m", "[0m", "[1m", "]0;", "osc-title",
+		} {
 			if strings.Contains(got, bad) {
 				t.Fatalf("%s leaks %q: %s", what, bad, got)
 			}
@@ -375,7 +390,13 @@ func TestSuppressScrubsTheNoteAndRefusesAResolvedIncident(t *testing.T) {
 	if strings.ContainsAny(by, "\r\n") || !strings.Contains(by, "maint") {
 		t.Fatalf("suppressed_by = %q; want the note scrubbed to one line", by)
 	}
-	code, resp = h.do(http.MethodPost, h.incidentURL+"/resolve", h.admin, string(noteJSON))
+	code, resp = h.do(http.MethodPost, h.incidentURL+"/suppress", h.admin, string(note2JSON))
+	if code != http.StatusOK {
+		t.Fatalf("suppress with spliced note = %d %s, want 200", code, resp)
+	}
+	clean("spliced suppress response", resp)
+	clean("spliced suppressed_by", h.incident("check:prowlarr").SuppressedBy)
+	code, resp = h.do(http.MethodPost, h.incidentURL+"/resolve", h.admin, string(note2JSON))
 	if code != http.StatusOK {
 		t.Fatalf("resolve = %d %s, want 200", code, resp)
 	}
@@ -384,16 +405,16 @@ func TestSuppressScrubsTheNoteAndRefusesAResolvedIncident(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var noted int
+	seen := map[string]bool{}
 	for _, row := range rows {
 		if row.Action != "incident.suppress" && row.Action != "incident.resolve" {
 			continue
 		}
-		noted++
+		seen[row.Action] = true
 		clean("audit "+row.Action+" detail", row.DetailJSON+row.Reason)
 	}
-	if noted == 0 {
-		t.Fatalf("no incident suppress/resolve audit rows in %+v", rows)
+	if !seen["incident.suppress"] || !seen["incident.resolve"] {
+		t.Fatalf("want both incident.suppress and incident.resolve audit rows, got %v in %+v", seen, rows)
 	}
 	if code, resp := h.do(http.MethodPost, h.incidentURL+"/suppress", h.admin, `{}`); code != http.StatusConflict || !strings.Contains(resp, "incident-resolved") {
 		t.Fatalf("suppress of a resolved incident = %d %s, want 409", code, resp)
