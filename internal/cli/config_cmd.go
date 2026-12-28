@@ -619,6 +619,7 @@ type configSelectionDocument struct {
 // same for scheduler-dispatched Research panes.
 type configWorkerDocument struct {
 	Harness             string                  `json:"harness"`
+	Harnesses           []string                `json:"harnesses"`
 	Command             []string                `json:"command"`
 	ResearchCommand     []string                `json:"research_command"`
 	ResearchPersona     string                  `json:"research_persona"`
@@ -837,6 +838,7 @@ func newConfigDocument(cfg config.Config) configDocument {
 		},
 		Worker: configWorkerDocument{
 			Harness:             cfg.Worker.Harness,
+			Harnesses:           nonNilStrings(cfg.Worker.HarnessList()),
 			Command:             nonNilStrings(cfg.Worker.Command),
 			ResearchCommand:     nonNilStrings(cfg.Worker.ResearchCommand),
 			ResearchPersona:     cfg.Worker.ResearchPersona,
@@ -1114,7 +1116,7 @@ func configUsage(w io.Writer) {
 }
 
 func antigravityDocument(cfg config.Config) *config.Antigravity {
-	if cfg.Antigravity != config.DefaultAntigravity() {
+	if !cfg.Antigravity.Equal(config.DefaultAntigravity()) {
 		return &cfg.Antigravity
 	}
 	return nil

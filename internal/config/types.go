@@ -24,11 +24,13 @@
 package config
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/journal"
 	"github.com/tehomio/lotan/internal/usage"
 )
@@ -426,7 +428,7 @@ func DefaultLimits() Limits {
 	}
 }
 
-// Worker harness names. agy is retained for old launch records and config.
+// Worker harness names.
 const (
 	WorkerHarnessPi      = "pi"
 	WorkerHarnessClaude  = "claude"
@@ -437,11 +439,20 @@ const (
 
 // Worker is the command a worker pane runs, and how it is wrapped.
 type Worker struct {
-	// Harness is the agent the panes run: pi (the default), claude, codex or
-	// generic; the former agy opt-in reads as pi after config load. It picks
-	// the executable RequireWorkerCommand and RequireResearchCommand accept
-	// and the internal/harness adapter that launches the pane.
+	// Harness is the first listed harness: pi (the default), claude, codex,
+	// agy or generic. After Load it always equals Harnesses[0]. The scalar
+	// key is kept as a one-element alias of Harnesses. It picks the
+	// executable RequireWorkerCommand and RequireResearchCommand accept and
+	// the internal/harness adapter that launches the pane.
 	Harness string `toml:"harness"`
+	// Harnesses is the ordered, local-only list of harnesses this workstation
+	// may launch (non-empty, unique, each of pi, claude, codex, agy or
+	// generic); Harnesses[0] is the primary one. Every listed harness after
+	// the first needs a [worker.profiles.<name>] command.
+	Harnesses []string `toml:"harnesses"`
+	// Profiles holds the per-harness agent argvs ([worker.profiles.<name>],
+	// local-only); each key must be a listed harness.
+	Profiles map[string]WorkerProfile `toml:"profiles"`
 	// Build's agent argv (a Pi argv by default), empty by default. Only arguments are templated.
 	// {model} and {effort} resolve the orchestrator's active Pi binding on
 	// the chosen provider (anthropic for {effort} alone). A missing required
@@ -492,10 +503,61 @@ type Worker struct {
 	Sandbox Sandbox `toml:"sandbox"`
 }
 
+// WorkerProfile is the agent argvs of one listed harness
+// ([worker.profiles.<name>]). Empty fields are unset.
+type WorkerProfile struct {
+	Command           StringList `toml:"command"`
+	ResearchCommand   StringList `toml:"research_command"`
+	AcceptanceCommand StringList `toml:"acceptance_command"`
+}
+
+// HarnessList is the ordered harnesses the worker may launch: Harnesses, else
+// the scalar Harness, else pi. Load keeps Harness equal to Harnesses[0]; a
+// hand-built Worker whose scalar Harness was set on its own (it names another
+// harness than Harnesses[0]) reads as that one harness, so such a Worker
+// keeps working.
+func (w Worker) HarnessList() []string {
+	switch {
+	case len(w.Harnesses) > 0 && (w.Harness == "" || w.Harness == w.Harnesses[0]):
+		return w.Harnesses
+	case w.Harness != "":
+		return []string{w.Harness}
+	}
+	return []string{WorkerHarnessPi}
+}
+
+// HasHarness reports whether name is a listed harness.
+func (w Worker) HasHarness(name string) bool {
+	return slices.Contains(w.HarnessList(), name)
+}
+
+// CommandsFor returns the agent argvs for the listed harness name: its
+// [worker.profiles.<name>] fields, and for the first harness any unset field
+// falls back to the top-level [worker] command, research_command or
+// acceptance_command. A later harness never inherits the top-level argvs,
+// which belong to the first one.
+func (w Worker) CommandsFor(name string) WorkerProfile {
+	p := w.Profiles[name]
+	if name != w.HarnessList()[0] {
+		return p
+	}
+	if len(p.Command) == 0 {
+		p.Command = w.Command
+	}
+	if len(p.ResearchCommand) == 0 {
+		p.ResearchCommand = w.ResearchCommand
+	}
+	if len(p.AcceptanceCommand) == 0 {
+		p.AcceptanceCommand = w.AcceptanceCommand
+	}
+	return p
+}
+
 // DefaultWorker returns the built-in [worker] defaults.
 func DefaultWorker() Worker {
 	return Worker{
 		Harness:             WorkerHarnessPi,
+		Harnesses:           []string{WorkerHarnessPi},
 		Command:             []string{},
 		ResearchCommand:     []string{},
 		AcceptanceCommand:   []string{},
@@ -1163,10 +1225,50 @@ type Antigravity struct {
 	// PublishMixedCache controls native Antigravity polling and mixed cache
 	// publication. Default true; explicit local false opts out.
 	PublishMixedCache bool `toml:"publish_mixed_cache" json:"publish_mixed_cache"`
+	// ClaudeReviewOrder is the ordered backends a cross-family Claude review
+	// tries (local-only): a non-empty, unique subset of "agy" and "pi".
+	// Default ["agy", "pi"].
+	ClaudeReviewOrder []string `toml:"claude_review_order" json:"claude_review_order"`
 }
 
+// The [antigravity] claude_review_order backends.
+const (
+	ClaudeReviewAgy = "agy"
+	ClaudeReviewPi  = "pi"
+)
+
 func DefaultAntigravity() Antigravity {
-	return Antigravity{PublishMixedCache: true}
+	return Antigravity{PublishMixedCache: true, ClaudeReviewOrder: []string{ClaudeReviewAgy, ClaudeReviewPi}}
+}
+
+// Equal reports whether a and b configure the same thing.
+func (a Antigravity) Equal(b Antigravity) bool {
+	return a.DefaultFamily == b.DefaultFamily && a.PublishMixedCache == b.PublishMixedCache &&
+		slices.Equal(a.ClaudeReviewOrder, b.ClaudeReviewOrder)
+}
+
+// AllowsPiReviewFailover reports whether a Claude review may fall back to Pi
+// (ClaudeReviewOrder lists "pi"; an unset order is the default, which does).
+func (a Antigravity) AllowsPiReviewFailover() bool {
+	return len(a.ClaudeReviewOrder) == 0 || slices.Contains(a.ClaudeReviewOrder, ClaudeReviewPi)
+}
+
+// validateClaudeReviewOrder refuses an empty, unknown or duplicate order.
+func validateClaudeReviewOrder(order []string, path string) error {
+	if len(order) == 0 {
+		return errs.Configf("%s: antigravity.claude_review_order must not be empty: list %q and/or %q", path, ClaudeReviewAgy, ClaudeReviewPi)
+	}
+	seen := map[string]bool{}
+	for _, b := range order {
+		if b != ClaudeReviewAgy && b != ClaudeReviewPi {
+			return errs.Configf("%s: antigravity.claude_review_order entry %q must be %q or %q", path, b, ClaudeReviewAgy, ClaudeReviewPi)
+		}
+		if seen[b] {
+			return errs.Configf("%s: antigravity.claude_review_order lists %q twice", path, b)
+		}
+		seen[b] = true
+	}
+	return nil
 }
 
 // Usage configures the throttle that lowers the fleet's pane ceiling as the
@@ -1352,43 +1454,47 @@ func (c Config) RunDir(runID string) string {
 // RequireWorkerCommand returns the Build agent argv (for [worker] harness) or
 // names how to bind it.
 func (c Config) RequireWorkerCommand() ([]string, error) {
-	if len(c.Worker.Command) == 0 {
+	command := c.Worker.CommandsFor(c.Worker.HarnessList()[0]).Command
+	if len(command) == 0 {
 		return nil, errs.Configf(
 			"[worker] command is unset — the scheduler has no agent to run in a pane. "+
 				"Set it in %s or export %s.",
 			LocalLayerName, WorkerCmdEnv,
 		)
 	}
-	return requireHarnessCommand(c.Worker.Harness, c.Worker.Command, "command (or "+WorkerCmdEnv+")")
+	return requireHarnessCommand(c.Worker.HarnessList()[0], command, "command (or "+WorkerCmdEnv+")")
 }
 
 // RequireResearchCommand returns the Research agent argv (for [worker]
 // harness) or names its file binding.
 func (c Config) RequireResearchCommand() ([]string, error) {
-	if len(c.Worker.ResearchCommand) == 0 {
+	command := c.Worker.CommandsFor(c.Worker.HarnessList()[0]).ResearchCommand
+	if len(command) == 0 {
 		return nil, errs.Configf(
 			"[worker] research_command is unset — the scheduler has no agent to run a Research pane. "+
 				"Set it in %s.",
 			LocalLayerName,
 		)
 	}
-	return requireHarnessCommand(c.Worker.Harness, c.Worker.ResearchCommand, "research_command")
+	return requireHarnessCommand(c.Worker.HarnessList()[0], command, "research_command")
 }
 
 // RequireAcceptanceCommand returns the Acceptance agent argv (for [worker]
 // harness), falling back to RequireWorkerCommand when [worker]
 // acceptance_command is unset.
 func (c Config) RequireAcceptanceCommand() ([]string, error) {
-	if len(c.Worker.AcceptanceCommand) == 0 {
+	command := c.Worker.CommandsFor(c.Worker.HarnessList()[0]).AcceptanceCommand
+	if len(command) == 0 {
 		return c.RequireWorkerCommand()
 	}
-	return requireHarnessCommand(c.Worker.Harness, c.Worker.AcceptanceCommand, "acceptance_command")
+	return requireHarnessCommand(c.Worker.HarnessList()[0], command, "acceptance_command")
 }
 
 // requireHarnessCommand is the cycle-free leaf check of an agent argv for
-// harness (WorkerHarnessPi, Claude, Codex or Generic; "" and the retired agy
-// read as pi): pi, claude and codex require argv[0] to be that executable's
-// bare name or a literal absolute path to it; generic accepts any non-empty
+// harness (WorkerHarnessPi, Claude, Codex, Agy or Generic; "" reads as pi):
+// pi, claude and codex require argv[0] to be that executable's
+// bare name or a literal absolute path to it; agy additionally requires the
+// "acp" subcommand and refuses --server; generic accepts any non-empty
 // executable naming no "{"/"}" placeholder and no ".." path element. The
 // executable is never templated for any harness. binding names the [worker]
 // key for the refusal.
@@ -1402,6 +1508,11 @@ func requireHarnessCommand(harness string, argv []string, binding string) ([]str
 			return nil, errs.Configf("[worker] %s executable %q must be literal: no {placeholder} and no \"..\" path element", binding, argv[0])
 		}
 		return argv, nil
+	case WorkerHarnessAgy:
+		if err := requireAgyACP(argv, binding); err != nil {
+			return nil, err
+		}
+		return argv, nil
 	case WorkerHarnessClaude, WorkerHarnessCodex:
 	default:
 		harness = WorkerHarnessPi
@@ -1411,4 +1522,144 @@ func requireHarnessCommand(harness string, argv []string, binding string) ([]str
 		return nil, errs.Configf("[worker] %s must start with %s or a literal absolute path to %s, not %q", binding, harness, harness, argv[0])
 	}
 	return argv, nil
+}
+
+// requireAgyACP checks an agy argv: argv[0] is agy or a literal absolute path
+// to it, argv[1] is the acp subcommand, and --server is never passed.
+func requireAgyACP(argv []string, binding string) error {
+	_, executable := filepath.Split(argv[0])
+	if executable != WorkerHarnessAgy || (argv[0] != WorkerHarnessAgy && !filepath.IsAbs(argv[0])) || strings.ContainsAny(argv[0], "{}") {
+		return errs.Configf("[worker] %s must start with agy or a literal absolute path to agy, not %q", binding, argv[0])
+	}
+	if len(argv) < 2 || argv[1] != "acp" {
+		return errs.Configf("[worker] %s for harness agy must run the acp subcommand (agy acp ...)", binding)
+	}
+	if slices.Contains(argv[2:], "--server") {
+		return errs.Configf("[worker] %s for harness agy must not pass --server: the worker runs agy acp per session", binding)
+	}
+	return nil
+}
+
+// ProviderHarnessCompatible reports whether a worker running harness can
+// serve provider: agy-gemini and agy-claude only run on agy, and every other
+// provider (a built-in or an enterprise-defined id) runs on any non-agy
+// harness.
+func ProviderHarnessCompatible(provider, harness string) bool {
+	return isAgyProvider(provider) == (harness == WorkerHarnessAgy)
+}
+
+// isAgyProvider reports whether provider (or the base of an account slot) is an agy family provider.
+func isAgyProvider(provider string) bool {
+	for _, p := range []string{events.ProviderAgyGemini, events.ProviderAgyClaude} {
+		if provider == p {
+			return true
+		}
+		if rest, ok := strings.CutPrefix(provider, p); ok && accountSlotSuffix.MatchString(rest) {
+			return true
+		}
+	}
+	return false
+}
+
+// workerHarnessNames are the harnesses [worker] harness and harnesses accept.
+var workerHarnessNames = []string{WorkerHarnessPi, WorkerHarnessClaude, WorkerHarnessCodex, WorkerHarnessAgy, WorkerHarnessGeneric}
+
+// quotedList renders names as "a", "b" for a refusal.
+func quotedList(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = fmt.Sprintf("%q", n)
+	}
+	return strings.Join(quoted, ", ")
+}
+
+// validateHarnessList refuses an empty, unknown or duplicate [worker]
+// harnesses list set in the layer at path.
+func validateHarnessList(list []string, path string) error {
+	if len(list) == 0 {
+		return errs.Configf("%s: [worker] harnesses must not be empty: list at least one of %s", path, quotedList(workerHarnessNames))
+	}
+	seen := map[string]bool{}
+	for _, h := range list {
+		if !slices.Contains(workerHarnessNames, h) {
+			return errs.Configf("%s: [worker] harnesses entry must be one of %s, not %q", path, quotedList(workerHarnessNames), h)
+		}
+		if seen[h] {
+			return errs.Configf("%s: [worker] harnesses lists %q twice", path, h)
+		}
+		seen[h] = true
+	}
+	return nil
+}
+
+// reconcileWorkerHarnesses makes Harness and Harnesses agree after every layer
+// is decoded. Which keys were set (scalarLayer and listLayer name the last
+// layer that set each, "" for none) decides, never a comparison with the
+// default: only harness reads as a one-element harnesses, only harnesses sets
+// harness to its first entry, and both set must agree.
+func reconcileWorkerHarnesses(w *Worker, scalarLayer, listLayer string) error {
+	switch {
+	case scalarLayer != "" && listLayer != "":
+		if w.Harness != w.Harnesses[0] {
+			return errs.Configf("[worker] harness %q (set in %s) and harnesses %s (set in %s) disagree: harness is an alias of harnesses[0]; set only harnesses, or make them match",
+				w.Harness, scalarLayer, quotedList(w.Harnesses), listLayer)
+		}
+	case listLayer != "":
+		w.Harness = w.Harnesses[0]
+	default:
+		w.Harnesses = []string{w.Harness}
+	}
+	return nil
+}
+
+// validateWorkerHarnesses checks the loaded [worker] harness list: profile
+// keys must be listed harnesses, every harness after the first needs a
+// profile command, and every agent argv a listed harness runs on agy, and
+// every profile argv, must pass requireHarnessCommand.
+func validateWorkerHarnesses(w Worker) error {
+	list := w.HarnessList()
+	names := make([]string, 0, len(w.Profiles))
+	for name := range w.Profiles {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if !slices.Contains(list, name) {
+			return errs.Configf("[worker.profiles.%s] names a harness that [worker] harnesses (%s) does not list", name, quotedList(list))
+		}
+	}
+	for _, h := range list[1:] {
+		if len(w.Profiles[h].Command) == 0 {
+			return errs.Configf("[worker] harnesses lists %q after %q, so [worker.profiles.%s] command must name its agent argv", h, list[0], h)
+		}
+	}
+	check := func(harness, binding string, argv StringList) error {
+		if len(argv) == 0 {
+			return nil
+		}
+		_, err := requireHarnessCommand(harness, argv, binding)
+		return err
+	}
+	for _, h := range list {
+		p := w.Profiles[h]
+		for _, f := range []struct {
+			key  string
+			argv StringList
+		}{{"command", p.Command}, {"research_command", p.ResearchCommand}, {"acceptance_command", p.AcceptanceCommand}} {
+			if err := check(h, "profiles."+h+"."+f.key, f.argv); err != nil {
+				return err
+			}
+		}
+	}
+	if list[0] == WorkerHarnessAgy {
+		for _, f := range []struct {
+			key  string
+			argv StringList
+		}{{"command", w.Command}, {"research_command", w.ResearchCommand}, {"acceptance_command", w.AcceptanceCommand}} {
+			if err := check(WorkerHarnessAgy, f.key, f.argv); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
