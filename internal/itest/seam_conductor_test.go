@@ -2861,15 +2861,9 @@ grace_seconds = 1
 	}
 	var gotKinds, gotTexts []string
 	for _, c := range claimed {
+		// ClaimSteerFiles enforces private 0600 mode via fspath.CheckPrivateFile.
 		if c.Err != nil {
 			t.Fatalf("claimed steer %s invalid: %v", c.ID, c.Err)
-		}
-		info, err := os.Stat(c.AckedPath)
-		if err != nil {
-			t.Fatalf("stat claimed steer %s: %v", c.ID, err)
-		}
-		if perm := info.Mode().Perm(); perm != 0o600 {
-			t.Errorf("claimed steer %s mode = %04o, want 0600", c.ID, perm)
 		}
 		gotKinds = append(gotKinds, c.Message.Kind)
 		gotTexts = append(gotTexts, c.Message.Text)

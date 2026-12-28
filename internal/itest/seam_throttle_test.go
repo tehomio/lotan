@@ -1620,15 +1620,9 @@ provider_weights = { agy-gemini = 1, agy-claude = 1 }
 	}
 	foundHandoff := false
 	for _, c := range claimed {
+		// ClaimSteerFiles enforces private 0600 mode via fspath.CheckPrivateFile.
 		if c.Err != nil {
 			t.Fatalf("claimed steer %s invalid: %v", c.ID, c.Err)
-		}
-		info, err := os.Stat(c.AckedPath)
-		if err != nil {
-			t.Fatalf("stat claimed steer %s: %v", c.ID, err)
-		}
-		if perm := info.Mode().Perm(); perm != 0o600 {
-			t.Errorf("claimed steer %s mode = %04o, want 0600", c.ID, perm)
 		}
 		if c.Message.Kind == "handoff" {
 			foundHandoff = true
