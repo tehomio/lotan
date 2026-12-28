@@ -508,7 +508,8 @@ func agyFallbackLatchPath(cfg config.Config) string {
 }
 
 func observesAgyUsage(cfg config.Config) bool {
-	return cfg.Usage.Mode != config.UsageModeAPI && cfg.Antigravity.PublishMixedCache
+	return cfg.Usage.Mode != config.UsageModeAPI &&
+		(cfg.Antigravity.PublishMixedCache || cfg.Worker.HasHarness(config.WorkerHarnessAgy))
 }
 
 func probeAgyOnce(cfg config.Config) *conductor.AgyUsage {
