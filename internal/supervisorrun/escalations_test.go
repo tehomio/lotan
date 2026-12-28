@@ -431,3 +431,113 @@ func TestEscalationTriageExtendsOnceAndEscalatePromotes(t *testing.T) {
 		t.Errorf("escalating a needs_decision record = %v, want a no-op", err)
 	}
 }
+
+func TestSeedEscalationOwnerDecisionIsolatedFromBeadSubject(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock()
+	now := clock.Now()
+	parkWake := supervisorflows.ParkedNeedsHumanWake("hub:acme/app", "acme/app", supervisorflows.UnblockParked{
+		Bead:   "b-1",
+		RunID:  "run-1",
+		Reason: "needs waiver approval",
+	})
+
+	// (a) ParkedNeedsHumanWake must not merge into an existing unrelated escalation on the same bead.
+	st := &RuntimeState{}
+	exhaustWake := supervisorflows.WakeException{
+		Flow:     supervisorflows.UnblockFlowName,
+		Kind:     supervisorflows.WakeNonTransientExhaustion,
+		Severity: supervisorflows.WakeEscalate,
+		Repo:     "acme/app",
+		Target:   "run-1",
+		Summary:  "run-1 exhausted retries",
+		Facts:    map[string]any{supervisorflows.FactBead: "b-1"},
+		DedupKey: "unblock|non-transient-exhaustion|c1|run-1",
+	}
+	seedEscalation(st, exhaustWake, true, now, time.Time{})
+	res := seedEscalation(st, parkWake, true, now, time.Time{})
+	if res.Quiet || len(st.Escalations) != 2 {
+		t.Fatalf("after seeding parked wake alongside bead escalation: res=%+v count=%d, want 2 open escalations", res, len(st.Escalations))
+	}
+	parkRec := st.Escalations[1]
+	if parkRec.Kind != supervisorflows.WakeParkedNeedsHuman || !parkRec.NeedsDecision() || !strings.Contains(parkRec.Summary, "needs waiver approval") {
+		t.Fatalf("parked escalation = %+v, want needs_decision parked-needs-human with its own summary", parkRec)
+	}
+
+	// (b) An answer to an unrelated escalation about the same bead must not silence ParkedNeedsHumanWake.
+	store := NewStore(testHome(t))
+	es := NewEscalationStore(store, clock)
+	unrelated, _, err := es.Record(ctx, EscalationFields{
+		Flow: supervisorflows.UnblockFlowName, Kind: supervisorflows.WakeNonTransientExhaustion,
+		Repo: "acme/app", Target: "run-1", BeadID: "b-1", Summary: "retries exhausted",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Answer(ctx, unrelated.ID, "retry later", "", "aaron", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Resolve(ctx, unrelated.ID, "dismissed", false); err != nil {
+		t.Fatal(err)
+	}
+	var seeded seedResult
+	if _, err := store.Update(func(s *RuntimeState) {
+		seeded = seedEscalation(s, parkWake, true, now, time.Time{})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if seeded.Quiet || seeded.ID == "" {
+		t.Fatalf("unrelated bead answer silenced parked-needs-human: %+v", seeded)
+	}
+
+	// (c) Answering the parked-needs-human escalation itself still silences re-seeding the same decision.
+	if _, err := es.Answer(ctx, seeded.ID, "approved waiver", "", "aaron", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	var reseeded seedResult
+	if _, err := store.Update(func(s *RuntimeState) {
+		reseeded = seedEscalation(s, parkWake, true, now.Add(time.Minute), time.Time{})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !reseeded.Quiet || reseeded.ID != seeded.ID {
+		t.Fatalf("re-seeded answered owner decision = %+v, want Quiet=true on %s", reseeded, seeded.ID)
+	}
+}
+
+// TestOwnerDecisionActionRecordsItsOwnSubject pins that a supervisor can record
+// or update an escalation with the owner-decision action, and that the action
+// keys it on "<repo>|owner-decision|<kind>|<id>" rather than merging it into
+// another card about the same bead.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestOwnerDecisionActionRecordsItsOwnSubject(t *testing.T) {
+	ctx := context.Background()
+	es := NewEscalationStore(NewStore(testHome(t)), newFakeClock())
+	beadCard, _, err := es.Record(ctx, EscalationFields{
+		Flow: "defects", Kind: "defect", Repo: "r", Target: "b-1", BeadID: "b-1", Summary: "bead b-1 open",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waiver, created, err := es.Record(ctx, EscalationFields{
+		Flow: "deploy", Kind: "waiver", Repo: "r", Target: "b-1", BeadID: "b-1", Summary: "approve the waiver?",
+		SuggestedAction: supervisorflows.OwnerDecisionAction,
+	})
+	if err != nil || !created || waiver.ID == beadCard.ID || waiver.Subject != "r|owner-decision|waiver|b-1" ||
+		waiver.SuggestedAction != supervisorflows.OwnerDecisionAction || waiver.Summary != "approve the waiver?" {
+		t.Fatalf("Record owner-decision = %+v, created %v, %v; want its own card on r|owner-decision|waiver|b-1", waiver, created, err)
+	}
+
+	cost, _, err := es.Record(ctx, EscalationFields{
+		Flow: "deploy", Kind: "cost", Repo: "r", Target: "b-2", BeadID: "b-2", Summary: "spend $50?",
+	})
+	if err != nil || cost.Subject != "r|bead|b-2" {
+		t.Fatalf("Record cost = %+v, %v; want subject r|bead|b-2", cost, err)
+	}
+	updated, err := es.Update(ctx, cost.ID, EscalationFields{SuggestedAction: supervisorflows.OwnerDecisionAction})
+	if err != nil || updated.Subject != "r|owner-decision|cost|b-2" {
+		t.Fatalf("Update to owner-decision = %+v, %v; want subject r|owner-decision|cost|b-2", updated, err)
+	}
+}

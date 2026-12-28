@@ -130,8 +130,8 @@ func TestUnblockAdmitsOnlyEligibleBlockers(t *testing.T) {
 // heldWake returns the one blocker-held wake of ws, failing otherwise.
 func heldWake(t *testing.T, ws []WakeException, blocker, held string) WakeException {
 	t.Helper()
-	if len(ws) != 1 || ws[0].Kind != WakeBlockerHeld || ws[0].Target != blocker || ws[0].Facts["held"] != held {
-		t.Fatalf("wakes = %+v; want one %s wake for %s (%s)", ws, WakeBlockerHeld, blocker, held)
+	if len(ws) != 1 || ws[0].Kind != WakeBlockerHeld || ws[0].Severity != WakeEscalate || ws[0].Target != blocker || ws[0].Facts["held"] != held {
+		t.Fatalf("wakes = %+v; want one escalate %s wake for %s (%s)", ws, WakeBlockerHeld, blocker, held)
 	}
 	return ws[0]
 }
@@ -388,40 +388,50 @@ func TestUnblockSurfacesResolvedParks(t *testing.T) {
 		RunID: "run-1", Bead: "b-closed", Reason: "waiting on b-dep",
 		Labels: []string{"needs-human"}, ClosedBlockers: []string{"b-dep"},
 	}
+	needsHuman := UnblockParked{
+		RunID: "run-13", Bead: "lotan-p129y.13", Reason: "needs human decision",
+		Labels: []string{"needs-human"},
+	}
 	cases := []struct {
-		name   string
-		parked UnblockParked
-		want   bool
+		name     string
+		parked   UnblockParked
+		wantKind string
 	}{
-		{"closed blocker", closed, true},
-		{"open blocker", UnblockParked{Bead: "b", OpenBlockers: []string{"x"}, ClosedBlockers: []string{"y"}}, false},
-		{"gone pr", UnblockParked{Bead: "b", PRs: []UnblockPRRef{{Number: 7, State: PRRefGone}}}, true},
-		{"open pr", UnblockParked{Bead: "b", ClosedBlockers: []string{"y"}, PRs: []UnblockPRRef{{Number: 7, State: PRRefOpen}}}, false},
-		{"unknown pr", UnblockParked{Bead: "b", PRs: []UnblockPRRef{{Number: 7}}}, false},
-		{"no signal", UnblockParked{Bead: "b", Labels: []string{"needs-human"}}, false},
+		{"closed blocker", closed, WakeParkResolved},
+		{"open blocker", UnblockParked{Bead: "b", OpenBlockers: []string{"x"}, ClosedBlockers: []string{"y"}}, ""},
+		{"gone pr", UnblockParked{Bead: "b", PRs: []UnblockPRRef{{Number: 7, State: PRRefGone}}}, WakeParkResolved},
+		{"open pr", UnblockParked{Bead: "b", ClosedBlockers: []string{"y"}, PRs: []UnblockPRRef{{Number: 7, State: PRRefOpen}}}, ""},
+		{"unknown pr", UnblockParked{Bead: "b", PRs: []UnblockPRRef{{Number: 7}}}, ""},
+		{"no signal", needsHuman, WakeParkedNeedsHuman},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newUbHarness(t, UnblockClient{ClientID: "host1", Parked: []UnblockParked{tc.parked, tc.parked}})
 			ws := h.tick(t)
-			if !tc.want {
+			if tc.wantKind == "" {
 				if len(ws) != 0 {
 					t.Fatalf("wakes = %+v, want none", ws)
 				}
 				return
 			}
-			if len(ws) != 1 || ws[0].Kind != WakeParkResolved || ws[0].Severity != WakeActionable || ws[0].Target != tc.parked.Bead {
-				t.Fatalf("wakes = %+v, want one actionable park-resolved for %s", ws, tc.parked.Bead)
+			wantSev := WakeActionable
+			if tc.wantKind == WakeParkedNeedsHuman {
+				wantSev = WakeEscalate
 			}
-			if want := "unblock|park-resolved|host1|" + tc.parked.Bead; ws[0].DedupKey != want {
+			if len(ws) != 1 || ws[0].Kind != tc.wantKind || ws[0].Severity != wantSev || ws[0].Target != tc.parked.Bead {
+				t.Fatalf("wakes = %+v, want one %s %s for %s", ws, wantSev, tc.wantKind, tc.parked.Bead)
+			}
+			if want := "unblock|" + tc.wantKind + "|host1|" + tc.parked.Bead; ws[0].DedupKey != want {
 				t.Errorf("dedup_key = %q, want %q", ws[0].DedupKey, want)
 			}
 		})
 	}
 
 	h := newUbHarness(t, UnblockClient{ClientID: "host1", Parked: []UnblockParked{closed}})
-	if !slices.Contains(h.flow.LevelKinds(), WakeParkResolved) {
-		t.Fatalf("LevelKinds() = %v, want %q included", h.flow.LevelKinds(), WakeParkResolved)
+	for _, kind := range []string{WakeParkResolved, WakeParkedNeedsHuman} {
+		if !slices.Contains(h.flow.LevelKinds(), kind) {
+			t.Fatalf("LevelKinds() = %v, want %q included", h.flow.LevelKinds(), kind)
+		}
 	}
 	ws := h.tick(t)
 	if len(ws) != 1 {
@@ -430,6 +440,17 @@ func TestUnblockSurfacesResolvedParks(t *testing.T) {
 	f := ws[0].Facts
 	if f["bead"] != "b-closed" || f["run"] != "run-1" || f["reason"] != "waiting on b-dep" ||
 		!reflect.DeepEqual(f["closed_blockers"], []any{"b-dep"}) || !reflect.DeepEqual(f["labels"], []any{"needs-human"}) {
+		t.Errorf("facts = %+v", f)
+	}
+
+	h = newUbHarness(t, UnblockClient{ClientID: "host1", Parked: []UnblockParked{needsHuman}})
+	ws = h.tick(t)
+	if len(ws) != 1 {
+		t.Fatalf("wakes = %+v, want 1", ws)
+	}
+	f = ws[0].Facts
+	if f["bead"] != needsHuman.Bead || f["run"] != needsHuman.RunID || f["client"] != "host1" ||
+		f["reason"] != needsHuman.Reason || !reflect.DeepEqual(f["labels"], []any{"needs-human"}) {
 		t.Errorf("facts = %+v", f)
 	}
 }

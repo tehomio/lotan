@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"google.golang.org/grpc"
@@ -373,12 +374,31 @@ func (s *Service) SendSupervisorWakeForRepo(ctx context.Context, repoName string
 	if wake == nil {
 		return 0, errors.New("hubserver: nil supervisor wake")
 	}
-	if repoName == "" && wake.GetHubRepoId() != "" && s.opts.RepoName != nil {
-		if name, err := s.opts.RepoName(ctx, wake.GetHubRepoId()); err == nil {
-			repoName = name
-		}
+	repoName = strings.TrimSpace(repoName)
+	if repoName == "" {
+		repoName = s.resolveWakeRepoName(ctx, wake.GetHubRepoId())
 	}
 	return s.sendWake(ctx, wake, func(p Principal) bool { return p.AllowsRepo(repoName) })
+}
+
+// resolveWakeRepoName resolves the first non-empty candidate identifier to a
+// canonical "owner/repo" name through ServiceOptions.RepoName.
+func (s *Service) resolveWakeRepoName(ctx context.Context, candidates ...string) string {
+	if s.opts.RepoName == nil {
+		return ""
+	}
+	for _, id := range candidates {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if name, err := s.opts.RepoName(ctx, id); err == nil {
+			if name = strings.TrimSpace(name); name != "" {
+				return name
+			}
+		}
+	}
+	return ""
 }
 
 // sendWake pushes wake to every connected supervisor whose principal allowed
@@ -452,8 +472,22 @@ func workerQuestionWake(nq NewQuestion) *hubpb.SupervisorWake {
 func (s *Service) pushQuestions(added []NewQuestion) {
 	for _, nq := range added {
 		ctx, cancel := context.WithTimeout(context.Background(), dispatchSendTimeout)
-		if _, err := s.SendSupervisorWakeForRepo(ctx, nq.RepoName, workerQuestionWake(nq)); err != nil {
-			s.log.Debug("worker question wake not delivered", "client", nq.ClientID, "question", nq.Question.GetQuestionId(), "err", err)
+		repoName := strings.TrimSpace(nq.RepoName)
+		if repoName == "" {
+			repoName = s.resolveWakeRepoName(ctx, nq.HubRepoID, nq.RepoKey)
+			if repoName != "" {
+				nq.RepoName = repoName
+			}
+		}
+		if _, err := s.SendSupervisorWakeForRepo(ctx, repoName, workerQuestionWake(nq)); err != nil {
+			s.log.Warn("worker question wake not delivered",
+				"client", nq.ClientID,
+				"question", nq.Question.GetQuestionId(),
+				"repo_name", repoName,
+				"hub_repo_id", nq.HubRepoID,
+				"repo_key", nq.RepoKey,
+				"err", err,
+			)
 		}
 		cancel()
 	}

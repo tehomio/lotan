@@ -74,6 +74,7 @@ describe("api", () => {
   });
 
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-drift-reviewed: lotan-rshqo (owner-only decisions joining needs-you leave this answer-route call unchanged; new behavior pinned elsewhere)
   it("posts an escalation answer to its answer route", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
