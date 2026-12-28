@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/tehomio/lotan/internal/journal"
 	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/store"
+	"github.com/tehomio/lotan/internal/terminate"
 	"github.com/tehomio/lotan/internal/worker"
 	"github.com/tehomio/lotan/internal/zellij"
 )
@@ -348,7 +350,7 @@ func TestBriefDeliversViaSteerIPCForActiveACPWorker(t *testing.T) {
 	cfg := configForState(t, opts.repo, state)
 	runDir := cfg.RunDir(runID)
 	if err := worker.WriteACPMarker(runDir, worker.ACPMarker{
-		PID: 4321, Spawn: "sp-acp-1", Harness: "agy", StartedAt: "2026-12-28T00:00:00Z",
+		PID: os.Getpid(), Spawn: "sp-acp-1", Harness: "agy", StartedAt: "2026-12-28T00:00:00Z",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -389,6 +391,68 @@ func TestBriefDeliversViaSteerIPCForActiveACPWorker(t *testing.T) {
 	if last.Event != events.RunBriefed || last.Data["text"] != "check edge case" {
 		t.Fatalf("last journal event = %#v, want run.briefed", last)
 	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run
+func TestBriefFallsBackWhenACPMarkerStaleOrUnspawned(t *testing.T) {
+	t.Run("never-spawned run with stray marker is refused without creating journal", func(t *testing.T) {
+		opts, state := lifecycleOptions(t)
+		const runID = "lotan-unspawned"
+		cfg := configForState(t, opts.repo, state)
+		runDir := cfg.RunDir(runID)
+		if err := os.MkdirAll(runDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := worker.WriteACPMarker(runDir, worker.ACPMarker{
+			PID: os.Getpid(), Spawn: "sp-stray", Harness: "agy", StartedAt: "2026-12-28T00:00:00Z",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var out, errBuf bytes.Buffer
+		if got := runBriefSubcommand([]string{"--run", runID, "hello"}, opts, &out, &errBuf); got != exitError {
+			t.Fatalf("exit=%d stdout=%q stderr=%q, want %d", got, out.String(), errBuf.String(), exitError)
+		}
+		if worker.HasPendingSteerFiles(runDir) {
+			t.Fatalf("unspawned run wrote a steer file")
+		}
+		if _, err := os.Stat(filepath.Join(runDir, journal.JournalFilename)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unspawned run created a journal: %v", err)
+		}
+	})
+
+	t.Run("dead ACP marker PID falls back to mux path", func(t *testing.T) {
+		opts, state := lifecycleOptions(t)
+		const runID = "lotan-stale-acp"
+		lifecycleRecord(t, state, runID, events.RunAdopted, map[string]any{"pane_id": "terminal_1", "tab_id": 1})
+		lifecycleRecord(t, state, runID, events.WorkerStarted, map[string]any{})
+
+		cfg := configForState(t, opts.repo, state)
+		runDir := cfg.RunDir(runID)
+		if err := worker.WriteACPMarker(runDir, worker.ACPMarker{
+			PID: 99999, Spawn: "sp-dead", Harness: "agy", StartedAt: "2026-12-28T00:00:00Z",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		oldOpen := lifecycleOpenProcess
+		lifecycleOpenProcess = terminate.KillOpener(func(int, syscall.Signal) error { return syscall.ESRCH })
+		t.Cleanup(func() { lifecycleOpenProcess = oldOpen })
+
+		client := &lifecycleFakeZellij{inside: errors.New("outside zellij")}
+		lifecycleFakeClient(t, client)
+
+		var out, errBuf bytes.Buffer
+		if got := runBriefSubcommand([]string{"--run", runID, "hello"}, opts, &out, &errBuf); got != exitError {
+			t.Fatalf("exit=%d stdout=%q stderr=%q, want fallback mux error", got, out.String(), errBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), "outside zellij") {
+			t.Fatalf("stderr=%q, want mux fallback error", errBuf.String())
+		}
+		if worker.HasPendingSteerFiles(runDir) {
+			t.Fatalf("dead ACP marker wrote a steer file instead of falling back")
+		}
+	})
 }
 
 func configForState(t *testing.T, repo, state string) config.Config {

@@ -17,7 +17,6 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/tehomio/lotan/internal/config"
-	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/term"
@@ -248,18 +247,19 @@ func (s *workerAttachSession) handleInputLine(raw string) (quit bool) {
 	case line == "/quit" || line == "/q":
 		return true
 	case line == "/answer" || strings.HasPrefix(line, "/answer "):
-		ans := strings.TrimSpace(strings.TrimPrefix(line, "/answer"))
-		if ans == "" {
-			s.writeLine("[attach] usage: /answer <text>")
+		rest := strings.TrimSpace(strings.TrimPrefix(line, "/answer"))
+		if rest == "" {
+			s.writeLine("[attach] usage: /answer [<question-id>] <text>")
 			return false
 		}
-		qID, err := answerQuestionID(s.store, s.runID, "")
+		targetID, ans, err := resolveAttachAnswerTarget(s.store, s.runID, rest)
 		if err != nil {
 			s.writeLine("[attach] %s", term.ScrubTerminalText(err.Error()))
 			return false
 		}
-		if err := worker.Answer(s.store.JournalPath(s.runID), s.runID, qID, ans, events.ActorHuman, questionClock); err != nil {
-			s.writeLine("[attach] answer failed: %s", term.ScrubTerminalText(err.Error()))
+		qID, err := submitQuestionAnswer(s.store, s.runID, targetID, ans, s.stderr)
+		if err != nil {
+			s.writeLine("[attach] %s", term.ScrubTerminalText(err.Error()))
 			return false
 		}
 		s.writeLine("[answered %s]", term.ScrubName(qID))
@@ -285,6 +285,51 @@ func (s *workerAttachSession) sendSteer(text string) {
 		return
 	}
 	s.writeLine("[steer queued %s]", term.ScrubName(msg.ID))
+}
+
+// resolveAttachAnswerTarget parses `/answer [<question-id>] <text>` against the
+// run's pending questions. A single pending question allows the `/answer <text>`
+// shorthand; multiple pending questions require an explicit `<question-id>`.
+func resolveAttachAnswerTarget(st *store.Store, runID, rest string) (string, string, error) {
+	run, err := st.LoadRun(runID)
+	if err != nil {
+		return "", "", err
+	}
+	var pending []model.Question
+	for _, q := range run.Questions {
+		if q.Pending() {
+			pending = append(pending, q)
+		}
+	}
+	if len(pending) == 0 {
+		return "", "", fmt.Errorf("%s: no unanswered question", runID)
+	}
+	first, after, hasSpace := cutFirstField(rest)
+	for _, q := range pending {
+		if q.ID == first {
+			ans := strings.TrimSpace(after)
+			if !hasSpace || ans == "" {
+				return "", "", fmt.Errorf("usage: /answer %s <text>", term.ScrubName(q.ID))
+			}
+			return q.ID, ans, nil
+		}
+	}
+	if len(pending) == 1 {
+		return pending[0].ID, rest, nil
+	}
+	ids := make([]string, len(pending))
+	for i, q := range pending {
+		ids[i] = term.ScrubName(q.ID)
+	}
+	return "", "", fmt.Errorf("multiple pending questions (%s); use /answer <question-id> <text>", strings.Join(ids, ", "))
+}
+
+func cutFirstField(s string) (string, string, bool) {
+	i := strings.IndexAny(s, " \t")
+	if i < 0 {
+		return s, "", false
+	}
+	return s[:i], s[i+1:], true
 }
 
 func (s *workerAttachSession) drainOnce() error {

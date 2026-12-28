@@ -13,7 +13,10 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/journal"
 	"github.com/tehomio/lotan/internal/store"
+	"github.com/tehomio/lotan/internal/supervisor"
+	"github.com/tehomio/lotan/internal/supervisorrun"
 	"github.com/tehomio/lotan/internal/worker"
 )
 
@@ -311,5 +314,150 @@ func TestAttachRunFollowTailsStreamAndInteractiveSteerAndAnswer(t *testing.T) {
 	}
 	if len(run.Questions) != 1 || run.Questions[0].Pending() || *run.Questions[0].Answer != "approved" {
 		t.Fatalf("questions after /answer = %#v", run.Questions)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run
+func TestAttachRunFollowAnswerEnforcesSupervisorAdminGateAndRole(t *testing.T) {
+	const runID = "lotan-sup"
+	opts, runDir := setupWorkerAttachRun(t, runID)
+	t.Setenv(supervisorrun.EnvSupervisorRuntime, "1")
+	t.Setenv(supervisor.EnvSupervisorID, "sup-agent")
+
+	cfg := config.DefaultConfig(opts.repo)
+	cfg.StateDir = opts.stateDir
+	st := store.New(cfg, func() time.Time { return time.Unix(30, 0) })
+	qAdmin, err := worker.AskAdminOnly(st.JournalPath(runID), runID, "Approve prod deploy?", events.ActorWorker, nil, func() time.Time { return time.Unix(31, 0) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	qNormal, err := worker.Ask(st.JournalPath(runID), runID, "Use feature flag?", events.ActorWorker, nil, func() time.Time { return time.Unix(32, 0) })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ticks := make(chan time.Time)
+	inR, inW := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	oldTicker, oldSig, oldIn := workerAttachNewTicker, workerAttachSignalContext, workerAttachInput
+	workerAttachNewTicker = func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} }
+	workerAttachSignalContext = func() (context.Context, context.CancelFunc) { return ctx, cancel }
+	workerAttachInput = inR
+	t.Cleanup(func() {
+		workerAttachNewTicker = oldTicker
+		workerAttachSignalContext = oldSig
+		workerAttachInput = oldIn
+	})
+
+	var stdout, stderr lockedBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- runAttachSubcommand([]string{"--run", runID, "--follow"}, opts, "", &stdout, &stderr)
+	}()
+
+	ticks <- time.Unix(33, 0)
+	if _, err := io.WriteString(inW, "/answer "+qAdmin+" yes\n/answer "+qNormal+" enabled\n/quit\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = inW.Close()
+
+	if code := <-done; code != exitOK {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+
+	out := stdout.String()
+	if !strings.Contains(out, "needs an admin") {
+		t.Fatalf("stdout=%q, want admin-only refusal", out)
+	}
+	if !strings.Contains(out, "[answered "+qNormal+"]") {
+		t.Fatalf("stdout=%q, want non-admin question answered", out)
+	}
+
+	run, err := st.LoadRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run.Questions) != 2 || !run.Questions[0].Pending() || run.Questions[1].Pending() || *run.Questions[1].Answer != "enabled" {
+		t.Fatalf("questions = %#v, want qAdmin pending and qNormal answered", run.Questions)
+	}
+
+	records, err := journal.Read(filepath.Join(runDir, journal.JournalFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answered []events.Event
+	for _, rec := range records {
+		if rec.Event == events.InputAnswered {
+			answered = append(answered, rec)
+		}
+	}
+	if len(answered) != 1 || answered[0].Data["question_id"] != qNormal || answered[0].Data[events.InputAnsweredRoleKey] != events.RoleSupervisor || answered[0].Data[events.InputAnsweredByKey] != "supervisor/sup-agent" {
+		t.Fatalf("input.answered records = %#v, want single supervisor-attributed answer for %s", answered, qNormal)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run
+func TestAttachRunFollowAnswerRequiresIDWhenMultiplePending(t *testing.T) {
+	const runID = "lotan-multi"
+	opts, _ := setupWorkerAttachRun(t, runID)
+
+	cfg := config.DefaultConfig(opts.repo)
+	cfg.StateDir = opts.stateDir
+	st := store.New(cfg, func() time.Time { return time.Unix(40, 0) })
+	q1, err := worker.Ask(st.JournalPath(runID), runID, "First question?", events.ActorWorker, nil, func() time.Time { return time.Unix(41, 0) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	q2, err := worker.Ask(st.JournalPath(runID), runID, "Second question?", events.ActorWorker, nil, func() time.Time { return time.Unix(42, 0) })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ticks := make(chan time.Time)
+	inR, inW := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	oldTicker, oldSig, oldIn := workerAttachNewTicker, workerAttachSignalContext, workerAttachInput
+	workerAttachNewTicker = func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} }
+	workerAttachSignalContext = func() (context.Context, context.CancelFunc) { return ctx, cancel }
+	workerAttachInput = inR
+	t.Cleanup(func() {
+		workerAttachNewTicker = oldTicker
+		workerAttachSignalContext = oldSig
+		workerAttachInput = oldIn
+	})
+
+	var stdout, stderr lockedBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- runAttachSubcommand([]string{"--run", runID, "--follow"}, opts, "", &stdout, &stderr)
+	}()
+
+	ticks <- time.Unix(43, 0)
+	if _, err := io.WriteString(inW, "/answer ambiguous\n/answer "+q2+" targeted answer\n/quit\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = inW.Close()
+
+	if code := <-done; code != exitOK || stderr.String() != "" {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+
+	out := stdout.String()
+	for _, want := range []string{"multiple pending questions", q1, q2, "[answered " + q2 + "]"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("stdout missing %q:\n%s", want, out)
+		}
+	}
+
+	run, err := st.LoadRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run.Questions) != 2 || !run.Questions[0].Pending() || run.Questions[1].Pending() || *run.Questions[1].Answer != "targeted answer" {
+		t.Fatalf("questions = %#v, want q1 pending and q2 answered", run.Questions)
 	}
 }

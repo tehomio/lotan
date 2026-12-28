@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"math"
+	"syscall"
 
 	"github.com/spf13/pflag"
 
@@ -150,17 +153,24 @@ func (c briefContext) execute(runFlag, text string) int {
 	return exitOK
 }
 
-// tryBriefACP delivers text via run-dir steering IPC when runID has an active
-// worker-acp.json marker matching the run's spawn token, bypassing multiplexer
-// WriteChars entirely. Returns handled=false when the run is not an active ACP
-// worker so the caller falls back to the multiplexer pane path.
+// tryBriefACP delivers text via run-dir steering IPC when runID is an active,
+// started, non-exited run with a live worker-acp.json marker matching the run's
+// spawn token, bypassing multiplexer WriteChars entirely. Returns handled=false
+// when the run is not an active live ACP worker so the caller falls back to
+// validateRun and the multiplexer pane path.
 func (c briefContext) tryBriefACP(st *store.Store, runID string, run model.RunState, text string) (bool, int) {
+	if !run.Active() || !run.WorkerStarted || run.WorkerExited() {
+		return false, exitOK
+	}
 	runDir := c.cfg.RunDir(runID)
 	marker, err := worker.ReadACPMarker(runDir)
 	if err != nil {
 		return false, exitOK
 	}
-	if run.SpawnToken != "" && marker.Spawn != "" && marker.Spawn != run.SpawnToken {
+	if run.SpawnToken != "" && marker.Spawn != run.SpawnToken {
+		return false, exitOK
+	}
+	if !pidAlive(marker.PID) {
 		return false, exitOK
 	}
 	msg, err := worker.WriteSteerFile(runDir, "brief", text)
@@ -174,6 +184,20 @@ func (c briefContext) tryBriefACP(st *store.Store, runID string, run model.RunSt
 		return true, exitUsage
 	}
 	return true, exitOK
+}
+
+// pidAlive reports whether pid exists in the caller's pid namespace.
+func pidAlive(pid int) bool {
+	if pid <= 1 || pid > math.MaxInt32 {
+		return false
+	}
+	proc, err := lifecycleOpenProcess(pid)
+	if err != nil {
+		return !errors.Is(err, syscall.ESRCH)
+	}
+	defer func() { _ = proc.Close() }()
+	err = proc.Signal(0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 // workerPaneIn finds paneID in snapshot and reports whether it is a worker pane: a worker candidate in
