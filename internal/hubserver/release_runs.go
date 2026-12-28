@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -31,17 +32,20 @@ import (
 const ReleaseRunSchema = "lotan.release.run/v1"
 
 const (
-	actionReleaseRunAttach  = "release_run.attach"
-	actionReleaseRunReview  = "release_run.review"
-	actionReleaseRunSoak    = "release_run.soak"
-	actionReleaseRunResume  = "release_run.resume"
-	actionReleaseRunCancel  = "release_run.cancel"
-	actionReleaseRunConfirm = "release_run.confirm"
+	actionReleaseRunAttach          = "release_run.attach"
+	actionReleaseRunReview          = "release_run.review"
+	actionReleaseRunSoak            = "release_run.soak"
+	actionReleaseRunResume          = "release_run.resume"
+	actionReleaseRunRerunFailedJobs = "release_run.rerun_failed_jobs"
+	actionReleaseRunCancel          = "release_run.cancel"
+	actionReleaseRunConfirm         = "release_run.confirm"
 	// actionReleaseRunUnfreeze undoes the freeze of a cancelled or
 	// released run.
 	actionReleaseRunUnfreeze = "release_run.unfreeze"
 	// actionReleasePlanUnfreeze is an admin's way out of a plan's freeze.
 	actionReleasePlanUnfreeze = "release_plan.unfreeze"
+
+	codeReleaseRunSupervisorDenied = "release-run-supervisor-denied"
 
 	maxReleaseRunFindingBytes = 8 * 1024
 	maxReleaseRunSoakMinutes  = releasecontrol.MaxSoakMinutes * 2
@@ -105,9 +109,13 @@ type ReleaseRunController interface {
 	// Soak extends or fails the run's soak (releasesoak.ApplyExtend and
 	// ApplyFail); an extension past twice the planned length is refused.
 	Soak(ctx context.Context, run hubstore.ReleaseRun, action ReleaseRunSoakAction) error
-	// Resume continues a run that needs a human: at its stored step, or,
-	// with retry, into retrying to start the next attempt.
+	// Resume continues a run that needs a human or is retrying: at its stored
+	// step, or, for an admin with retry, into retrying to start the next
+	// attempt.
 	Resume(ctx context.Context, run hubstore.ReleaseRun, by ReleaseRunActor, note string, retry bool) error
+	// RerunFailedJobs reruns the failed jobs of a completed failed workflow run
+	// belonging to the current attempt, at most once per attempt.
+	RerunFailedJobs(ctx context.Context, run hubstore.ReleaseRun, workflowRunID int64, reason string, by ReleaseRunActor) error
 	// Cancel ends the run.
 	Cancel(ctx context.Context, run hubstore.ReleaseRun, by ReleaseRunActor, reason string) error
 	// Unfreeze undoes the freeze of a cancelled or released run: the plans
@@ -409,17 +417,20 @@ func (s *Server) handleReleaseRunGet(w http.ResponseWriter, r *http.Request) {
 
 // releaseRunWrite is the shared preamble of a release run write: the
 // repository with release control enabled, the run, a configured
-// controller and the release owner check. On failure it has written the
-// response.
-func (s *Server) releaseRunWrite(w http.ResponseWriter, r *http.Request, action string) (hubstore.ReleaseRun, *AuditEvent, ownerCheckResult, bool) {
+// controller and the release owner check. reason, when non-empty, is attached
+// (bounded) to the audit event before any refusal path so denied audit rows
+// preserve the caller's reason alongside detail.refusal. On failure it has
+// written the response.
+func (s *Server) releaseRunWrite(w http.ResponseWriter, r *http.Request, action, reason string) (hubstore.ReleaseRun, *AuditEvent, ownerCheckResult, bool) {
 	st, repo, ok := s.actionRepo(w, r, action)
 	if !ok {
 		return hubstore.ReleaseRun{}, nil, ownerCheckResult{}, false
 	}
 	runID := r.PathValue("runId")
-	ev := &AuditEvent{Repo: repo.HubRepoID, Action: action, Target: auditableRunID(runID)}
+	ev := &AuditEvent{Repo: repo.HubRepoID, Action: action, Target: auditableRunID(runID), Reason: bound(reason, maxReleaseReasonBytes)}
 	if !s.releaseControlEnabled(repo) {
-		s.deny(w, r, *ev, http.StatusConflict, "release-control-disabled", "release control is not enabled for "+repo.HubRepoID)
+		msg := "release control is not enabled for " + repo.HubRepoID
+		s.deny(w, r, withAuditRefusal(*ev, msg), http.StatusConflict, "release-control-disabled", msg)
 		return hubstore.ReleaseRun{}, nil, ownerCheckResult{}, false
 	}
 	if s.opts.ReleaseRuns == nil {
@@ -431,7 +442,8 @@ func (s *Server) releaseRunWrite(w http.ResponseWriter, r *http.Request, action 
 	case errors.Is(err, hubstore.ErrNotFound) || (err == nil && run.HubRepoID != repo.HubRepoID):
 		// An unknown run, or another repository's, is audited like any
 		// other refused write.
-		s.deny(w, r, *ev, http.StatusNotFound, "release-run-not-found", "no such release run: "+ev.Target)
+		msg := "no such release run: " + ev.Target
+		s.deny(w, r, withAuditRefusal(*ev, msg), http.StatusNotFound, "release-run-not-found", msg)
 		return hubstore.ReleaseRun{}, nil, ownerCheckResult{}, false
 	case err != nil:
 		s.failInternal(w, r, *ev, err)
@@ -442,6 +454,24 @@ func (s *Server) releaseRunWrite(w http.ResponseWriter, r *http.Request, action 
 		return hubstore.ReleaseRun{}, nil, ownerCheckResult{}, false
 	}
 	return run, ev, own, true
+}
+
+// sanitizeReleaseReason removes invalid UTF-8, control characters, and Unicode
+// format characters (such as bidi overrides and zero-width characters),
+// replacing ASCII line/tab whitespace with a space so words do not run
+// together, trims surrounding whitespace, and redacts secrets.
+func sanitizeReleaseReason(raw string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			return ' '
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
+			return -1
+		default:
+			return r
+		}
+	}, strings.ToValidUTF8(raw, ""))
+	return strings.TrimSpace(redact.Secrets(strings.TrimSpace(cleaned)))
 }
 
 // maxAuditedRunID bounds the run id a refused write audits.
@@ -466,6 +496,24 @@ func runActor(r *http.Request) ReleaseRunActor {
 	return ReleaseRunActor{Role: p.Role, Name: actor(r), Human: p.Role == RoleAdmin}
 }
 
+// withAuditRefusal returns a copy of ev whose Detail map includes the refusal
+// message under "refusal", so a caller's Reason and the missing condition are
+// both preserved on denied audit rows.
+func withAuditRefusal(ev AuditEvent, msg string) AuditEvent {
+	if msg == "" {
+		return ev
+	}
+	var m map[string]any
+	if existing, ok := ev.Detail.(map[string]any); ok && existing != nil {
+		m = maps.Clone(existing)
+	} else {
+		m = map[string]any{}
+	}
+	m["refusal"] = msg
+	ev.Detail = m
+	return ev
+}
+
 // controllerRefusal writes a controller error: the refusal's status (409
 // by default) for a refusal, 500 without the error's text otherwise.
 func (s *Server) controllerRefusal(w http.ResponseWriter, r *http.Request, ev AuditEvent, err error) {
@@ -473,9 +521,9 @@ func (s *Server) controllerRefusal(w http.ResponseWriter, r *http.Request, ev Au
 	var transition *releasecontrol.RunTransitionError
 	switch {
 	case errors.As(err, &refusal):
-		s.deny(w, r, ev, cmp.Or(refusal.Status, http.StatusConflict), refusal.Code, refusal.Message)
+		s.deny(w, r, withAuditRefusal(ev, refusal.Message), cmp.Or(refusal.Status, http.StatusConflict), refusal.Code, refusal.Message)
 	case errors.As(err, &transition):
-		s.deny(w, r, ev, http.StatusConflict, transition.Code, transition.Error())
+		s.deny(w, r, withAuditRefusal(ev, transition.Error()), http.StatusConflict, transition.Code, transition.Error())
 	default:
 		s.failInternal(w, r, ev, err)
 	}
@@ -533,7 +581,7 @@ func (s *Server) handleReleaseRunReview(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("findings over %d bytes", maxReleaseRunFindingBytes))
 		return
 	}
-	run, ev, own, ok := s.releaseRunWrite(w, r, actionReleaseRunReview)
+	run, ev, own, ok := s.releaseRunWrite(w, r, actionReleaseRunReview, "")
 	if !ok {
 		return
 	}
@@ -582,11 +630,10 @@ func (s *Server) handleReleaseRunSoak(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", "fail takes no minutes")
 		return
 	}
-	run, ev, own, ok := s.releaseRunWrite(w, r, actionReleaseRunSoak)
+	run, ev, own, ok := s.releaseRunWrite(w, r, actionReleaseRunSoak, reason)
 	if !ok {
 		return
 	}
-	ev.Reason = reason
 	ev.Detail = map[string]any{"action": action, "minutes": body.Minutes}
 	if run.State != hubstore.ReleaseRunSoaking {
 		s.deny(w, r, *ev, http.StatusConflict, "release-run-not-soaking", fmt.Sprintf("release run %s is %s, not soaking", run.RunID, run.State))
@@ -608,43 +655,111 @@ type releaseRunNoteRequest struct {
 	Retry bool `json:"retry"`
 }
 
-func decodeReleaseRunNoteBody(w http.ResponseWriter, r *http.Request) (releaseRunNoteRequest, string, bool) {
+func decodeReleaseRunNote(w http.ResponseWriter, r *http.Request) (string, bool) {
 	var body releaseRunNoteRequest
 	if !decodeJSON(w, r, &body) {
-		return body, "", false
+		return "", false
 	}
-	note := redact.Secrets(strings.TrimSpace(body.Note + " " + body.Reason))
-	note = strings.TrimSpace(note)
+	note := sanitizeReleaseReason(body.Note + " " + body.Reason)
 	if len(note) > maxReleaseReasonBytes {
 		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("note over %d bytes", maxReleaseReasonBytes))
-		return body, "", false
+		return "", false
 	}
-	return body, note, true
-}
-
-func decodeReleaseRunNote(w http.ResponseWriter, r *http.Request) (string, bool) {
-	_, note, ok := decodeReleaseRunNoteBody(w, r)
-	return note, ok
+	return note, true
 }
 
 // handleReleaseRunResume serves POST
-// /api/v1/repos/{repoId}/release-runs/{runId}/resume (human only): continue
-// at the stored step, or with "retry": true start the next attempt.
+// /api/v1/repos/{repoId}/release-runs/{runId}/resume: an admin continues a
+// stopped run at its stored step (or with "retry": true starts the next
+// attempt), with an optional note; a repo-scoped supervisor may resume with
+// "retry": false and a required reason from retrying or needs_human when the
+// failed main_ci or qualification gate is green at the exact failed commit.
 func (s *Server) handleReleaseRunResume(w http.ResponseWriter, r *http.Request) {
-	if !s.requireHuman(w, r) {
+	p, has := PrincipalFrom(r.Context())
+	if !has || (p.Role != RoleAdmin && p.Role != RoleSupervisor) {
+		writeError(w, http.StatusForbidden, "forbidden", errForbiddenSupervisor.Error())
 		return
 	}
-	body, note, ok := decodeReleaseRunNoteBody(w, r)
+	var body releaseRunNoteRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	note := sanitizeReleaseReason(body.Note + " " + body.Reason)
+	run, ev, own, ok := s.releaseRunWrite(w, r, actionReleaseRunResume, note)
 	if !ok {
 		return
 	}
-	run, ev, own, ok := s.releaseRunWrite(w, r, actionReleaseRunResume)
-	if !ok {
-		return
-	}
-	ev.Reason = note
 	ev.Detail = map[string]any{"retry": body.Retry}
+	if len(note) > maxReleaseReasonBytes {
+		msg := fmt.Sprintf("note over %d bytes", maxReleaseReasonBytes)
+		s.deny(w, r, withAuditRefusal(*ev, msg), http.StatusBadRequest, "bad-request", msg)
+		return
+	}
+	if !isAdmin(r) {
+		if body.Retry {
+			msg := "supervisor may not resume with retry=true"
+			s.deny(w, r, withAuditRefusal(*ev, msg), http.StatusForbidden, codeReleaseRunSupervisorDenied, msg)
+			return
+		}
+		if note == "" {
+			msg := "reason is required"
+			s.deny(w, r, withAuditRefusal(*ev, msg), http.StatusBadRequest, "bad-request", msg)
+			return
+		}
+		if run.State != hubstore.ReleaseRunRetrying && run.State != hubstore.ReleaseRunNeedsHuman {
+			msg := fmt.Sprintf("release run %s is in state %s (supervisor may resume only from retrying or needs_human)", run.RunID, run.State)
+			s.deny(w, r, withAuditRefusal(*ev, msg), http.StatusForbidden, codeReleaseRunSupervisorDenied, msg)
+			return
+		}
+	}
 	if err := s.opts.ReleaseRuns.Resume(r.Context(), run, runActor(r), note, body.Retry); err != nil {
+		s.controllerRefusal(w, r, *ev, err)
+		return
+	}
+	s.releaseRunDone(w, r, ev, own, run)
+}
+
+type releaseRunRerunFailedJobsRequest struct {
+	WorkflowRunID int64  `json:"workflowRunId"`
+	Reason        string `json:"reason"`
+}
+
+// handleReleaseRunRerunFailedJobs serves POST
+// /api/v1/repos/{repoId}/release-runs/{runId}/rerun-failed-jobs: rerun the
+// failed jobs of a completed failed workflow run belonging to this attempt,
+// at most once per attempt, with a required reason. Admits an admin or a
+// repo-scoped supervisor.
+func (s *Server) handleReleaseRunRerunFailedJobs(w http.ResponseWriter, r *http.Request) {
+	p, has := PrincipalFrom(r.Context())
+	if !has || (p.Role != RoleAdmin && p.Role != RoleSupervisor) {
+		writeError(w, http.StatusForbidden, "forbidden", errForbiddenSupervisor.Error())
+		return
+	}
+	var body releaseRunRerunFailedJobsRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	reason := sanitizeReleaseReason(body.Reason)
+	run, ev, own, ok := s.releaseRunWrite(w, r, actionReleaseRunRerunFailedJobs, reason)
+	if !ok {
+		return
+	}
+	ev.Detail = map[string]any{"workflowRunId": body.WorkflowRunID}
+	switch {
+	case body.WorkflowRunID <= 0:
+		msg := "workflowRunId must be a positive integer"
+		s.deny(w, r, withAuditRefusal(*ev, msg), http.StatusBadRequest, "bad-request", msg)
+		return
+	case reason == "":
+		msg := "reason is required"
+		s.deny(w, r, withAuditRefusal(*ev, msg), http.StatusBadRequest, "bad-request", msg)
+		return
+	case len(reason) > maxReleaseReasonBytes:
+		msg := fmt.Sprintf("reason over %d bytes", maxReleaseReasonBytes)
+		s.deny(w, r, withAuditRefusal(*ev, msg), http.StatusBadRequest, "bad-request", msg)
+		return
+	}
+	if err := s.opts.ReleaseRuns.RerunFailedJobs(r.Context(), run, body.WorkflowRunID, reason, runActor(r)); err != nil {
 		s.controllerRefusal(w, r, *ev, err)
 		return
 	}
@@ -661,11 +776,10 @@ func (s *Server) handleReleaseRunCancel(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	run, ev, own, ok := s.releaseRunWrite(w, r, actionReleaseRunCancel)
+	run, ev, own, ok := s.releaseRunWrite(w, r, actionReleaseRunCancel, reason)
 	if !ok {
 		return
 	}
-	ev.Reason = reason
 	if run.State == hubstore.ReleaseRunReleased || run.State == hubstore.ReleaseRunCancelled {
 		s.deny(w, r, *ev, http.StatusConflict, releasecontrol.CodeInvalidRunState, fmt.Sprintf("release run %s is already %s", run.RunID, run.State))
 		return
@@ -688,11 +802,10 @@ func (s *Server) handleReleaseRunUnfreeze(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	run, ev, own, ok := s.releaseRunWrite(w, r, actionReleaseRunUnfreeze)
+	run, ev, own, ok := s.releaseRunWrite(w, r, actionReleaseRunUnfreeze, reason)
 	if !ok {
 		return
 	}
-	ev.Reason = reason
 	if run.State != hubstore.ReleaseRunReleased && run.State != hubstore.ReleaseRunCancelled {
 		s.deny(w, r, *ev, http.StatusConflict, releasecontrol.CodeInvalidRunState,
 			fmt.Sprintf("release run %s is %s; its freeze stays for its retry until it is cancelled or released", run.RunID, run.State))
@@ -779,12 +892,12 @@ func (s *Server) handleReleaseRunConfirm(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	run, ev, own, ok := s.releaseRunWrite(w, r, actionReleaseRunConfirm)
+	run, ev, own, ok := s.releaseRunWrite(w, r, actionReleaseRunConfirm, note)
 	if !ok {
 		return
 	}
 	stepID := r.PathValue("stepId")
-	ev.Target, ev.Reason = run.RunID+"/"+stepID, note
+	ev.Target = run.RunID + "/" + stepID
 	step, err := s.opts.Store.GetReleaseStep(r.Context(), stepID)
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound) || (err == nil && step.RunID != run.RunID):

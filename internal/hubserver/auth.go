@@ -822,9 +822,9 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			case p.Role == RoleWorker:
-				if seg, ok := apiSegments(r); ok && humanOnlyRoute(r.Method, seg) {
-					// A worker reaching for a human-only action is audited
-					// like a supervisor's attempt.
+				if seg, ok := apiSegments(r); ok && (humanOnlyRoute(r.Method, seg) || releaseSteeringRoute(seg)) {
+					// A worker reaching for a human-only or release-steering
+					// action is audited like a supervisor's attempt.
 					hubRepoID := ""
 					if len(seg) >= 4 && seg[2] == "repos" {
 						hubRepoID = seg[3]
@@ -1154,7 +1154,7 @@ func apiSegments(r *http.Request) ([]string, bool) {
 // humanOnlyRoute reports whether the method and path segments (api v1 <area>
 // ...) are reserved for a human admin: token admin, client forget, approval
 // decisions, release-train open/holds, release-owner take/return,
-// release run resume/cancel/confirm, defects/resume, epic acceptance waivers
+// release run cancel/confirm, defects/resume, epic acceptance waivers
 // and deploy-auth grants and revocations.
 func humanOnlyRoute(method string, seg []string) bool {
 	if len(seg) < 3 || seg[0] != "api" || seg[1] != "v1" {
@@ -1186,8 +1186,9 @@ func humanOnlyRoute(method string, seg []string) bool {
 		if len(seg) >= 6 && seg[4] == "security" && seg[5] == "rotate" {
 			return true
 		}
-		// Resume, cancel and step confirmation of a release run.
-		if len(seg) == 7 && seg[4] == "release-runs" && (seg[6] == "resume" || seg[6] == "cancel") {
+		// Cancel and step confirmation of a release run (resume is scoped for
+		// supervisors in handleReleaseRunResume).
+		if len(seg) == 7 && seg[4] == "release-runs" && seg[6] == "cancel" {
 			return true
 		}
 		if len(seg) >= 9 && seg[4] == "release-runs" && seg[6] == "steps" && seg[8] == "confirm" {
@@ -1202,6 +1203,14 @@ func humanOnlyRoute(method string, seg []string) bool {
 		return method == http.MethodPost && len(seg) == 6 && seg[4] == "defects" && seg[5] == "resume"
 	}
 	return false
+}
+
+// releaseSteeringRoute reports whether path segments match a supervisor-scoped
+// release-run steering route (/resume or /rerun-failed-jobs). Worker attempts
+// on these routes are audited as denied api.request rows like human-only routes.
+func releaseSteeringRoute(seg []string) bool {
+	return len(seg) == 7 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "repos" &&
+		seg[4] == "release-runs" && (seg[6] == "resume" || seg[6] == "rerun-failed-jobs")
 }
 
 // supervisorRoute reports whether the path segments are on the supervisor

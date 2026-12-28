@@ -515,8 +515,13 @@ in flight adds a `closeout:` line after the counts, for example
 `closeout: awaiting-release (PR #45 <url>, release run <url>)`. A `post-merge:`
 line lists the drain's unfinished post-merge set (see
 [Post-merge children](#post-merge-children)); like any closeout, the stage
-`post-merge` keeps `, done` off. With an empty list the report is the
-single line `no drain is active`.
+`post-merge` keeps `, done` off. When at least one unfinished drain has zero
+workable beads, no active non-input-waiting run is in progress, and no closeout
+is actively progressing, the report adds a summary line
+`the fleet is idle, it waits for: <decisions>` naming the pending worker
+questions, human-gated parks, and remaining `needs-human`, `no-auto`, or
+`blocked` beads (carried in JSON as `idle_waiting_for`, omitted when empty).
+With an empty list the report is the single line `no drain is active`.
 
 Workable counts follow `bd ready`: a bead is not workable while any ancestor
 epic up to and including the drained epic has an unfinished `blocks` blocker,
@@ -595,7 +600,14 @@ The lines come in the order `closeout:`, `blocked:`, `needs-human:`,
 `no-auto:`, `post-merge:`, `wedged:` (`wedged: yes` when the Hub sends no
 reason). `closeout:` still prints when the Hub could not measure the drain
 (its tracker unreachable, `progress` null): the summary then falls back to
-the `lotan drain list` line. All text is control-scrubbed. `--json` prints
+the `lotan drain list` line. When every active drain is measured (`progress`
+non-null), unfinished drains have zero workable beads, and no closeout is
+actively progressing, worker-mode `lotan drain status` checks live clients and
+supervisor escalations best-effort and prints
+`the fleet is idle, it waits for: <decisions>` when no active run is making
+progress; if live-client state cannot be read, it falls back to each drain's
+`needs-human`, `no-auto`, and `blocked` lists and prints the idle line only
+when every unfinished drain is wedged. All text is control-scrubbed. `--json` prints
 the Hub's `HubDrainList` protojson unchanged, whose `progress` carries
 `postMerge`, `wedged` and `wedgedReason` beside `closeout`; see
 [Hub drain progress fields](scheduler-web.md#hub-drain-progress-fields).
