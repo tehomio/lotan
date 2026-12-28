@@ -173,6 +173,9 @@ func TestRunACPSteeringDeliveryAndTurnContinuation(t *testing.T) {
 	if err := os.WriteFile(badFile, []byte(`{"schema":"lotan.worker.steer/v1","id":"0000-badmode","kind":"brief","text":"nope"}`), 0o644); err != nil { //nolint:gosec // intentional bad-mode fixture
 		t.Fatal(err)
 	}
+	if err := os.Chmod(badFile, 0o644); err != nil { //nolint:gosec // intentional bad-mode fixture regardless of umask
+		t.Fatal(err)
+	}
 	if _, err := WriteSteerFileAt(runDir, "brief", "first steer", clk.Advance(time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +225,77 @@ func TestRunACPSteeringDeliveryAndTurnContinuation(t *testing.T) {
 	}
 	if !strings.Contains(diag.String(), "rejected steer file 0000-badmode") {
 		t.Fatalf("diagnostics missing bad-mode rejection: %q", diag.String())
+	}
+}
+
+func TestRunACPSteerTickBeforeQueuedAgentEndDoesNotDropSteer(t *testing.T) {
+	runDir := t.TempDir()
+	clk := newFakeClock(time.Date(2026, 12, 28, 10, 30, 0, 0, time.UTC))
+	sess := newFakeACPSession(1002)
+	steerTick := newFakeTicker()
+	hbTick := newFakeTicker()
+
+	// Simulate the race where the previous turn's AgentEnd is already queued in
+	// Events() when the steer ticker fires and delivers a steer (which unlinks
+	// the steer file and starts a follow-up turn).
+	sess.onSteer = func(_ string) {
+		sess.events <- ACPEvent{Kind: ACPEventAgentEnd, Timestamp: clk.Advance(time.Millisecond)}
+	}
+
+	var stdout bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		code, _ := RunACP(context.Background(), sess, ACPRunOptions{
+			RunDir:             runDir,
+			SpawnToken:         "spn-steer-race",
+			Harness:            "agy",
+			InitialPrompt:      "start",
+			Output:             &stdout,
+			Clock:              clk.Now,
+			NewSteerTicker:     func(time.Duration) Ticker { return steerTick },
+			NewHeartbeatTicker: func(time.Duration) Ticker { return hbTick },
+		})
+		done <- code
+	}()
+
+	<-sess.promptedCh
+	sess.events <- ACPEvent{Kind: ACPEventAgentStart, Timestamp: clk.Advance(time.Second)}
+	waitHeartbeat(t, runDir, func(hb ACPHeartbeat) bool { return hb.EventSeq == 1 && hb.TurnActive })
+
+	if _, err := WriteSteerFileAt(runDir, "brief", "do follow-up", clk.Advance(time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	steerTick.Tick(clk.Advance(200 * time.Millisecond))
+
+	select {
+	case got := <-sess.steeredCh:
+		if got != "do follow-up" {
+			t.Fatalf("steered = %q, want %q", got, "do follow-up")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for steer delivery")
+	}
+
+	// Wait until the stale agent_end has been processed (3 stream records:
+	// agent_start, steer, agent_end). RunACP must stay alive for the follow-up turn.
+	waitStreamLines(t, runDir, 3)
+
+	// Drive the follow-up turn triggered by the steer.
+	sess.events <- ACPEvent{Kind: ACPEventAgentStart, Timestamp: clk.Advance(time.Second)}
+	sess.events <- ACPEvent{Kind: ACPEventTextDelta, Timestamp: clk.Advance(100 * time.Millisecond), Text: "follow-up completed"}
+	sess.events <- ACPEvent{Kind: ACPEventAgentEnd, Timestamp: clk.Advance(100 * time.Millisecond)}
+
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for RunACP exit after follow-up turn")
+	}
+
+	if !strings.Contains(stdout.String(), "follow-up completed") {
+		t.Fatalf("stdout missing follow-up turn output (session closed prematurely on stale agent_end): %q", stdout.String())
 	}
 }
 
@@ -417,6 +491,7 @@ func TestRunACPProcessExitSignalAndCancel(t *testing.T) {
 	t.Run("context_cancel_uses_bounded_grace", func(t *testing.T) {
 		runDir := t.TempDir()
 		sess := newFakeACPSession(4003)
+		sess.abortBlock = true
 		ctx, cancel := context.WithCancel(context.Background())
 
 		done := make(chan struct {
@@ -428,7 +503,7 @@ func TestRunACPProcessExitSignalAndCancel(t *testing.T) {
 				RunDir:             runDir,
 				SpawnToken:         "spn-cancel",
 				Harness:            "agy",
-				AbortGrace:         time.Second,
+				AbortGrace:         50 * time.Millisecond,
 				NewSteerTicker:     func(time.Duration) Ticker { return newFakeTicker() },
 				NewHeartbeatTicker: func(time.Duration) Ticker { return newFakeTicker() },
 			})
@@ -440,9 +515,13 @@ func TestRunACPProcessExitSignalAndCancel(t *testing.T) {
 
 		<-sess.startedCh
 		cancel()
-		res := <-done
-		if res.code == 0 || !errors.Is(res.err, context.Canceled) {
-			t.Fatalf("RunACP = (%d, %v), want (non-zero, context.Canceled)", res.code, res.err)
+		select {
+		case res := <-done:
+			if res.code == 0 || !errors.Is(res.err, context.Canceled) {
+				t.Fatalf("RunACP = (%d, %v), want (non-zero, context.Canceled)", res.code, res.err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("RunACP did not return within bounded abort grace")
 		}
 		if _, err := os.Stat(ACPMarkerPath(runDir)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("marker survived cancel: %v", err)

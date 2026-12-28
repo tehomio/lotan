@@ -95,6 +95,9 @@ func TestSteerRejectsOversizedMalformedWrongModeAndSymlink(t *testing.T) {
 	if err := os.WriteFile(wrongMode, []byte(`{"schema":"lotan.worker.steer/v1","id":"0004-mode","kind":"brief","text":"hi"}`), 0o644); err != nil { //nolint:gosec // intentionally testing wrong-mode rejection
 		t.Fatal(err)
 	}
+	if err := os.Chmod(wrongMode, 0o644); err != nil { //nolint:gosec // intentionally testing wrong-mode rejection regardless of umask
+		t.Fatal(err)
+	}
 	// 5. Symlink to a valid 0600 file.
 	target := filepath.Join(runDir, "outside.json")
 	if err := os.WriteFile(target, []byte(`{"schema":"lotan.worker.steer/v1","id":"0005-link","kind":"brief","text":"hi"}`), 0o600); err != nil {

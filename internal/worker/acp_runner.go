@@ -15,6 +15,7 @@ const (
 	defaultSteerPollInterval = 200 * time.Millisecond
 	defaultHeartbeatInterval = time.Second
 	defaultAbortGrace        = 3 * time.Second
+	maxSteerDrainPasses      = 8
 )
 
 // ACPEventKind classifies an event emitted by an ACPSession.
@@ -188,6 +189,7 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 	}()
 
 	if err := sess.Start(ctx); err != nil {
+		_ = closeWithGrace(sess, abortGrace)
 		return exitCouldNotStart, fmt.Errorf("start acp session: %w", err)
 	}
 
@@ -207,6 +209,7 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 			_ = closeWithGrace(sess, abortGrace)
 			return exitCouldNotStart, fmt.Errorf("write %s: %w", ACPMarkerFileName, err)
 		}
+		defer RemoveSteerFiles(opts.RunDir)
 		defer RemoveACPMarker(opts.RunDir)
 	}
 
@@ -236,6 +239,7 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 	var lastFlushed time.Time
 	var hbDirty bool
 	var lastTurnErr string
+	var steerSinceLastEvent bool
 
 	flushHeartbeat := func(now time.Time, force bool) {
 		if opts.RunDir == "" {
@@ -267,7 +271,7 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 			return 0
 		}
 		delivered := 0
-		for {
+		for pass := 0; pass < maxSteerDrainPasses; pass++ {
 			claimed, err := ClaimSteerFiles(opts.RunDir)
 			if err != nil {
 				diagf("worker: could not scan steer files: %v", err)
@@ -330,6 +334,7 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 				return delivered
 			}
 		}
+		return delivered
 	}
 
 	stopSession := func(sig syscall.Signal, cause error) (int, error) {
@@ -375,7 +380,9 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 			return stopSession(0, ctx.Err())
 
 		case <-steerCh:
-			drainSteers()
+			if drainSteers() > 0 {
+				steerSinceLastEvent = true
+			}
 
 		case <-hbCh:
 			if hbDirty {
@@ -389,6 +396,7 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 				hb.LastEventAt = now.Format(time.RFC3339Nano)
 				hb.LastEventKind = string(ACPEventProcessExit)
 				flushHeartbeat(now, true)
+				_ = closeWithGrace(sess, abortGrace)
 				return nonZeroExitCode(sess.ExitCode(), 1), errors.New("acp session event stream closed unexpectedly")
 			}
 
@@ -521,8 +529,12 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 					}
 				}
 				writeStream(rec)
-				// Check for pending steering messages before closing the session.
-				if drainSteers() > 0 {
+				// Check for pending steering messages or a steer delivered since
+				// the previous event (whose stale AgentEnd may have already been
+				// queued) before closing the session.
+				wasSteered := steerSinceLastEvent
+				steerSinceLastEvent = false
+				if drainSteers() > 0 || wasSteered {
 					continue
 				}
 				hb.TurnActive = false
@@ -538,6 +550,7 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 				return 0, nil
 			}
 
+			steerSinceLastEvent = false
 			writeStream(rec)
 			flushHeartbeat(evTime, immediateFlush)
 		}

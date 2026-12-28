@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/tehomio/lotan/internal/redact"
 )
@@ -95,15 +96,30 @@ func openRollingStream(runDir string, maxBytes int64) (*rollingStreamWriter, err
 	return w, nil
 }
 
-func (w *rollingStreamWriter) openAppend() error {
-	path := ACPStreamPath(w.dir)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) //nolint:gosec // run-dir stream log path
+func openStreamFile(path string, flags int) (*os.File, os.FileInfo, error) {
+	f, err := os.OpenFile(path, flags|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // run-dir stream log path
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	fi, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
+		return nil, nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	return f, fi, nil
+}
+
+func (w *rollingStreamWriter) openAppend() error {
+	f, fi, err := openStreamFile(ACPStreamPath(w.dir), os.O_CREATE|os.O_WRONLY|os.O_APPEND)
+	if err != nil {
 		return err
 	}
 	w.f = f
@@ -119,7 +135,7 @@ func (w *rollingStreamWriter) rotate() error {
 	src := ACPStreamPath(w.dir)
 	dst := filepath.Join(w.dir, ACPStreamRotatedFileName)
 	_ = os.Rename(src, dst)
-	f, err := os.OpenFile(src, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) //nolint:gosec // run-dir stream log path
+	f, _, err := openStreamFile(src, os.O_CREATE|os.O_WRONLY|os.O_TRUNC)
 	if err != nil {
 		return err
 	}
