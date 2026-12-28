@@ -338,6 +338,59 @@ func TestBriefDoesNotTypeWhenSessionGuardRefuses(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run
+func TestBriefDeliversViaSteerIPCForActiveACPWorker(t *testing.T) {
+	opts, state := lifecycleOptions(t)
+	const runID = "lotan-acp-1"
+	lifecycleRecord(t, state, runID, events.RunClaimed, map[string]any{"spawn": "sp-acp-1"})
+	lifecycleRecord(t, state, runID, events.WorkerStarted, map[string]any{})
+
+	cfg := configForState(t, opts.repo, state)
+	runDir := cfg.RunDir(runID)
+	if err := worker.WriteACPMarker(runDir, worker.ACPMarker{
+		PID: 4321, Spawn: "sp-acp-1", Harness: "agy", StartedAt: "2026-12-28T00:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mux must not be touched at all for active ACP workers (even outside zellij / headless).
+	oldMux := newLifecycleMux
+	newLifecycleMux = func(config.Config, string, string) (lifecycleMux, error) {
+		t.Fatalf("newLifecycleMux must not be called for an active ACP worker")
+		return nil, errors.New("unexpected mux call")
+	}
+	t.Cleanup(func() { newLifecycleMux = oldMux })
+
+	var out, errBuf bytes.Buffer
+	if got := runBriefSubcommand([]string{"--run", runID, "check edge case"}, opts, &out, &errBuf); got != exitOK || errBuf.Len() != 0 {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", got, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "briefed ACP worker") {
+		t.Fatalf("stdout=%q, want ACP brief confirmation", out.String())
+	}
+
+	claimed, err := worker.ClaimSteerFiles(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 || claimed[0].Err != nil {
+		t.Fatalf("claimed = %#v, want 1 valid steer file", claimed)
+	}
+	defer claimed[0].Remove()
+	if claimed[0].Message.Kind != "brief" || claimed[0].Message.Text != "check edge case" {
+		t.Fatalf("steer message = %#v", claimed[0].Message)
+	}
+
+	records, readErr := journal.Read(filepath.Join(runDir, journal.JournalFilename))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	last := records[len(records)-1]
+	if last.Event != events.RunBriefed || last.Data["text"] != "check edge case" {
+		t.Fatalf("last journal event = %#v, want run.briefed", last)
+	}
+}
+
 func configForState(t *testing.T, repo, state string) config.Config {
 	t.Helper()
 	cfg := config.DefaultConfig(repo)

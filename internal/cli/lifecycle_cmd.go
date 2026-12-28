@@ -15,6 +15,7 @@ import (
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/term"
 	"github.com/tehomio/lotan/internal/terminate"
+	"github.com/tehomio/lotan/internal/worker"
 	"github.com/tehomio/lotan/internal/worktrees"
 	"github.com/tehomio/lotan/internal/zellij"
 )
@@ -108,6 +109,9 @@ func (c briefContext) execute(runFlag, text string) int {
 	if err != nil {
 		return lifecycleError(c.stderr, err.Error())
 	}
+	if handled, code := c.tryBriefACP(st, runID, run, text); handled {
+		return code
+	}
 	if code := c.validateRun(runID, run); code != exitOK {
 		return code
 	}
@@ -144,6 +148,32 @@ func (c briefContext) execute(runFlag, text string) int {
 		return exitUsage
 	}
 	return exitOK
+}
+
+// tryBriefACP delivers text via run-dir steering IPC when runID has an active
+// worker-acp.json marker matching the run's spawn token, bypassing multiplexer
+// WriteChars entirely. Returns handled=false when the run is not an active ACP
+// worker so the caller falls back to the multiplexer pane path.
+func (c briefContext) tryBriefACP(st *store.Store, runID string, run model.RunState, text string) (bool, int) {
+	runDir := c.cfg.RunDir(runID)
+	marker, err := worker.ReadACPMarker(runDir)
+	if err != nil {
+		return false, exitOK
+	}
+	if run.SpawnToken != "" && marker.Spawn != "" && marker.Spawn != run.SpawnToken {
+		return false, exitOK
+	}
+	msg, err := worker.WriteSteerFile(runDir, "brief", text)
+	if err != nil {
+		return true, lifecycleError(c.stderr, err.Error())
+	}
+	if _, err := st.Record(runID, events.RunBriefed, map[string]any{"text": text, "fingerprint": ""}, events.ActorScheduler); err != nil {
+		return true, lifecycleError(c.stderr, err.Error())
+	}
+	if _, err := fmt.Fprintf(c.stdout, "%s: briefed ACP worker (steer %s)\n", runID, msg.ID); err != nil {
+		return true, exitUsage
+	}
+	return true, exitOK
 }
 
 // workerPaneIn finds paneID in snapshot and reports whether it is a worker pane: a worker candidate in
