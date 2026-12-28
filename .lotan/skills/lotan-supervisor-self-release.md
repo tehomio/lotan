@@ -11,7 +11,7 @@ disable-model-invocation: true
 `ReleaseController` runs every fixed step of an approved plan: merges, CI,
 tag, rollout, operator jobs, soak and fleet. You propose, review, diagnose,
 judge and report, because those need a model. You never tag, merge, roll out,
-install, re-exec or clear runs. Epic PRs belong to
+install, re-exec or clear runs, and you never cancel or confirm one. Epic PRs belong to
 [`lotan-supervisor-closeout`](./lotan-supervisor-closeout.md).*
 
 <when-to-use>
@@ -110,8 +110,24 @@ unblock a drain. Never load it when `active` is false or the command fails.
      or a failed rollback: file no bead and do not propose it as a fix.
      Escalate with the failure, evidence and recommendation: the hub never
      merges it for the retry.
-   - Never retry, re-run or `resume` anything: the hub retries within its 3
-     attempts, and a failed operator step is never retried.
+   - **No fix needed** (a failed `main_ci` or `qualification` step whose gate is
+     green now at exactly the failed commit, for example a race or a flaky job):
+     no bug bead, no digest entry, no escalation (resolve a seeded one). Gather
+     the evidence with the subagent (every workflow run at that commit, run ids),
+     then continue:
+     1. While the run is `retrying` the hub re-reads CI itself and goes on; wait
+        for it.
+     2. A run still red whose failed jobs are a verified flake: `lotan release
+        run rerun-failed-jobs --hub-repo R --workflow-run ID --reason
+        "<evidence>"`, one per attempt, only for a run of this release.
+     3. Gate green at that commit: `lotan release run resume --hub-repo R
+        --reason "<evidence: green at <sha>>"`, without `--retry`, from
+        `retrying` or `needs_human`. It works only when no person holds the
+        release (`release owner`) and nothing was rolled out in this attempt.
+        A refusal names the missing condition: report it and stop.
+     Say in the hand-off that no fix was needed, with the evidence.
+   - Otherwise never retry, re-run or `resume` anything: the hub retries within
+     its 3 attempts, and a failed operator step is never retried.
 7. **Judge a soak** (`release-soak-check`; facts `trigger` of `start`,
    `halfway`, `end` or a borderline signal, `signals`, `end_at`, `max_end_at`).
    Read the signals in `status` and verify any borderline one with the subagent.
@@ -126,8 +142,8 @@ unblock a drain. Never load it when `active` is false or the command fails.
 8. **Needs a human** (`release-needs-human`, or any stop in `status`). Record or
    update a durable escalation (`lotan supervisor escalation record|update
    --escalate`) naming the run id, attempt, state, the exact stop and the choice:
-   `lotan release run resume [--retry]`, `cancel` or `confirm` (admin token only;
-   you never run them). Resolve it with `escalation resolve <id>` once the run
+   `lotan release run resume --retry`, `cancel` or `confirm` (admin token only;
+   you never run them), or `resume` without `--retry` once the gate is green (step 6). Resolve it with `escalation resolve <id>` once the run
    moves.
 
 ## Thin mode: report a patch-release need
@@ -164,8 +180,8 @@ creates no tag, for a repository whose releases the hub controls.
 <outputs>
 
 One line per wake: run id (or merged SHA and drain), what you verified, the verb
-you ran (plan attach, review verdict, soak extend or fail, fix bead id,
-escalation id) or why
+you ran (plan attach, review verdict, soak extend or fail, fix bead id, rerun,
+resume with its evidence, escalation id) or why
 you changed nothing, and whether a human is being asked.
 
 </outputs>
@@ -176,8 +192,10 @@ you changed nothing, and whether a human is being asked.
   `lotan exhausted` or any install or re-exec step locally, and never run
   `lotan supervisor self-release run`.
 - Never merge a planned or release PR, start or retry a step, roll out, or call
-  `lotan release run resume|cancel|confirm` or `lotan release owner take|return`
-  (admin-only, `403`).
+  `lotan release run resume --retry|cancel|confirm` or `lotan release owner
+  take|return` (admin-only, `403`). `resume` without `--retry` and one
+  `rerun-failed-jobs` per attempt only as step 6 allows, with the evidence as the
+  reason.
 - Never shorten or pass a soak, waive a check, change a gate or limit, or release
   something outside the approved plan; each goes to the human.
 - Never post a review verdict you did not verify at that head, and never pass
