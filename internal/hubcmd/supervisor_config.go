@@ -302,6 +302,12 @@ type SupervisorConfig struct {
 	// value without a [forge] table.
 	Forge       *hubforge.Client
 	ForgeConfig hubforge.Config
+	// Watcher is the trusted server-side [watcher] incident patrol, topology,
+	// postmortem, self-monitor, quiet-hours, and Tier 1 remediation config.
+	Watcher WatcherConfig
+	// Notifiers are the trusted server-side [notifiers.*] outbound notification
+	// channels, keyed by notifier name.
+	Notifiers map[string]NotifierConfig
 }
 
 // DefaultSupervisorConfig returns the server-side supervisor defaults applied
@@ -329,6 +335,7 @@ func DefaultSupervisorConfig() SupervisorConfig {
 			AgenticCap:                     maxReleasePipelineAgenticCap,
 			MaxRCCycles:                    maxReleasePipelineRCCycles,
 		},
+		Watcher: DefaultWatcherConfig(),
 	}
 }
 
@@ -466,24 +473,26 @@ func (c SupervisorConfig) ReleasePolicy(repo hubstore.Repo) hubsupervisor.Releas
 }
 
 type supervisorConfigFile struct {
-	Vault           *vaultTable           `toml:"vault"`
-	Forge           *forgeTable           `toml:"forge"`
-	Guardrails      *guardrailsTable      `toml:"guardrails"`
-	Flows           map[string]flowTable  `toml:"flows"`
-	Alerts          *alertsTable          `toml:"alerts"`
-	Unblock         *unblockTable         `toml:"unblock"`
-	Closeout        *closeoutTable        `toml:"closeout"`
-	Renovate        *renovateTable        `toml:"renovate"`
-	Deploy          deployTable           `toml:"deploy"`
-	Defects         *defectsTable         `toml:"defects"`
-	DevOps          *devopsTable          `toml:"devops"`
-	Security        *securityTable        `toml:"security"`
-	Repos           map[string]repoTable  `toml:"repos"`
-	ReleaseTrain    releaseTrainTable     `toml:"release_train"`
-	ReleasePRs      *releasePRsTable      `toml:"release_prs"`
-	ReleasePipeline *releasePipelineTable `toml:"release_pipeline"`
-	Dependencies    dependenciesTable     `toml:"dependencies"`
-	Supervisor      *supervisorTable      `toml:"supervisor"`
+	Vault           *vaultTable              `toml:"vault"`
+	Forge           *forgeTable              `toml:"forge"`
+	Guardrails      *guardrailsTable         `toml:"guardrails"`
+	Flows           map[string]flowTable     `toml:"flows"`
+	Alerts          *alertsTable             `toml:"alerts"`
+	Unblock         *unblockTable            `toml:"unblock"`
+	Closeout        *closeoutTable           `toml:"closeout"`
+	Renovate        *renovateTable           `toml:"renovate"`
+	Deploy          deployTable              `toml:"deploy"`
+	Defects         *defectsTable            `toml:"defects"`
+	DevOps          *devopsTable             `toml:"devops"`
+	Security        *securityTable           `toml:"security"`
+	Repos           map[string]repoTable     `toml:"repos"`
+	ReleaseTrain    releaseTrainTable        `toml:"release_train"`
+	ReleasePRs      *releasePRsTable         `toml:"release_prs"`
+	ReleasePipeline *releasePipelineTable    `toml:"release_pipeline"`
+	Dependencies    dependenciesTable        `toml:"dependencies"`
+	Supervisor      *supervisorTable         `toml:"supervisor"`
+	Watcher         *watcherTable            `toml:"watcher"`
+	Notifiers       map[string]notifierTable `toml:"notifiers"`
 }
 
 // supervisorTable is the [supervisor] table: only [supervisor.budgets]
@@ -1016,6 +1025,16 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 	}
 	if raw.Alerts != nil {
 		if err := cfg.applyAlerts(*raw.Alerts); err != nil {
+			return SupervisorConfig{}, err
+		}
+	}
+	if raw.Watcher != nil {
+		if err := cfg.applyWatcher(*raw.Watcher); err != nil {
+			return SupervisorConfig{}, err
+		}
+	}
+	if len(raw.Notifiers) > 0 {
+		if err := cfg.applyNotifiers(raw.Notifiers); err != nil {
 			return SupervisorConfig{}, err
 		}
 	}
@@ -1740,8 +1759,8 @@ func (c *SupervisorConfig) validateAlertsFlow() error {
 			enabledCount++
 		}
 	}
-	if enabledCount == 0 {
-		return errors.New("flows.alerts: enabled requires at least one enabled [alerts.sources.*] or [alerts.webhooks.*]")
+	if enabledCount == 0 && !c.Watcher.Enabled {
+		return errors.New("flows.alerts: enabled requires at least one enabled [alerts.sources.*], [alerts.webhooks.*], or [watcher] enabled = true")
 	}
 	return nil
 }
