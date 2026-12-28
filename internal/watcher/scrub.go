@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -25,13 +26,19 @@ const (
 	maxScrubDepth = 8
 )
 
+// ansiSequence matches whole CSI and OSC terminal sequences (ESC-introduced or
+// the single-code-point C1 forms). ScrubTerminalText deletes only the control
+// code points, which leaves the "[31m" parameter bytes behind to glue onto a
+// following credential and hide it from the redactor.
+var ansiSequence = regexp.MustCompile(`(?:\x1b\[|\x{9b})[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x{9d})[^\x07\x1b\x{9c}]*(?:\x07|\x1b\\|\x{9c})?`)
+
 var summaryLineBreaks = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ")
 
-// ScrubText removes terminal control sequences first (so escape codes cannot
+// ScrubText removes terminal control sequences (whole ANSI sequences, then stray control characters) first (so escape codes cannot
 // split a credential past the redactor), replaces exact known secrets (and
 // their base64 encodings), and applies redact.SecretsAndPII.
 func ScrubText(s string, secrets ...string) string {
-	s = term.ScrubTerminalText(strings.ToValidUTF8(s, ""))
+	s = term.ScrubTerminalText(ansiSequence.ReplaceAllString(strings.ToValidUTF8(s, ""), ""))
 	if len(secrets) > 0 {
 		ordered := orderSecretsLongestFirst(secrets)
 		for _, sec := range ordered {

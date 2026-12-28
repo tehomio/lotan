@@ -513,11 +513,14 @@ func (s *Server) incidentTransition(w http.ResponseWriter, r *http.Request, acti
 		return
 	}
 	id := r.PathValue("incidentId")
-	ev := AuditEvent{Repo: repo.HubRepoID, Action: action, Target: id, Detail: map[string]any{"note": security.ScrubLine(body.Note, maxActionReasonBytes)}}
+	// Scrub once: the backend (suppressed_by, event summaries, the response)
+	// and the audit trail only ever see the scrubbed single-line note.
+	note := security.ScrubLine(body.Note, maxActionReasonBytes)
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: action, Target: id, Detail: map[string]any{"note": note}}
 	if _, ok := s.incidentOf(w, r, st, repo, &ev); !ok {
 		return
 	}
-	inc, err := apply(backend, id, actor(r), body.Note)
+	inc, err := apply(backend, id, actor(r), note)
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound):
 		s.fail(w, r, ev, http.StatusNotFound, "incident-not-found", "no such incident: "+security.SafeIdentifier(id, 128))
@@ -532,7 +535,7 @@ func (s *Server) incidentTransition(w http.ResponseWriter, r *http.Request, acti
 		s.failBackend(w, r, ev, err)
 		return
 	}
-	ev.Detail = map[string]any{"note": body.Note, "status": inc.Status, "severity": inc.Severity}
+	ev.Detail = map[string]any{"note": note, "status": inc.Status, "severity": inc.Severity}
 	s.succeed(w, r, ev, http.StatusOK, newIncidentView(inc, false))
 }
 
@@ -637,7 +640,7 @@ func (s *Server) handleIncidentRemediate(w http.ResponseWriter, r *http.Request)
 		keys = append(keys, security.SafeIdentifier(k, 64))
 	}
 	slices.Sort(keys)
-	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionIncidentRemediate, Target: id, Detail: map[string]any{"params": keys, "note": body.Note}}
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionIncidentRemediate, Target: id, Detail: map[string]any{"params": keys, "note": security.ScrubLine(body.Note, maxActionReasonBytes)}}
 	if _, ok := s.incidentOf(w, r, st, repo, &ev); !ok {
 		return
 	}

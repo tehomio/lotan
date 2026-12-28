@@ -268,13 +268,13 @@ func TestManualRemediateWithoutRunnerFailsClosedWithoutTrippingTheCircuit(t *tes
 	// card, its action and the incident stand untouched.
 	for _, c := range []struct {
 		name  string
-		setup func(h *httpEnv)
+		setup func(t *testing.T, h *httpEnv)
 	}{
-		{"detached", func(h *httpEnv) { h.runner.detach() }},
-		{"held", func(h *httpEnv) {
+		{"detached", func(t *testing.T, h *httpEnv) { h.runner.detach() }},
+		{"held", func(t *testing.T, h *httpEnv) {
 			h.d.RunnerCapacity(h.ctx, h.runner.clientID, h.runner.session, &hubpb.WatchRunnerCapacity{HoldReason: "maintenance"})
 		}},
-		{"full", func(h *httpEnv) {
+		{"full", func(t *testing.T, h *httpEnv) {
 			h.d.RunnerCapacity(h.ctx, h.runner.clientID, h.runner.session, &hubpb.WatchRunnerCapacity{
 				Capabilities: &hubpb.WatchRunnerCapabilities{Plugins: []string{"http"}, Tags: inCluster, MaxConcurrent: 1},
 			})
@@ -286,7 +286,7 @@ func TestManualRemediateWithoutRunnerFailsClosedWithoutTrippingTheCircuit(t *tes
 		t.Run(c.name, func(t *testing.T) {
 			h := newHTTPEnv(t)
 			url := h.incidentURL + "/remediate"
-			c.setup(h)
+			c.setup(t, h)
 
 			if code, resp := h.do(http.MethodPost, url, h.admin, `{"params":{"download_id":"0123456789abcdef"}}`); code != http.StatusServiceUnavailable || !strings.Contains(resp, "no-runner") {
 				t.Fatalf("remediate without a runner = %d %s, want 503 no-runner", code, resp)
@@ -349,14 +349,51 @@ func TestDisabledWatcherRefusesManualRemediateAndRunCheckWithoutJobs(t *testing.
 func TestSuppressScrubsTheNoteAndRefusesAResolvedIncident(t *testing.T) {
 	h := newHTTPEnv(t)
 	pat := "ghp_" + strings.Repeat("a1B2", 9)
-	if code, resp := h.do(http.MethodPost, h.incidentURL+"/suppress", h.admin, `{"note":"maint\n`+pat+`"}`); code != http.StatusOK {
+	slack := "xoxb-" + strings.Repeat("1234567890", 3)
+	// ANSI-spliced credentials, glued to the escape codes, and CRLF.
+	note := "maint\r\n\u001b[31m" + pat + "\u001b[0m \u001b[1m" + slack + "\u001b[0m"
+	noteJSON, err := json.Marshal(map[string]string{"note": note})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// clean fails if a raw credential, escape byte or line break survived.
+	clean := func(what, got string) {
+		t.Helper()
+		for _, bad := range []string{pat, slack, "\x1b", "\\u001b", "\r", "\\r", "\\n"} {
+			if strings.Contains(got, bad) {
+				t.Fatalf("%s leaks %q: %s", what, bad, got)
+			}
+		}
+	}
+	code, resp := h.do(http.MethodPost, h.incidentURL+"/suppress", h.admin, string(noteJSON))
+	if code != http.StatusOK {
 		t.Fatalf("suppress = %d %s, want 200", code, resp)
 	}
-	if by := h.incident("check:prowlarr").SuppressedBy; strings.Contains(by, pat) || strings.ContainsAny(by, "\r\n") || !strings.Contains(by, "maint") {
+	clean("suppress response", resp)
+	by := h.incident("check:prowlarr").SuppressedBy
+	clean("suppressed_by", by)
+	if strings.ContainsAny(by, "\r\n") || !strings.Contains(by, "maint") {
 		t.Fatalf("suppressed_by = %q; want the note scrubbed to one line", by)
 	}
-	if code, _ := h.do(http.MethodPost, h.incidentURL+"/resolve", h.admin, `{}`); code != http.StatusOK {
-		t.Fatalf("resolve = %d, want 200", code)
+	code, resp = h.do(http.MethodPost, h.incidentURL+"/resolve", h.admin, string(noteJSON))
+	if code != http.StatusOK {
+		t.Fatalf("resolve = %d %s, want 200", code, resp)
+	}
+	clean("resolve response", resp)
+	rows, err := h.st.ListAudit(h.ctx, hubstore.AuditFilter{HubRepoID: repoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var noted int
+	for _, row := range rows {
+		if row.Action != "incident.suppress" && row.Action != "incident.resolve" {
+			continue
+		}
+		noted++
+		clean("audit "+row.Action+" detail", row.DetailJSON+row.Reason)
+	}
+	if noted == 0 {
+		t.Fatalf("no incident suppress/resolve audit rows in %+v", rows)
 	}
 	if code, resp := h.do(http.MethodPost, h.incidentURL+"/suppress", h.admin, `{}`); code != http.StatusConflict || !strings.Contains(resp, "incident-resolved") {
 		t.Fatalf("suppress of a resolved incident = %d %s, want 409", code, resp)
