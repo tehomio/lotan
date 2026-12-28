@@ -76,6 +76,9 @@ type conductServeFlags struct {
 type conductAttachFlags struct {
 	conductFlags
 	maxPriority conductOptionalInt
+	run         string
+	follow      bool
+	steer       string
 }
 
 // consumerUnsandboxed reports whether cfg is a consumer repository whose
@@ -351,6 +354,9 @@ func runAttachSubcommand(argv []string, opts options, rawSession string, stdout,
 	var parsed conductAttachFlags
 	fs := conductAttachFlagSet(&parsed)
 	if code, ok := parseNoPositional(fs, argv, attachUsage, stdout, stderr); !ok {
+		return code
+	}
+	if handled, code := dispatchWorkerAttach(fs, parsed, opts, stdout, stderr); handled {
 		return code
 	}
 	cfg, err := buildConductConfig(opts)
