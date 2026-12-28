@@ -1185,7 +1185,7 @@ answer "where does X live?".
 | `internal/specstd` | Embedded spec-authoring standards manifest (`standards.toml`), hydrated from `internal/researchstd`, and fail-closed `.agents/spec-standards.toml` overlay loader (`Resolve`, `Load`, `Merge`) that only tightens limits and rules |
 | `internal/speclint` | Static structural and hygiene linter (`Lint`) for canonical OpenSpec files (`openspec/specs/**/spec.md`) against the locked `specstd` rules (required sections, unique requirement titles, required scenarios, valid relative links, path and secret leaks, and kebab-case paths); confines bounded reads to the repository root with `os.Root`, runs offline without executing commands, and reports `lotan.spec.lint/v1` |
 | `internal/specaudit` | Offline spec auditor (`Audit`) over `internal/speclint` and the resolved `internal/specstd` manifest (including `.agents/spec-standards.toml` overlays); checks locked and advisory spec, domain `README`, and TOML waiver-file rules (auto-discovering `waiver_file` from `.agents/lifecycle.toml` `[spec_tests]` or `.agents/spec-waivers.toml`), refuses unrecognized machine checks, attaches hydrated `internal/researchstd` rubric criteria when requested, and reports `lotan.spec.audit/v1` |
-| `internal/spectrace` | Offline, language-neutral spec-to-test traceability behind `lotan spec check`: OpenSpec `### Requirement:` headings (plus active change deltas) against `@spec-ref:`/`@spec-waiver:`/`@spec-drift-reviewed:` test comments, Go `itest.Register` `SpecRefs` and a TOML waiver file, checked both ways under the lifecycle `[spec_tests]` policy; reports `lotan.spec.check/v1` |
+| `internal/spectrace` | Offline, language-neutral spec-to-test traceability behind `lotan spec check`: OpenSpec `### Requirement:` headings (plus active change deltas) against `@spec-ref:`/`@spec-waiver:`/`@spec-drift-reviewed:` test comments, Go `itest.Register` `SpecRefs` and a TOML waiver file, checked both ways under the lifecycle `[spec_tests]` policy; reports `lotan.spec.check/v1`. `.lotan/scripts/spec_check.py` (bundled in `payload.tar.gz`) mirrors comment-based traceability and adds core structural spec lint in zero-dependency Python 3.11+ for repositories without `lotan`. `internal/spectrace/python_parity_test.go` locks its traceability findings and exit codes to `internal/spectrace` |
 
 ## 4. Cross-cutting contracts and error-handling strategy
 
@@ -1870,8 +1870,10 @@ unavailable instead of running the agent unsandboxed.
   waiver, malformed annotation, or unreviewed drift on a bound requirement,
   and 2 on invalid options, an unreadable repository, or a Git failure. It
   skips with 0 only when `[spec_tests]` is disabled and no flag forces the
-  check. CI runs it on every pull request against the base branch and on
-  every push to `main`.
+  check. `.lotan/scripts/spec_check.py` enforces the same 0/1/2 exit-code
+  contract for traceability and structural lint (with `--strict-warnings`
+  promoting advisory warnings to exit 1). CI runs `lotan spec check` on every
+  pull request against the base branch and on every push to `main`.
 - The alert webhook route answers `401` to a missing or unmatched secret,
   `403` to a worker or out-of-scope supervisor, `413` to a body over 1 MiB,
   `400` to invalid JSON, a missing `alerts` array, more than 200 alerts, or an
