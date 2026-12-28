@@ -821,12 +821,13 @@ func TestHeldTier1ResumesOnceItsHoldExpiresAndBackoffNeverOverflows(t *testing.T
 	})
 }
 
-func TestApprovedCardForMissingOrDisabledPlaybookFailsClosed(t *testing.T) {
+func TestApprovedCardForMissingOrDisabledPlaybookOrWatcherFailsClosed(t *testing.T) {
 	disabled := syncPlaybook()
 	disabled.Enabled = false
-	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Remediations: map[string]hubsupervisor.WatchRemediation{"sync": disabled}}, hubsupervisor.QuietHours{})
+	// "live" is an enabled playbook under `[watcher] enabled = false`.
+	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Remediations: map[string]hubsupervisor.WatchRemediation{"sync": disabled, "live": syncPlaybook()}}, hubsupervisor.QuietHours{})
 	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
-	for _, playbook := range []string{"gone", "sync"} {
+	for _, playbook := range []string{"gone", "sync", "live"} {
 		up, err := e.st.UpsertIncident(e.ctx, hubstore.Incident{HubRepoID: repoID, Fingerprint: "check:" + playbook, Source: playbook, SourceKind: "probe",
 			CheckName: playbook, Severity: "sev2", Title: playbook + " failing", LastSeenAt: watchStart})
 		if err != nil {
@@ -849,7 +850,7 @@ func TestApprovedCardForMissingOrDisabledPlaybookFailsClosed(t *testing.T) {
 		}
 	}
 	if n := len(r.jobs(watcher.JobKindRemediate)); n != 0 {
-		t.Fatalf("remediate jobs = %d; want none for a missing or disabled playbook", n)
+		t.Fatalf("remediate jobs = %d; want none for a missing or disabled playbook or watcher", n)
 	}
 }
 

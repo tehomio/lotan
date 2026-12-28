@@ -19,7 +19,7 @@ type IncidentEngine struct {
 var _ hubserver.IncidentBackend = IncidentEngine{}
 
 // errNoIncidentEngine is returned while no coordinator is bound.
-var errNoIncidentEngine = errors.New("hubsupervisor: the incident engine is not running")
+var errNoIncidentEngine = tagged(hubserver.ErrIncidentUnavailable, errors.New("hubsupervisor: the incident engine is not running"))
 
 func (e IncidentEngine) coordinator() *WatcherCoordinator {
 	if e.Coordinator == nil {
@@ -60,7 +60,8 @@ func (e IncidentEngine) SuppressIncident(ctx context.Context, incidentID, actor,
 	if c == nil {
 		return hubstore.Incident{}, errNoIncidentEngine
 	}
-	return c.SuppressIncident(ctx, incidentID, actor, note)
+	inc, err := c.SuppressIncident(ctx, incidentID, actor, note)
+	return inc, mapIncidentError(err)
 }
 
 // Remediate implements hubserver.IncidentBackend.
@@ -97,6 +98,10 @@ func mapIncidentError(err error) error {
 		return nil
 	case errors.Is(err, ErrCheckInFlight):
 		return tagged(hubserver.ErrIncidentCheckInFlight, err)
+	case errors.Is(err, ErrWatcherDisabled):
+		return tagged(hubserver.ErrIncidentUnavailable, err)
+	case errors.Is(err, ErrIncidentResolved):
+		return tagged(hubserver.ErrIncidentResolved, err)
 	case errors.Is(err, ErrNoWatchRunner):
 		return tagged(hubserver.ErrIncidentNoRunner, err)
 	case errors.Is(err, ErrRemediationParams):

@@ -34,14 +34,21 @@ type httpEnv struct {
 
 const httpAdminToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-func newHTTPEnv(t *testing.T) *httpEnv {
+func newHTTPEnv(t *testing.T) *httpEnv { return newHTTPEnvOver(t, true) }
+
+// newHTTPEnvOver is newHTTPEnv with `[watcher] enabled` set to enabled; a
+// disabled watcher runs no patrol, so the open incident is seeded directly.
+func newHTTPEnvOver(t *testing.T, enabled bool) *httpEnv {
 	t.Helper()
 	chk := watchCheck("prowlarr")
 	chk.Remediation = "sync"
+	pb := syncPlaybook()
+	limit := 5.0
+	pb.AllowedParams["count"] = watcher.ParamSpec{Type: watcher.ParamTypeInt, Max: &limit}
 	e := newWatchEnvOver(t, func(st hubstore.Store) hubstore.Store { return hubserver.NewNotifyStore(st) },
 		hubsupervisor.WatcherSettings{
-			Enabled: true, Checks: map[string]hubsupervisor.WatchCheck{"prowlarr": chk},
-			Remediations: map[string]hubsupervisor.WatchRemediation{"sync": syncPlaybook()},
+			Enabled: enabled, Checks: map[string]hubsupervisor.WatchCheck{"prowlarr": chk},
+			Remediations: map[string]hubsupervisor.WatchRemediation{"sync": pb},
 		}, hubsupervisor.QuietHours{})
 	srv := hubserver.New(hubserver.Options{
 		AuthToken: httpAdminToken, Store: e.st, Now: e.clock.Now,
@@ -56,13 +63,21 @@ func newHTTPEnv(t *testing.T) *httpEnv {
 	}
 	h := &httpEnv{watchEnv: e, base: ts.URL, admin: httpAdminToken, supervisor: sup}
 	h.runner = attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
-	// Two failing probes open the incident and its approval card.
-	e.probe(h.runner, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: goodParams})
-	e.clock.Advance(time.Minute)
-	e.probe(h.runner, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: goodParams})
-	in := e.incident("check:prowlarr")
-	h.incidentID = in.IncidentID
-	h.incidentURL = "/api/v1/repos/" + repoID + "/incidents/" + in.IncidentID
+	if !enabled {
+		up, err := e.st.UpsertIncident(e.ctx, hubstore.Incident{HubRepoID: repoID, Fingerprint: "check:prowlarr", Source: "prowlarr", SourceKind: "probe",
+			Service: "prowlarr", CheckName: "prowlarr", Severity: "sev2", Title: "prowlarr failing", LastSeenAt: watchStart})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.incidentID = up.Incident.IncidentID
+	} else {
+		// Two failing probes open the incident and its approval card.
+		e.probe(h.runner, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: goodParams})
+		e.clock.Advance(time.Minute)
+		e.probe(h.runner, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: goodParams})
+		h.incidentID = e.incident("check:prowlarr").IncidentID
+	}
+	h.incidentURL = "/api/v1/repos/" + repoID + "/incidents/" + h.incidentID
 	return h
 }
 
@@ -185,6 +200,21 @@ func TestManualRemediateAndRunCheckGoThroughTheCoordinator(t *testing.T) {
 	if n := len(h.runner.jobs(watcher.JobKindRemediate)); n != 0 {
 		t.Fatalf("refused parameters dispatched %d jobs", n)
 	}
+	// An out-of-range number is refused by name: its value never reaches the
+	// response or any audit row.
+	over := `{"params":{"download_id":"0123456789abcdef","count":987654321}}`
+	if code, resp := h.do(http.MethodPost, url, h.admin, over); code != http.StatusBadRequest || strings.Contains(resp, "987654321") {
+		t.Fatalf("remediate %s = %d %s, want 400 without the value", over, code, resp)
+	}
+	rows, err := h.st.ListAudit(h.ctx, hubstore.AuditFilter{HubRepoID: repoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if strings.Contains(row.Reason, "987654321") || strings.Contains(row.DetailJSON, "987654321") {
+			t.Fatalf("audit row %s %s leaks a parameter value: %q %s", row.Action, row.Outcome, row.Reason, row.DetailJSON)
+		}
+	}
 	// A supervisor can never run a playbook.
 	if code, _ := h.do(http.MethodPost, url, h.supervisor, `{"params":{"download_id":"0123456789abcdef"}}`); code != http.StatusForbidden {
 		t.Fatalf("supervisor remediate = %d, want 403", code)
@@ -226,5 +256,70 @@ func TestManualRemediateAndRunCheckGoThroughTheCoordinator(t *testing.T) {
 	code, resp := h.do(http.MethodGet, "/api/v1/watcher/runners", h.supervisor, "")
 	if code != http.StatusOK || !strings.Contains(resp, `"clientId":"run-1"`) || !strings.Contains(resp, `"in-cluster"`) {
 		t.Fatalf("runners = %d %s, want the attached runner", code, resp)
+	}
+}
+
+func TestManualRemediateWithoutRunnerFailsClosedWithoutTrippingTheCircuit(t *testing.T) {
+	h := newHTTPEnv(t)
+	url := h.incidentURL + "/remediate"
+	h.runner.detach()
+
+	if code, resp := h.do(http.MethodPost, url, h.admin, `{"params":{"download_id":"0123456789abcdef"}}`); code != http.StatusServiceUnavailable || !strings.Contains(resp, "no-runner") {
+		t.Fatalf("remediate without a runner = %d %s, want 503 no-runner", code, resp)
+	}
+	rows, _ := h.st.ListAudit(h.ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "incident.remediate.request"})
+	if len(rows) != 1 || rows[0].Outcome != hubstore.AuditFailed {
+		t.Fatalf("remediate audit = %+v; want one failed row", rows)
+	}
+	// Nothing was recorded: no new action (so no cooldown), no circuit, no
+	// escalation, and the pending card with its pending action still stands.
+	acts, _ := h.st.ListIncidentActions(h.ctx, hubstore.IncidentActionFilter{IncidentID: h.incidentID})
+	in := h.incident("check:prowlarr")
+	if card, _ := h.st.GetApproval(h.ctx, h.cards()[0].ApprovalID); len(acts) != 1 || acts[0].Status != "pending_approval" || in.CircuitOpenUntil != nil || in.Status != "awaiting_approval" || in.BeadID != "" || card.Status != hubstore.ApprovalPending {
+		t.Fatalf("actions %+v, incident %+v, card %s; want only the pending card action and no circuit", acts, in, card.Status)
+	}
+
+	// With a runner back the same request goes straight through.
+	h.runner = attachWatchRunner(h.d, "run-2", repoID, inCluster, []string{"http"})
+	if code, resp := h.do(http.MethodPost, url, h.admin, `{"params":{"download_id":"0123456789abcdef"}}`); code != http.StatusAccepted {
+		t.Fatalf("remediate with a runner = %d %s, want 202", code, resp)
+	}
+	if n := len(h.runner.jobs(watcher.JobKindRemediate)); n != 1 {
+		t.Fatalf("remediate jobs = %d, want one", n)
+	}
+}
+
+func TestDisabledWatcherRefusesManualRemediateAndRunCheckWithoutJobs(t *testing.T) {
+	h := newHTTPEnvOver(t, false)
+	for _, c := range []struct{ path, body string }{
+		{h.incidentURL + "/remediate", `{"params":{"download_id":"0123456789abcdef"}}`},
+		{"/api/v1/repos/" + repoID + "/watcher/run-check", `{"check":"prowlarr"}`},
+	} {
+		if code, resp := h.do(http.MethodPost, c.path, h.admin, c.body); code != http.StatusServiceUnavailable || !strings.Contains(resp, "unavailable") {
+			t.Fatalf("POST %s with the watcher disabled = %d %s, want 503 unavailable", c.path, code, resp)
+		}
+	}
+	if n := len(h.runner.jobs("")); n != 0 {
+		t.Fatalf("a disabled watcher dispatched %d jobs", n)
+	}
+	if in := h.incident("check:prowlarr"); in.Status != "open" || in.RemediationAttempts != 0 {
+		t.Fatalf("incident = %+v; want it untouched", in)
+	}
+}
+
+func TestSuppressScrubsTheNoteAndRefusesAResolvedIncident(t *testing.T) {
+	h := newHTTPEnv(t)
+	pat := "ghp_" + strings.Repeat("a1B2", 9)
+	if code, resp := h.do(http.MethodPost, h.incidentURL+"/suppress", h.admin, `{"note":"maint\n`+pat+`"}`); code != http.StatusOK {
+		t.Fatalf("suppress = %d %s, want 200", code, resp)
+	}
+	if by := h.incident("check:prowlarr").SuppressedBy; strings.Contains(by, pat) || strings.ContainsAny(by, "\r\n") || !strings.Contains(by, "maint") {
+		t.Fatalf("suppressed_by = %q; want the note scrubbed to one line", by)
+	}
+	if code, _ := h.do(http.MethodPost, h.incidentURL+"/resolve", h.admin, `{}`); code != http.StatusOK {
+		t.Fatalf("resolve = %d, want 200", code)
+	}
+	if code, resp := h.do(http.MethodPost, h.incidentURL+"/suppress", h.admin, `{}`); code != http.StatusConflict || !strings.Contains(resp, "incident-resolved") {
+		t.Fatalf("suppress of a resolved incident = %d %s, want 409", code, resp)
 	}
 }

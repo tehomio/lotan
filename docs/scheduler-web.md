@@ -1058,12 +1058,16 @@ for `operator`, `admin` and a scoped `supervisor`, each an audited row:
 `POST .../incidents/{incidentId}/resolve` and `.../suppress` (`{"note"?}`) and
 `POST .../watcher/run-check` (`{"check"}`; `202`, the result arrives as a
 check run; `409 check-in-flight`, `503 no-runner`, `404 check-not-found` for a
-check of another repository). `POST .../incidents/{incidentId}/remediate`
+check of another repository or a disabled one). Suppressing a resolved incident
+is `409 incident-resolved`; with `[watcher] enabled = false` run-check and
+remediate dispatch nothing and answer `503 unavailable`. `POST .../incidents/{incidentId}/remediate`
 (`{"params"?}`) runs the incident's Tier 1 playbook on request: it is
 `admin`-only, human-only (a `supervisor` or `worker` token gets `403`), needs a
 recent OIDC sign-in, and its call is the approval, so no card opens while the
 parameter allowlist, circuit breaker, cooldown and attempt window still apply
-(`400 invalid-params`, `409 not-remediable` or `remediation-held`); audited as
+(`400 invalid-params`, `409 not-remediable` or `remediation-held`, `503 no-runner`
+when no connected runner matches, which records no action, cooldown or
+escalation); audited as
 `incident.remediate.request`, recording the parameter names only. A `worker`
 token is refused `403` on every one of these routes. An `incident-remediate`
 card is decided with `POST /api/v1/approvals/{approvalId}/decide` like any

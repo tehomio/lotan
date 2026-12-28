@@ -62,6 +62,11 @@ var (
 	// ErrIncidentRemediationHeld: a pending or running attempt, an open
 	// circuit, the cooldown or the attempt window holds the remediation (409).
 	ErrIncidentRemediationHeld = errors.New("hubserver: the remediation is held")
+	// ErrIncidentUnavailable: the engine is not running or the watcher is
+	// disabled (`[watcher] enabled = false`), so it dispatches nothing (503).
+	ErrIncidentUnavailable = errors.New("hubserver: the incident engine is unavailable")
+	// ErrIncidentResolved: the incident is resolved and cannot be suppressed (409).
+	ErrIncidentResolved = errors.New("hubserver: the incident is already resolved")
 )
 
 // IncidentRunner is one connected watcher runner (or watch-capable worker).
@@ -250,7 +255,7 @@ type watcherRunnerView struct {
 
 // ---- reads ----
 
-var incidentStatuses = []string{"open", "awaiting_approval", "remediating", "resolved", "suppressed", "escalated"}
+var incidentStatuses = []string{"open", "triaging", "awaiting_approval", "remediating", "resolved", "suppressed", "escalated"}
 
 // handleIncidentList serves GET /api/v1/repos/{repoId}/incidents
 // ?status=&active=&service=&sourceKind=&parent=&roots=&limit=: the
@@ -517,6 +522,12 @@ func (s *Server) incidentTransition(w http.ResponseWriter, r *http.Request, acti
 	case errors.Is(err, hubstore.ErrNotFound):
 		s.fail(w, r, ev, http.StatusNotFound, "incident-not-found", "no such incident: "+security.SafeIdentifier(id, 128))
 		return
+	case errors.Is(err, ErrIncidentResolved):
+		s.fail(w, r, ev, http.StatusConflict, "incident-resolved", "the incident is already resolved")
+		return
+	case errors.Is(err, ErrIncidentUnavailable):
+		s.fail(w, r, ev, http.StatusServiceUnavailable, "unavailable", "the incident engine is unavailable")
+		return
 	case err != nil:
 		s.failBackend(w, r, ev, err)
 		return
@@ -572,6 +583,9 @@ func (s *Server) handleWatcherRunCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, ErrIncidentNoRunner):
 		s.fail(w, r, ev, http.StatusServiceUnavailable, "no-runner", "no connected watcher runner matches the check")
+		return
+	case errors.Is(err, ErrIncidentUnavailable):
+		s.fail(w, r, ev, http.StatusServiceUnavailable, "unavailable", "the watcher is unavailable")
 		return
 	case err != nil:
 		s.failBackend(w, r, ev, err)
@@ -642,6 +656,9 @@ func (s *Server) handleIncidentRemediate(w http.ResponseWriter, r *http.Request)
 		return
 	case errors.Is(err, ErrIncidentNoRunner):
 		s.fail(w, r, ev, http.StatusServiceUnavailable, "no-runner", "no connected watcher runner matches the playbook")
+		return
+	case errors.Is(err, ErrIncidentUnavailable):
+		s.fail(w, r, ev, http.StatusServiceUnavailable, "unavailable", "the watcher is unavailable")
 		return
 	case err != nil:
 		s.failBackend(w, r, ev, err)
