@@ -1,7 +1,11 @@
 package throttle
 
 import (
+	"context"
 	"time"
+
+	"github.com/tehomio/lotan/internal/audit"
+	"github.com/tehomio/lotan/internal/telemetry"
 )
 
 // FleetProvider is one provider's wiring into the FleetController.
@@ -130,7 +134,55 @@ func (c *FleetController) Advance(width int) (Decision, error) {
 	}
 	fleet.Pending = append([]PendingHandoff(nil), all.Pending...)
 	fleet.ResumeFirst = append([]string(nil), all.ResumeFirst...)
+	emitFleetAdvanceTelemetry(width, fleet)
 	return fleet, nil
+}
+
+func emitFleetAdvanceTelemetry(width int, fleet Decision) {
+	ctx := context.Background()
+	meter := telemetry.Current().Meter()
+	for _, pd := range fleet.Providers {
+		if !pd.Discovered {
+			continue
+		}
+		telemetry.RecordFleetScale(ctx, meter, telemetry.FleetScaleEvent{
+			Provider:    pd.Provider,
+			Level:       pd.Level.String(),
+			TargetSlots: pd.Cap,
+			Halted:      pd.Halted,
+		})
+	}
+	outcome := audit.OutcomeOK
+	reason := "provider_headroom"
+	if fleet.Halted {
+		outcome = audit.OutcomeDenied
+		reason = "quota_halted"
+	} else if fleet.Level > LevelFull {
+		reason = "quota_throttled"
+	}
+	audit.Record(ctx, audit.Event{
+		Category: audit.CategoryThrottle,
+		Action:   "scale.advance",
+		Outcome:  outcome,
+		Reason:   reason,
+		Fields: map[string]any{
+			"width":       width,
+			"fleet_cap":   fleet.Cap,
+			"level":       fleet.Level.String(),
+			"halted":      fleet.Halted,
+			"hardening":   fleet.Hardening,
+			"transitions": len(fleet.Transitions),
+		},
+	})
+	for _, line := range fleet.Transitions {
+		audit.Record(ctx, audit.Event{
+			Category: audit.CategoryThrottle,
+			Action:   "throttle.transition",
+			Outcome:  outcome,
+			Reason:   reason,
+			Detail:   line,
+		})
+	}
 }
 
 // redistributeWithheldSlots reuses the baseline weights and auth_keys

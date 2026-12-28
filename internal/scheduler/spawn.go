@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tehomio/lotan/internal/audit"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
@@ -173,6 +174,16 @@ func (s *Scheduler) spawn(
 	s.Live.SetCandidates(fleet.Selects, len(sel.Candidates))
 
 	if pressureHold != "" {
+		reason := holdReasonClass(pressureHold)
+		s.recordThrottleAdmission("", "", "deny", reason)
+		s.auditFleet(audit.Event{
+			Category: audit.CategoryThrottle,
+			Action:   "throttle.admit",
+			Outcome:  audit.OutcomeDenied,
+			Reason:   reason,
+			Detail:   pressureHold,
+			Fields:   map[string]any{"candidates": len(sel.Candidates)},
+		})
 		s.holdEveryCandidate(sel.Candidates, free, pressureHold, report)
 		return nil
 	}
@@ -185,6 +196,15 @@ func (s *Scheduler) spawn(
 			break
 		}
 		if hold := s.guardrailBlock(candidate); hold != "" {
+			s.recordThrottleAdmission("", "", "deny", "guardrail")
+			s.auditFleet(audit.Event{
+				Category: audit.CategoryThrottle,
+				Action:   "throttle.admit",
+				Outcome:  audit.OutcomeDenied,
+				BeadID:   candidate.BeadID,
+				Reason:   "guardrail",
+				Detail:   hold,
+			})
 			report.Rejections = append(report.Rejections, map[string]string{"bead": candidate.BeadID, "reason": hold})
 			continue
 		}
@@ -605,6 +625,16 @@ func (s *Scheduler) launchClaimed(
 		// sibling has spare cap: hand the bead back (not parked) for a later
 		// tick rather than push a provider past its cap.
 		s.noteProviderDrift(runID, &deferral.drift, report)
+		s.recordThrottleAdmission("", "", "defer", "deferred")
+		s.auditFleet(audit.Event{
+			Category: audit.CategoryThrottle,
+			Action:   "throttle.admit",
+			Outcome:  audit.OutcomeDenied,
+			RunID:    runID,
+			BeadID:   candidate.BeadID,
+			Reason:   "deferred",
+			Detail:   err.Error(),
+		})
 		report.Add(SpawnDeferredKind, runID, err.Error())
 		return false, s.release(runID, err.Error(), report)
 	}
@@ -624,6 +654,18 @@ func (s *Scheduler) launchClaimed(
 		}
 	}
 	if err != nil {
+		s.recordFleetOp("spawn", s.Config.Worker.Harness, pm.Provider, "failed", "spawn_failed")
+		s.auditFleet(audit.Event{
+			Category: audit.CategoryFleet,
+			Action:   "fleet.spawn",
+			Outcome:  audit.OutcomeFailed,
+			RunID:    runID,
+			BeadID:   candidate.BeadID,
+			Harness:  s.Config.Worker.Harness,
+			Provider: pm.Provider,
+			Reason:   "spawn_failed",
+			Detail:   err.Error(),
+		})
 		// See spawnPane/WorkerArgv's own doc comments: a plain (non-
 		// errs-family) error here — an argv-template failure, or a
 		// placement failure such as ensureGroup's unrecordable
@@ -666,6 +708,20 @@ func (s *Scheduler) launchClaimed(
 		branchNote = "the main checkout"
 	}
 	report.Add(SpawnedKind, runID, fmt.Sprintf("pane %s on branch %s", paneID, branchNote))
+	s.recordFleetOp("spawn", s.Config.Worker.Harness, pm.Provider, "ok", "")
+	s.auditFleet(audit.Event{
+		Category: audit.CategoryFleet,
+		Action:   "fleet.spawn",
+		Outcome:  audit.OutcomeOK,
+		RunID:    runID,
+		BeadID:   candidate.BeadID,
+		Harness:  s.Config.Worker.Harness,
+		Provider: pm.Provider,
+		Fields: map[string]any{
+			"pane_id":  paneID,
+			"workflow": candidate.Workflow,
+		},
+	})
 	return true, nil
 }
 

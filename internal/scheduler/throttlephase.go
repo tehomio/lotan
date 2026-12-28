@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/archive"
+	"github.com/tehomio/lotan/internal/audit"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/journal"
 	"github.com/tehomio/lotan/internal/model"
@@ -192,6 +193,16 @@ func (s *Scheduler) dropFinishedPending(p *throttlePass, h throttle.PendingHando
 		return err
 	}
 	p.report.Add(HandoffDroppedKind, h.RunID, "run no longer active; the handoff is dropped")
+	s.recordFleetOp("handoff_drop", "", p.provider, "ok", "completed")
+	s.auditFleet(audit.Event{
+		Category: audit.CategoryThrottle,
+		Action:   "handoff.drop",
+		Outcome:  audit.OutcomeOK,
+		RunID:    h.RunID,
+		BeadID:   h.BeadID,
+		Provider: p.provider,
+		Reason:   "completed",
+	})
 	return nil
 }
 
@@ -212,6 +223,17 @@ func (s *Scheduler) dropParkedPending(p *throttlePass, run model.RunState) error
 		return err
 	}
 	p.report.Add(HandoffDroppedKind, run.RunID, handoffDroppedParked+"; the handoff is dropped")
+	s.recordFleetOp("handoff_drop", run.WorkerHarness, p.provider, "ok", "parked")
+	s.auditFleet(audit.Event{
+		Category: audit.CategoryThrottle,
+		Action:   "handoff.drop",
+		Outcome:  audit.OutcomeOK,
+		RunID:    run.RunID,
+		BeadID:   run.BeadID,
+		Harness:  run.WorkerHarness,
+		Provider: p.provider,
+		Reason:   "parked",
+	})
 	return nil
 }
 
@@ -255,6 +277,17 @@ func (s *Scheduler) requestHandoff(p *throttlePass, t HandoffTarget) error {
 	if run.BlockedOrExhausted() {
 		p.report.Add(HandoffSkippedKind, run.RunID,
 			fmt.Sprintf(handoffSkippedParked, pct, level))
+		s.recordFleetOp("handoff_skip", run.WorkerHarness, t.Provider, "skipped", "parked")
+		s.auditFleet(audit.Event{
+			Category: audit.CategoryThrottle,
+			Action:   "handoff.skip",
+			Outcome:  audit.OutcomeSkipped,
+			RunID:    run.RunID,
+			BeadID:   run.BeadID,
+			Harness:  run.WorkerHarness,
+			Provider: t.Provider,
+			Reason:   "parked",
+		})
 		return nil
 	}
 	gone, verdict := paneGone(run, p.snapshot), paneInPlace
@@ -275,6 +308,17 @@ func (s *Scheduler) requestHandoff(p *throttlePass, t HandoffTarget) error {
 	if verdict == paneKept {
 		p.report.Add(HandoffSkippedKind, run.RunID,
 			fmt.Sprintf(handoffSkippedKept, pct, level, *run.PaneID))
+		s.recordFleetOp("handoff_skip", run.WorkerHarness, t.Provider, "skipped", "kept")
+		s.auditFleet(audit.Event{
+			Category: audit.CategoryThrottle,
+			Action:   "handoff.skip",
+			Outcome:  audit.OutcomeSkipped,
+			RunID:    run.RunID,
+			BeadID:   run.BeadID,
+			Harness:  run.WorkerHarness,
+			Provider: t.Provider,
+			Reason:   "kept",
+		})
 		return nil
 	}
 	text, reason, detail := handoffAsk(t, pct, level, run.BeadID, p.orders.GraceSeconds)
@@ -290,6 +334,18 @@ func (s *Scheduler) requestHandoff(p *throttlePass, t HandoffTarget) error {
 		return err
 	}
 	p.report.Add(HandoffRequestedKind, run.RunID, detail)
+	s.recordFleetOp("handoff_request", run.WorkerHarness, t.Provider, "ok", reason)
+	s.auditFleet(audit.Event{
+		Category: audit.CategoryThrottle,
+		Action:   "handoff.request",
+		Outcome:  audit.OutcomeOK,
+		RunID:    run.RunID,
+		BeadID:   run.BeadID,
+		Harness:  run.WorkerHarness,
+		Provider: t.Provider,
+		Reason:   reason,
+		Detail:   detail,
+	})
 	return nil
 }
 
