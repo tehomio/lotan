@@ -26,7 +26,7 @@ The operator uses both. The system depends on these external systems:
 | Git and GitHub | Worktrees, branches, pull requests, CI state, releases | `internal/worktrees`, `internal/forge`, `internal/github`, `internal/update`; on the hub, `internal/hubforge` (REST) and git over HTTPS |
 | Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes, and the LLM harness `lotan supervisor run` drives (Agy by default, or Pi) | `internal/harness`; for the supervisor, `internal/supervisorrun` |
 | zellij, herdr, herdr-core, tmux | Terminal multiplexers that host panes | `internal/multiplexer` and its adapters |
-| OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink for the CLI and for `lotan-server` (`service.name=lotan-server`) | `internal/telemetry`, `internal/journalotel` |
+| OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink for the CLI and for `lotan-server` (`service.name=lotan-server`) | `internal/telemetry`, `internal/journalotel`, `internal/audit` |
 | HashiCorp Vault | Optional per-lease worker tokens, server-mediated diagnostics and mechanical seeding, deploy pre-flight, and credential rotation | `internal/hubvault`, `internal/hubdeploy`, `internal/hubrotate` |
 | GitHub Actions OIDC | Identity of the CI jobs that claim and report release operator steps; the hub verifies their tokens against GitHub's published JWKS | `internal/hubserver` (`GitHubOIDC`, `JWKSKeySet`) |
 | OpenID Connect provider | Optional identity provider for hub browser sign-in of people in the `viewer`, `operator` and `admin` roles; the hub validates `--oidc-config` at startup and contacts the provider only from its sign-in and callback routes | `internal/oidcrp` (`github.com/coreos/go-oidc/v3`, `golang.org/x/oauth2`) |
@@ -1192,7 +1192,8 @@ answer "where does X live?".
 |---|---|
 | `internal/payload`, `internal/install`, `internal/update` | The embedded payload, its install scopes, and verified self-update with pre-upgrade snapshots, post-swap health and soak probes, and automatic rollback; hub fleet-target following |
 | `internal/adapters`, `internal/overlay`, `internal/tiers` | Harness adapter rendering, layered overlays, and the agent tier ladder |
-| `internal/telemetry`, `internal/journalotel`, `internal/sessiontrace` | OTLP providers, journal-to-log mirroring, and run spans |
+| `internal/telemetry`, `internal/journalotel`, `internal/sessiontrace` | OTLP providers, bounded-cardinality fleet metrics (`lotan.fleet.*` in `fleet.go`), journal-to-log mirroring, and run spans |
+| `internal/audit` | Structured, secret-redacted fleet audit log (`lotan.fleet.audit/v1`) emitted by `internal/harness`, `internal/throttle`, `internal/scheduler`, and `internal/worker` to OpenTelemetry logs by default or an optional `0600` rolling NDJSON `FileSink` |
 | `internal/skillaudit`, `internal/personaaudit`, `internal/contextaudit` and their `*lint`, `*test`, `*eval`, `*std` siblings | Offline audits of skills, personas, and context files |
 | `internal/spectrace` | Offline, language-neutral spec-to-test traceability behind `lotan spec check`: OpenSpec `### Requirement:` headings (plus active change deltas) against `@spec-ref:`/`@spec-waiver:`/`@spec-drift-reviewed:` test comments, Go `itest.Register` `SpecRefs` and a TOML waiver file, checked both ways under the lifecycle `[spec_tests]` policy; reports `lotan.spec.check/v1` |
 
@@ -2153,6 +2154,16 @@ unavailable instead of running the agent unsandboxed.
   failure prints at most one stderr line and leaves disabled providers. The
   server bounds its final flush to 5 seconds on exit. `MeterDevOpsMetrics`
   records the bounded-cardinality `lotan.devops.*` metrics and never fails.
+  `internal/telemetry/fleet.go` records bounded-cardinality `lotan.fleet.*`
+  metrics with closed-set attribute normalization, ignores nil meters, and never
+  panics.
+- **Fleet audit log.** `internal/audit` scrubs every string and nested field
+  through `internal/redact`, strips control and line-separator runes, and bounds
+  field counts and sizes before emission. `Logger.Record` is best-effort: it
+  recovers panics, drops sink errors, and never aborts a fleet operation.
+  `OpenFileSink` refuses symlinks and non-regular files, writes mode `0600`
+  files in `0700` directories, and rotates once to `<path>.1` at
+  `DefaultFileMaxBytes` (4 MiB).
 - **DevOps polling.** `HubForgeDevOpsSource` treats a low GitHub Actions quota
   (`forge.ErrActionsQuotaLow`) as an empty poll, not a failure. A run whose
   jobs did not fit the call budget is still recorded without jobs, so a later
