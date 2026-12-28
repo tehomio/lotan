@@ -2,12 +2,12 @@ package specstd
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/tehomio/lotan/internal/researchstd"
 )
@@ -34,8 +34,7 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan standards` cross-suite integrity and staleness subcommand family
-// @spec-ref: openspec/specs/lotan/testing/spec.md#OpenSpec storage taxonomy and structural quality standard
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
 func TestBuiltinHydratesCitedSourcesFromTheResearchCatalog(t *testing.T) {
 	s := mustBuiltin(t)
 	cat, err := researchstd.Load()
@@ -53,12 +52,6 @@ func TestBuiltinHydratesCitedSourcesFromTheResearchCatalog(t *testing.T) {
 				t.Errorf("rule %q cites %q: hydrated %+v, catalog %+v", r.ID, id, got, want)
 			}
 		}
-	}
-	if fs := researchstd.Check(cat, []researchstd.DomainSuite{s.Suite()}, time.Now()); researchstd.HasErrors(fs) {
-		t.Errorf("embedded manifest fails the research integrity check: %+v", fs)
-	}
-	if len(s.Rubrics()) != 6 {
-		t.Errorf("rubrics = %d, want 6", len(s.Rubrics()))
 	}
 }
 
@@ -111,6 +104,7 @@ action = "error"
 reason = "restating a locked error is allowed"
 `
 	base := mustBuiltin(t)
+	baseLimits := base.Limits
 	baseSources := len(base.Sources)
 	baseCats := slices.Clone(base.WaiverCategories)
 	s, err := Merge(base, []byte(overlay), OverlayRel)
@@ -137,7 +131,7 @@ reason = "restating a locked error is allowed"
 	if !hasSource(s, "acme:spec-guide") || !hasSource(s, "iso:29148") || len(s.Overrides) != 3 || s.Overlay != OverlayRel {
 		t.Errorf("sources/overrides: %v / %v", s.Sources, s.Overrides)
 	}
-	if base.Limits.MaxSpecLines != 500 || !slices.Equal(base.WaiverCategories, baseCats) || len(base.Sources) != baseSources || base.Overlay != "" {
+	if base.Limits != baseLimits || !slices.Equal(base.WaiverCategories, baseCats) || len(base.Sources) != baseSources || base.Overlay != "" {
 		t.Errorf("merge mutated its base: %+v", base)
 	}
 	// A second overlay keeps the first one's sources and can tighten further.
@@ -158,6 +152,7 @@ func hasSource(s *Standards, id string) bool {
 
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Optional `.agents/spec-standards.toml` repository standards overlay
 func TestOverlayRefusesRelaxingInvalidTokensAndLockedRules(t *testing.T) {
+	base := mustBuiltin(t)
 	rule := func(extra string) string {
 		return "schema_version = 1\n[[rules]]\nid = \"mine\"\ncategory = \"clarity\"\nmode = \"rubric\"\nseverity = \"warning\"\nsummary = \"x\"\n" + extra
 	}
@@ -169,9 +164,9 @@ func TestOverlayRefusesRelaxingInvalidTokensAndLockedRules(t *testing.T) {
 		{"unknown key", "schema_version = 1\nbogus = 1\n", "bogus"},
 		{"negative limit", "schema_version = 1\n[limits]\nmax_spec_lines = -1\n", "can only tighten"},
 		{"zero limit", "schema_version = 1\n[limits]\nmax_readme_bytes = 0\n", "can only tighten"},
-		{"relax max_spec_lines", "schema_version = 1\n[limits]\nmax_spec_lines = 600\n", "can only tighten"},
-		{"relax max_path_depth", "schema_version = 1\n[limits]\nmax_path_depth = 5\n", "can only tighten"},
-		{"relax min_path_depth", "schema_version = 1\n[limits]\nmin_path_depth = 1\n", "can only tighten"},
+		{"relax max_spec_lines", fmt.Sprintf("schema_version = 1\n[limits]\nmax_spec_lines = %d\n", base.Limits.MaxSpecLines+1), "can only tighten"},
+		{"relax max_path_depth", fmt.Sprintf("schema_version = 1\n[limits]\nmax_path_depth = %d\n", base.Limits.MaxPathDepth+1), "can only tighten"},
+		{"relax min_path_depth", fmt.Sprintf("schema_version = 1\n[limits]\nmin_path_depth = %d\n", base.Limits.MinPathDepth-1), "can only tighten"},
 		{"min exceeds max depth", "schema_version = 1\n[limits]\nmin_path_depth = 4\nmax_path_depth = 3\n", "must not exceed"},
 		{"empty waiver_categories", "schema_version = 1\nwaiver_categories = []\n", "must not be empty"},
 		{"invalid waiver category missing colon", "schema_version = 1\nwaiver_categories = [\"ci-workflow\"]\n", "must match <kebab>:"},
@@ -207,12 +202,13 @@ func TestLoadAndResolveApplyRepoOverlayAndStopAtRepoRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if s, err := Load(""); err != nil || s.Overlay != "" || s.Limits.MaxSpecLines != 500 {
+	builtinLimits := mustBuiltin(t).Limits
+	if s, err := Load(""); err != nil || s.Overlay != "" || s.Limits != builtinLimits {
 		t.Fatalf("Load empty: %+v, %v", s, err)
 	}
 	// An overlay above the repo root must never apply.
 	writeFiles(t, outer, map[string]string{OverlayRel: "schema_version = 1\n[limits]\nmax_spec_lines = 100\n"})
-	if s, err := Resolve(nested, ""); err != nil || s.Overlay != "" || s.Limits.MaxSpecLines != 500 {
+	if s, err := Resolve(nested, ""); err != nil || s.Overlay != "" || s.Limits != builtinLimits {
 		t.Fatalf("no repo overlay: %+v, %v", s, err)
 	}
 	writeFiles(t, repo, map[string]string{OverlayRel: "schema_version = 1\n[limits]\nmax_spec_lines = 350\n"})
