@@ -251,13 +251,18 @@ as `LOTAN_AGY_FAMILY`.
   `lotan.worker.steer/v1`, `kind` `brief`, `refresh`, `review` or
   `handoff`). The worker polls the run directory, claims each file by rename
   to `.acked` (`ClaimSteerFilesN`, at most 32 per pass) and steers its text
-  into the session. Every other run is typed into with `Mux.WriteChars`. The
-  worker also keeps `worker-heartbeat.json` (schema
-  `lotan.worker.heartbeat/v1`) current. The hub's `PaneDigest`
-  (`internal/hubclient/actions.go`) hashes that heartbeat's `state_digest`
-  when it matches the run's spawn token, with no screen read (a headless
-  pane has no screen), and otherwise hashes the pane screen read through the
-  multiplexer. A lost run, or one holding no pane, has an empty digest.
+  into the session. For every other run, the scheduler types through
+  `Mux.WriteChars`. The worker also keeps `worker-heartbeat.json` (schema
+  `lotan.worker.heartbeat/v1`) current. Operators inspect and steer the run
+  directory with `lotan attach --run <run-id>`
+  (`internal/cli/worker_attach_cmd.go`), which streams `worker-stream.jsonl`
+  and writes `kind` `operator` `steer-*.json` files. `lotan brief --run
+  <run-id>` (`internal/cli/lifecycle_cmd.go`) writes `steer-*.json` when
+  `worker-acp.json` names a live ACP worker. The conductor's
+  `hubclient.Actions.PaneDigest` (`internal/hubclient/actions.go`) hashes that
+  heartbeat's `state_digest` for a live run holding a pane when the spawn
+  token matches, skipping `ScreenReader`. Otherwise it hashes the multiplexer
+  screen. A lost run, or one holding no pane, has an empty digest.
 - **Fleet version target.** `RegisterResponse`, the `Connect` stream and the
   `SupervisorConnect` stream can carry a `FleetTarget`: a release version
   only, plus direction (up or rollback), a per-host-group generation, an
@@ -1099,7 +1104,11 @@ does not compile.
 - **`payload.tar.gz`.** `internal/payload` embeds a deterministic gzip tar of
   the agent-asset suite: `.lotan/` personas, skills, workflows, schemas,
   scripts, adapter inputs, and `.beads/formulas`. The `lotan` commands `init`,
-  `verify`, and `update` install and check it. `internal/adapters` renders the
+  `verify`, and `update` install and check it. `internal/payload/archive`
+  (`HarnessBundles`) declares the required non-empty runtime files for `pi`
+  and `agy`. Generation checks every bundle via `VerifyHarnessBundles`, and
+  `lotan verify` checks each configured harness via `payload.HarnessBundle`.
+  `internal/adapters` renders the
   harness adapters from it. `internal/cli` resolves `init`, `verify`,
   `activate`, and `tiers resolve` by the detected scope: the Lotan source
   checkout (`config.IsLotanSource`), a consumer repository, or outside any
@@ -1169,9 +1178,9 @@ answer "where does X live?".
 | `internal/scheduler` | The reconcile tick: ordered, idempotent phases over panes, `bd`, and forge state |
 | `internal/conductor`, `internal/election` | One process per fleet; a leaderless `flock` election with no handoff |
 | `internal/selection`, `internal/drains`, `internal/balance` | Which beads may start, drain admission, and per-domain pane budgets |
-| `internal/throttle`, `internal/usage`, `internal/budget`, `internal/pressure` | Fleet sizing from subscription usage, API spend caps, memory pressure, and the disk hold |
+| `internal/throttle`, `internal/usage`, `internal/budget`, `internal/pressure` | Fleet sizing from subscription usage (including independent dual-family `agy-gemini` and `agy-claude` quota observation through `conductor.AgyUsage.ObservationForFamily`), API spend caps, memory pressure, and the disk hold |
 | `internal/disk` | Disk hygiene: filesystem probes, a two-tier hysteresis policy, reclaim (caches, Git maintenance, archives, `/tmp`) under a host-wide lock, and the persisted `disk-state.json`; the tick reaches it through the `scheduler.DiskHygiene` seam |
-| `internal/worker`, `internal/worktrees` | The pane wrapper and the worktree it runs in |
+| `internal/worker`, `internal/worktrees` | The pane wrapper, the ACP execution loop (`acp_runner.go`), run-dir steering IPC (`steer.go`), heartbeat and rolling stream log (`acp_state.go`, `acp_stream.go`), worker error classification and bounded retry (`retry.go`), and the worktree it runs in |
 | `internal/watchdog` | Pure worker-health assessment (`Assess`: `Healthy`, `Crashed`, `Unresponsive`) and the bounded replacement decision (`Decide`: `Replace` or `GiveUp`); it touches no pane, process, or file, and the tick's worker-health phase (`internal/scheduler/workerhealth.go`) is its caller |
 | `internal/health`, `internal/reload`, `internal/notify` | Failing-tick records, restart on binary change, operator notification |
 | `internal/closeout` | The epic closeout gate, shared with the hub |
@@ -1297,6 +1306,14 @@ unavailable instead of running the agent unsandboxed.
   same-runner suite-like probe (spawns, file writes, and SQLite writes). It
   warns on the normalized ceiling without retrying and fails only above the hard
   stop (see [the testing reference](./docs/testing.md)).
+- `internal/worker/retry.go` (`ClassifyError`, `RetryPolicy`,
+  `RunACPWithRetry`) classifies harness and session errors into `transient`
+  (`rate_limit`, `overloaded`, `timeout`, `connection`, `startup_eof`) or
+  `fatal` (`auth`, `config`, `invalid_argv`, `sandbox_refusal`, `canceled`,
+  `unknown`). Unrecognized errors and mid-run stream closes after progress fail
+  closed as `fatal`. Transient errors retry with capped exponential backoff and
+  equal jitter (default 4 attempts, 1 s base, 30 s max). Retries honor context
+  and signal cancellation and scrub secrets from single-line diagnostics.
 - `internal/process` caps each captured stream at 64 MiB and kills the process
   group on timeout. `Describe` bounds failure text.
 - `internal/cli` maps outcomes to exit codes: 0 success, 1 a conductor tick
@@ -1333,6 +1350,15 @@ unavailable instead of running the agent unsandboxed.
   scheduler starts no new spawn and accepts no hub-worker lease. It never
   kills, signals, or parks a running worker. The hold lifts only when free
   space recovers past the hard floor plus hysteresis.
+- Per-harness runtime bundle verification fails closed when any required file
+  is missing or empty: `internal/payload/gen` checks all `archive.HarnessBundles`
+  entries via `archive.VerifyHarnessBundles`, and `internal/cli/verify_cmd.go`
+  checks each configured harness via `payload.HarnessBundle`.
+- Dual-family `agy` quota observation (`conductor.AgyUsage.ObservationForFamily`
+  in `internal/conductor/agy.go`) tracks `gemini` (`gemini-5h`, `gemini-weekly`)
+  and `claude` (`3p-5h`, `3p-weekly`) independently. Once a family has been
+  observed, a stale or absent window holds or halts only that family
+  fail-closed and never affects the other.
 - Config load refuses, with exit 2, a worker harness configuration it cannot
   honour: a `usage.auth_keys` provider that no listed harness serves
   (`config.ProviderHarnessCompatible`: the `agy-gemini` and `agy-claude`

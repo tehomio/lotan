@@ -786,6 +786,7 @@ The scheduler is documented in focused pages so each page stays easy to read. lo
 - [Stalled panes](./scheduler-input-failures-2.md)
 - [Wedged panes](./scheduler-input-failures-3.md)
 - [Usage throttle](./scheduler-usage-throttle.md)
+- [Multi-Harness & Antigravity (`agy`) Fleet Operations](./scheduler-agy-fleet.md) — multi-harness config, ACP worker IPC and retry, dual-family `agy-gemini`/`agy-claude` throttling, watchdog, `lotan attach --run`, fleet metrics/audit, and troubleshooting
 - [Dead workers](./scheduler-safety-resources-1.md), and [claims that never got a pane](./scheduler-safety-resources-1.md#claims-that-never-got-a-pane) after a restart
 - [Permissions and guardrails](./scheduler-safety-resources-2.md)
 - [The host prerequisite for L2](./scheduler-safety-resources-3.md)
