@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"maps"
 
+	"github.com/tehomio/lotan/internal/audit"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
@@ -103,6 +104,19 @@ func (s *Scheduler) revive(board model.Board, p *placer, report *TickReport) err
 			continue
 		}
 		if err != nil {
+			harnessName := s.effectiveHarness(run.WorkerHarness)
+			s.recordFleetOp("revive", harnessName, run.Provider, "failed", "revive_failed")
+			s.auditFleet(audit.Event{
+				Category: audit.CategoryFleet,
+				Action:   "fleet.revive",
+				Outcome:  audit.OutcomeFailed,
+				RunID:    run.RunID,
+				BeadID:   run.BeadID,
+				Harness:  harnessName,
+				Provider: run.Provider,
+				Reason:   "revive_failed",
+				Detail:   err.Error(),
+			})
 			if !errors.Is(err, errs.ErrScheduler) {
 				return err
 			}
@@ -142,6 +156,27 @@ func (s *Scheduler) revive(board model.Board, p *placer, report *TickReport) err
 		if _, err := s.Store.Record(run.RunID, events.RunRevived, revived, events.ActorScheduler); err != nil {
 			return err
 		}
+		harnessName := s.effectiveHarness(run.WorkerHarness)
+		if h, ok := revived[events.WorkerHarnessKey].(string); ok && h != "" {
+			harnessName = h
+		}
+		provider := revivedPane.pm.Provider
+		if provider == "" {
+			provider = run.Provider
+		}
+		s.recordFleetOp("revive", harnessName, provider, "ok", "")
+		s.auditFleet(audit.Event{
+			Category: audit.CategoryFleet,
+			Action:   "fleet.revive",
+			Outcome:  audit.OutcomeOK,
+			RunID:    run.RunID,
+			BeadID:   run.BeadID,
+			Harness:  harnessName,
+			Provider: provider,
+			Fields: map[string]any{
+				"pane_id": revivedPane.paneID,
+			},
+		})
 		report.Add("revived", run.RunID, "respawned in pane "+revivedPane.paneID)
 	}
 	return nil

@@ -534,8 +534,9 @@ Dynamic multi-harness fleet operations emit bounded-cardinality metrics in
 `lotan.fleet.acp.events`, `lotan.fleet.acp.duration`; every metric attribute
 normalizes to a closed set so run/bead IDs and error text never enter metric
 labels) alongside structured, secret-redacted (`internal/redact`) audit logs in
-`internal/audit` (`lotan.fleet.audit/v1`) emitted to OpenTelemetry logs by
-default and optionally mirrored to a private `0600` rolling NDJSON `FileSink`.
+`internal/audit` (`lotan.fleet.audit/v1`) emitted to OpenTelemetry logs (the
+package also provides a private `0600` rolling NDJSON `FileSink` library sink,
+not yet wired by the scheduler).
 
 ## Drains, pause and the hub dashboard
 

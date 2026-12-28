@@ -636,7 +636,7 @@ func (s *Scheduler) launchClaimed(
 			Detail:   err.Error(),
 		})
 		report.Add(SpawnDeferredKind, runID, err.Error())
-		return false, s.release(runID, err.Error(), report)
+		return false, s.releaseWithReason(runID, releaseReasonDeferred, err.Error(), report)
 	}
 	if err == nil {
 		s.noteProviderDrift(runID, pm.drift, report)
@@ -654,14 +654,15 @@ func (s *Scheduler) launchClaimed(
 		}
 	}
 	if err != nil {
-		s.recordFleetOp("spawn", s.Config.Worker.Harness, pm.Provider, "failed", "spawn_failed")
+		harnessName := s.effectiveHarness("")
+		s.recordFleetOp("spawn", harnessName, pm.Provider, "failed", "spawn_failed")
 		s.auditFleet(audit.Event{
 			Category: audit.CategoryFleet,
 			Action:   "fleet.spawn",
 			Outcome:  audit.OutcomeFailed,
 			RunID:    runID,
 			BeadID:   candidate.BeadID,
-			Harness:  s.Config.Worker.Harness,
+			Harness:  harnessName,
 			Provider: pm.Provider,
 			Reason:   "spawn_failed",
 			Detail:   err.Error(),
@@ -708,14 +709,18 @@ func (s *Scheduler) launchClaimed(
 		branchNote = "the main checkout"
 	}
 	report.Add(SpawnedKind, runID, fmt.Sprintf("pane %s on branch %s", paneID, branchNote))
-	s.recordFleetOp("spawn", s.Config.Worker.Harness, pm.Provider, "ok", "")
+	harnessName := s.effectiveHarness("")
+	if h, ok := spawned[events.WorkerHarnessKey].(string); ok && h != "" {
+		harnessName = h
+	}
+	s.recordFleetOp("spawn", harnessName, pm.Provider, "ok", "")
 	s.auditFleet(audit.Event{
 		Category: audit.CategoryFleet,
 		Action:   "fleet.spawn",
 		Outcome:  audit.OutcomeOK,
 		RunID:    runID,
 		BeadID:   candidate.BeadID,
-		Harness:  s.Config.Worker.Harness,
+		Harness:  harnessName,
 		Provider: pm.Provider,
 		Fields: map[string]any{
 			"pane_id":  paneID,
@@ -797,11 +802,16 @@ func (s *Scheduler) releaseThenFail(runID, reason string, cause error, report *T
 // release journals the run's release, finishes its session and releases
 // its bead.
 func (s *Scheduler) release(runID, reason string, report *TickReport) error {
+	return s.releaseWithReason(runID, releaseReasonSpawnFailed, reason, report)
+}
+
+func (s *Scheduler) releaseWithReason(runID, reasonClass, reason string, report *TickReport) error {
 	if _, err := s.Store.Record(runID, events.RunReleased,
 		map[string]any{"reason": reason}, events.ActorScheduler,
 	); err != nil {
 		return err
 	}
+	s.recordFleetRelease(runID, runID, "", "", reasonClass, reason)
 	s.finishSession(runID, sessiontrace.OutcomeReleased, telemetry.ReleaseSpawnFailed, report)
 	// Defensive: a release failure here must not stop the tick, so it is
 	// reported rather than propagated.

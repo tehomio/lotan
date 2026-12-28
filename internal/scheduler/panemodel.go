@@ -202,21 +202,24 @@ func (s *Scheduler) buildPaneModel(workflow, runID string) (paneModel, error) {
 		// cross-family by Claude only while anthropic is available.
 		route.AgyFallback = true
 		route.CrossFamily = anthropicAvailable(s.heldOrders(s.paneOrders))
-		telemetry.RecordHarnessFailover(context.Background(), s.fleetMeter(), telemetry.HarnessFailoverEvent{
-			FromHarness: config.WorkerHarnessAgy,
-			ToHarness:   s.Config.Worker.Harness,
-			Provider:    route.Provider,
-			Reason:      "agy_fallback",
-		})
-		s.auditFleet(audit.Event{
-			Category: audit.CategoryHarness,
-			Action:   "harness.failover",
-			Outcome:  audit.OutcomeOK,
-			RunID:    runID,
-			Harness:  s.Config.Worker.Harness,
-			Provider: route.Provider,
-			Reason:   "agy_fallback",
-		})
+		if runID != "" {
+			harnessName := s.effectiveHarness("")
+			telemetry.RecordHarnessFailover(context.Background(), s.fleetMeter(), telemetry.HarnessFailoverEvent{
+				FromHarness: config.WorkerHarnessAgy,
+				ToHarness:   harnessName,
+				Provider:    route.Provider,
+				Reason:      "agy_fallback",
+			})
+			s.auditFleet(audit.Event{
+				Category: audit.CategoryHarness,
+				Action:   "harness.failover",
+				Outcome:  audit.OutcomeOK,
+				RunID:    runID,
+				Harness:  harnessName,
+				Provider: route.Provider,
+				Reason:   "agy_fallback",
+			})
+		}
 	}
 	provider := route.launchProvider()
 	// The floor below checks the provider-merged entries, so the model and

@@ -1193,7 +1193,7 @@ answer "where does X live?".
 | `internal/payload`, `internal/install`, `internal/update` | The embedded payload, its install scopes, and verified self-update with pre-upgrade snapshots, post-swap health and soak probes, and automatic rollback; hub fleet-target following |
 | `internal/adapters`, `internal/overlay`, `internal/tiers` | Harness adapter rendering, layered overlays, and the agent tier ladder |
 | `internal/telemetry`, `internal/journalotel`, `internal/sessiontrace` | OTLP providers, bounded-cardinality fleet metrics (`lotan.fleet.*` in `fleet.go`), journal-to-log mirroring, and run spans |
-| `internal/audit` | Structured, secret-redacted fleet audit log (`lotan.fleet.audit/v1`) emitted by `internal/harness`, `internal/throttle`, `internal/scheduler`, and `internal/worker` to OpenTelemetry logs by default or an optional `0600` rolling NDJSON `FileSink` |
+| `internal/audit` | Structured, secret-redacted fleet audit log (`lotan.fleet.audit/v1`) emitted by `internal/harness`, `internal/throttle`, `internal/scheduler`, and `internal/worker` to OpenTelemetry logs (the package also provides a `0600` rolling NDJSON `FileSink` library sink, not yet wired by the scheduler) |
 | `internal/skillaudit`, `internal/personaaudit`, `internal/contextaudit` and their `*lint`, `*test`, `*eval`, `*std` siblings | Offline audits of skills, personas, and context files |
 | `internal/spectrace` | Offline, language-neutral spec-to-test traceability behind `lotan spec check`: OpenSpec `### Requirement:` headings (plus active change deltas) against `@spec-ref:`/`@spec-waiver:`/`@spec-drift-reviewed:` test comments, Go `itest.Register` `SpecRefs` and a TOML waiver file, checked both ways under the lifecycle `[spec_tests]` policy; reports `lotan.spec.check/v1` |
 
@@ -2160,10 +2160,10 @@ unavailable instead of running the agent unsandboxed.
 - **Fleet audit log.** `internal/audit` scrubs every string and nested field
   through `internal/redact`, strips control and line-separator runes, and bounds
   field counts and sizes before emission. `Logger.Record` is best-effort: it
-  recovers panics, drops sink errors, and never aborts a fleet operation.
-  `OpenFileSink` refuses symlinks and non-regular files, writes mode `0600`
-  files in `0700` directories, and rotates once to `<path>.1` at
-  `DefaultFileMaxBytes` (4 MiB).
+  recovers panics, drops sink errors, and never aborts a fleet operation. The
+  library `OpenFileSink` (not yet wired by the scheduler) refuses symlinks and
+  non-regular files, writes mode `0600` files in `0700` directories, and rotates
+  once to `<path>.1` at `DefaultFileMaxBytes` (4 MiB).
 - **DevOps polling.** `HubForgeDevOpsSource` treats a low GitHub Actions quota
   (`forge.ErrActionsQuotaLow`) as an empty poll, not a failure. A run whose
   jobs did not fit the call budget is still recorded without jobs, so a later

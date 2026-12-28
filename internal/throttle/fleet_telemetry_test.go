@@ -69,13 +69,28 @@ func TestFleetControllerAdvanceEmitsScaleMetricsAndAudit(t *testing.T) {
 		t.Errorf("%s total = %d, want 2", telemetry.MetricFleetScaleDecisions, decisionTotal)
 	}
 
-	var sawAdvance bool
+	var advanceCount int
 	for _, lr := range rec.Logs.Records() {
 		if lr.Body().AsString() == "audit.scale.advance" {
-			sawAdvance = true
+			advanceCount++
 		}
 	}
-	if !sawAdvance {
-		t.Errorf("missing audit.scale.advance log record in %d records", len(rec.Logs.Records()))
+	if advanceCount != 1 {
+		t.Errorf("audit.scale.advance count = %d, want 1", advanceCount)
+	}
+
+	// A second steady-state advance with no transitions or cap/level/halted
+	// change must keep emitting gauges while suppressing duplicate scale.advance.
+	if _, err := fc.Advance(6); err != nil {
+		t.Fatalf("second Advance: %v", err)
+	}
+	advanceCount = 0
+	for _, lr := range rec.Logs.Records() {
+		if lr.Body().AsString() == "audit.scale.advance" {
+			advanceCount++
+		}
+	}
+	if advanceCount != 1 {
+		t.Errorf("after steady-state Advance, audit.scale.advance count = %d, want 1", advanceCount)
 	}
 }

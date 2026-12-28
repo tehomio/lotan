@@ -55,7 +55,7 @@ var (
 		"memory_pressure", "disk_hold", "api_budget", "provider_hold", "guardrail",
 		"completed", "crashed", "aborted", "signal",
 		"steer_rejected", "steer_error", "parked", "kept", "bead_closed",
-		"reap_hold_expired", "spawn_failed", "deferred",
+		"reap_hold_expired", "spawn_failed", "deferred", "dead_worker", "revive_failed",
 	}
 )
 

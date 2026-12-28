@@ -446,7 +446,7 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 					}
 				}
 				exitCode := nonZeroExitCode(sess.ExitCode(), 1)
-				emitACP("crash", "failed", audit.OutcomeFailed, "acp.exit", "crashed", streamErr.Error(), map[string]any{"exit_code": exitCode, "event_seq": hb.EventSeq}, now.Sub(startedAt).Seconds())
+				emitACP("crash", "failed", audit.OutcomeFailed, "acp.exit", "crashed", scrubber.scrub(streamErr.Error()), map[string]any{"exit_code": exitCode, "event_seq": hb.EventSeq}, now.Sub(startedAt).Seconds())
 				return exitCode, streamErr
 			}
 
