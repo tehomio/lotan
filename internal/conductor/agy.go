@@ -35,7 +35,7 @@ func NewAgyUsage(cfg config.Config, notify func(string)) *AgyUsage {
 	}
 	return &AgyUsage{
 		root:    cfg.RepoRoot,
-		publish: cfg.Antigravity.PublishMixedCache,
+		publish: cfg.Antigravity.PublishMixedCache || cfg.Worker.HasHarness(config.WorkerHarnessAgy),
 		notify:  notify,
 		poll:    poll,
 		stale:   time.Duration(min(max(0, cfg.Usage.StaleAfterSeconds), usage.MaxFreshFor.Seconds()) * float64(time.Second)),

@@ -29,7 +29,7 @@ mode with `[antigravity] publish_mixed_cache = true` (the default; local opt-out
 `false`) or `"agy"` in `[worker] harnesses` (unpolled in API mode), the elected
 conductor also polls Antigravity quota (publishing it into the optional
 `antigravity` section of `~/.lotan/usage.json` when `publish_mixed_cache` is
-true) and feeds the Gemini windows (both `gemini-5h` and `gemini-weekly` present, fresh,
+true or `"agy"` is in `[worker] harnesses`) and feeds the Gemini windows (both `gemini-5h` and `gemini-weekly` present, fresh,
 and `> 5%` remaining, `Allowance("gemini", 1, 0) > 0`) to the `google-ai-ultra`
 throttle provider, which is the way Antigravity quota gates Pi pane admission
 (see [The google-ai-ultra provider](#the-google-ai-ultra-provider)). Native
@@ -278,7 +278,8 @@ conductor's `agy usage --json` poll (`conductor.AgyUsage.ObservationForFamily`):
 `agy-claude` from `3p-5h` and `3p-weekly`. The poll runs in subscription mode
 when `"agy"` is in `[worker] harnesses` or `publish_mixed_cache = true`, and
 the whole sample, both families, is published to the `antigravity` section of
-`~/.lotan/usage.json` when `publish_mixed_cache` is true.
+`~/.lotan/usage.json` whenever the poll runs, so a sandboxed `lotan subagent
+run` reads fresh `gemini-*` and `3p-*` buckets.
 
 Each family follows the [google-ai-ultra](#the-google-ai-ultra-provider) rules
 (fresh reading at the larger used percentage, fail-closed when a window is
