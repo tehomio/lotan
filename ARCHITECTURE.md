@@ -251,18 +251,18 @@ as `LOTAN_AGY_FAMILY`.
   `lotan.worker.steer/v1`, `kind` `brief`, `refresh`, `review` or
   `handoff`). The worker polls the run directory, claims each file by rename
   to `.acked` (`ClaimSteerFilesN`, at most 32 per pass) and steers its text
-  into the session. Every other run is typed into with `Mux.WriteChars`. The
-  worker also keeps `worker-heartbeat.json` (schema
-  `lotan.worker.heartbeat/v1`) current. Operators inspect and steer the same
-  run directory with `lotan attach --run <run-id>`
+  into the session. For every other run, the scheduler types through
+  `Mux.WriteChars`. The worker also keeps `worker-heartbeat.json` (schema
+  `lotan.worker.heartbeat/v1`) current. Operators inspect and steer the run
+  directory with `lotan attach --run <run-id>`
   (`internal/cli/worker_attach_cmd.go`), which streams `worker-stream.jsonl`
-  and writes `kind` `operator` `steer-*.json` files, and with
-  `lotan brief --run <run-id>` (`internal/cli/lifecycle_cmd.go`), which writes
-  `steer-*.json` whenever `worker-acp.json` names a live ACP worker. The hub's `PaneDigest`
-  (`internal/hubclient/actions.go`) hashes that heartbeat's `state_digest`
-  when it matches the run's spawn token, with no screen read (a headless
-  pane has no screen), and otherwise hashes the pane screen read through the
-  multiplexer. A lost run, or one holding no pane, has an empty digest.
+  and writes `kind` `operator` `steer-*.json` files. `lotan brief --run
+  <run-id>` (`internal/cli/lifecycle_cmd.go`) writes `steer-*.json` when
+  `worker-acp.json` names a live ACP worker. The conductor's
+  `hubclient.Actions.PaneDigest` (`internal/hubclient/actions.go`) hashes that
+  heartbeat's `state_digest` for a live run holding a pane when the spawn
+  token matches, skipping `ScreenReader`. Otherwise it hashes the multiplexer
+  screen. A lost run, or one holding no pane, has an empty digest.
 - **Fleet version target.** `RegisterResponse`, the `Connect` stream and the
   `SupervisorConnect` stream can carry a `FleetTarget`: a release version
   only, plus direction (up or rollback), a per-host-group generation, an
@@ -1105,10 +1105,10 @@ does not compile.
   the agent-asset suite: `.lotan/` personas, skills, workflows, schemas,
   scripts, adapter inputs, and `.beads/formulas`. The `lotan` commands `init`,
   `verify`, and `update` install and check it. `internal/payload/archive`
-  (`VerifyHarnessBundles`, `HarnessBundles`) checks that each bundled worker
-  harness runtime (`pi`: `.lotan/harness/pi/extensions/lotan/index.js`; `agy`:
-  `.lotan/harness/gemini/plugins/lotan/{plugin.json,hooks.json,index.cjs}`) is
-  present and non-empty during generation and `lotan verify`. `internal/adapters` renders the
+  (`HarnessBundles`) declares the required non-empty runtime files for `pi`
+  and `agy`. Generation checks every bundle via `VerifyHarnessBundles`, and
+  `lotan verify` checks each configured harness via `payload.HarnessBundle`.
+  `internal/adapters` renders the
   harness adapters from it. `internal/cli` resolves `init`, `verify`,
   `activate`, and `tiers resolve` by the detected scope: the Lotan source
   checkout (`config.IsLotanSource`), a consumer repository, or outside any
@@ -1312,8 +1312,8 @@ unavailable instead of running the agent unsandboxed.
   `fatal` (`auth`, `config`, `invalid_argv`, `sandbox_refusal`, `canceled`,
   `unknown`). Unrecognized errors and mid-run stream closes after progress fail
   closed as `fatal`. Transient errors retry with capped exponential backoff and
-  equal jitter (default 4 attempts, 1 s base, 30 s max), honoring context and
-  signal cancellation and scrubbing secrets from single-line diagnostics.
+  equal jitter (default 4 attempts, 1 s base, 30 s max). Retries honor context
+  and signal cancellation and scrub secrets from single-line diagnostics.
 - `internal/process` caps each captured stream at 64 MiB and kills the process
   group on timeout. `Describe` bounds failure text.
 - `internal/cli` maps outcomes to exit codes: 0 success, 1 a conductor tick
@@ -1350,13 +1350,15 @@ unavailable instead of running the agent unsandboxed.
   scheduler starts no new spawn and accepts no hub-worker lease. It never
   kills, signals, or parks a running worker. The hold lifts only when free
   space recovers past the hard floor plus hysteresis.
-- Per-harness runtime bundle verification (`internal/payload/archive.VerifyHarnessBundles`,
-  called by `internal/payload/gen` and `internal/cli/verify_cmd.go`) fails
-  closed when any required file for `pi` or `agy` is missing or empty.
+- Per-harness runtime bundle verification fails closed when any required file
+  is missing or empty: `internal/payload/gen` checks all `archive.HarnessBundles`
+  entries via `archive.VerifyHarnessBundles`, and `internal/cli/verify_cmd.go`
+  checks each configured harness via `payload.HarnessBundle`.
 - Dual-family `agy` quota observation (`conductor.AgyUsage.ObservationForFamily`
   in `internal/conductor/agy.go`) tracks `gemini` (`gemini-5h`, `gemini-weekly`)
-  and `claude` (`3p-5h`, `3p-weekly`) independently. A stale or absent window
-  holds or halts only its own family fail-closed and never affects the other.
+  and `claude` (`3p-5h`, `3p-weekly`) independently. Once a family has been
+  observed, a stale or absent window holds or halts only that family
+  fail-closed and never affects the other.
 - Config load refuses, with exit 2, a worker harness configuration it cannot
   honour: a `usage.auth_keys` provider that no listed harness serves
   (`config.ProviderHarnessCompatible`: the `agy-gemini` and `agy-claude`
