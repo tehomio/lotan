@@ -59,19 +59,25 @@ const renovateFixLabel = "renovate-fix"
 // it: one with no gate:* label is claimed under gate:ready-pr, and one
 // labelled gate:merged-pr is refused. Other beads' labels pass unchanged.
 func renovateFixGate(labels []string) ([]string, error) {
-	if !slices.Contains(labels, renovateFixLabel) {
-		return labels, nil
-	}
-	gated := false
+	var hasRenovateFix, gated, hasMergedPR bool
 	for _, label := range labels {
-		token, ok := strings.CutPrefix(label, "gate:")
-		if !ok {
+		norm := strings.ToLower(strings.TrimSpace(label))
+		if norm == renovateFixLabel {
+			hasRenovateFix = true
 			continue
 		}
-		if token == "merged-pr" {
-			return nil, errs.Configf("a %s bead never merges (the Renovate flow does): drop its gate:merged-pr label", renovateFixLabel)
+		if token, ok := strings.CutPrefix(norm, "gate:"); ok {
+			if token == "merged-pr" {
+				hasMergedPR = true
+			}
+			gated = true
 		}
-		gated = true
+	}
+	if !hasRenovateFix {
+		return labels, nil
+	}
+	if hasMergedPR {
+		return nil, errs.Configf("a %s bead never merges (the Renovate flow does): drop its gate:merged-pr label", renovateFixLabel)
 	}
 	if gated {
 		return labels, nil

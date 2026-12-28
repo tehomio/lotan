@@ -246,9 +246,11 @@ func localRenovateRolloutHold(ctx context.Context, hub *hubAPIClient, t supervis
 		return true, "hub release-train state unreadable (failing closed)"
 	}
 	var rt struct {
-		DeployHold  bool   `json:"deployHold"`
-		ReleaseHold bool   `json:"releaseHold"`
-		HoldReason  string `json:"holdReason"`
+		DeployHold                bool   `json:"deployHold"`
+		ReleaseHold               bool   `json:"releaseHold"`
+		HoldReason                string `json:"holdReason"`
+		RenovateRolloutHold       *bool  `json:"renovateRolloutHold"`
+		RenovateRolloutHoldReason string `json:"renovateRolloutHoldReason"`
 	}
 	if err := json.Unmarshal(raw, &rt); err != nil {
 		return true, "hub release-train response unreadable (failing closed)"
@@ -258,6 +260,16 @@ func localRenovateRolloutHold(ctx context.Context, hub *hubAPIClient, t supervis
 	}
 	if rt.DeployHold {
 		return true, "deploy hold is active"
+	}
+	if rt.RenovateRolloutHold != nil {
+		if *rt.RenovateRolloutHold {
+			reason := strings.TrimSpace(rt.RenovateRolloutHoldReason)
+			if reason == "" {
+				reason = "renovate rollout hold is active"
+			}
+			return true, reason
+		}
+		return false, ""
 	}
 
 	// 2. Active deploy soaks.

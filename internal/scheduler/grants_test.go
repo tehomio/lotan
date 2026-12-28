@@ -172,6 +172,31 @@ func TestGrantsRenovateFixBeadIsNeverClaimedUnderAMerge(t *testing.T) {
 			t.Errorf("ClaimCalls = %v, Errors = %q, want an untouched bead and one never-merges refusal", fb.ClaimCalls, report.Errors)
 		}
 	})
+	t.Run("case and whitespace variants are normalised", func(t *testing.T) {
+		s, _, p, report := claimRetryDrainsRig(t)
+		s.Lifecycle = lifecycleStub("merged-pr", nil)
+		candidate := candidateFor("tevel-a2")
+		candidate.Labels = []string{"no-spec", " Renovate-Fix "}
+
+		if ok, err := s.start(candidate, p, "rust", report); err != nil || !ok {
+			t.Fatalf("start = %v, %v (errors %v), want true, nil", ok, err, report.Errors)
+		}
+		claimed := findEvent(readJournal(t, s, "tevel-a2"), events.RunClaimed)
+		if claimed == nil || claimed.Data[events.RunClaimedTerminalGateKey] != "ready-pr" {
+			t.Fatalf("run.claimed = %+v, want terminal_gate ready-pr for mixed-case renovate-fix bead", claimed)
+		}
+
+		s2, fb2, p2, report2 := claimRetryDrainsRig(t)
+		s2.Lifecycle = lifecycleStub("merged-pr", nil)
+		bad := candidateFor("tevel-a3")
+		bad.Labels = []string{"Renovate-Fix", " GATE:MERGED-PR "}
+		if ok, err := s2.start(bad, p2, "rust", report2); err != nil || ok {
+			t.Fatalf("start = %v, %v, want false, nil", ok, err)
+		}
+		if len(fb2.ClaimCalls) != 0 || len(report2.Errors) != 1 || !strings.Contains(report2.Errors[0], "never merges") {
+			t.Errorf("ClaimCalls = %v, Errors = %q, want never-merges refusal", fb2.ClaimCalls, report2.Errors)
+		}
+	})
 }
 
 func TestGrantsLegacyClaimWithoutLifecycleKeepsTheMergedPRSentence(t *testing.T) {

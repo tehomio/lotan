@@ -2862,6 +2862,11 @@ func TestRenovateMergeRefusedDuringRolloutSoakDeployHoldAndForFixOrMajorBypass(t
 		Status: beads.StatusInProgress, IssueType: "bug",
 		Labels: []string{"no-spec", supervisorflows.RenovateFixLabel, "gate:ready-pr"},
 	}
+	bw.records["b-rfix-case"] = beads.Record{
+		ID: "b-rfix-case", Title: "fix(deps): repair failing checks on Renovate PR #52",
+		Status: beads.StatusInProgress, IssueType: "bug",
+		Labels: []string{"no-spec", " Renovate-Fix ", "gate:ready-pr"},
+	}
 
 	supTok := mint(t, st, "sup-ren", RoleSupervisor, actionRepo)
 	_, base := startServer(t, Options{
@@ -2884,10 +2889,12 @@ func TestRenovateMergeRefusedDuringRolloutSoakDeployHoldAndForFixOrMajorBypass(t
 		t.Fatal(err)
 	}
 
-	// 1. Merging on behalf of a renovate-fix bead is refused.
-	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/52/merge", supTok,
-		`{"headSha":"sha52","beadId":"b-rfix"}`); code != http.StatusConflict || body["error"] != "renovate-fix-no-merge" {
-		t.Fatalf("merge with renovate-fix bead = %d %v, want 409 renovate-fix-no-merge", code, body)
+	// 1. Merging on behalf of a renovate-fix bead (including case/space variants) is refused.
+	for _, beadID := range []string{"b-rfix", "b-rfix-case"} {
+		if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/52/merge", supTok,
+			fmt.Sprintf(`{"headSha":"sha52","beadId":%q}`, beadID)); code != http.StatusConflict || body["error"] != "renovate-fix-no-merge" {
+			t.Fatalf("merge with renovate-fix bead %s = %d %v, want 409 renovate-fix-no-merge", beadID, code, body)
+		}
 	}
 
 	// 2. Non-admin direct merge of a stateful/live major Renovate PR is refused.

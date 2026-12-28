@@ -12,9 +12,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubclient"
+	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
 )
 
 func TestSupervisorSelfReleaseRunRefusals(t *testing.T) {
@@ -187,4 +190,109 @@ func TestRenovateTargetsRolloutHold(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRenovateTargetsLocalRolloutHoldMatchesHubUpstreamRuns(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	repo, _ := homeGitRepo(t)
+	gitIn(t, repo, "remote", "add", "origin", "https://github.com/org/gitops.git")
+	cfg := config.DefaultConfig(repo)
+	cfg.Supervisor.Renovate.Enabled = true
+
+	resolver := staticTargetResolver{{
+		RepoRoot: repo, ClientID: "hub-client-1", Local: true, Config: cfg,
+	}}
+
+	st, err := hubstore.Open(ctx, hubstore.Config{
+		Driver: hubstore.DriverSQLite,
+		DSN:    filepath.Join(t.TempDir(), "hub.sqlite"),
+	})
+	if err != nil {
+		t.Fatalf("hubstore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	for _, id := range []string{"org/gitops", "org/upstream-a", "org/upstream-b"} {
+		if err := st.UpsertRepo(ctx, hubstore.Repo{
+			HubRepoID: id, RepoName: id, DefaultBranch: "main",
+		}); err != nil {
+			t.Fatalf("UpsertRepo(%s): %v", id, err)
+		}
+	}
+
+	srv := httptest.NewServer(hubserver.New(hubserver.Options{
+		AllowUnauthenticated: true,
+		Store:                st,
+		RolloutRepoFor: func(id string) string {
+			if id == "org/upstream-a" {
+				return "org/gitops"
+			}
+			return ""
+		},
+	}).Handler())
+	t.Cleanup(srv.Close)
+	hub := &hubAPIClient{base: srv.URL, http: srv.Client()}
+
+	checkHold := func(want bool) string {
+		t.Helper()
+		got, err := renovateTargets(resolver, hub)(ctx)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("renovateTargets = %+v, err=%v", got, err)
+		}
+		if got[0].RolloutHold != want {
+			t.Fatalf("RolloutHold = %v (reason=%q), want %v", got[0].RolloutHold, got[0].RolloutHoldReason, want)
+		}
+		return got[0].RolloutHoldReason
+	}
+
+	// Clear initially.
+	checkHold(false)
+
+	// 1. Upstream release run targeting org/gitops via RolloutRepoFor holds Renovate.
+	runA, err := st.CreateReleaseRun(ctx, hubstore.ReleaseRun{
+		RunID: "run-up-a", PlanID: "plan-a", HubRepoID: "org/upstream-a",
+		State: hubstore.ReleaseRunRollingOut, Attempt: 1, CreatedAt: now, UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("CreateReleaseRun(run-up-a): %v", err)
+	}
+	if reason := checkHold(true); !strings.Contains(reason, "run-up-a") {
+		t.Fatalf("hold reason = %q, want mention of run-up-a", reason)
+	}
+	runA.State, runA.UpdatedAt = hubstore.ReleaseRunReleased, now.Add(time.Minute)
+	if err := st.UpdateReleaseRun(ctx, runA); err != nil {
+		t.Fatalf("UpdateReleaseRun(run-up-a): %v", err)
+	}
+	checkHold(false)
+
+	// 2. Upstream release run targeting org/gitops via step.TargetRepo holds Renovate,
+	// and releases once terminal.
+	runB, err := st.CreateReleaseRun(ctx, hubstore.ReleaseRun{
+		RunID: "run-up-b", PlanID: "plan-b", HubRepoID: "org/upstream-b",
+		State: hubstore.ReleaseRunUpdatingFleet, Attempt: 1, CreatedAt: now, UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("CreateReleaseRun(run-up-b): %v", err)
+	}
+	if _, err := st.CreateReleaseStep(ctx, hubstore.ReleaseStep{
+		RunID: "run-up-b", Attempt: 1, StepID: "rollout-gitops", Seq: 1,
+		Kind: "rollout", TargetRepo: "org/gitops",
+		Status: hubstore.ReleaseStepRunning, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("CreateReleaseStep: %v", err)
+	}
+	if reason := checkHold(true); !strings.Contains(reason, "run-up-b") {
+		t.Fatalf("hold reason = %q, want mention of run-up-b", reason)
+	}
+	runB.State, runB.UpdatedAt = hubstore.ReleaseRunReleased, now.Add(2*time.Minute)
+	if err := st.UpdateReleaseRun(ctx, runB); err != nil {
+		t.Fatalf("UpdateReleaseRun(run-up-b): %v", err)
+	}
+	checkHold(false)
+
+	// 3. Unreachable hub fails closed.
+	srv.Close()
+	checkHold(true)
 }

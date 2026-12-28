@@ -647,18 +647,20 @@ type drainView struct {
 }
 
 type releaseTrainView struct {
-	HubRepoID        string   `json:"hubRepoId"`
-	Mode             string   `json:"mode"`
-	LastMajorTag     string   `json:"lastMajorTag"`
-	DeployHold       bool     `json:"deployHold"`
-	ReleaseHold      bool     `json:"releaseHold"`
-	HoldReason       string   `json:"holdReason"`
-	PromptApprovalID string   `json:"promptApprovalId"`
-	UpdatedBy        string   `json:"updatedBy"`
-	UpdatedAt        string   `json:"updatedAt"`
-	ForgeConfigured  bool     `json:"forgeConfigured"`
-	HeldPRs          []prView `json:"heldPrs,omitempty"`
-	DependencyPRs    []prView `json:"dependencyPrs,omitempty"`
+	HubRepoID                 string   `json:"hubRepoId"`
+	Mode                      string   `json:"mode"`
+	LastMajorTag              string   `json:"lastMajorTag"`
+	DeployHold                bool     `json:"deployHold"`
+	ReleaseHold               bool     `json:"releaseHold"`
+	HoldReason                string   `json:"holdReason"`
+	RenovateRolloutHold       *bool    `json:"renovateRolloutHold,omitempty"`
+	RenovateRolloutHoldReason string   `json:"renovateRolloutHoldReason,omitempty"`
+	PromptApprovalID          string   `json:"promptApprovalId"`
+	UpdatedBy                 string   `json:"updatedBy"`
+	UpdatedAt                 string   `json:"updatedAt"`
+	ForgeConfigured           bool     `json:"forgeConfigured"`
+	HeldPRs                   []prView `json:"heldPrs,omitempty"`
+	DependencyPRs             []prView `json:"dependencyPrs,omitempty"`
 	// PRsError reports why open pull requests could not be listed.
 	PRsError string `json:"prsError,omitempty"`
 }
@@ -2041,7 +2043,7 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, ev, status, code, err.Error())
 		return
 	}
-	if !body.Override && slices.Contains(req.BeadLabels, supervisorflows.RenovateFixLabel) {
+	if !body.Override && hasNormalizedLabel(req.BeadLabels, supervisorflows.RenovateFixLabel) {
 		s.deny(w, r, ev, http.StatusConflict, "renovate-fix-no-merge",
 			"renovate-fix beads end with green checks and never merge; the Renovate flow merges under its own rules")
 		return
@@ -2870,6 +2872,20 @@ func (s *Server) handleReleaseTrain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := s.newReleaseTrainView(rt)
+	renovateHeld, renovateHoldReason, err := s.checkRenovateRolloutHold(r.Context(), st, repo, rt)
+	if err != nil {
+		s.writeInternal(w, err)
+		return
+	}
+	if rt.ReleaseHold && !renovateHeld {
+		renovateHeld = true
+		renovateHoldReason = "release hold is active"
+		if reason := strings.TrimSpace(rt.HoldReason); reason != "" {
+			renovateHoldReason += " (" + reason + ")"
+		}
+	}
+	out.RenovateRolloutHold = &renovateHeld
+	out.RenovateRolloutHoldReason = renovateHoldReason
 	if s.opts.PullRequests != nil {
 		syncStates, err := syncStatesByPR(r.Context(), st, repo.HubRepoID)
 		if err != nil {
@@ -4157,6 +4173,15 @@ func hubRepoMatchesRef(ref string, repo hubstore.Repo) bool {
 		return false
 	}
 	return strings.EqualFold(ref, repo.HubRepoID) || (repo.RepoName != "" && strings.EqualFold(ref, repo.RepoName))
+}
+
+func hasNormalizedLabel(labels []string, want string) bool {
+	for _, l := range labels {
+		if strings.ToLower(strings.TrimSpace(l)) == want {
+			return true
+		}
+	}
+	return false
 }
 
 // checkRenovateRolloutHold reports whether a Renovate merge in repo must be
