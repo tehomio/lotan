@@ -491,7 +491,14 @@ func (k *fakeKill) getpgid(pid int) (int, error) {
 	return pid, nil
 }
 
-func (k *fakeKill) kill(pid int, _ syscall.Signal) error {
+func (k *fakeKill) kill(pid int, sig syscall.Signal) error {
+	if sig == 0 {
+		// kill(pid, 0) is the liveness probe: it signals nothing.
+		if _, ok := k.panes[pid]; !ok {
+			return syscall.ESRCH
+		}
+		return nil
+	}
 	if pid < 0 {
 		leader := -pid
 		paneID, ok := k.panes[leader]

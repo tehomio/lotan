@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 const (
@@ -95,6 +96,19 @@ func RemoveACPMarker(runDir string) {
 		return
 	}
 	_ = os.Remove(ACPMarkerPath(runDir))
+}
+
+// LastEventTime is last_event_at parsed; false when it is empty or malformed
+// (a heartbeat written before the first event carries none).
+func (hb ACPHeartbeat) LastEventTime() (time.Time, bool) {
+	if hb.LastEventAt == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, hb.LastEventAt)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
 }
 
 // ComputeStateDigest returns a deterministic hex digest summarizing the
