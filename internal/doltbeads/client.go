@@ -519,14 +519,16 @@ type ListFilter struct {
 	Parent    string
 	// Query is a case-insensitive substring matched against id, title and labels.
 	Query string
-	// Limit caps the result: 0 means the default 100, and values above
-	// listMax are clamped to it.
+	// Limit caps the result: 0 means ListDefaultLimit (100), and values above
+	// ListMaxLimit (500) are clamped to it.
 	Limit int
 }
 
 const (
-	listDefault = 100
-	listMax     = 500
+	// ListDefaultLimit is the row cap applied by Client.List when Limit <= 0.
+	ListDefaultLimit = 100
+	// ListMaxLimit is the hard upper bound enforced by Client.List.
+	ListMaxLimit = 500
 )
 
 // Comments returns beadID's comments in the order they were written. A
@@ -581,9 +583,9 @@ func (c *Client) List(filter ListFilter) ([]beads.Record, error) {
 	}
 	switch {
 	case args.limit <= 0:
-		args.limit = listDefault
-	case args.limit > listMax:
-		args.limit = listMax
+		args.limit = ListDefaultLimit
+	case args.limit > ListMaxLimit:
+		args.limit = ListMaxLimit
 	}
 	args.statuses = normalizeStatuses(filter.Statuses)
 	var out []beads.Record

@@ -29,6 +29,8 @@ func IsShacharRoot(dir string) bool {
 //   - <root>/.agents/skills/<name>/SKILL.md, a rendered wrapper
 //     <dir>/rendered/.agents/skills/<name>/SKILL.md (the user render below
 //     ~/.lotan/user-assets or a repository render below ~/.lotan/repos/<hash>),
+//     a user-scope Gemini plugin wrapper
+//     ~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md,
 //     or <root>/.lotan/skills/<name>.md or <root>/.lotan/workflows/<name>.md:
 //     that one owned pair (see ownedTarget);
 //   - any other directory holding SKILL.md, or SKILL.md itself: the
@@ -101,12 +103,15 @@ func ownedTarget(abs string) (ownedPair, string, bool) {
 }
 
 // renderedTarget recognises a rendered wrapper,
-// <dir>/rendered/.agents/skills/<name>/SKILL.md: it pairs with the canonical
-// source its absolute pointer names, <core root>/.lotan/{skills,workflows}/<name>.md.
+// <dir>/rendered/.agents/skills/<name>/SKILL.md, or a user-scope Gemini plugin
+// wrapper, <gemini config>/plugins/lotan/skills/<name>/SKILL.md: it pairs with
+// the canonical source its absolute pointer names,
+// <core root>/.lotan/{skills,workflows}/<name>.md.
 // The pair is linted below the deepest directory holding both, with the core
 // root's own path treated as the install's, not a leaked machine path.
 func renderedTarget(abs, name string) (ownedPair, string, bool) {
-	if _, ok := rootOf(abs, renderedWrapperPath(name)); !ok {
+	_, rendered := rootOf(abs, renderedWrapperPath(name))
+	if _, gemini := rootOf(abs, geminiWrapperPath(name)); !rendered && !gemini {
 		return ownedPair{}, "", false
 	}
 	data, err := os.ReadFile(abs)

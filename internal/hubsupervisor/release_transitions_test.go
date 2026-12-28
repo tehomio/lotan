@@ -298,7 +298,7 @@ func (r *tableRig) deploys() int {
 // repo's plan head merge.
 func (r *tableRig) gateOpen(t *testing.T, repo string) bool {
 	t.Helper()
-	v, err := r.m.CheckReleasePR(context.Background(), hubstore.Repo{HubRepoID: repo, RepoName: repo}, "", tblHead, releasetrain.ClassReleaseMinor, time.Time{})
+	v, err := r.m.CheckReleasePR(context.Background(), hubstore.Repo{HubRepoID: repo, RepoName: repo}, hubsupervisor.ReleasePRCheck{HeadSHA: tblHead}, releasetrain.ClassReleaseMinor, time.Time{})
 	if err != nil {
 		t.Fatalf("CheckReleasePR(%s): %v", repo, err)
 	}

@@ -425,6 +425,69 @@ test.describe("supervisors list", () => {
     await hub.emit(page, "supervisors", { supervisors: hub.supervisors });
     await expect(page.getByText("Admin token")).toHaveCount(0);
   });
+
+  test("renders degraded supervisors across Overview, Supervisors and workstation without Delete", async ({ page, hub }, testInfo) => {
+    workstation(hub);
+    const reason = "session recycle loop: 3 consecutive sessions recycled within 10m0s without completing a wake";
+    const degradedSup = supervisor({
+      supervisorId: "sup-deg",
+      host: "looping-box",
+      statusText: "watching 1 repo",
+      terminalClientId: "",
+      status: "SUPERVISOR_STATUS_DEGRADED",
+      managedRuntime: true,
+      contextTokens: 72_510,
+      contextHighTokens: 70_000,
+      degradedReason: reason,
+    });
+    hub.supervisors = [hub.supervisors[0], degradedSup, hub.supervisors[2]];
+    hub.stream("/api/v1/supervisors/sup-deg/events", [
+      {
+        event: "snapshot",
+        data: runtime({
+          supervisorId: "sup-deg",
+          degraded: true,
+          degradedReason: reason,
+          pendingApprovals: [],
+          inFlightSubagents: [],
+        }),
+      },
+    ]);
+
+    // Overview: KPI counts only LIVE (1/3), hint includes "1 degraded", card shows degraded pill + reason.
+    await page.goto("/");
+    const kpis = page.getByRole("region", { name: "Fleet summary" });
+    const supKpi = kpis.getByText("Live supervisors").locator("..");
+    await expect(supKpi).toContainText("1/3");
+    await expect(supKpi).toContainText("1 degraded");
+    const ovCard = page.getByRole("link", { name: "looping-box" }).locator("xpath=ancestor::article[1]");
+    await expect(ovCard.getByText("degraded", { exact: true })).toBeVisible();
+    await expect(ovCard.getByText(reason)).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "overview-degraded-supervisor");
+    await snap(page, testInfo, "overview-degraded-supervisor");
+
+    // Supervisors list: 3-state pills, reason on card, Delete and stale count only for stale.
+    await page.goto("/supervisors");
+    await expect(page.getByText("1 stale supervisor can be deleted.")).toBeVisible();
+    const degCard = page.getByRole("article", { name: "looping-box" });
+    await expect(degCard.getByText("degraded", { exact: true })).toBeVisible();
+    await expect(degCard.getByText(reason)).toBeVisible();
+    await expect(degCard.getByRole("button", { name: /Delete supervisor/ })).toHaveCount(0);
+    await expect(page.getByRole("article", { name: "old-laptop" }).getByRole("button", { name: "Delete supervisor old-laptop" })).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisors-degraded");
+    await snap(page, testInfo, "supervisors-degraded");
+
+    // Workstation: degraded pill, degraded banner with reason, no Delete.
+    await page.goto("/supervisors/sup-deg");
+    await expect(page.getByRole("heading", { level: 1 }).getByText("degraded", { exact: true })).toBeVisible();
+    await expect(page.getByText(reason)).toBeVisible();
+    await expect(page.getByRole("button", { name: /Delete supervisor/ })).toHaveCount(0);
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisor-workstation-degraded");
+    await snap(page, testInfo, "supervisor-workstation-degraded");
+  });
 });
 
 test.describe("release pull requests", () => {

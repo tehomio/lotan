@@ -13,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/github"
+	"github.com/tehomio/lotan/internal/hubforge"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releasecontrol"
@@ -2110,4 +2113,379 @@ func TestWorkflowProbeCutoffUsesLastDeployWorkflowCompletion(t *testing.T) {
 			t.Fatalf("soak probe cutoff = %s, want last deploy completion %s", cutoff.Format(time.RFC3339), deployDoneAt.Format(time.RFC3339))
 		}
 	}
+}
+
+func TestReleaseControlIngestsMainTipQualAndAcceptsBaseCommitReleasePR(t *testing.T) {
+	ctx := context.Background()
+	const otherMainSHA = "9999999999999999999999999999999999999999"
+
+	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+	run := g.attach(t)
+
+	// Advance through prepare, merge, and main_ci so StepMainCI records rcMainSHA.
+	for range 10 {
+		g.tick(t)
+		if g.steps(t, run.RunID, 1)[string(releasecontrol.StepMainCI)].Status == hubstore.ReleaseStepSucceeded {
+			break
+		}
+	}
+	if got := g.steps(t, run.RunID, 1)[string(releasecontrol.StepMainCI)]; got.Status != hubstore.ReleaseStepSucceeded {
+		t.Fatalf("StepMainCI = %s, want succeeded", got.Status)
+	}
+
+	// Move branch tip in forge to another SHA: execQualification MUST use
+	// StepMainCI's detail.HeadSHA (rcMainSHA), not a fresh BranchHeadSHA read.
+	g.f.heads[repoID+"/main"] = otherMainSHA
+	g.f.setWorkflowRuns(repoID, hubsupervisor.DefaultRCQualifyWorkflow,
+		github.WorkflowRun{
+			DatabaseID: 701, HeadSHA: rcMainSHA, HeadBranch: "main", Event: "push",
+			Status: "completed", Conclusion: "success", RunAttempt: 1,
+			CreatedAt: g.clk.now(), UpdatedAt: g.clk.now(),
+		},
+	)
+	g.f.setRunJobs(701, forge.RunJobsResult{Jobs: []forge.ActionsJob{
+		{Name: "rc_sandbox_layer1", Status: "completed", Conclusion: "success", RunMS: 12000},
+		{Name: "rc_attest", Status: "completed", Conclusion: "success", RunMS: 2000},
+	}})
+	g.f.setArtifact(repoID, 701, "rc-sandbox-report", "lotan-rc-sandbox-report.json",
+		[]byte(`{"schema":"lotan.release.sandbox/v1","rc_version":"0.16.0-rc.1","head_sha":"`+rcMainSHA+`","verdict":"passed","database_rollback":"proven","elapsed_s":12,"stages":[{"name":"golden_tier_a","status":"passed","duration_ms":1000}]}`))
+
+	// Tick controller (ingests qualification), then advance pipeline so plan moves past qualifying.
+	g.tick(t)
+	plMgr := &hubsupervisor.ReleasePipelineManager{
+		Store: g.st, Forge: g.f, Control: g.c, Now: g.clk.now,
+		Policy: func(hubstore.Repo) hubsupervisor.ReleasePipelineRepoPolicy { return pipelinePolicy() },
+	}
+	if _, err := plMgr.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	q, err := g.st.LatestQualificationForSHA(ctx, repoID, rcMainSHA, "")
+	if err != nil {
+		t.Fatalf("expected ingested qualification for %s: %v", rcMainSHA, err)
+	}
+	if q.Status != hubstore.ReleaseQualPassed || q.PlanID != rcPlan {
+		t.Fatalf("ingested qualification = %+v, want passed for %s", q, rcPlan)
+	}
+
+	// Advance through qualification and promote into release.
+	for range 10 {
+		g.tick(t)
+		if g.steps(t, run.RunID, 1)[string(releasecontrol.StepPromote)].Status == hubstore.ReleaseStepSucceeded {
+			break
+		}
+	}
+	if got := g.steps(t, run.RunID, 1)[string(releasecontrol.StepQualification)]; got.Status != hubstore.ReleaseStepSucceeded {
+		t.Fatalf("StepQualification = %s, want succeeded", got.Status)
+	}
+
+	// Register a released Release Please PR whose HeadSHA != rcMainSHA but BaseSHA == rcMainSHA.
+	if err := g.st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+		HubRepoID: repoID, PRNumber: 30, HeadRef: "release-please--branches--main", BaseRef: "main",
+		HeadSHA: rcRelSHA, BaseSHA: rcMainSHA, State: hubstore.ReleasePRReleased,
+		Version: "0.16.0", BumpKind: hubstore.ReleasePRBumpMinor,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Extra file fails closed: StepRelease must stay waiting.
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 30, HeadSHA: rcRelSHA, BaseRef: "main", BaseSHA: rcMainSHA},
+		".release-please-manifest.json", "CHANGELOG.md", "go.mod")
+	g.tick(t)
+	if got := g.steps(t, run.RunID, 1)[string(releasecontrol.StepRelease)]; got.Status == hubstore.ReleaseStepSucceeded {
+		t.Fatalf("StepRelease succeeded with disallowed file in release PR")
+	}
+
+	// Forge error fails closed: StepRelease must stay waiting.
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 30, HeadSHA: rcRelSHA, BaseRef: "main", BaseSHA: rcMainSHA},
+		".release-please-manifest.json", "CHANGELOG.md")
+	g.f.readFileErr = errors.New("forge 503")
+	g.tick(t)
+	if got := g.steps(t, run.RunID, 1)[string(releasecontrol.StepRelease)]; got.Status == hubstore.ReleaseStepSucceeded {
+		t.Fatalf("StepRelease succeeded on forge read error")
+	}
+	g.f.readFileErr = nil
+
+	// Manifest + changelog only: StepRelease succeeds via baseSHA.
+	g.tick(t)
+	if got := g.steps(t, run.RunID, 1)[string(releasecontrol.StepRelease)]; got.Status != hubstore.ReleaseStepSucceeded {
+		t.Fatalf("StepRelease = %s (%s), want succeeded via verified baseSHA", got.Status, got.DetailJSON)
+	}
+
+	// Attempt 2 ignores attempt 1's SHA (rcMainSHA) during execQualification.
+	t.Run("attempt 2 ignores attempt 1 mainTip SHA", func(t *testing.T) {
+		g2 := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+		run2 := g2.attach(t)
+		// Seed attempt 1 StepQualification with rcMainSHA and move run2 to attempt 2 at StepQualification.
+		now := g2.clk.now()
+		if _, err := g2.st.CreateReleaseStep(ctx, hubstore.ReleaseStep{
+			StepID: "a1-qual", RunID: run2.RunID, Attempt: 1, Seq: 4, Kind: string(releasecontrol.StepQualification),
+			Status: hubstore.ReleaseStepSucceeded, DetailJSON: `{"head_sha":"` + rcMainSHA + `"}`, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rRow := g2.run(t, run2.RunID)
+		prevUpdated := rRow.UpdatedAt
+		rRow.Attempt = 2
+		rRow.State = hubstore.ReleaseRunQualifying
+		rRow.UpdatedAt = now
+		if err := g2.st.UpdateReleaseRunIfState(ctx, rRow, hubstore.ReleaseRunPreparing, prevUpdated); err != nil {
+			t.Fatal(err)
+		}
+		for _, stp := range []hubstore.ReleaseStep{
+			{StepID: "a2-prep", RunID: run2.RunID, Attempt: 2, Seq: 1, Kind: string(releasecontrol.StepPrepare), Status: hubstore.ReleaseStepSucceeded, DetailJSON: `{}`, UpdatedAt: now},
+			{StepID: "a2-merge", RunID: run2.RunID, Attempt: 2, Seq: 2, Kind: string(releasecontrol.StepMerge), Status: hubstore.ReleaseStepSucceeded, DetailJSON: `{}`, UpdatedAt: now},
+			{StepID: "a2-mainci", RunID: run2.RunID, Attempt: 2, Seq: 3, Kind: string(releasecontrol.StepMainCI), Status: hubstore.ReleaseStepSucceeded, DetailJSON: `{"head_sha":"` + rcMainSHA + `"}`, UpdatedAt: now},
+			{StepID: "a2-qual", RunID: run2.RunID, Attempt: 2, Seq: 4, Kind: string(releasecontrol.StepQualification), Status: hubstore.ReleaseStepPending, DetailJSON: `{}`, UpdatedAt: now},
+		} {
+			if _, err := g2.st.CreateReleaseStep(ctx, stp); err != nil {
+				t.Fatal(err)
+			}
+		}
+		g2.f.setWorkflowRuns(repoID, hubsupervisor.DefaultRCQualifyWorkflow, github.WorkflowRun{
+			DatabaseID: 702, HeadSHA: rcMainSHA, HeadBranch: "main", Event: "push",
+			Status: "completed", Conclusion: "success", RunAttempt: 1,
+		})
+		g2.f.setRunJobs(702, forge.RunJobsResult{Jobs: []forge.ActionsJob{
+			{Name: "rc_sandbox_layer1", Status: "completed", Conclusion: "success"},
+			{Name: "rc_attest", Status: "completed", Conclusion: "success"},
+		}})
+		g2.tick(t)
+		if _, err := g2.st.LatestQualificationForSHA(ctx, repoID, rcMainSHA, ""); !errors.Is(err, hubstore.ErrNotFound) {
+			t.Fatalf("attempt 2 must not ingest attempt 1 SHA, got err = %v", err)
+		}
+	})
+}
+
+func TestReleaseControlFluxPRTriggersChecksOnce(t *testing.T) {
+	ctx := context.Background()
+
+	// Helper: build a tag-only Flux rollout run positioned at StepRollout.
+	setupRollout := func(t *testing.T, controlJSON string, checksState string, checksHeld bool) (*rcRig, hubstore.ReleaseRun) {
+		t.Helper()
+		g := newRCRig(t, controlJSON)
+		g.f.setPR(rcTevel, rcFluxPR, func(p *fakeRCPR) {
+			p.pr.ChecksState = "PENDING"
+			p.pr.ChecksHeld = false
+		})
+		g.f.setPR(rcTevel, rcCompanion, func(p *fakeRCPR) {
+			p.pr.ChecksState = "PENDING"
+			p.pr.ChecksHeld = false
+		})
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		g.until(t, run.RunID, hubstore.ReleaseRunRollingOut, 25)
+		g.f.setPR(rcTevel, rcFluxPR, func(p *fakeRCPR) {
+			p.pr.ChecksState = checksState
+			p.pr.ChecksHeld = checksHeld
+		})
+		g.f.setPR(rcTevel, rcCompanion, func(p *fakeRCPR) {
+			p.pr.ChecksState = checksState
+			p.pr.ChecksHeld = checksHeld
+		})
+		return g, run
+	}
+
+	const tagOnlyControl = `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`
+
+	t.Run("triggers once after grace, never repeats on restart or manual resume", func(t *testing.T) {
+		g, run := setupRollout(t, tagOnlyControl, "", false)
+
+		// First tick at rollout records MergeSince; grace has not elapsed yet.
+		g.tick(t)
+		if g.f.count("empty-commit ") != 0 {
+			t.Fatalf("empty commits before grace = %d, want 0", g.f.count("empty-commit "))
+		}
+
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseFluxChecksGrace)
+		g.tick(t)
+		if g.f.count("empty-commit ") != 1 {
+			t.Fatalf("empty commits after grace = %d, want 1", g.f.count("empty-commit "))
+		}
+		if stp := g.steps(t, run.RunID, 1)[string(releasecontrol.StepRollout)]; stp.Status == hubstore.ReleaseStepFailed {
+			t.Fatalf("rollout step failed right after trigger: %s", stp.DetailJSON)
+		}
+		if got := g.run(t, run.RunID).State; got == hubstore.ReleaseRunNeedsHuman {
+			t.Fatalf("run state right after trigger = %s, want not needs_human", got)
+		}
+
+		// If checks stay empty across ticks and across a server restart, never trigger a second time.
+		g.clk.t = g.clk.t.Add(2 * hubsupervisor.ReleaseFluxChecksGrace)
+		g.tick(t)
+		if stp := g.steps(t, run.RunID, 1)[string(releasecontrol.StepRollout)]; stp.Status == hubstore.ReleaseStepFailed {
+			t.Fatalf("rollout step failed while waiting for checks after trigger: %s", stp.DetailJSON)
+		}
+		if got := g.run(t, run.RunID).State; got == hubstore.ReleaseRunNeedsHuman {
+			t.Fatalf("run state before 1h timeout = %s, want not needs_human", got)
+		}
+		g.c = g.controller(t)
+		g.clk.t = g.clk.t.Add(2 * hubsupervisor.ReleaseFluxChecksGrace)
+		g.tick(t)
+		if g.f.count("empty-commit ") != 1 {
+			t.Fatalf("empty commits after restart = %d, want 1", g.f.count("empty-commit "))
+		}
+
+		// After the 1h merge-wait stall and a manual resume, still never trigger a second time.
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseMergeWaitTimeout)
+		g.tick(t)
+		if got := g.run(t, run.RunID).State; got != hubstore.ReleaseRunNeedsHuman {
+			t.Fatalf("state after merge wait timeout = %s, want needs_human", got)
+		}
+		nh := escalations(g, hubsupervisor.WakeReleaseNeedsHuman)
+		if len(nh) == 0 {
+			t.Fatalf("expected WakeReleaseNeedsHuman after 1h timeout")
+		}
+		last := nh[len(nh)-1]
+		stops, _ := last.Facts["stops"].([]string)
+		if !slices.Contains(stops, "merge-stuck") || !strings.Contains(last.Summary, "did not merge within") {
+			t.Fatalf("1h timeout stop = (stops=%v, summary=%q), want merge-stuck", stops, last.Summary)
+		}
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
+		g.tick(t) // initializes MergeSince on resumed step
+		g.clk.t = g.clk.t.Add(2 * hubsupervisor.ReleaseFluxChecksGrace)
+		g.tick(t)
+		if g.f.count("empty-commit ") != 1 {
+			t.Fatalf("empty commits after manual resume = %d, want 1", g.f.count("empty-commit "))
+		}
+	})
+
+	t.Run("failed CreateEmptyCommit does not retry after restart", func(t *testing.T) {
+		g, _ := setupRollout(t, tagOnlyControl, "", false)
+		g.tick(t)
+		g.f.emptyCommitErr = errors.New("github 502")
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseFluxChecksGrace)
+		g.tick(t)
+		g.f.emptyCommitErr = nil
+		g.c = g.controller(t)
+		g.clk.t = g.clk.t.Add(2 * hubsupervisor.ReleaseFluxChecksGrace)
+		g.tick(t)
+		g.tick(t)
+		g.tick(t)
+		if g.f.count("empty-commit ") != 1 {
+			t.Fatalf("empty commits after failed attempt and restart = %d, want 1", g.f.count("empty-commit "))
+		}
+	})
+
+	t.Run("crash after CreateEmptyCommit before post-commit save does not retry after restart", func(t *testing.T) {
+		g, _ := setupRollout(t, tagOnlyControl, "", false)
+		crashStore := &stepWriteErrStore{Store: g.st}
+		g.ctlStore = crashStore
+		g.c = g.controller(t)
+
+		// First tick records MergeSince at the initial PR head.
+		g.tick(t)
+
+		// Once CreateEmptyCommit succeeds, block all subsequent step writes from
+		// the old controller to model a crash before the post-commit save.
+		g.f.onEmptyCommit = func() {
+			crashStore.setErr(errors.New("process crashed before post-commit save"))
+		}
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseFluxChecksGrace)
+		if _, err := g.c.Tick(ctx); err == nil {
+			t.Fatalf("Tick after simulated crash succeeded, want error from blocked post-commit save")
+		}
+		if g.f.count("empty-commit ") != 1 {
+			t.Fatalf("empty commits at crash = %d, want 1", g.f.count("empty-commit "))
+		}
+
+		// Rebuild the controller on the same underlying store. The first tick
+		// observes the new head SHA from the empty commit and starts MergeSince;
+		// advancing past 2*ReleaseFluxChecksGrace and ticking 3 times must not
+		// trigger a second empty commit.
+		g.f.onEmptyCommit = nil
+		g.ctlStore = nil
+		g.c = g.controller(t)
+		g.tick(t)
+		g.clk.t = g.clk.t.Add(2 * hubsupervisor.ReleaseFluxChecksGrace)
+		g.tick(t)
+		g.tick(t)
+		g.tick(t)
+		if g.f.count("empty-commit ") != 1 {
+			t.Fatalf("empty commits after crash and restart = %d, want 1", g.f.count("empty-commit "))
+		}
+	})
+
+	t.Run("ErrCommitConflict waits without failing the step", func(t *testing.T) {
+		g, run := setupRollout(t, tagOnlyControl, "", false)
+		g.tick(t)
+		g.f.emptyCommitErr = hubforge.ErrCommitConflict
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseFluxChecksGrace)
+		g.tick(t)
+		if g.f.count("empty-commit ") != 1 {
+			t.Fatalf("empty commits = %d, want 1", g.f.count("empty-commit "))
+		}
+		if got := g.steps(t, run.RunID, 1)[string(releasecontrol.StepRollout)]; got.Status == hubstore.ReleaseStepFailed {
+			t.Fatalf("StepRollout failed on ErrCommitConflict: %s", got.DetailJSON)
+		}
+	})
+
+	t.Run("never triggers on companion PR, PENDING, or ChecksHeld", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			control string
+			checks  string
+			held    bool
+		}{
+			{"companion PR", lotanControl, "", false},
+			{"pending checks", tagOnlyControl, "PENDING", false},
+			{"held checks", tagOnlyControl, "", true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				g, _ := setupRollout(t, tc.control, tc.checks, tc.held)
+				g.tick(t)
+				g.clk.t = g.clk.t.Add(2 * hubsupervisor.ReleaseFluxChecksGrace)
+				g.tick(t)
+				if g.f.count("empty-commit ") != 0 {
+					t.Fatalf("empty commits for %s = %d, want 0", tc.name, g.f.count("empty-commit "))
+				}
+			})
+		}
+	})
+
+	t.Run("respects release hold and admin ownership", func(t *testing.T) {
+		g, _ := setupRollout(t, tagOnlyControl, "", false)
+		g.tick(t)
+		if _, err := g.st.SetReleaseOwner(ctx, hubstore.ReleaseOwnerUpdate{
+			HubRepoID: repoID, OwnerRole: hubserver.RoleAdmin, OwnerName: "aaron", Now: g.clk.now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		g.clk.t = g.clk.t.Add(2 * hubsupervisor.ReleaseFluxChecksGrace)
+		g.tick(t)
+		if g.f.count("empty-commit ") != 0 {
+			t.Fatalf("empty commits while admin owns release = %d, want 0", g.f.count("empty-commit "))
+		}
+	})
+
+	t.Run("fork or unknown head repository skips CreateEmptyCommit and waits", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			headRepo string
+		}{
+			{name: "fork", headRepo: "external-fork/tevel"},
+			{name: "unknown_or_deleted_fork", headRepo: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				g, run := setupRollout(t, tagOnlyControl, "", false)
+				g.f.setPR(rcTevel, rcFluxPR, func(p *fakeRCPR) {
+					p.pr.HeadRepo = tc.headRepo
+				})
+				g.tick(t)
+				g.clk.t = g.clk.t.Add(2 * hubsupervisor.ReleaseFluxChecksGrace)
+				g.tick(t)
+				if g.f.count("empty-commit ") != 0 {
+					t.Fatalf("empty commits for %s = %d, want 0", tc.name, g.f.count("empty-commit "))
+				}
+				stp := g.steps(t, run.RunID, 1)[string(releasecontrol.StepRollout)]
+				if stp.Status == hubstore.ReleaseStepFailed {
+					t.Fatalf("StepRollout failed on %s PR: %s", tc.name, stp.DetailJSON)
+				}
+				if !strings.Contains(stp.DetailJSON, "fork or unknown repository") {
+					t.Fatalf("StepRollout detail = %s, want clear fork/unknown skip reason", stp.DetailJSON)
+				}
+			})
+		}
+	})
 }

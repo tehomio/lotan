@@ -1874,6 +1874,10 @@ message SupervisorRuntimeState {
   // Escalations closed in the last 24 hours, newest first, with closed_at and
   // close_reason set.
   repeated SupervisorEscalation recently_closed = 16;
+  // Whether the supervisor is degraded (connected but not working wakes).
+  bool degraded = 17;
+  // Why the supervisor is degraded; empty when not degraded.
+  string degraded_reason = 18;
 }
 
 // SupervisorEventKind classifies a SupervisorEvent.
