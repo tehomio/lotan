@@ -57,11 +57,22 @@ flowchart LR
 |---|---|---|
 | `lotan` conductor | `cmd/lotan` calling `internal/cli` | Reconcile loop for one repository's fleet |
 | `lotan worker` wrapper | `internal/worker`, started by the conductor in each pane | One agent process, its signals, and its resource limits |
-| Agent harness | Command from `[worker]` config | The agent's own session |
+| Agent harness | Command from `[worker]` config, or a `[worker.profiles.<name>]` command | The agent's own session |
 | `lotan-server` hub | `cmd/lotan-server` calling `internal/hubcmd` (`serve`, plus the offline store commands `token mint\|list\|revoke` and `session list\|revoke`) | Client registry, bead dispatch, leases, dashboard, epic closeout, the pure-Go GitHub client when a `[forge]` table or `--forge-*` flags configure one, and, with `--supervisor-config`, hosted supervisor flows |
 
 The conductor never starts the agent directly. It starts the worker wrapper,
 which journals the agent's lifetime and forwards signals.
+
+`[worker] harnesses` is an ordered, local-only list drawn from `pi`,
+`claude`, `codex`, `agy` and `generic`; the scalar `[worker] harness` is an
+alias of its first entry. Every harness after the first needs a local-only
+`[worker.profiles.<name>]` command. The scheduler launches every pane with
+the first listed harness. `harness.Select` (`internal/harness/select.go`)
+picks the first listed harness that serves a provider and a bead's
+`harness:<name>` requirements, but no scheduler path calls it yet. The `agy`
+adapter (`internal/harness/agy.go`) requires an `agy acp` command, refuses
+`--server`, adds `--process-per-session`, and exports the routed model family
+as `LOTAN_AGY_FAMILY`.
 
 ### State
 
@@ -195,7 +206,9 @@ which journals the agent's lifetime and forwards signals.
   `effective` is true only for an active grant with no `deploy_hold`, no
   `release_hold` and no admin release owner (an unreadable owner record
   counts as owned), and the
-  CLI and workers act on `effective` alone. A completed acceptance lease
+  CLI and workers act on `effective` alone. Registration advertises every
+  configured `[worker] harnesses` entry as a harness capability
+  (`workerIdentity` in `internal/cli/hub_worker.go`). A completed acceptance lease
   returns its report in `LeaseReport.Reason` as
   `acceptance-report-v1:<compact JSON>` (`internal/acceptance`). The
   `Connect` contract also defines a read-only, lease-bound Vault probe:
@@ -1128,7 +1141,7 @@ answer "where does X live?".
 | `internal/worktrees`, `internal/worktreesweep` | Per-run worktrees; reaping of leftovers with a hidden-ref save |
 | `internal/multiplexer` | The backend-neutral pane contract; a leaf package |
 | `internal/zellij`, `internal/herdr`, `internal/herdrcore`, `internal/tmux`, `internal/headless` | One multiplexer adapter each; `headless` runs detached subprocesses |
-| `internal/harness`, `internal/sandbox` | Harness command templating and environment, including a consumer's rendered skills and adapter directories; OS sandbox wrappers for agents |
+| `internal/harness`, `internal/sandbox` | Harness command templating and environment, including a consumer's rendered skills and adapter directories, per harness (`pi`, `claude`, `codex`, `agy`, `generic`); provider- and requirement-based harness selection (`Select`); OS sandbox wrappers for agents |
 | `internal/assetroots` | The read-only resolution of a repository's core, rendered, formula, tracker, OpenSpec, and user-layer roots, and the worker environment that names them |
 
 ### Scheduler
@@ -1260,6 +1273,13 @@ unavailable instead of running the agent unsandboxed.
   scheduler starts no new spawn and accepts no hub-worker lease. It never
   kills, signals, or parks a running worker. The hold lifts only when free
   space recovers past the hard floor plus hysteresis.
+- Config load refuses, with exit 2, a worker harness configuration it cannot
+  honour: a `usage.auth_keys` provider that no listed harness serves
+  (`config.ProviderHarnessCompatible`: the `agy-gemini` and `agy-claude`
+  providers need `agy`, every other provider a non-`agy` harness), an `agy`
+  provider whose family the layered `agy-tiers.toml` does not define, and any
+  positive `[usage.api_budget]` cap while `agy` is listed, because the
+  Antigravity subscription cannot be metered against a hard budget.
 - `lotan update` verifies the checksum before it executes a candidate binary,
   and never downgrades.
 - **Self-update rollback.** `update.Apply` refuses any candidate at or below

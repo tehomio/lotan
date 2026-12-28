@@ -511,8 +511,8 @@ const (
 // overlay composition and stealth absolute pointers carry over unchanged:
 // "claude" yields Claude Code subagents (.claude/agents/<persona>.md) and
 // skills (.claude/skills/<name>/SKILL.md), "codex" yields Codex skills
-// (.codex/skills/<name>/SKILL.md). "pi", "generic" and "" add nothing; any
-// other name is an error. The result is sorted by Path and holds only the
+// (.codex/skills/<name>/SKILL.md). "pi", "generic", "agy" (its agents are user-scope, written by
+// addAgy) and "" add nothing; any other name is an error. The result is sorted by Path and holds only the
 // derived entries. Entries not carrying GeneratedMarker are ignored.
 func RenderHarnesses(rendered []archive.Entry, harnesses ...string) ([]archive.Entry, error) {
 	var out []archive.Entry
@@ -523,7 +523,7 @@ func RenderHarnesses(rendered []archive.Entry, harnesses ...string) ([]archive.E
 		}
 		seen[h] = true
 		switch h {
-		case "", targetPi, "generic":
+		case "", targetPi, "generic", "agy":
 		case HarnessClaude:
 			agents, err := renderClaude(rendered)
 			if err != nil {
