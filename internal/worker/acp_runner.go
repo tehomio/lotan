@@ -118,6 +118,9 @@ type ACPRunOptions struct {
 	// Signals is watched alongside ctx.Done() for termination signals (e.g.
 	// SIGINT, SIGTERM, SIGHUP).
 	Signals <-chan os.Signal
+	// Retry configures bounded exponential-backoff retries when using
+	// RunACPWithRetry. Nil uses DefaultRetryPolicy().
+	Retry *RetryPolicy
 }
 
 // RunACP executes the unified ACP worker lifecycle loop:
