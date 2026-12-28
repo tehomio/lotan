@@ -3421,6 +3421,7 @@ func refuseServe(ctx context.Context, e *Env, name, supervisorConfig string) Res
 // deploy child, not yet integrated, never gets a deploy card.
 func TestITHub09FlowsAndAlerts(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=lotan-q81xw.4 (renovate-fix never merges, major file/stateful gating, rollout/soak/deploy holds: hubserver TestRenovateMergeRefusedDuringRolloutSoakDeployHoldAndForFixOrMajorBypass, TestSupervisorDirectMergeMajorRenovateFailsClosed; scheduler TestGrantsRenovateFixBeadIsNeverClaimedUnderAMerge)
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-09",
 		Boundary: "hub",

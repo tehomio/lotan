@@ -195,7 +195,7 @@ func TestServerRenovateTargetsRolloutHoldAndDeploysOnMerge(t *testing.T) {
 			wantHold: true,
 		},
 		{
-			name: "post-merge release run states (updating_fleet, rolling_back, needs_human) hold renovate merges",
+			name: "post-merge release run state updating_fleet holds renovate merges",
 			prepare: func(t *testing.T, st hubstore.Store) hubsupervisor.RenovateRolloutReader {
 				seedOther(t, st)
 				if _, err := st.CreateReleaseRun(ctx, hubstore.ReleaseRun{

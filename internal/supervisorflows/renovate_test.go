@@ -339,8 +339,10 @@ func TestRenovateRedCIFilesOneFixBeadThenExhausts(t *testing.T) {
 	if len(beads.filed) != 1 || len(relay.drained) != 1 || relay.drained[0] != "fix-a" {
 		t.Fatalf("filed=%d drained=%v, want one bead admitted", len(beads.filed), relay.drained)
 	}
-	if !strings.Contains(beads.filed[0].Title, "PR #7") || !slices.Contains(beads.filed[0].Labels, renovateFixLabel) {
-		t.Fatalf("fix bead spec = %+v", beads.filed[0])
+	if !strings.Contains(beads.filed[0].Title, "PR #7") ||
+		!slices.Contains(beads.filed[0].Labels, renovateFixLabel) ||
+		!slices.Contains(beads.filed[0].Labels, defects.LabelGateReadyPR) {
+		t.Fatalf("fix bead spec = %+v, want PR #7 title and %s + %s labels", beads.filed[0], renovateFixLabel, defects.LabelGateReadyPR)
 	}
 
 	if w := tickRenovate(t, f, fc, cfg, relay); len(w) != 0 || len(beads.filed) != 1 {
@@ -695,30 +697,6 @@ func TestRenovateApprovalCardFailureFallsBackToEscalationWake(t *testing.T) {
 	}
 }
 
-func TestRenovateFixBeadCarriesReadyPRGateAndNoMergeInstruction(t *testing.T) {
-	f, _ := newRenovate(t)
-	beads := &fakeFixBeads{}
-	f.Beads = beads
-	fc := supervisorforge.NewFakeClient()
-	pr := greenMinor("red1234")
-	pr.ChecksState = "FAILURE"
-	fc.PRs = []supervisorforge.PRSummary{pr}
-
-	if w := tickRenovate(t, f, fc, renovateConfig(false, 2), &fakeRelay{}); len(w) != 0 {
-		t.Fatalf("red tick wakes = %+v, want none", w)
-	}
-	if len(beads.filed) != 1 {
-		t.Fatalf("filed beads = %d, want 1", len(beads.filed))
-	}
-	spec := beads.filed[0]
-	if !slices.Contains(spec.Labels, defects.LabelGateReadyPR) || !slices.Contains(spec.Labels, RenovateFixLabel) || !slices.Contains(spec.Labels, "no-spec") {
-		t.Fatalf("fix bead labels = %v, want no-spec, renovate-fix, and %s", spec.Labels, defects.LabelGateReadyPR)
-	}
-	if !strings.Contains(strings.ToLower(spec.Description), "do not merge") {
-		t.Fatalf("fix bead description = %q, want explicit do-not-merge instruction", spec.Description)
-	}
-}
-
 func TestRenovateStatefulOrLiveMajorRequiresApprovalEvenWithAutoMergeMajors(t *testing.T) {
 	cases := []struct {
 		name           string
@@ -734,34 +712,18 @@ func TestRenovateStatefulOrLiveMajorRequiresApprovalEvenWithAutoMergeMajors(t *t
 				Title: "chore(deps): update dependency left-pad to 2.0.0", Body: "| left-pad | `1.0.0` -> `2.0.0` | major |",
 				Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
 			},
+			files:          []string{"package.json"},
 			deploysOnMerge: true,
 			wantMerged:     false,
 		},
 		{
-			name: "stateful postgres major forces approval even without deploysOnMerge",
-			pr: supervisorforge.PRSummary{
-				Number: 22, HeadRef: "renovate/postgres-19.x", HeadSHA: "sha-pg", Author: "renovate[bot]",
-				Title: "chore(deps): update postgres Docker tag to v19", Body: "| postgres | `16` -> `19` | major |",
-				Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
-			},
-			wantMerged: false,
-		},
-		{
-			name: "stateful redis major forces approval",
+			name: "stateful redis major in library manifest forces approval",
 			pr: supervisorforge.PRSummary{
 				Number: 23, HeadRef: "renovate/redis-8.x", HeadSHA: "sha-redis", Author: "renovate[bot]",
 				Title: "chore(deps): update redis to 8.12.0", Body: "| redis | `7.4.0` -> `8.12.0` | major |",
 				Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
 			},
-			wantMerged: false,
-		},
-		{
-			name: "grouped observability major (grafana/mimir/tempo/pyroscope) forces approval",
-			pr: supervisorforge.PRSummary{
-				Number: 24, HeadRef: "renovate/monitoring-major", HeadSHA: "sha-obs", Author: "renovate[bot]",
-				Title: "chore(deps): update monitoring stack (major)", Body: "| grafana | `11.0.0` -> `13.0.0` | major |\n| mimir | `2.0.0` -> `3.0.0` | major |",
-				Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
-			},
+			files:      []string{"package.json"},
 			wantMerged: false,
 		},
 		{

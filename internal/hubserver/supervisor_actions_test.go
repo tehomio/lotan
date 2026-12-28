@@ -2825,6 +2825,7 @@ func TestApprovalRoutesFollowAdminTokenRepoScope(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Renovate merge approvals and server-side execution
 func TestRenovateMergeRefusedDuringRolloutSoakDeployHoldAndForFixOrMajorBypass(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -2842,20 +2843,26 @@ func TestRenovateMergeRefusedDuringRolloutSoakDeployHoldAndForFixOrMajorBypass(t
 		t.Fatal(err)
 	}
 
-	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
-		{
-			Number: 51, Title: "chore(deps): update postgres Docker tag to v19",
-			Body: "| postgres | `16` -> `19` | major |", HeadRef: "renovate/postgres-19.x",
-			HeadSHA: "sha51", Author: "renovate[bot]",
-			ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+	prs := &fakePullRequestsWithFiles{
+		fakePullRequests: &fakePullRequests{open: []supervisorforge.PRSummary{
+			{
+				Number: 51, Title: "chore(deps): update module github.com/spf13/cobra to v2",
+				Body: "| github.com/spf13/cobra | `1.8.0` -> `2.0.0` | major |", HeadRef: "renovate/cobra-2.x",
+				HeadSHA: "sha51", Author: "renovate[bot]",
+				ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+			},
+			{
+				Number: 52, Title: "fix(deps): update left-pad to 1.2.4",
+				Body: "| left-pad | `1.2.3` -> `1.2.4` | patch |", HeadRef: "renovate/left-pad-1.x",
+				HeadSHA: "sha52", Author: "renovate[bot]",
+				ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+			},
+		}},
+		files: map[int][]string{
+			51: {"go.mod", "go.sum"},
+			52: {"package.json"},
 		},
-		{
-			Number: 52, Title: "fix(deps): update left-pad to 1.2.4",
-			Body: "| left-pad | `1.2.3` -> `1.2.4` | patch |", HeadRef: "renovate/left-pad-1.x",
-			HeadSHA: "sha52", Author: "renovate[bot]",
-			ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
-		},
-	}}
+	}
 	bw := newFakeBeadWriter()
 	bw.records["b-rfix"] = beads.Record{
 		ID: "b-rfix", Title: "fix(deps): repair failing checks on Renovate PR #51",
@@ -2897,10 +2904,10 @@ func TestRenovateMergeRefusedDuringRolloutSoakDeployHoldAndForFixOrMajorBypass(t
 		}
 	}
 
-	// 2. Non-admin direct merge of a stateful/live major Renovate PR is refused.
+	// 2. Non-admin direct merge of a library-only major Renovate PR on a DeploysOnMerge repo is refused.
 	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/51/merge", supTok,
 		`{"headSha":"sha51"}`); code != http.StatusConflict || body["error"] != "major-approval-required" {
-		t.Fatalf("supervisor merge of stateful/live major = %d %v, want 409 major-approval-required", code, body)
+		t.Fatalf("supervisor merge of major on deploys-on-merge repo = %d %v, want 409 major-approval-required", code, body)
 	}
 
 	// Put a pending renovate-merge approval card for #51.
@@ -3043,6 +3050,7 @@ func (f *fakePullRequestsWithFiles) PRFiles(_ context.Context, _ hubstore.Repo, 
 	return f.files[number], nil
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Renovate merge approvals and server-side execution
 func TestSupervisorDirectMergeMajorRenovateFailsClosed(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
