@@ -1245,8 +1245,9 @@ func TestAdoptionInheritsEveryFieldASpawnOrAReviveResets(t *testing.T) {
 		{"WorkerStarted", func(s RunState) any { return s.WorkerStarted }, true, false,
 			"a fresh wrapper has not spoken yet; an adopted one may already have"},
 		{"WorkerPID", func(s RunState) any { return int64OrNil(s.WorkerPID) }, int64(42), nil,
-			"a fresh process has reported no pid; an adoption keeps whatever pid its " +
-				"inherited wrapper last reported, which is the pid a terminate call needs"},
+			"a fresh process has reported no pid; an adoption of the same wrapper keeps " +
+				"the pid it last reported, which is the pid a terminate call needs (a different " +
+				"wrapper's adoption drops it)"},
 		{"ExitCode", func(s RunState) any { return int64OrNil(s.ExitCode) }, int64(129), nil,
 			"an adoption genuinely inherits a wrapper that may already have exited"},
 		{"Failure", func(s RunState) any { return s.Failure }, "agent died", "",

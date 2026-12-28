@@ -404,7 +404,9 @@ func foldRunWorktreeReady(state RunState, _ events.Event, data map[string]any, _
 // everything it was going to say, and — when the pane is adopted with no
 // journal at all — never spoke to us in the first place. So an adoption leaves
 // StartedAt and WorkerStarted alone rather than starting a clock nothing is
-// ever going to stop.
+// ever going to stop. WorkerPID follows the wrapper rather than the event
+// name: an adoption keeps it only for the wrapper the run already had, and
+// drops it when the adopted pane wears a different one.
 func foldRunAttached(state RunState, record events.Event, data map[string]any, fold *foldState) RunState {
 	if record.Event == events.RunSpawned {
 		if gen, ok := positiveGeneration(data); ok {
@@ -491,9 +493,10 @@ func foldRunAttached(state RunState, record events.Event, data map[string]any, f
 		state.ExitCode = nil
 		state.Failure = ""
 		// Same rule as ExitCode, same reason: a fresh process has not reported
-		// a pid yet, and an ADOPTION's inherited wrapper keeps whatever pid it
-		// last reported (or none, if it never has) — unless it is a different
-		// wrapper than the run had, which the adoption branch above clears.
+		// a pid yet. An ADOPTION of the wrapper the run already had keeps the
+		// pid that wrapper reported (or none, if it never has); an adoption of
+		// a different wrapper has already dropped it in the adoption branch
+		// above, since that pid belonged to the wrapper being replaced.
 		state.WorkerPID = nil
 		// An adoption inherits nothing here either: the pane was started by a
 		// scheduler whose source this one cannot know, which is precisely the
