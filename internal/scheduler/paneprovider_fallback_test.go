@@ -189,3 +189,43 @@ func TestAgyFallbackRateLimitedExitFeedsLatchOncePerSpawn(t *testing.T) {
 		t.Fatalf("second spawn rate limited: %+v, want a consecutive-429 latch", got)
 	}
 }
+
+// Regression test for lotan-q81xw.6: while agy fallback is active and anthropic
+// is throttled (80%, cap 2), two running google-ai-ultra fallback panes (which
+// run Claude orchestrators) fill anthropic's cap, so choosePaneProvider must
+// not route a third pane to google-ai-ultra or anthropic when a healthy third
+// provider has room.
+func TestAgyFallbackCountsFallbackPanesTowardAnthropicCap(t *testing.T) {
+	orders := &ThrottleOrders{
+		Level:       "80%",
+		AgyFallback: true,
+		Providers: []ProviderOrders{
+			{Provider: events.ProviderAnthropic, Level: "80%", Pct: 80, Discovered: true, Share: 3, Cap: 2},
+			{Provider: events.ProviderGoogleAIUltra, Level: "none", Pct: 12, Discovered: true, Share: 3, Cap: 2},
+			{Provider: paneProviderCodex, Level: "none", Pct: 20, Discovered: true, Share: 3, Cap: 3},
+		},
+	}
+	s := paneProviderScheduler(t, fallbackSettings, orders)
+	for _, id := range []string{"fb-1", "fb-2"} {
+		mustRecord(t, s.Store, id, events.RunClaimed, map[string]any{"bead": id}, events.ActorScheduler)
+		mustRecord(t, s.Store, id, events.RunSpawned, map[string]any{
+			"pane_id": "terminal_" + id, "tab_id": int64(1), "spawn": "s1",
+			events.RunSpawnedProviderKey:    events.ProviderGoogleAIUltra,
+			events.RunSpawnedAgyFallbackKey: true,
+		}, events.ActorScheduler)
+	}
+	board, err := s.Store.LoadBoard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := liveByProvider(board.SlotHolders(), "")
+	if live[events.ProviderAnthropic] != 2 {
+		t.Fatalf("liveByProvider = %v, want anthropic=2 for two agy-fallback panes", live)
+	}
+	got := choosePaneProvider(orders, live, func(string) bool { return true }, []string{
+		events.ProviderAnthropic, events.ProviderGoogleAIUltra, paneProviderCodex,
+	})
+	if got.Provider != paneProviderCodex {
+		t.Fatalf("choosePaneProvider = %+v, want %q once anthropic cap 2 is filled by fallback panes", got, paneProviderCodex)
+	}
+}

@@ -222,3 +222,82 @@ func TestAgyFallbackActivationIsJournaledOnTransition(t *testing.T) {
 		t.Fatalf("activated records = %v, want one manual activation recycling run-1", got)
 	}
 }
+
+// Regression test for lotan-q81xw.6: with max_panes=8, anthropic and
+// google-ai-ultra (1:1), agy fallback active, and anthropic at 80% (share 4,
+// cap 2, force cap 3), fallback panes running a Claude orchestrator must count
+// toward anthropic's cap and hardening force cap rather than letting 8 Claude
+// panes keep running or admitting new panes past cap 2.
+func TestAgyFallbackCountsFallbackPanesTowardAnthropicCapAndHardening(t *testing.T) {
+	obs := func(pct float64) func() throttle.PooledObservation {
+		return func() throttle.PooledObservation {
+			return throttle.PooledObservation{
+				Known: true, Detected: true, Fresh: true, FreshPct: pct, AnyPct: pct,
+				FreshReset: harnessNow.Add(5 * time.Hour), AnyReset: harnessNow.Add(5 * time.Hour), At: harnessNow,
+			}
+		}
+	}
+	tw := fallbackWorld(t, 8, events.ProviderAnthropic, events.ProviderGoogleAIUltra)
+	tw.config.Guardrails.MaxSpawnsPerTick = 8
+	tw.manualLatch()
+	tw.seams.Throttle = throttle.NewFleetController(tw.ledger, []throttle.FleetProvider{
+		{Key: events.ProviderAnthropic, Weight: 1, Observe: obs(80)},
+		{Key: events.ProviderGoogleAIUltra, Weight: 1, Observe: obs(12), Discovered: func() bool { return true }},
+	}, func() time.Time { return harnessNow }, tw.rec.notify)
+
+	// 8 live Claude panes: 3 native anthropic + 5 google-ai-ultra fallback.
+	for i := 1; i <= 3; i++ {
+		tw.fallbackRun(i, events.ProviderAnthropic, "", false)
+	}
+	for i := 4; i <= 8; i++ {
+		tw.fallbackRun(i, events.ProviderGoogleAIUltra, "", true)
+	}
+	tw.rotate()
+
+	if tw.budgets[0] == nil || *tw.budgets[0] != 0 {
+		t.Fatalf("budget at 8 live Claude panes = %s, want 0", fmtBudget(tw.budgets[0]))
+	}
+	o := tw.contexts[0].Throttle
+	if len(o.RequestHandoff) != 5 {
+		t.Fatalf("RequestHandoff count = %d (%+v), want 5 (hardening 8 Claude panes to anthropic force cap 3)", len(o.RequestHandoff), o.RequestHandoff)
+	}
+	for _, h := range o.RequestHandoff {
+		if h.Provider != events.ProviderAnthropic {
+			t.Errorf("handoff target %+v has provider %q, want %q", h, h.Provider, events.ProviderAnthropic)
+		}
+	}
+
+	// With 3 Claude panes remaining (1 native + 2 fallback), cap 2 still holds
+	// admission closed and surfaces the throttle hold reason.
+	tw2 := fallbackWorld(t, 8, events.ProviderAnthropic, events.ProviderGoogleAIUltra)
+	tw2.config.Guardrails.MaxSpawnsPerTick = 8
+	tw2.manualLatch()
+	tw2.seams.Throttle = throttle.NewFleetController(tw2.ledger, []throttle.FleetProvider{
+		{Key: events.ProviderAnthropic, Weight: 1, Observe: obs(80)},
+		{Key: events.ProviderGoogleAIUltra, Weight: 1, Observe: obs(12), Discovered: func() bool { return true }},
+	}, func() time.Time { return harnessNow }, tw2.rec.notify)
+	tw2.fallbackRun(1, events.ProviderAnthropic, "", false)
+	tw2.fallbackRun(2, events.ProviderGoogleAIUltra, "", true)
+	tw2.fallbackRun(3, events.ProviderGoogleAIUltra, "", true)
+	tw2.rotate()
+	if tw2.budgets[0] == nil || *tw2.budgets[0] != 0 {
+		t.Fatalf("budget at 3 live Claude panes = %s, want 0 (cap 2)", fmtBudget(tw2.budgets[0]))
+	}
+	if want := "throttle cap 2 of 8: anthropic 80%"; tw2.contexts[0].Throttle.AdmissionHold != want {
+		t.Fatalf("AdmissionHold = %q, want %q", tw2.contexts[0].Throttle.AdmissionHold, want)
+	}
+
+	// With 1 fallback pane remaining, cap 2 admits at most 1 more pane (not 7).
+	tw3 := fallbackWorld(t, 8, events.ProviderAnthropic, events.ProviderGoogleAIUltra)
+	tw3.config.Guardrails.MaxSpawnsPerTick = 8
+	tw3.manualLatch()
+	tw3.seams.Throttle = throttle.NewFleetController(tw3.ledger, []throttle.FleetProvider{
+		{Key: events.ProviderAnthropic, Weight: 1, Observe: obs(80)},
+		{Key: events.ProviderGoogleAIUltra, Weight: 1, Observe: obs(12), Discovered: func() bool { return true }},
+	}, func() time.Time { return harnessNow }, tw3.rec.notify)
+	tw3.fallbackRun(1, events.ProviderGoogleAIUltra, "", true)
+	tw3.rotate()
+	if tw3.budgets[0] == nil || *tw3.budgets[0] != 1 {
+		t.Fatalf("budget at 1 live fallback pane = %s, want 1 (cap 2)", fmtBudget(tw3.budgets[0]))
+	}
+}
