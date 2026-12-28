@@ -17,6 +17,7 @@ import (
 	"github.com/tehomio/lotan/internal/telemetry/telemetrytest"
 )
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Fleet audit record redaction and bounds
 func TestSanitizeRedactsSecretsAndStripsControlRunes(t *testing.T) {
 	raw := audit.Event{
 		Category: audit.CategoryWorker,
@@ -54,6 +55,7 @@ func TestSanitizeRedactsSecretsAndStripsControlRunes(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Structured fleet audit log records (lotan.fleet.audit/v1)
 func TestOTelSinkExportsSeverityAndStructuredAttributes(t *testing.T) {
 	rec := telemetrytest.Install(t)
 	ctx := context.Background()
@@ -107,6 +109,7 @@ func TestOTelSinkExportsSeverityAndStructuredAttributes(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Structured fleet audit log records (lotan.fleet.audit/v1)
 func TestFileSinkPrivateNDJSONRotationAndSymlinkRefusal(t *testing.T) {
 	dir := t.TempDir()
 

@@ -12,6 +12,8 @@ import (
 	"github.com/tehomio/lotan/internal/throttle"
 )
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Dynamic fleet operational metrics
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Structured fleet audit log records (lotan.fleet.audit/v1)
 func TestFleetControllerAdvanceEmitsScaleMetricsAndAudit(t *testing.T) {
 	rec := telemetrytest.Install(t)
 

@@ -12,6 +12,7 @@ import (
 	"github.com/tehomio/lotan/internal/telemetry/telemetrytest"
 )
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Dynamic fleet operational metrics
 func TestFleetMetricsRecordAndBoundCardinality(t *testing.T) {
 	rec := telemetrytest.Install(t)
 	ctx := context.Background()
