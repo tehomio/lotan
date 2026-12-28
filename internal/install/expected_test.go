@@ -12,12 +12,14 @@ import (
 	"github.com/tehomio/lotan/internal/testutil"
 )
 
-// The user scope carries the payload, the agy supervisor wrappers, the
+// The user scope carries the payload, the agy plugin wrappers of every core
+// skill and workflow, the
 // inlined persona agents and the user render, every core reference absolute
 // under the user core root, and its formulas land in FormulasDir.
 // @spec-ref: openspec/specs/lotan/payload/spec.md#The payload and user renders carry the `context-*` suite and `frontier-research-update`
 // @spec-ref: openspec/specs/lotan/payload/spec.md#The payload carries the default tier ladder
 // @spec-ref: openspec/specs/lotan/cli/spec.md#User-scope installs publish inlined `agy` and Pi persona agents with absolute references
+// @spec-ref: openspec/changes/agy-full-orchestration/specs/lotan/payload/spec.md#User-scope Gemini plugin publishes all core skills and workflows
 func TestExpectedEntriesUserScopeIsAbsoluteAndRendered(t *testing.T) {
 	base, err := payload.Entries()
 	if err != nil {
@@ -45,11 +47,14 @@ func TestExpectedEntriesUserScopeIsAbsoluteAndRendered(t *testing.T) {
 		}
 	}
 	for path, want := range map[string]string{
-		".lotan/workflows/lotan-build.md":                                      core + "/.lotan/",
-		".beads/formulas/lotan-build.formula.toml":                             core + "/.lotan/scripts/report_position.py",
-		".lotan/harness/pi/agents/lotan/build-orchestrator.md":                 core + "/.lotan/",
-		".lotan/harness/gemini/plugins/lotan/skills/lotan-supervisor/SKILL.md": "`" + core + "/.lotan/skills/lotan-supervisor.md`",
-		RenderedPrefix + ".agents/skills/lotan-build/SKILL.md":                 core + "/.lotan/workflows/lotan-build.md",
+		".lotan/workflows/lotan-build.md":                                       core + "/.lotan/",
+		".beads/formulas/lotan-build.formula.toml":                              core + "/.lotan/scripts/report_position.py",
+		".lotan/harness/pi/agents/lotan/build-orchestrator.md":                  core + "/.lotan/",
+		".lotan/harness/gemini/plugins/lotan/skills/lotan-supervisor/SKILL.md":  "`" + core + "/.lotan/skills/lotan-supervisor.md`",
+		".lotan/harness/gemini/plugins/lotan/skills/lotan-build/SKILL.md":       "`" + core + "/.lotan/workflows/lotan-build.md`",
+		".lotan/harness/gemini/plugins/lotan/skills/lotan-research/SKILL.md":    "`" + core + "/.lotan/skills/lotan-research.md`",
+		".lotan/harness/gemini/plugins/lotan/skills/lotan-skill-audit/SKILL.md": "disable-model-invocation: true",
+		RenderedPrefix + ".agents/skills/lotan-build/SKILL.md":                  core + "/.lotan/workflows/lotan-build.md",
 	} {
 		if !bytes.Contains(got[path], []byte(want)) {
 			t.Errorf("%s does not name %q:\n%.400s", path, want, got[path])

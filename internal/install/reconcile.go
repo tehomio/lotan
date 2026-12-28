@@ -709,8 +709,8 @@ func openChildDir(dirFd int, name, prefix string, mode uint32) (fd int, refusal 
 // that still carries the generated marker: a private Pi wrapper below
 // .lotan/pi-resources/ (legacyPiWrapperPattern), a user render output below
 // RenderedPrefix, a Gemini plugin skill wrapper
-// (adapters.UserGeminiSkillWrapperPath) for a skill the payload no longer
-// carries, or a per-repository overlay agy agent (agy-ovl-*) whose overlay or
+// (adapters.UserGeminiSkillWrapperPath) for a skill or workflow the payload
+// no longer carries, or a per-repository overlay agy agent (agy-ovl-*) whose overlay or
 // repository went away. Each removed path joins rep.Retired and
 // leaves rep.Unexpected. An unmarked agy-ovl-* file is never removed: it stays
 // Unexpected for verify to report. No symlink is followed.
