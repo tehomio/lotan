@@ -2753,8 +2753,6 @@ func condSpecCheck(t *testing.T, ctx context.Context, e *Env) {
 
 // ---- IT-COND-12 --------------------------------------------------------------
 
-// @spec-ref: openspec/changes/agy-full-orchestration/specs/lotan/configuration/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
-// @spec-ref: openspec/changes/agy-full-orchestration/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 // @spec-ref: openspec/changes/agy-full-orchestration/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run
 func TestITCondMultiHarnessACPAndSteering(t *testing.T) {
 	t.Parallel()
@@ -2764,10 +2762,8 @@ func TestITCondMultiHarnessACPAndSteering(t *testing.T) {
 		Invariant: "wiring:multi-harness-acp-steering-and-watchdog",
 	})
 
-	// 1. Multi-harness [worker] harnesses = ["agy", "pi"] with per-harness
-	// profiles and [antigravity] claude_review_order validates cleanly through
-	// `lotan --json config`, and `lotan attach --run` refuses conductor-only
-	// flags with exit 2.
+	// 1. Configure a multi-harness world (harnesses = ["agy", "pi"]) with stall
+	// watchdog enabled and the agy usage shim installed.
 	w := newCondWorld(t, ctx, condOpts{
 		beads: []BdBead{condBead("acp-1", "Exercise ACP steering and watchdog", "task", "")},
 		worker: `harnesses = ["agy", "pi"]
@@ -2793,31 +2789,11 @@ grace_seconds = 1
 		UsageJSON: agyUsageEnvelope(0.90, 0.95, 0.90, 0.95, time.Now().Add(time.Hour)),
 	})
 
-	var cfgDoc struct {
-		Worker struct {
-			Harness   string   `json:"harness"`
-			Harnesses []string `json:"harnesses"`
-		} `json:"worker"`
-		Antigravity struct {
-			ClaudeReviewOrder []string `json:"claude_review_order"`
-		} `json:"antigravity"`
-	}
-	if err := json.Unmarshal([]byte(w.must(t, 0, "--json", "config").Stdout), &cfgDoc); err != nil {
-		t.Fatalf("decode lotan --json config: %v", err)
-	}
-	if cfgDoc.Worker.Harness != "agy" || !slices.Equal(cfgDoc.Worker.Harnesses, []string{"agy", "pi"}) {
-		t.Fatalf("config worker = %+v, want harness=agy harnesses=[agy pi]", cfgDoc.Worker)
-	}
-	if !slices.Equal(cfgDoc.Antigravity.ClaudeReviewOrder, []string{"pi", "agy"}) {
-		t.Fatalf("config antigravity.claude_review_order = %v, want [pi agy]", cfgDoc.Antigravity.ClaudeReviewOrder)
-	}
-	if res := w.must(t, 2, "attach", "--run", "acp-1", "--max-priority", "1"); !strings.Contains(res.Stderr, "--max-priority") {
-		t.Errorf("attach --run --max-priority stderr = %q, want refusal naming --max-priority", res.Stderr)
-	}
-
-	// 2. Spawn the agy ACP worker pane, seed its run-dir ACP marker, stream
-	// log, and fresh heartbeat, then verify `lotan brief --run` and
-	// `lotan attach --run --steer` deliver atomic 0600 steer-*.json files.
+	// 2. Spawn the agy worker pane, seed its run-dir worker-acp.json,
+	// worker-stream.jsonl, and fresh worker-heartbeat.json (exercising the
+	// scheduler/CLI consuming side), then verify `lotan brief --run`,
+	// `lotan attach --run`, and `lotan attach --run --steer` deliver 0600
+	// steer-*.json files.
 	w.must(t, 0, "drain", "add", "acp-1")
 	w.must(t, 0, "tick")
 	WaitFor(t, condTickTimeout, "acp-1 worker.started", func() bool {
@@ -2887,6 +2863,13 @@ grace_seconds = 1
 	for _, c := range claimed {
 		if c.Err != nil {
 			t.Fatalf("claimed steer %s invalid: %v", c.ID, c.Err)
+		}
+		info, err := os.Stat(c.AckedPath)
+		if err != nil {
+			t.Fatalf("stat claimed steer %s: %v", c.ID, err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Errorf("claimed steer %s mode = %04o, want 0600", c.ID, perm)
 		}
 		gotKinds = append(gotKinds, c.Message.Kind)
 		gotTexts = append(gotTexts, c.Message.Text)

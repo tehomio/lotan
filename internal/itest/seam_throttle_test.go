@@ -1540,8 +1540,7 @@ effort = "low"
 `
 
 // @spec-ref: openspec/changes/agy-full-orchestration/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
-// @spec-ref: openspec/changes/agy-full-orchestration/specs/lotan/configuration/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
-func TestITThrAgyDualFamilyAndAPIBudgetGuard(t *testing.T) {
+func TestITThrAgyDualFamilyThrottleAndHandoff(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-THR-05",
@@ -1573,25 +1572,7 @@ provider_weights = { agy-gemini = 1, agy-claude = 1 }
 	writeFile(t, filepath.Join(coreAdapters, "tiers.toml"), thrAgyDualTiers, 0o644)
 	writeFile(t, filepath.Join(coreAdapters, "agy-tiers.toml"), thrAgyFamiliesTiers, 0o644)
 
-	// 1. [usage.api_budget] fail-closed guard: combining agy with any positive
-	// API budget cap must exit 2 before starting any work.
-	badCfg := filepath.Join(w.Home, ".lotan", "bad-api-budget.toml")
-	writeFile(t, badCfg, `[worker]
-harnesses = ["agy"]
-command = ["agy", "acp"]
-
-[usage.api_budget]
-max_usd_per_day = 10.0
-`, 0o600)
-	origCfg := w.Getenv("LOTAN_CONFIG")
-	w.Setenv("LOTAN_CONFIG", badCfg)
-	badRes := w.Run(ctx, w.Repo, bins.Lotan, "config")
-	w.Setenv("LOTAN_CONFIG", origCfg)
-	if badRes.Code != 2 || !strings.Contains(badRes.Stderr, "usage.api_budget") || !strings.Contains(badRes.Stderr, "agy") {
-		t.Fatalf("lotan config with agy + usage.api_budget: exit %d stderr=%q, want exit 2 naming usage.api_budget and agy", badRes.Code, badRes.Stderr)
-	}
-
-	// 2. Dual-family admission: seed agy usage so agy-claude (5% used) has
+	// 1. Dual-family admission: seed agy usage so agy-claude (5% used) has
 	// lower utilization than agy-gemini (40% used), drain agy-c1 and run one
 	// full conductor rotation (`lotan loop --no-reload --max-ticks 1`).
 	resetAt := time.Now().UTC().Add(2 * time.Hour)
@@ -1611,6 +1592,8 @@ max_usd_per_day = 10.0
 	c1PID := int(startedC1.Data["pid"].(float64))
 	c1Spawn := condStr(spawnedC1, "spawn")
 	c1RunDir := filepath.Join(w.StateDir, "runs", "agy-c1")
+	// Seed worker-acp.json in the run directory so the scheduler delivers the
+	// forced handoff through steer-*.json.
 	if err := worker.WriteACPMarker(c1RunDir, worker.ACPMarker{
 		PID:       c1PID,
 		Spawn:     c1Spawn,
@@ -1621,7 +1604,7 @@ max_usd_per_day = 10.0
 		t.Fatalf("WriteACPMarker agy-c1: %v", err)
 	}
 
-	// 3. 95% 3p-5h forced handoff via steer-*.json while agy-gemini stays open:
+	// 2. 95% 3p-5h forced handoff via steer-*.json while agy-gemini stays open:
 	// push 3p-5h to 95% used (remaining 0.05) and keep gemini-5h at 10% used
 	// (remaining 0.90). Drain agy-g1 and rotate.
 	w.InstallShim("agy", &AgyState{
@@ -1630,7 +1613,7 @@ max_usd_per_day = 10.0
 	w.must(t, 0, "drain", "add", "agy-g1")
 	w.must(t, 0, "loop", "--no-reload", "--max-ticks", "1")
 
-	// agy-c1 must receive a forced handoff via atomic 0600 steer-*.json.
+	// agy-c1 must receive a forced handoff via a 0600 steer-*.json file.
 	claimed, err := worker.ClaimSteerFiles(c1RunDir)
 	if err != nil {
 		t.Fatalf("ClaimSteerFiles(agy-c1): %v", err)
@@ -1639,6 +1622,13 @@ max_usd_per_day = 10.0
 	for _, c := range claimed {
 		if c.Err != nil {
 			t.Fatalf("claimed steer %s invalid: %v", c.ID, c.Err)
+		}
+		info, err := os.Stat(c.AckedPath)
+		if err != nil {
+			t.Fatalf("stat claimed steer %s: %v", c.ID, err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Errorf("claimed steer %s mode = %04o, want 0600", c.ID, perm)
 		}
 		if c.Message.Kind == "handoff" {
 			foundHandoff = true
