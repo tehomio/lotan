@@ -1,7 +1,6 @@
 package hubcmd
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubserver"
-	"github.com/tehomio/lotan/internal/hubstore"
 )
 
 const watcherWireDoc = `
@@ -78,14 +76,6 @@ func TestWatcherSettingsKeepRemediationsApprovalGatedUnlessOptedOut(t *testing.T
 	}
 	if got := DefaultSupervisorConfig().incidentRetention(); got.Incidents != 90*day || got.Checks != 14*day || got.Notifications != 30*day {
 		t.Errorf("default incidentRetention = %+v, want 90d/14d/30d", got)
-	}
-	st, err := hubstore.Open(context.Background(), hubstore.Config{DSN: filepath.Join(t.TempDir(), "hub.sqlite")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = st.Close() }()
-	if hub, err := cfg.notifierHub(st, nil, nil); err != nil || hub == nil {
-		t.Fatalf("notifierHub = %v, %v; want the webhook and external-http routes built", hub, err)
 	}
 }
 

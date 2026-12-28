@@ -674,13 +674,9 @@ func TestIncidentLedgerIsPrunedAtStartAndOnEveryTick(t *testing.T) {
 	ns := NewNotifyStore(openTestStore(t))
 	clock := &testClock{now: time.Now().UTC()}
 	ticks := make(chan time.Time)
-	startServer(t, Options{
-		AuthToken: testToken, Store: ns, Now: clock.Now, IncidentPruneTicks: ticks,
-		IncidentRetention: hubstore.IncidentRetention{Incidents: time.Hour},
-	})
-	resolved := func(fp string) string {
+	resolved := func(fp string, seen time.Time) string {
 		t.Helper()
-		up, err := ns.UpsertIncident(ctx, hubstore.Incident{LastSeenAt: time.Now().UTC(), HubRepoID: ownRepo, Fingerprint: fp, Source: "patrol", SourceKind: "probe", Severity: "sev3", Title: fp})
+		up, err := ns.UpsertIncident(ctx, hubstore.Incident{LastSeenAt: seen, HubRepoID: ownRepo, Fingerprint: fp, Source: "patrol", SourceKind: "probe", Severity: "sev3", Title: fp})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -689,6 +685,12 @@ func TestIncidentLedgerIsPrunedAtStartAndOnEveryTick(t *testing.T) {
 		}
 		return up.Incident.IncidentID
 	}
+	// Already expired before the server starts: only the startup pass can remove it.
+	atStart := resolved("old-start", clock.Now().Add(-2*time.Hour))
+	startServer(t, Options{
+		AuthToken: testToken, Store: ns, Now: clock.Now, IncidentPruneTicks: ticks,
+		IncidentRetention: hubstore.IncidentRetention{Incidents: time.Hour},
+	})
 	gone := func(id string) bool {
 		_, err := ns.GetIncident(ctx, id)
 		return err != nil
@@ -696,7 +698,10 @@ func TestIncidentLedgerIsPrunedAtStartAndOnEveryTick(t *testing.T) {
 	// A send completes only once the prune loop finished a pass and waits
 	// for the next tick.
 	ticks <- time.Time{}
-	first := resolved("old-1")
+	if !gone(atStart) {
+		t.Fatal("a resolved incident past its retention survived the startup prune")
+	}
+	first := resolved("old-1", clock.Now())
 	live, err := ns.UpsertIncident(ctx, hubstore.Incident{LastSeenAt: time.Now().UTC(), HubRepoID: ownRepo, Fingerprint: "live", Source: "patrol", SourceKind: "probe", Severity: "sev3", Title: "live"})
 	if err != nil {
 		t.Fatal(err)

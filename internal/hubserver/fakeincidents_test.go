@@ -22,7 +22,6 @@ type fakeIncidentBackend struct {
 	// runCheckErr and remediateErr are returned by RunCheck and Remediate.
 	runCheckErr, remediateErr error
 	calls                     []string
-	remediateParams           []map[string]any
 }
 
 func newFakeIncidentBackend(st hubstore.Store) *fakeIncidentBackend {
@@ -75,7 +74,6 @@ func (f *fakeIncidentBackend) Remediate(_ context.Context, id, actor string, par
 	f.record("remediate %s by %s", id, actor)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.remediateParams = append(f.remediateParams, params)
 	return f.remediateErr
 }
 
