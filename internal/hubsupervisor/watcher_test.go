@@ -1,0 +1,695 @@
+package hubsupervisor_test
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/defects"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/watcher"
+)
+
+// watchEnv is the incident engine over a real hub store: a WatchDispatcher
+// with fake runner streams, a NotifierHub with one recording notifier, Tier 2
+// beads in a fake Dolt tracker, and a Host routing approvals and wakes, all
+// on one injected clock.
+type watchEnv struct {
+	t       *testing.T
+	ctx     context.Context
+	st      hubstore.Store
+	clock   *fakeClock
+	d       *hubsupervisor.WatchDispatcher
+	c       *hubsupervisor.WatcherCoordinator
+	host    *hubsupervisor.Host
+	notes   *fakeNotifier
+	tracker *fakeDoltTracker
+	sink    *fakeSink
+}
+
+var watchStart = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+func newWatchEnv(t *testing.T, s hubsupervisor.WatcherSettings, quiet hubsupervisor.QuietHours) *watchEnv {
+	t.Helper()
+	st := newStore(t)
+	clock := &fakeClock{now: watchStart}
+	d := hubsupervisor.NewWatchDispatcher(hubsupervisor.WatchDispatcherOptions{Now: clock.Now})
+	notes := &fakeNotifier{name: "ops"}
+	reg := watcher.NewRegistry()
+	if err := reg.Register(notes); err != nil {
+		t.Fatal(err)
+	}
+	nh := hubsupervisor.NewNotifierHub(hubsupervisor.NotifierHubOptions{
+		Routes:     map[string]hubsupervisor.NotifierRoute{"ops": {Enabled: true, Plugin: "ops", RepeatInterval: time.Hour}},
+		QuietHours: quiet, Plugins: reg, Store: st, Now: clock.Now,
+	})
+	tracker := newFakeDoltTracker("r1")
+	c, err := hubsupervisor.NewWatcherCoordinator(hubsupervisor.WatcherCoordinatorOptions{
+		Settings: s, Store: st, Dispatcher: d, Notifier: nh, Now: clock.Now,
+		Beads: &hubsupervisor.DoltIncidentBeads{Repos: st, Trackers: func(hubstore.Repo) (hubsupervisor.IncidentBeadTracker, error) { return tracker, nil }},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := &fakeSink{}
+	host := newHost(t, hubsupervisor.Options{Incidents: c, Sink: sink, Now: clock.Now})
+	return &watchEnv{t: t, ctx: context.Background(), st: st, clock: clock, d: d, c: c, host: host, notes: notes, tracker: tracker, sink: sink}
+}
+
+func (e *watchEnv) tick() {
+	e.t.Helper()
+	if err := e.c.Tick(e.ctx); err != nil {
+		e.t.Fatalf("Tick: %v", err)
+	}
+}
+
+// lastJob is the newest job of kind sent to r whose spec names check (any
+// check when empty).
+func (e *watchEnv) lastJob(r *fakeWatchRunner, kind, check string) *hubpb.WatchJob {
+	e.t.Helper()
+	jobs := r.jobs(kind)
+	for i := len(jobs) - 1; i >= 0; i-- {
+		spec, err := watcher.DecodeJobSpec(jobs[i].GetSpecJson())
+		if err != nil {
+			e.t.Fatalf("job spec: %v", err)
+		}
+		if check == "" || spec.Check == check {
+			return jobs[i]
+		}
+	}
+	e.t.Fatalf("no %s job for %q sent to %s", kind, check, r.clientID)
+	return nil
+}
+
+func (e *watchEnv) report(r *fakeWatchRunner, job *hubpb.WatchJob, res *hubpb.WatchJobResult) {
+	res.JobId, res.Attempt = job.GetJobId(), job.GetAttempt()
+	e.d.JobResult(e.ctx, r.clientID, r.session, res)
+}
+
+// probe dispatches the due checks and reports status for check.
+func (e *watchEnv) probe(r *fakeWatchRunner, check, status string, res *hubpb.WatchJobResult) {
+	e.t.Helper()
+	e.tick()
+	if res == nil {
+		res = &hubpb.WatchJobResult{}
+	}
+	res.Status = status
+	e.report(r, e.lastJob(r, watcher.JobKindProbe, check), res)
+}
+
+func (e *watchEnv) incident(fp string) hubstore.Incident {
+	e.t.Helper()
+	in, err := e.st.GetIncidentByFingerprint(e.ctx, repoID, fp)
+	if err != nil {
+		e.t.Fatalf("incident %s: %v", fp, err)
+	}
+	return in
+}
+
+func (e *watchEnv) events(incidentID, kind string) []hubstore.IncidentEvent {
+	e.t.Helper()
+	all, err := e.st.ListIncidentEvents(e.ctx, incidentID, 0)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var out []hubstore.IncidentEvent
+	for _, ev := range all {
+		if ev.Kind == kind {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func (e *watchEnv) cards() []hubstore.Approval {
+	e.t.Helper()
+	cards, err := e.st.ListApprovals(e.ctx, hubstore.ApprovalFilter{HubRepoID: repoID, Kind: hubsupervisor.IncidentRemediateKind})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return cards
+}
+
+func (e *watchEnv) decide(card hubstore.Approval, status, by string) {
+	e.t.Helper()
+	if err := e.st.ResolveApproval(e.ctx, hubstore.ApprovalDecision{ApprovalID: card.ApprovalID, Status: status, DecidedBy: by, Now: e.clock.Now()}); err != nil {
+		e.t.Fatal(err)
+	}
+	decided, err := e.st.GetApproval(e.ctx, card.ApprovalID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.host.ApprovalDecided(e.ctx, decided)
+}
+
+var inCluster = []string{"in-cluster"}
+
+func watchCheck(service string) hubsupervisor.WatchCheck {
+	return hubsupervisor.WatchCheck{
+		Enabled: true, Repo: repoID, Service: service, Plugin: "http", RunnerTags: inCluster,
+		Interval: time.Minute, FailureThreshold: 1, Severity: "sev3",
+	}
+}
+
+func syncPlaybook() hubsupervisor.WatchRemediation {
+	return hubsupervisor.WatchRemediation{
+		Enabled: true, Repo: repoID, Plugin: "http", Action: "arr_command", RunnerTags: inCluster,
+		Cooldown: 30 * time.Minute, BackoffMultiplier: 2, MaxAttemptsPerWindow: 2, AttemptWindow: 6 * time.Hour,
+		CircuitBreakerDuration: 12 * time.Hour,
+		AllowedParams:          watcher.ParamSchema{"download_id": {Type: watcher.ParamTypeString, Required: true, Pattern: "^[a-f0-9]{16}$"}},
+	}
+}
+
+const goodParams = `{"remediation_params":{"download_id":"0123456789abcdef"}}`
+
+func TestWatchJobsMatchRunnerAndTimeOutWithoutBlindRetry(t *testing.T) {
+	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: true, Checks: map[string]hubsupervisor.WatchCheck{"api": watchCheck("api")}}, hubsupervisor.QuietHours{})
+	foreign := attachWatchRunner(e.d, "run-foreign", "other/repo", inCluster, []string{"http"})
+	untagged := attachWatchRunner(e.d, "run-lan", repoID, []string{"lan"}, []string{"http"})
+	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
+
+	e.tick()
+	if len(foreign.jobs("")) != 0 || len(untagged.jobs("")) != 0 {
+		t.Fatal("a job went to a runner of another repository or without the check's runner tags")
+	}
+	job := e.lastJob(r, watcher.JobKindProbe, "api")
+	if job.GetHubRepoId() != repoID || job.GetPlugin() != "http" || job.GetDeadlineAt() == "" {
+		t.Fatalf("job = %v; want a deadline-bound http probe of %s", job, repoID)
+	}
+
+	// No result: the deadline aborts the job; nothing is re-sent before the
+	// check's next interval.
+	e.clock.Advance(46 * time.Second)
+	e.tick()
+	if a := r.aborts(); len(a) != 1 || a[0].GetJobId() != job.GetJobId() {
+		t.Fatalf("aborts = %v; want the timed-out job aborted", a)
+	}
+	latest, ok, err := e.st.LatestIncidentCheck(e.ctx, repoID, "api")
+	if err != nil || !ok || latest.Status != "timeout" {
+		t.Fatalf("latest check = %+v %v %v; want a timeout row", latest, ok, err)
+	}
+	if n := len(r.jobs(watcher.JobKindProbe)); n != 1 {
+		t.Fatalf("probe jobs = %d; want no immediate retry", n)
+	}
+	// A late result for the aborted job is dropped.
+	e.report(r, job, &hubpb.WatchJobResult{Status: "failing"})
+	if in, err := e.st.GetIncidentByFingerprint(e.ctx, repoID, "check:api"); err == nil {
+		t.Fatalf("a late result opened incident %+v", in)
+	}
+	// A job the runner holds that the hub does not know is aborted.
+	e.d.RunnerCapacity(e.ctx, r.clientID, r.session, &hubpb.WatchRunnerCapacity{FreeSlots: 1, ActiveJobIds: []string{"from-before-restart"}})
+	if a := r.aborts(); len(a) != 2 || a[1].GetJobId() != "from-before-restart" {
+		t.Fatalf("aborts = %v; want the unknown job aborted", a)
+	}
+}
+
+func TestRestartReconcilesExpiredRemediationToAbortedAndEscalates(t *testing.T) {
+	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Remediations: map[string]hubsupervisor.WatchRemediation{"sync": syncPlaybook()}}, hubsupervisor.QuietHours{})
+	up, err := e.st.UpsertIncident(e.ctx, hubstore.Incident{HubRepoID: repoID, Fingerprint: "check:api", Source: "api", SourceKind: "probe",
+		Severity: "sev2", Status: "remediating", Title: "api failing", LastSeenAt: watchStart.Add(-time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := watchStart.Add(-time.Minute)
+	if err := e.st.UpsertIncidentAction(e.ctx, hubstore.IncidentAction{ActionID: "a1", IncidentID: up.Incident.IncidentID, HubRepoID: repoID,
+		Playbook: "sync", Plugin: "http", TargetRef: "api", Tier: 1, Status: "dispatched", JobID: "old-job", StartedAt: watchStart.Add(-10 * time.Minute),
+		DeadlineAt: &deadline}); err != nil {
+		t.Fatal(err)
+	}
+	// The hub restarted: the fresh coordinator never saw the job.
+	e.tick()
+	act, err := e.st.GetIncidentAction(e.ctx, "a1")
+	if err != nil || act.Status != "aborted" {
+		t.Fatalf("action = %+v, %v; want aborted", act, err)
+	}
+	in := e.incident("check:api")
+	if in.Status != "escalated" || in.BeadID == "" || in.CircuitOpenUntil == nil {
+		t.Fatalf("incident = %+v; want escalated to a bead with its circuit open", in)
+	}
+	e.tick()
+	if open, _ := e.tracker.Unfinished(); len(open) != 1 {
+		t.Fatalf("beads = %v; want exactly one", open)
+	}
+}
+
+func TestTier1PlaybookOpensOneCardAndDispatchesOnlyAfterApproval(t *testing.T) {
+	chk := watchCheck("prowlarr")
+	chk.Remediation = "sync"
+	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: true,
+		Checks: map[string]hubsupervisor.WatchCheck{"prowlarr": chk}, Remediations: map[string]hubsupervisor.WatchRemediation{"sync": syncPlaybook()}}, hubsupervisor.QuietHours{})
+	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
+
+	e.probe(r, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: goodParams})
+	e.clock.Advance(time.Minute)
+	e.probe(r, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: goodParams})
+
+	in := e.incident("check:prowlarr")
+	cards := e.cards()
+	if in.Status != "awaiting_approval" || len(cards) != 1 || in.ApprovalID != cards[0].ApprovalID {
+		t.Fatalf("incident %s with cards %v; want awaiting_approval on exactly one card", in.Status, cards)
+	}
+	if want := in.IncidentID + ":sync:1"; cards[0].TargetRef != want {
+		t.Fatalf("card target_ref = %q; want %q", cards[0].TargetRef, want)
+	}
+	if len(r.jobs(watcher.JobKindRemediate)) != 0 {
+		t.Fatal("a remediation ran before approval")
+	}
+	if got := e.notes.got(hubsupervisor.NotifyApprovalPending); len(got) != 1 || got[0].ApprovalID != cards[0].ApprovalID {
+		t.Fatalf("approval_pending notifications = %v; want one for the card", got)
+	}
+
+	e.decide(cards[0], hubstore.ApprovalApproved, "oidc:admin")
+	jobs := r.jobs(watcher.JobKindRemediate)
+	if len(jobs) != 1 || jobs[0].GetApprovalId() != cards[0].ApprovalID {
+		t.Fatalf("remediate jobs = %v; want one carrying the approval", jobs)
+	}
+	spec, _ := watcher.DecodeJobSpec(jobs[0].GetSpecJson())
+	if spec.Action != "arr_command" || spec.Params["download_id"] != "0123456789abcdef" || spec.AllowedParams["download_id"].Pattern == "" {
+		t.Fatalf("remediate spec = %+v; want the action, validated params and the allowlist", spec)
+	}
+	e.report(r, jobs[0], &hubpb.WatchJobResult{Status: "ok", PreCheckPassed: true, PostVerifyPassed: true})
+
+	in = e.incident("check:prowlarr")
+	acts, _ := e.st.ListIncidentActions(e.ctx, hubstore.IncidentActionFilter{IncidentID: in.IncidentID})
+	if in.Status != "resolved" || len(acts) != 1 || acts[0].Status != "succeeded" || acts[0].Actor != "oidc:admin" {
+		t.Fatalf("incident %s, actions %+v; want resolved by one succeeded action", in.Status, acts)
+	}
+	audit, _ := e.st.ListAudit(e.ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: hubsupervisor.AuditIncidentRemediate})
+	if len(audit) != 1 || audit[0].Outcome != hubstore.AuditOK {
+		t.Fatalf("audit = %+v; want the dispatch audited", audit)
+	}
+	if len(e.notes.got(hubsupervisor.NotifyIncidentResolved)) != 1 {
+		t.Fatal("want one incident_resolved notification")
+	}
+}
+
+func TestRejectedCardEscalatesToOneTier2BeadWithoutDispatch(t *testing.T) {
+	chk := watchCheck("prowlarr")
+	chk.Remediation = "sync"
+	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: true,
+		Checks: map[string]hubsupervisor.WatchCheck{"prowlarr": chk}, Remediations: map[string]hubsupervisor.WatchRemediation{"sync": syncPlaybook()}}, hubsupervisor.QuietHours{})
+	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
+	e.probe(r, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: goodParams})
+
+	e.decide(e.cards()[0], hubstore.ApprovalRejected, "operator-1")
+	e.host.ApprovalDecided(e.ctx, e.cards()[0]) // a repeated decision is harmless
+
+	if n := len(r.jobs(watcher.JobKindRemediate)); n != 0 {
+		t.Fatalf("remediate jobs = %d; want none after a rejection", n)
+	}
+	in := e.incident("check:prowlarr")
+	acts, _ := e.st.ListIncidentActions(e.ctx, hubstore.IncidentActionFilter{IncidentID: in.IncidentID})
+	open, _ := e.tracker.Unfinished()
+	if in.Status != "escalated" || len(acts) != 1 || acts[0].Status != "rejected" || len(open) != 1 || open[0].ID != in.BeadID {
+		t.Fatalf("incident %+v, actions %+v, beads %v; want escalated to one bead with a rejected action", in, acts, open)
+	}
+	if got := e.notes.got(hubsupervisor.NotifyIncidentEscalated); len(got) != 1 {
+		t.Fatalf("incident_escalated notifications = %v; want one", got)
+	}
+	if !slices.ContainsFunc(e.sink.got(), func(w *hubpb.SupervisorWake) bool { return w.GetKind() == hubsupervisor.WakeIncidentEscalated }) {
+		t.Fatal("want an incident-escalated supervisor wake")
+	}
+}
+
+func TestOptInPlaybookRunsUnattendedAndFailureTripsTheCircuit(t *testing.T) {
+	chk := watchCheck("prowlarr")
+	chk.Remediation = "sync"
+	pb := syncPlaybook()
+	pb.Unattended = true
+	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: true,
+		Checks: map[string]hubsupervisor.WatchCheck{"prowlarr": chk}, Remediations: map[string]hubsupervisor.WatchRemediation{"sync": pb}}, hubsupervisor.QuietHours{})
+	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
+
+	e.probe(r, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: goodParams})
+	if len(e.cards()) != 0 {
+		t.Fatal("an opted-in playbook opened an approval card")
+	}
+	jobs := r.jobs(watcher.JobKindRemediate)
+	if len(jobs) != 1 || jobs[0].GetApprovalId() != "" {
+		t.Fatalf("remediate jobs = %v; want one unattended dispatch", jobs)
+	}
+	e.report(r, jobs[0], &hubpb.WatchJobResult{Status: "failing", PreCheckPassed: true, PostVerifyPassed: false})
+
+	in := e.incident("check:prowlarr")
+	if in.Status != "escalated" || in.CircuitOpenUntil == nil || !in.CircuitOpenUntil.Equal(watchStart.Add(12*time.Hour)) || in.BeadID == "" {
+		t.Fatalf("incident = %+v; want escalated with a 12h circuit and a bead", in)
+	}
+	// Recovery and a new failure inside the breaker: no further Tier 1, the
+	// same single bead.
+	e.clock.Advance(time.Minute)
+	e.probe(r, "prowlarr", "ok", nil)
+	e.clock.Advance(time.Hour)
+	e.probe(r, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: goodParams})
+	if n := len(r.jobs(watcher.JobKindRemediate)); n != 1 {
+		t.Fatalf("remediate jobs = %d; want the open circuit to block a second", n)
+	}
+	if open, _ := e.tracker.Unfinished(); len(open) != 1 {
+		t.Fatalf("beads = %v; want one", open)
+	}
+}
+
+func TestUnlistedRemediationParamsAreRefusedBeforeAnyCard(t *testing.T) {
+	chk := watchCheck("prowlarr")
+	chk.Remediation = "sync"
+	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: true,
+		Checks: map[string]hubsupervisor.WatchCheck{"prowlarr": chk}, Remediations: map[string]hubsupervisor.WatchRemediation{"sync": syncPlaybook()}}, hubsupervisor.QuietHours{})
+	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
+	e.probe(r, "prowlarr", "failing", &hubpb.WatchJobResult{EvidenceJson: `{"remediation_params":{"download_id":"x; rm -rf /","extra":1}}`})
+
+	if len(e.cards()) != 0 || len(r.jobs(watcher.JobKindRemediate)) != 0 {
+		t.Fatal("malformed parameters reached a card or a job")
+	}
+	audit, _ := e.st.ListAudit(e.ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: hubsupervisor.AuditIncidentRemediate})
+	if len(audit) != 1 || audit[0].Outcome != hubstore.AuditDenied {
+		t.Fatalf("audit = %+v; want one denied entry", audit)
+	}
+}
+
+func TestBlastRadiusGroupsTheStormUnderTheRootIncident(t *testing.T) {
+	sonarr := watchCheck("sonarr")
+	sonarr.Remediation = "sync"
+	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: true,
+		Checks:       map[string]hubsupervisor.WatchCheck{"sonarr": sonarr, "postgres": watchCheck("postgres"), "prowlarr": watchCheck("prowlarr")},
+		Remediations: map[string]hubsupervisor.WatchRemediation{"sync": syncPlaybook()},
+		Topology: hubsupervisor.WatcherTopology{StormWindow: 5 * time.Minute, Services: map[string][]string{
+			"sonarr": {"prowlarr", "postgres"}, "prowlarr": {"postgres"},
+		}},
+	}, hubsupervisor.QuietHours{})
+	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
+
+	// A child fails first and opens its card; its root fails within the
+	// storm window and adopts it; a second child then fails under the root.
+	e.probe(r, "sonarr", "failing", &hubpb.WatchJobResult{EvidenceJson: goodParams})
+	e.clock.Advance(time.Minute)
+	e.probe(r, "postgres", "failing", nil)
+	e.clock.Advance(time.Minute)
+	e.probe(r, "prowlarr", "failing", nil)
+
+	root := e.incident("check:postgres")
+	for _, fp := range []string{"check:sonarr", "check:prowlarr"} {
+		if in := e.incident(fp); in.ParentIncidentID != root.IncidentID || len(e.events(in.IncidentID, "correlated")) != 1 {
+			t.Fatalf("%s parent = %q; want root %s with a correlated event", fp, in.ParentIncidentID, root.IncidentID)
+		}
+	}
+	cards := e.cards()
+	if len(cards) != 1 || cards[0].Status != hubstore.ApprovalWithdrawn {
+		t.Fatalf("cards = %+v; want the adopted child's card withdrawn", cards)
+	}
+	if opened := e.notes.got(hubsupervisor.NotifyIncidentOpened); len(opened) != 2 || opened[1].IncidentID != root.IncidentID {
+		t.Fatalf("incident_opened = %v; want the first child and the root only", opened)
+	}
+
+	// The root resolves: the children are unlinked and re-evaluated.
+	e.clock.Advance(time.Minute)
+	e.probe(r, "postgres", "ok", nil)
+	if in := e.incident("check:prowlarr"); in.ParentIncidentID != "" {
+		t.Fatalf("child parent after root resolved = %q; want unlinked", in.ParentIncidentID)
+	}
+	e.probe(r, "prowlarr", "failing", nil)
+	if opened := e.notes.got(hubsupervisor.NotifyIncidentOpened); len(opened) != 3 {
+		t.Fatalf("incident_opened = %d; want the re-evaluated child to notify", len(opened))
+	}
+}
+
+func TestNewRootIncidentCorrelatesHubAndProviderChanges(t *testing.T) {
+	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: true, ChangeLookback: time.Hour, ChangeProviders: []string{"k8s_cluster"},
+		Providers: map[string]hubsupervisor.WatchProvider{"k8s_cluster": {Plugin: "k8s", RunnerTags: inCluster}},
+		Checks:    map[string]hubsupervisor.WatchCheck{"api": watchCheck("api")}}, hubsupervisor.QuietHours{})
+	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http", "k8s"})
+	for _, a := range []hubstore.AuditEntry{
+		{At: watchStart.Add(-20 * time.Minute), Action: "deploy.exec", Target: "api@abc123", Outcome: hubstore.AuditOK, HubRepoID: repoID},
+		{At: watchStart.Add(-3 * time.Hour), Action: "pr.merge", Target: "#9", Outcome: hubstore.AuditOK, HubRepoID: repoID},
+	} {
+		if _, err := e.st.AppendAudit(e.ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.probe(r, "api", "failing", nil)
+	change := e.lastJob(r, watcher.JobKindChangeQuery, "")
+	ev, _ := json.Marshal(watcher.ChangeQueryResult{Changes: []watcher.ChangeRecord{{
+		Kind: "HelmRelease", Namespace: "media", Name: "api", Revision: "v2", Summary: "lastAppliedRevision changed", Timestamp: watchStart.Add(-5 * time.Minute),
+	}}})
+	e.report(r, change, &hubpb.WatchJobResult{Status: "ok", EvidenceJson: string(ev)})
+
+	in := e.incident("check:api")
+	var evidence struct {
+		Changes []hubsupervisor.RecentChange `json:"recent_changes"`
+	}
+	if err := json.Unmarshal([]byte(in.EvidenceJSON), &evidence); err != nil {
+		t.Fatal(err)
+	}
+	if len(evidence.Changes) != 2 || evidence.Changes[0].Source != "k8s_cluster" || evidence.Changes[1].Kind != "deploy.exec" {
+		t.Fatalf("recent_changes = %+v; want the provider change and the in-window deploy only", evidence.Changes)
+	}
+	if n := len(e.events(in.IncidentID, "change_correlated")); n != 2 {
+		t.Fatalf("change_correlated events = %d; want one per source", n)
+	}
+	if opened := e.notes.got(hubsupervisor.NotifyIncidentOpened); len(opened) != 1 || opened[0].Fields["recent_changes"] != "1" {
+		t.Fatalf("incident_opened = %v; want the hub change count in the notification", opened)
+	}
+}
+
+func TestResolvedSev1AndRecurringIncidentsFileOnePostmortemBead(t *testing.T) {
+	db, cache := watchCheck("db"), watchCheck("cache")
+	db.Severity = "sev1"
+	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: true,
+		Checks: map[string]hubsupervisor.WatchCheck{"db": db, "cache": cache},
+		Postmortem: hubsupervisor.WatcherPostmortem{Enabled: true, OnSeverities: []string{"sev1"}, RecurrenceThreshold: 2,
+			RecurrenceWindow: 336 * time.Hour, AutoFileBead: true, BeadLabels: []string{"postmortem", "toil-reduction"}},
+	}, hubsupervisor.QuietHours{})
+	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
+	cycle := func(check string) {
+		e.probe(r, check, "failing", nil)
+		e.clock.Advance(time.Minute)
+		e.probe(r, check, "ok", nil)
+		e.clock.Advance(time.Minute)
+	}
+
+	cycle("db")
+	cycle("db")
+	in := e.incident("check:db")
+	open, _ := e.tracker.Unfinished()
+	if len(open) != 1 || in.PostmortemBeadID != open[0].ID || !slices.Contains(open[0].Labels, "toil-reduction") {
+		t.Fatalf("beads %v, incident postmortem bead %q; want one labelled postmortem bead", open, in.PostmortemBeadID)
+	}
+	if n := len(e.events(in.IncidentID, "postmortem_requested")); n != 2 {
+		t.Fatalf("postmortem_requested = %d; want one per resolution", n)
+	}
+	if n := len(e.notes.got(hubsupervisor.NotifyPostmortemDue)); n != 1 {
+		t.Fatalf("postmortem_due notifications = %d; want one for the one bead", n)
+	}
+	if !slices.ContainsFunc(e.sink.got(), func(w *hubpb.SupervisorWake) bool { return w.GetKind() == hubsupervisor.WakeIncidentPostmortem }) {
+		t.Fatal("want a postmortem wake")
+	}
+
+	// A sev3 files only once it recurs up to the threshold.
+	cycle("cache")
+	if open, _ := e.tracker.Unfinished(); len(open) != 1 {
+		t.Fatalf("beads after one sev3 resolution = %d; want still one", len(open))
+	}
+	cycle("cache")
+	if open, _ := e.tracker.Unfinished(); len(open) != 2 || e.incident("check:cache").PostmortemBeadID == "" {
+		t.Fatalf("beads after the sev3 recurred = %d; want a second postmortem bead", len(open))
+	}
+}
+
+func TestSelfMonitorOpensRunnerOfflineAndStaleCheckIncidents(t *testing.T) {
+	chk := watchCheck("api")
+	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: true, Checks: map[string]hubsupervisor.WatchCheck{"api": chk},
+		SelfMonitor: hubsupervisor.WatcherSelfMonitor{Enabled: true, RunnerOfflineAfter: 5 * time.Minute, CheckStaleMultiplier: 3}},
+		hubsupervisor.QuietHours{Enabled: true, Start: "00:00", End: "23:59", BypassSeverities: []string{"sev1"}})
+	e.tick()
+	e.clock.Advance(6 * time.Minute)
+	e.tick()
+	offline := e.incident("self:runner-offline:in-cluster")
+	if offline.SourceKind != "self" || offline.Severity != "sev1" || offline.Status != "open" {
+		t.Fatalf("offline incident = %+v; want an open sev1 self incident", offline)
+	}
+	if got := e.notes.got(hubsupervisor.NotifyIncidentOpened); len(got) != 1 || got[0].Severity != watcher.SeveritySev1 {
+		t.Fatalf("pages = %v; want the sev1 delivered despite quiet hours", got)
+	}
+
+	// A runner reconnects but the check never reports: the offline incident
+	// resolves and a stale-check sev2 opens.
+	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
+	e.tick()
+	if in := e.incident("self:runner-offline:in-cluster"); in.Status != "resolved" {
+		t.Fatalf("offline incident = %s; want resolved on reconnect", in.Status)
+	}
+	e.clock.Advance(46 * time.Second) // the probe times out
+	e.tick()
+	e.clock.Advance(3 * time.Minute)
+	e.tick()
+	stale := e.incident("self:check-stale:api")
+	if stale.Severity != "sev2" || stale.Status != "open" {
+		t.Fatalf("stale incident = %+v; want an open sev2", stale)
+	}
+	e.report(r, e.lastJob(r, watcher.JobKindProbe, "api"), &hubpb.WatchJobResult{Status: "ok"})
+	e.tick()
+	if in := e.incident("self:check-stale:api"); in.Status != "resolved" {
+		t.Fatalf("stale incident = %s; want resolved once the check reports", in.Status)
+	}
+}
+
+func TestMaintenanceSilenceSuppressesIncidentCardAndAlerts(t *testing.T) {
+	chk := watchCheck("prowlarr")
+	chk.Remediation = "sync"
+	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: true, SilenceProvider: "am",
+		Providers:    map[string]hubsupervisor.WatchProvider{"am": {Plugin: "alertmanager", Endpoint: "http://am/api/v2/silences", TagPrefix: "[tevel-maint:"}},
+		Checks:       map[string]hubsupervisor.WatchCheck{"prowlarr": chk},
+		Remediations: map[string]hubsupervisor.WatchRemediation{"sync": syncPlaybook()}}, hubsupervisor.QuietHours{})
+	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
+	e.tick()
+	job := e.lastJob(r, watcher.JobKindProbe, "prowlarr")
+	spec, _ := watcher.DecodeJobSpec(job.GetSpecJson())
+	if spec.Silence == nil || spec.Silence.TagPrefix != "[tevel-maint:" || spec.Silence.Labels["service"] != "prowlarr" {
+		t.Fatalf("probe spec silence = %+v; want the maintenance silence query", spec.Silence)
+	}
+	e.report(r, job, &hubpb.WatchJobResult{Status: "failing", Silenced: true, SilenceReason: "[tevel-maint: arr upgrade]", EvidenceJson: goodParams})
+
+	latest, _, _ := e.st.LatestIncidentCheck(e.ctx, repoID, "prowlarr")
+	if latest.Status != "suppressed" || latest.SuppressedBy != "[tevel-maint: arr upgrade]" {
+		t.Fatalf("check = %+v; want suppressed by the silence", latest)
+	}
+	if _, err := e.st.GetIncidentByFingerprint(e.ctx, repoID, "check:prowlarr"); err == nil {
+		t.Fatal("a silenced failure opened an incident")
+	}
+	if len(e.cards()) != 0 || len(r.jobs(watcher.JobKindRemediate)) != 0 || len(e.notes.got("")) != 0 {
+		t.Fatal("a silenced failure produced a card, a remediation or a notification")
+	}
+}
+
+func TestNotifierHubHoldsQuietHoursAndPagesSev1(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	la, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Skipf("no tzdata: %v", err)
+	}
+	clock := &fakeClock{now: time.Date(2026, 12, 20, 1, 0, 0, 0, la)} // inside 23:00-07:00
+	ops, chat := &fakeNotifier{name: "ops"}, &fakeNotifier{name: "chat"}
+	reg := watcher.NewRegistry()
+	_ = reg.Register(ops)
+	_ = reg.Register(chat)
+	nh := hubsupervisor.NewNotifierHub(hubsupervisor.NotifierHubOptions{
+		Routes: map[string]hubsupervisor.NotifierRoute{
+			"ops":  {Enabled: true, Plugin: "ops", RepeatInterval: 4 * time.Hour},
+			"chat": {Enabled: true, Plugin: "chat", MinSeverity: "sev2", Events: []string{hubsupervisor.NotifyIncidentOpened}, Repos: []string{"other/repo"}},
+		},
+		QuietHours: hubsupervisor.QuietHours{Enabled: true, Location: la, Start: "23:00", End: "07:00", MorningDigest: true},
+		Plugins:    reg, Store: st, Now: clock.Now,
+	})
+	notify := func(sev, title string) []hubstore.NotificationLog {
+		t.Helper()
+		rows, err := nh.Notify(ctx, hubsupervisor.NotifyEvent{Kind: hubsupervisor.NotifyIncidentOpened, Severity: sev, HubRepoID: repoID, RepoName: repoID, Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	held := notify("sev3", "queue stalled")
+	notify("sev1", "database down")
+	notify("sev1", "database down") // a repeat inside repeat_interval
+
+	wantHold := time.Date(2026, 12, 20, 7, 0, 0, 0, la)
+	if len(held) != 1 || held[0].Status != hubstore.NotificationHeldQuiet || !held[0].HoldUntil.Equal(wantHold) {
+		t.Fatalf("sev3 row = %+v; want held_quiet until 07:00 local", held)
+	}
+	if got := ops.got(""); len(got) != 1 || got[0].Severity != watcher.SeveritySev1 {
+		t.Fatalf("delivered = %v; want only the sev1, once", got)
+	}
+	if len(chat.got("")) != 0 {
+		t.Fatal("a notifier scoped to another repository received the event")
+	}
+
+	clock.Advance(5 * time.Hour) // 06:00, still quiet
+	if err := nh.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(ops.got("")) != 1 {
+		t.Fatal("a held notification flushed inside the quiet window")
+	}
+	clock.Advance(time.Hour + time.Minute)
+	if err := nh.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	digest := ops.got(hubsupervisor.NotifyDigest)
+	if len(digest) != 1 || !strings.Contains(digest[0].Summary, "queue stalled") {
+		t.Fatalf("digest = %v; want the held sev3 in the morning digest", digest)
+	}
+	rows, _ := st.ListNotifications(ctx, hubstore.NotificationFilter{Status: hubstore.NotificationSent})
+	if len(rows) != 2 {
+		t.Fatalf("sent rows = %d; want the sev1 and the flushed sev3", len(rows))
+	}
+}
+
+func TestNotifierHubRoutesNeedsDecisionEscalationsMostSevereFirst(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	ops := &fakeNotifier{name: "ops"}
+	reg := watcher.NewRegistry()
+	_ = reg.Register(ops)
+	nh := hubsupervisor.NewNotifierHub(hubsupervisor.NotifierHubOptions{
+		Routes:  map[string]hubsupervisor.NotifierRoute{"ops": {Enabled: true, Plugin: "ops", Events: []string{hubsupervisor.NotifyNeedsDecision}, RepeatInterval: time.Hour}},
+		Plugins: reg, Store: st, Now: func() time.Time { return watchStart },
+	})
+	escs := []*hubpb.SupervisorEscalation{
+		{Id: "e1", DedupKey: "k1", Repo: repoID, Severity: "sev3", Disposition: "needs_decision", Summary: "minor"},
+		{Id: "e2", DedupKey: "k2", Repo: repoID, Severity: "sev1", Disposition: "needs_decision", Summary: "page"},
+		{Id: "e3", DedupKey: "k3", Repo: repoID, Severity: "sev1", Disposition: "parked", Summary: "parked"},
+	}
+	for range 2 {
+		if err := nh.NotifyEscalations(ctx, escs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := ops.got(hubsupervisor.NotifyNeedsDecision)
+	if len(got) != 2 || got[0].Summary != "page" || got[1].Summary != "minor" {
+		t.Fatalf("needs_decision notifications = %v; want page then minor, each once", got)
+	}
+}
+
+func TestAlertWebhookRecordsTheIncidentAndDefectsFilesOneBead(t *testing.T) {
+	a := newAlertBeadHostWith(t, func(st hubstore.Store, now func() time.Time) *hubsupervisor.WatcherCoordinator {
+		c, err := hubsupervisor.NewWatcherCoordinator(hubsupervisor.WatcherCoordinatorOptions{Store: st, Now: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	})
+	ctx := context.Background()
+	fire := func(id, state string) {
+		t.Helper()
+		if _, err := a.host.IngestAlertWebhook(ctx, "grafana", []supervisorflows.AlertsFeedMessage{{
+			ID: id, ChannelName: "grafana", Timestamp: a.now.Format(time.RFC3339), State: state, Severity: "critical",
+			Title: "VaultPermissionDeniedBurst: too many denials",
+			Body:  "labels: alertname=VaultPermissionDeniedBurst, service=vault, severity=critical",
+		}}); err != nil {
+			t.Fatalf("IngestAlertWebhook: %v", err)
+		}
+	}
+	fire("wh:1:0", "firing")
+	fire("wh:2:0", "firing")
+
+	incs, err := a.st.ListIncidents(ctx, hubstore.IncidentFilter{HubRepoID: repoID})
+	if err != nil || len(incs) != 1 || incs[0].SourceKind != "webhook" || incs[0].OccurrenceCount != 2 || incs[0].Severity != "sev1" || incs[0].Service != "vault" {
+		t.Fatalf("incidents = %+v, %v; want one sev1 vault webhook incident seen twice", incs, err)
+	}
+	open, _ := a.tracker.Unfinished()
+	if len(open) != 1 || !slices.Contains(open[0].Labels, defects.LabelReproRequired) {
+		t.Fatalf("beads = %+v; want exactly one defect bead (no AlertsFlow duplicate)", open)
+	}
+	if states, _ := a.st.ListFlowStates(ctx, supervisorflows.AlertsFlowName); len(states) != 0 {
+		t.Fatalf("alerts flow state = %v; want the claimed alerts kept off AlertsFlow's new-alert path", states)
+	}
+	fire("wh:3:0", "resolved")
+	if in, _ := a.st.GetIncident(ctx, incs[0].IncidentID); in.Status != "resolved" {
+		t.Fatalf("incident after resolve = %s; want resolved", in.Status)
+	}
+}

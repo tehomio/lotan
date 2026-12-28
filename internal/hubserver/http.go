@@ -129,6 +129,9 @@ type Options struct {
 	// Dispatcher, when set, leases beads to worker-mode clients; the caller
 	// runs it (hubdispatch.Dispatcher.Run). nil leaves every client standalone.
 	Dispatcher *hubdispatch.Dispatcher
+	// Watch, when set, routes beadless WatchJobs to watcher runners and
+	// watch-capable workers (ServiceOptions.Watch); nil sends none.
+	Watch WatchRouter
 	// Trackers opens a hub repository's tracker, for the repo list's tracker
 	// health and the shared drains' progress and admission checks; nil
 	// reports no tracker health and refuses drain admission (503).
@@ -348,6 +351,7 @@ func New(opts Options) *Server {
 		OnSupervisorConnect: opts.OnSupervisorConnect,
 		FleetGroup:          opts.FleetGroup,
 		DeployAuthState:     deployAuthStateFunc(opts.Store, opts.Now),
+		Watch:               opts.Watch,
 	})
 	auth := newAuthenticator(opts)
 	gs := grpc.NewServer(

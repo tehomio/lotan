@@ -382,3 +382,23 @@ func TestSSRFGuardBlocksPrivateLoopbackLinkLocalCGNATAndMappedV6(t *testing.T) {
 		t.Fatalf("expected 0 requests to loopback server, got %d", hits.Load())
 	}
 }
+
+func TestJobSpecRoundTripsAndDecodesFailClosed(t *testing.T) {
+	raw, err := watcher.JobSpec{Check: "api", Params: map[string]any{"url": "http://x"}, Silence: &watcher.JobSilence{Provider: "am", Plugin: "alertmanager"}}.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := watcher.DecodeJobSpec(raw)
+	if err != nil || got.Check != "api" || got.Silence.Plugin != "alertmanager" {
+		t.Fatalf("DecodeJobSpec = %+v, %v; want the encoded spec", got, err)
+	}
+	for _, bad := range []string{
+		`{"schema":"lotan.watcher.job/v1","check":"api","shell":"rm -rf /"}`,
+		`{"schema":"other/v1","check":"api"}`,
+		`{"schema":"lotan.watcher.job/v1","params":{"x":"` + strings.Repeat("a", watcher.MaxRequestBytes) + `"}}`,
+	} {
+		if _, err := watcher.DecodeJobSpec(bad); err == nil {
+			t.Fatalf("DecodeJobSpec(%.60s...) accepted; want refusal", bad)
+		}
+	}
+}
