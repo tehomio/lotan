@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -30,6 +31,13 @@ func scratchRepo(t *testing.T) string {
 		}
 		if err := os.WriteFile(filepath.Join(p, "lotan-x.md"), []byte("x "+r), 0o644); err != nil {
 			t.Fatal(err)
+		}
+	}
+	for _, b := range archive.HarnessBundles {
+		for _, name := range b.Required {
+			if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(b.Dir), name), []byte("bundle "+name), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	return root
@@ -214,5 +222,68 @@ func TestGenerateExcludesPrivateCandidateEvidence(t *testing.T) {
 	}
 	if !bytes.Equal(before, after) {
 		t.Fatal("private evidence changed payload")
+	}
+}
+
+// breakBundle removes (or empties) one required file of harness's bundle in repo.
+func breakBundle(t *testing.T, repo string, b archive.RuntimeBundle, name string, empty bool) {
+	t.Helper()
+	p := filepath.Join(repo, filepath.FromSlash(b.Dir), name)
+	if empty {
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGenerateAndCheckRefuseAnIncompleteHarnessBundle(t *testing.T) {
+	for _, b := range archive.HarnessBundles {
+		for _, name := range b.Required {
+			for _, empty := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/empty=%v", b.Harness, name, empty), func(t *testing.T) {
+					repo := scratchRepo(t)
+					out := filepath.Join(t.TempDir(), "payload.tar.gz")
+					if _, _, err := generate(repo, out); err != nil {
+						t.Fatalf("complete bundle refused: %v", err)
+					}
+					if err := check(repo, out); err != nil {
+						t.Fatalf("complete bundle check refused: %v", err)
+					}
+					breakBundle(t, repo, b, name, empty)
+					want := b.Harness + " runtime bundle: " + b.Dir + "/" + name
+					// generate refuses the incomplete tree and writes nothing.
+					fresh := filepath.Join(t.TempDir(), "payload.tar.gz")
+					if _, _, err := generate(repo, fresh); err == nil || !strings.Contains(err.Error(), want) {
+						t.Fatalf("generate error = %v, want it to name %q", err, want)
+					}
+					if _, err := os.Stat(fresh); err == nil {
+						t.Fatal("artifact written for an incomplete bundle")
+					}
+					// check refuses the incomplete tree even against an archive built from it.
+					entries, err := archive.Collect(repo)
+					if err != nil {
+						t.Fatal(err)
+					}
+					incomplete, err := archive.Build(entries)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(out, incomplete, 0o644); err != nil {
+						t.Fatal(err)
+					}
+					if err := check(repo, out); err == nil || !strings.Contains(err.Error(), want) {
+						t.Fatalf("check error = %v, want it to name %q", err, want)
+					}
+					// check refuses an incomplete archive even when the tree is complete.
+					if err := check(scratchRepo(t), out); err == nil || !strings.Contains(err.Error(), want) {
+						t.Fatalf("check of an incomplete archive error = %v, want it to name %q", err, want)
+					}
+				})
+			}
+		}
 	}
 }

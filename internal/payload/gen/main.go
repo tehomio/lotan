@@ -48,12 +48,18 @@ func check(repo, out string) error {
 	if err != nil {
 		return err
 	}
+	if err := archive.VerifyHarnessBundles(want); err != nil {
+		return err
+	}
 	data, err := os.ReadFile(out)
 	if err != nil {
 		return err
 	}
 	got, err := archive.Read(data)
 	if err != nil {
+		return fmt.Errorf("invalid archive: %w", err)
+	}
+	if err := archive.VerifyHarnessBundles(got); err != nil {
 		return fmt.Errorf("invalid archive: %w", err)
 	}
 	// archive.Read stops at tar EOF, before gzip necessarily validates its
@@ -88,6 +94,9 @@ func generate(repo, out string) (entries, size int, err error) {
 	}
 	es, err := archive.Collect(root)
 	if err != nil {
+		return 0, 0, err
+	}
+	if err := archive.VerifyHarnessBundles(es); err != nil {
 		return 0, 0, err
 	}
 	gz, err := archive.Build(es)

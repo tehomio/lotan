@@ -115,6 +115,10 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	// Misplaced lifecycle tables in any config layer are a finding (exit 1) in all scopes.
 	findings = append(findings, verifyMisplacedLifecycleTables(rs, opts)...)
 
+	if rs.inRepo && cfgErr == nil {
+		findings = append(findings, verifyHarnessBundles(cfg)...)
+	}
+
 	var warnings []verifyFinding
 	var tp *tiersPayload
 	var tc tiersCheck
@@ -506,6 +510,22 @@ func verifySandbox(cfg config.Config, consumer bool) (*verifyFinding, *verifyFin
 		return &verifyFinding{Check: "sandbox", Detail: err.Error()}, nil
 	}
 	return nil, nil
+}
+
+// verifyHarnessBundles checks the embedded payload carries the complete
+// runtime bundle of every configured worker harness that has one (pi, agy),
+// so a worker run is never dispatched to a harness whose bundle is broken.
+func verifyHarnessBundles(cfg config.Config) []verifyFinding {
+	var findings []verifyFinding
+	for _, h := range []string{config.WorkerHarnessPi, config.WorkerHarnessAgy} {
+		if !cfg.Worker.HasHarness(h) {
+			continue
+		}
+		if _, err := payload.HarnessBundle(h); err != nil {
+			findings = append(findings, verifyFinding{Check: "harness-bundle", Detail: err.Error()})
+		}
+	}
+	return findings
 }
 
 // piHarness reports whether Pi is among the configured worker harnesses (the default).

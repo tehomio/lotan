@@ -178,6 +178,25 @@ runs against whatever archive is already on disk, so it can be stale: that is
 accepted, because running `mise run go:generate` (not a comparison of the
 archive with the source tree) is the guarantee that the archive is current.
 
+### Per-harness runtime bundle completeness
+
+Each worker harness that ships a runtime bundle declares its required entries
+once, in `archive.HarnessBundles`: `pi` needs
+`.lotan/harness/pi/extensions/lotan/index.js`; `agy` needs
+`.lotan/harness/gemini/plugins/lotan/{plugin.json,hooks.json,index.cjs}`. A
+required file that is missing or empty fails closed, with an error naming the
+harness and every offending path:
+
+- `go generate` (`gen`) refuses to write an archive whose collected tree lacks
+  any harness's bundle, and `gen -check` refuses an incomplete tree or an
+  incomplete archive. Both check every harness, not only the configured ones.
+- `payload.HarnessBundle(harness)` returns copies of the embedded entries under
+  that harness's bundle directory after the same check, and errors on a harness
+  with no bundle.
+- `lotan verify` (in a repository whose config loads) calls it for each of `pi`
+  and `agy` listed in `[worker] harnesses` and reports a failing `harness-bundle`
+  finding when the embedded payload is incomplete.
+
 Nobody owns, prepares or commits the archive or the bundle: a plan lists no
 file for either, and a contract written before this change that says to
 regenerate or commit one is satisfied by the Go suite passing.
