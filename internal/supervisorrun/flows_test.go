@@ -495,3 +495,57 @@ func TestAnsweredFlowSubjectStaysQuietAndClosesWhenItsCauseClears(t *testing.T) 
 	g.sync()
 	g.noPrompt()
 }
+
+func TestOwnerDecisionWakesOpenEscalationWithoutWakingLLM(t *testing.T) {
+	t.Run("local flow path", func(t *testing.T) {
+		f := &supervisorflows.FakeFlow{FlowName: supervisorflows.UnblockFlowName, Every: time.Minute, Ticked: make(chan struct{}, 8)}
+		f.Set(nil,
+			supervisorflows.WakeException{
+				Kind: supervisorflows.WakeParkedNeedsHuman, Severity: supervisorflows.WakeEscalate,
+				Repo: "tehomio/lotan", Target: "lotan-p129y.13",
+				Summary: "lotan-p129y.13 parked: needs human decision",
+				Facts:   map[string]any{"bead": "lotan-p129y.13", "reason": "needs human decision"},
+			},
+			supervisorflows.WakeException{
+				Kind: supervisorflows.WakeBlockerHeld, Severity: supervisorflows.WakeEscalate,
+				Repo: "tehomio/lotan", Target: "lotan-b9",
+				Summary: "lotan-b9 held for owner consent",
+				Facts:   map[string]any{"bead": "lotan-b9"},
+			},
+		)
+		g := newFlowRig(t, f)
+
+		g.clock.Advance(FlowPollInterval)
+		mustReceive(t, f.Ticked, "unblock tick")
+		recs := g.escalations(func(r []EscalationRecord) bool { return len(r) == 2 })
+		for _, rec := range recs {
+			if !rec.NeedsDecision() {
+				t.Errorf("escalation %s disposition = %s, want needs_decision", rec.ID, rec.Disposition)
+			}
+		}
+		g.sync()
+		g.noPrompt()
+	})
+
+	t.Run("server wake path", func(t *testing.T) {
+		g := newRig(t, nil)
+		g.prompt() // bootstrap stays active so any queued wake remains in r.pending
+
+		e := supervisorflows.WakeException{
+			Kind: supervisorflows.WakeParkedNeedsHuman, Severity: supervisorflows.WakeEscalate,
+			Repo: "tehomio/lotan", Target: "lotan-p129y.13",
+			Summary: "lotan-p129y.13 parked: needs human decision",
+			Facts:   map[string]any{"bead": "lotan-p129y.13", "reason": "needs human decision"},
+		}.Normalize(supervisorflows.UnblockFlowName, g.clock.Now())
+		if err := g.runner.Send(context.Background(), Input{Kind: InputWake, Exception: &e}); err != nil {
+			t.Fatal(err)
+		}
+		recs := g.escalations(func(r []EscalationRecord) bool { return len(r) == 1 })
+		if !recs[0].NeedsDecision() || recs[0].Kind != supervisorflows.WakeParkedNeedsHuman {
+			t.Fatalf("escalation = %+v, want needs_decision parked-needs-human", recs[0])
+		}
+		g.settle()
+		g.sync()
+		g.noPrompt()
+	})
+}

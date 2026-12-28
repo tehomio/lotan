@@ -164,7 +164,7 @@ func (r *Runner) triageExtend() time.Duration {
 // escalation for e, or zero when it must page at once: e is not judgeable,
 // it is sev1, triage is off, or the LLM is down.
 func (r *Runner) triageSeedDeadline(e supervisorflows.WakeException, now time.Time) time.Time {
-	if !judgeableWake(e.Kind) || r.triageTimeout() <= 0 || !r.driverUp {
+	if !judgeableWake(e.Kind) || supervisorflows.IsOwnerDecisionKind(e.Flow, e.Kind, "") || r.triageTimeout() <= 0 || !r.driverUp {
 		return time.Time{}
 	}
 	if sev, _, _ := supervisorflows.Classify(e.Flow, e.Kind, e.Severity, e.Facts); sev == supervisorflows.Sev1 {

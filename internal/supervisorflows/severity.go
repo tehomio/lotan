@@ -162,7 +162,7 @@ func IsOwnerDecisionKind(flow, kind, suggestedAction string) bool {
 		return true
 	}
 	switch kind {
-	case "parked-needs-human", WakeBlockerHeld, OwnerDecisionAction:
+	case WakeParkedNeedsHuman, WakeBlockerHeld, OwnerDecisionAction:
 		return true
 	}
 	return false
@@ -194,7 +194,7 @@ func Subject(flow, kind, repo, target string, facts map[string]any) string {
 		target = strings.TrimSpace(target)
 		var id string
 		switch normKind {
-		case "parked-needs-human":
+		case WakeParkedNeedsHuman:
 			id = firstNonEmpty(factString(facts, FactBead), target, factString(facts, FactEpic))
 		case WakeBlockerHeld:
 			id = firstNonEmpty(target, factString(facts, "blocker"), factString(facts, FactBead), factString(facts, FactEpic))
