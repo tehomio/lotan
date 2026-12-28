@@ -356,6 +356,11 @@ func (s *Server) incidentOf(w http.ResponseWriter, r *http.Request, st hubstore.
 		}
 		return hubstore.Incident{}, false
 	}
+	if ev != nil {
+		// The id now names a stored incident of this repository, so the
+		// store's own id (not caller text) is the audit target.
+		ev.Target = inc.IncidentID
+	}
 	return inc, true
 }
 
@@ -516,7 +521,7 @@ func (s *Server) incidentTransition(w http.ResponseWriter, r *http.Request, acti
 	// Scrub once: the backend (suppressed_by, event summaries, the response)
 	// and the audit trail only ever see the scrubbed single-line note.
 	note := security.ScrubLine(body.Note, maxActionReasonBytes)
-	ev := AuditEvent{Repo: repo.HubRepoID, Action: action, Target: id, Detail: map[string]any{"note": note}}
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: action, Target: security.SafeIdentifier(id, 128), Detail: map[string]any{"note": note}}
 	if _, ok := s.incidentOf(w, r, st, repo, &ev); !ok {
 		return
 	}
@@ -640,7 +645,7 @@ func (s *Server) handleIncidentRemediate(w http.ResponseWriter, r *http.Request)
 		keys = append(keys, security.SafeIdentifier(k, 64))
 	}
 	slices.Sort(keys)
-	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionIncidentRemediate, Target: id, Detail: map[string]any{"params": keys, "note": security.ScrubLine(body.Note, maxActionReasonBytes)}}
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionIncidentRemediate, Target: security.SafeIdentifier(id, 128), Detail: map[string]any{"params": keys, "note": security.ScrubLine(body.Note, maxActionReasonBytes)}}
 	if _, ok := s.incidentOf(w, r, st, repo, &ev); !ok {
 		return
 	}

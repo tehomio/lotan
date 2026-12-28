@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -366,11 +367,19 @@ func TestSuppressScrubsTheNoteAndRefusesAResolvedIncident(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Nested and control-interleaved escape sequences: the "[31m" parameters
+	// must not strand next to a credential (tokens assembled at runtime).
+	skTok := "sk-" + strings.Repeat("Zq9", 8)
+	note3 := "\u001b[\u001b[0m31m" + skTok + " \u001b\u0000[31m" + skTok + " \u001b[\u000031m" + skTok + " \u001b\u0000[31m" + pat
+	note3JSON, err := json.Marshal(map[string]string{"note": note3})
+	if err != nil {
+		t.Fatal(err)
+	}
 	// clean fails if a raw credential, escape byte or line break survived.
 	clean := func(what, got string) {
 		t.Helper()
 		for _, bad := range []string{
-			pat, slack, "\x1b", "\\u001b", "\r", "\\r", "\\n",
+			pat, slack, skTok, "31m", "\x1b", "\\u001b", "\r", "\\r", "\\n",
 			"sk-1234567890abcdef123456", "ghp_1234567890abcdef123456", "567890abcdef123456",
 			"supersecretbearervalue999", "567890-abcdef1234", "567890abcdef1234",
 			"[31m", "[0m", "[1m", "]0;", "osc-title",
@@ -396,6 +405,20 @@ func TestSuppressScrubsTheNoteAndRefusesAResolvedIncident(t *testing.T) {
 	}
 	clean("spliced suppress response", resp)
 	clean("spliced suppressed_by", h.incident("check:prowlarr").SuppressedBy)
+	code, resp = h.do(http.MethodPost, h.incidentURL+"/suppress", h.admin, string(note3JSON))
+	if code != http.StatusOK {
+		t.Fatalf("suppress with nested note = %d %s, want 200", code, resp)
+	}
+	clean("nested suppress response", resp)
+	clean("nested suppressed_by", h.incident("check:prowlarr").SuppressedBy)
+	// An unknown incident id in the path is caller text: the 404 audit row's
+	// target must be scrubbed, whatever route audits it.
+	badID := url.PathEscape(pat + "\u001b[31mFakeIncidentId")
+	for _, route := range []string{"/suppress", "/resolve", "/remediate"} {
+		if code, resp := h.do(http.MethodPost, "/api/v1/repos/"+repoID+"/incidents/"+badID+route, h.admin, `{}`); code != http.StatusNotFound {
+			t.Fatalf("%s of an unknown id = %d %s, want 404", route, code, resp)
+		}
+	}
 	code, resp = h.do(http.MethodPost, h.incidentURL+"/resolve", h.admin, string(note2JSON))
 	if code != http.StatusOK {
 		t.Fatalf("resolve = %d %s, want 200", code, resp)
@@ -406,12 +429,23 @@ func TestSuppressScrubsTheNoteAndRefusesAResolvedIncident(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := map[string]bool{}
+	notFound := 0
 	for _, row := range rows {
+		if row.Target == "[REDACTED]" {
+			notFound++
+		}
+		if row.Action == "incident.remediate" {
+			clean("audit remediate target", row.Target)
+		}
 		if row.Action != "incident.suppress" && row.Action != "incident.resolve" {
 			continue
 		}
+		clean("audit "+row.Action+" target", row.Target)
 		seen[row.Action] = true
 		clean("audit "+row.Action+" detail", row.DetailJSON+row.Reason)
+	}
+	if notFound != 3 {
+		t.Fatalf("want 3 redacted-target audit rows for the unknown ids, got %d in %+v", notFound, rows)
 	}
 	if !seen["incident.suppress"] || !seen["incident.resolve"] {
 		t.Fatalf("want both incident.suppress and incident.resolve audit rows, got %v in %+v", seen, rows)

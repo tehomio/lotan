@@ -96,19 +96,37 @@ var terminalControl = regexp.MustCompile(`[\x{00}-\x{08}\x{0b}-\x{1f}\x{7f}-\x{9
 // final byte). ScrubTerminalText deletes only the single control code points,
 // which leaves a sequence's parameter bytes ("[31m", "]0;title") behind as
 // printable text that can glue onto, or split, a credential.
-var escapeSequence = regexp.MustCompile(`(?:\x1b\[|\x{9b})[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x{9d})[^\x07\x1b\x{9c}]*(?:\x07|\x1b\\|\x{9c})?|\x1b[ -/]*[0-~]`)
+var escapeSequence = regexp.MustCompile(`(?:\x1b\[|\x{9b})[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x{9d})[^\x07\x1b\x{9c}]*(?:\x07|\x1b\\|\x{9c})?|\x1b[ -/]*[0-Z\\^-~]`)
+
+// interleavedControl matches the controls a sequence cannot contain and a
+// terminal ignores inside one: C0 other than ESC, tab and newline (BEL included,
+// since a complete OSC has already been consumed whole by escapeSequence), DEL,
+// and the C1 code points that do not introduce a sequence (U+009B CSI and
+// U+009D OSC stay, so the next pass can still match them).
+var interleavedControl = regexp.MustCompile(`[\x{00}-\x{08}\x{0b}-\x{1a}\x{1c}-\x{1f}\x{7f}-\x{9a}\x{9c}\x{9e}\x{9f}]`)
 
 // StripEscapeSequences deletes every complete terminal escape sequence from
 // text (see escapeSequence), repeating until none is left so a sequence
-// spliced into another cannot survive as a fusion. It only deletes, so the
-// bytes it keeps are verbatim (TRAP 3) and it always terminates. Run it BEFORE
-// credential redaction: removing just the ESC byte would leave "[31m" glued
-// into a token. Lone control characters are ScrubTerminalText's job.
+// spliced into another cannot survive as a fusion. The generic ESC branch
+// excludes "[" so an interrupted CSI ("ESC [ ESC [ 0 m 3 1 m") is not
+// swallowed together with the nested sequence, which would strand its
+// parameters; the nested sequence goes first and the outer one is whole on
+// the next pass. When no complete sequence is left, the controls a terminal
+// ignores mid-sequence (NUL, BEL, ... see interleavedControl) are deleted and
+// the scan runs again, so "ESC NUL [ 3 1 m" does not leave "[31m" behind once
+// the control scrubber deletes ESC and NUL separately. It only deletes, so
+// the bytes it keeps are verbatim (TRAP 3) and it always terminates. Run it
+// BEFORE credential redaction: removing just the ESC byte would leave "[31m"
+// glued into a token. A lone ESC and the other control characters are
+// ScrubTerminalText's job.
 func StripEscapeSequences(text string) string {
 	for {
 		stripped := escapeSequence.ReplaceAllString(text, "")
 		if stripped == text {
-			return text
+			stripped = interleavedControl.ReplaceAllString(text, "")
+			if stripped == text {
+				return text
+			}
 		}
 		text = stripped
 	}
