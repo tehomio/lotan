@@ -60,6 +60,23 @@ func Entries() ([]archive.Entry, error) {
 	return out, nil
 }
 
+// Entry returns a fresh copy of the embedded entry at the payload-relative
+// path rel (for example ".lotan/scripts/spec_check.py"). The second result is
+// false when no entry matches rel.
+func Entry(rel string) ([]byte, bool, error) {
+	entries, err := Entries()
+	if err != nil {
+		return nil, false, err
+	}
+	want := path.Clean(rel)
+	for _, e := range entries {
+		if e.Path == want {
+			return append([]byte(nil), e.Content...), true, nil
+		}
+	}
+	return nil, false, nil
+}
+
 // Digest is the lowercase hex sha256 of the entry's content: what verify
 // compares against the file on disk.
 func Digest(e archive.Entry) string {

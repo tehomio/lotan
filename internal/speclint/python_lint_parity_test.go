@@ -1,0 +1,317 @@
+package speclint_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/tehomio/lotan/internal/speclint"
+)
+
+type pythonLintFinding struct {
+	Severity string `json:"severity"`
+	Rule     string `json:"rule"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
+	Message  string `json:"message"`
+}
+
+type pythonLintReport struct {
+	Schema       string              `json:"schema"`
+	LintFindings []pythonLintFinding `json:"lint_findings"`
+	ExitCode     int                 `json:"exit_code"`
+}
+
+func requirePython311(t *testing.T) string {
+	t.Helper()
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not found on PATH")
+	}
+	out, err := exec.Command(py, "-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')").Output()
+	if err != nil {
+		t.Skipf("python3 version check failed: %v", err)
+	}
+	parts := strings.Split(strings.TrimSpace(string(out)), ".")
+	if len(parts) < 2 {
+		t.Skipf("unexpected python3 version output: %q", string(out))
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil || major < 3 || (major == 3 && minor < 11) {
+		t.Skipf("python3 >= 3.11 required, found %s", strings.TrimSpace(string(out)))
+	}
+	return py
+}
+
+func specCheckScriptPath(t *testing.T) string {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	script := filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", ".lotan", "scripts", "spec_check.py"))
+	if _, err := os.Stat(script); err != nil {
+		t.Fatalf("spec_check.py not found at %s: %v", script, err)
+	}
+	return script
+}
+
+func runPythonLintOnly(t *testing.T, py, script, dir string) (pythonLintReport, int, string) {
+	t.Helper()
+	cmd := exec.Command(py, script, "--lint-only", "--json")
+	cmd.Dir = dir
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if name != "GIT_DIR" && name != "GIT_WORK_TREE" && name != "GIT_INDEX_FILE" {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	exitCode := 0
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			exitCode = ee.ExitCode()
+		} else {
+			t.Fatalf("exec python3 spec_check.py --lint-only: %v", err)
+		}
+	}
+	var rep pythonLintReport
+	if stdout.Len() > 0 && exitCode != 2 {
+		if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+			t.Fatalf("unmarshal python JSON (exit=%d, stderr=%q): %v\nstdout:\n%s", exitCode, stderr.String(), err, stdout.String())
+		}
+	}
+	return rep, exitCode, stderr.String()
+}
+
+func writeFixtureFiles(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for rel, body := range files {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+}
+
+func sortedErrorRuleSetGo(findings []speclint.Finding) []string {
+	var rules []string
+	for _, f := range findings {
+		if f.Severity == speclint.SeverityError {
+			rules = append(rules, f.Rule)
+		}
+	}
+	slices.Sort(rules)
+	return slices.Compact(rules)
+}
+
+func sortedErrorRuleSetPy(findings []pythonLintFinding) []string {
+	var rules []string
+	for _, f := range findings {
+		if f.Severity == "error" {
+			rules = append(rules, f.Rule)
+		}
+	}
+	slices.Sort(rules)
+	return slices.Compact(rules)
+}
+
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Zero-dependency Python standalone checker parity
+// @spec-ref: openspec/specs/lotan/testing/spec.md#OpenSpec storage taxonomy and structural quality standard
+func TestGoPythonStructuralLintParity(t *testing.T) {
+	py := requirePython311(t)
+	script := specCheckScriptPath(t)
+
+	// Assemble synthetic secret token at runtime so static secret scanners do
+	// not flag this test file.
+	fakeGitHubToken := "ghp_" + strings.Repeat("A", 36)
+
+	cases := []struct {
+		name      string
+		files     map[string]string
+		wantExit  int
+		wantRules []string
+	}{
+		{
+			name: "clean nested spec",
+			files: map[string]string{
+				"docs/ref.md": "# Reference\n",
+				"openspec/specs/domain/sub/cap/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"Defines the capability contract. See [reference](../../../../../docs/ref.md).\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: Deterministic output\n\n" +
+					"The service SHALL emit deterministic JSON.\n\n" +
+					"#### Scenario: Repeated calls\n\n" +
+					"- **WHEN** two identical requests run\n" +
+					"- **THEN** both responses match byte for byte\n",
+			},
+			wantExit:  0,
+			wantRules: nil,
+		},
+		{
+			name: "missing purpose section",
+			files: map[string]string{
+				"openspec/specs/domain/cap/spec.md": "# Cap Specification\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: Token rotation\n\n" +
+					"Tokens SHALL rotate on schedule.\n\n" +
+					"#### Scenario: Scheduled rotation\n\n" +
+					"- **WHEN** the rotation interval elapses\n" +
+					"- **THEN** a fresh token is issued\n",
+			},
+			wantExit:  1,
+			wantRules: []string{speclint.RuleSectionsRequired},
+		},
+		{
+			name: "duplicate requirement title",
+			files: map[string]string{
+				"openspec/specs/domain/cap/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"Auth rules.\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: Token rotation\n\n" +
+					"Tokens SHALL rotate.\n\n" +
+					"#### Scenario: First\n\n" +
+					"- **WHEN** rotated\n" +
+					"- **THEN** valid\n\n" +
+					"### Requirement: Token   rotation\n\n" +
+					"Duplicate normalized title.\n\n" +
+					"#### Scenario: Second\n\n" +
+					"- **WHEN** duplicated\n" +
+					"- **THEN** flagged\n",
+			},
+			wantExit:  1,
+			wantRules: []string{speclint.RuleRequirementTitleUnique},
+		},
+		{
+			name: "missing scenario",
+			files: map[string]string{
+				"openspec/specs/domain/cap/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"Auth rules.\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: Session timeout\n\n" +
+					"Sessions SHALL expire after inactivity.\n",
+			},
+			wantExit:  1,
+			wantRules: []string{speclint.RuleScenarioRequired},
+		},
+		{
+			name: "non-kebab path",
+			files: map[string]string{
+				"openspec/specs/Domain_One/CapName/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"Contract.\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: Valid behavior\n\n" +
+					"The service SHALL respond.\n\n" +
+					"#### Scenario: Ping\n\n" +
+					"- **WHEN** pinged\n" +
+					"- **THEN** it replies\n",
+			},
+			wantExit:  1,
+			wantRules: []string{speclint.RulePathKebabCase},
+		},
+		{
+			name: "path leak",
+			files: map[string]string{
+				"openspec/specs/domain/cap/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"Reads config from /home/alice/project/config.toml.\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: Config load\n\n" +
+					"The service SHALL load config.\n\n" +
+					"#### Scenario: Default\n\n" +
+					"- **WHEN** started\n" +
+					"- **THEN** config is loaded\n",
+			},
+			wantExit:  1,
+			wantRules: []string{speclint.RulePathLeak},
+		},
+		{
+			name: "secret leak",
+			files: map[string]string{
+				"openspec/specs/domain/cap/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"Never embed token " + fakeGitHubToken + " in specs.\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: Auth header\n\n" +
+					"Requests SHALL pass bearer tokens via environment.\n\n" +
+					"#### Scenario: Missing token\n\n" +
+					"- **WHEN** the token is unset\n" +
+					"- **THEN** startup fails\n",
+			},
+			wantExit:  1,
+			wantRules: []string{speclint.RuleSecretLeak},
+		},
+		{
+			name: "broken relative link",
+			files: map[string]string{
+				"openspec/specs/domain/cap/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"See [missing doc](../../../docs/does-not-exist.md).\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: Link integrity\n\n" +
+					"Specs SHALL keep relative links valid.\n\n" +
+					"#### Scenario: Check links\n\n" +
+					"- **WHEN** lint runs\n" +
+					"- **THEN** broken links fail\n",
+			},
+			wantExit:  1,
+			wantRules: []string{speclint.RuleLinksValid},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFixtureFiles(t, root, tc.files)
+
+			goRep, err := speclint.Lint(root, speclint.Options{})
+			if err != nil {
+				t.Fatalf("Go speclint.Lint error: %v", err)
+			}
+			goExit := goRep.ExitCode()
+			goRules := sortedErrorRuleSetGo(goRep.Findings)
+
+			pyRep, pyExit, pyErr := runPythonLintOnly(t, py, script, root)
+			pyRules := sortedErrorRuleSetPy(pyRep.LintFindings)
+
+			if goExit != tc.wantExit {
+				t.Errorf("Go exit=%d, want %d (findings=%+v)", goExit, tc.wantExit, goRep.Findings)
+			}
+			if pyExit != tc.wantExit {
+				t.Errorf("Python exit=%d, want %d (stderr=%q, findings=%+v)", pyExit, tc.wantExit, pyErr, pyRep.LintFindings)
+			}
+			if goExit != pyExit {
+				t.Errorf("exit mismatch: Go=%d Python=%d", goExit, pyExit)
+			}
+			if !slices.Equal(goRules, tc.wantRules) {
+				t.Errorf("Go error rules=%v, want %v (findings=%+v)", goRules, tc.wantRules, goRep.Findings)
+			}
+			if !slices.Equal(pyRules, tc.wantRules) {
+				t.Errorf("Python error rules=%v, want %v (findings=%+v)", pyRules, tc.wantRules, pyRep.LintFindings)
+			}
+			if !slices.Equal(goRules, pyRules) {
+				t.Errorf("error rule mismatch: Go=%v Python=%v", goRules, pyRules)
+			}
+		})
+	}
+}
