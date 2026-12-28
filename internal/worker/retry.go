@@ -65,6 +65,27 @@ func (c Classification) Retryable() bool {
 	return c.Class == ErrorClassTransient
 }
 
+// classifiedError attaches an explicit ErrorClass/ErrorCategory to an error so
+// ClassifyError respects caller-known semantics (for example, a mid-run stream
+// close after the session already made progress must not be retried as a
+// startup EOF).
+type classifiedError struct {
+	class    ErrorClass
+	category ErrorCategory
+	err      error
+}
+
+func (e *classifiedError) Error() string {
+	if e.err == nil {
+		return ""
+	}
+	return e.err.Error()
+}
+
+func (e *classifiedError) Unwrap() error {
+	return e.err
+}
+
 // ClassifyError classifies err into transient vs fatal with a specific
 // category. Unrecognized errors default to fatal (fail-closed) so side-effecting
 // or permanently broken runs are never retried blindly.
@@ -77,6 +98,10 @@ func ClassifyError(err error) Classification {
 	var re *RetryError
 	if errors.As(err, &re) && re.Class != "" {
 		return Classification{Class: re.Class, Category: re.Category, Detail: detail}
+	}
+	var ce *classifiedError
+	if errors.As(err, &ce) && ce.class != "" {
+		return Classification{Class: ce.class, Category: ce.category, Detail: detail}
 	}
 
 	if errors.Is(err, context.Canceled) {
@@ -101,7 +126,7 @@ func ClassifyError(err error) Classification {
 		if strings.Contains(lower, "sandbox") {
 			return Classification{Class: ErrorClassFatal, Category: CategorySandboxRefusal, Detail: detail}
 		}
-		return Classification{Class: ErrorClassFatal, Category: CategoryAuth, Detail: detail}
+		return Classification{Class: ErrorClassFatal, Category: CategoryConfig, Detail: detail}
 	}
 
 	// Explicitly typed transient errors.
@@ -232,7 +257,8 @@ type RetryPolicy struct {
 	// matching internal/hubclient.
 	Jitter func(time.Duration) time.Duration
 	// Sleep waits for d or until ctx is canceled (for deterministic tests).
-	// Nil uses a context-aware time.Timer.
+	// Nil uses a context-aware time.Timer. When set on RunACPWithRetry, a
+	// custom Sleep bypasses signal-aware sleeping during backoff.
 	Sleep func(ctx context.Context, d time.Duration) error
 	// Clock supplies timestamps for retry diagnostics (default time.Now).
 	Clock func() time.Time

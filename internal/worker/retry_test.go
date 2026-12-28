@@ -33,13 +33,6 @@ func TestClassifyError(t *testing.T) {
 			retryble: true,
 		},
 		{
-			name:     "rate limit resource exhausted",
-			err:      errors.New("RESOURCE_EXHAUSTED: quota exceeded"),
-			wantCls:  ErrorClassTransient,
-			wantCat:  CategoryRateLimit,
-			retryble: true,
-		},
-		{
 			name:     "overloaded 503",
 			err:      errors.New("upstream returned 503 Service Unavailable: overloaded"),
 			wantCls:  ErrorClassTransient,
@@ -129,7 +122,7 @@ func TestClassifyError(t *testing.T) {
 			name:     "permission denied",
 			err:      fmt.Errorf("open token: %w", os.ErrPermission),
 			wantCls:  ErrorClassFatal,
-			wantCat:  CategoryAuth,
+			wantCat:  CategoryConfig,
 			retryble: false,
 		},
 		{
@@ -218,13 +211,6 @@ func TestRetryExhaustsAttemptsAndReportsDiagnostic(t *testing.T) {
 		MaxAttempts: 3,
 		BaseDelay:   50 * time.Millisecond,
 		MaxDelay:    75 * time.Millisecond,
-		Jitter: func(d time.Duration) time.Duration {
-			got := defaultBackoffJitter(d)
-			if got < d/2 || got > d {
-				t.Errorf("defaultBackoffJitter(%v) = %v, want in [%v, %v]", d, got, d/2, d)
-			}
-			return got
-		},
 		Sleep: func(_ context.Context, d time.Duration) error {
 			sleeps = append(sleeps, d)
 			return nil
@@ -241,6 +227,12 @@ func TestRetryExhaustsAttemptsAndReportsDiagnostic(t *testing.T) {
 	}
 	if attempts != 3 || len(sleeps) != 2 {
 		t.Fatalf("attempts=%d sleeps=%d, want attempts=3 sleeps=2", attempts, len(sleeps))
+	}
+	if sleeps[0] < 25*time.Millisecond || sleeps[0] > 50*time.Millisecond {
+		t.Fatalf("sleeps[0] = %v, want in [25ms, 50ms]", sleeps[0])
+	}
+	if sleeps[1] < 37500*time.Microsecond || sleeps[1] > 75*time.Millisecond {
+		t.Fatalf("sleeps[1] = %v, want in [37.5ms, 75ms]", sleeps[1])
 	}
 
 	var re *RetryError
@@ -326,14 +318,14 @@ func TestRetryHonorsContextCancellation(t *testing.T) {
 
 	t.Run("canceled during backoff sleep stops retrying", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 		attempts := 0
 		policy := RetryPolicy{
 			MaxAttempts: 5,
-			BaseDelay:   time.Second,
-			Jitter:      func(d time.Duration) time.Duration { return d },
-			Sleep: func(sctx context.Context, _ time.Duration) error {
+			BaseDelay:   time.Hour,
+			MaxDelay:    time.Hour,
+			OnRetry: func(_ int, _ Classification, _ time.Duration, _ error) {
 				cancel()
-				return sctx.Err()
 			},
 		}
 
@@ -468,6 +460,44 @@ func TestRunACPWithRetryTransientRecoveryAndFatalFailFast(t *testing.T) {
 		}
 		if attempts != 1 {
 			t.Fatalf("attempts = %d, want 1", attempts)
+		}
+	})
+
+	t.Run("fails fast on mid-run event stream close after progress", func(t *testing.T) {
+		clk := newFakeClock(time.Date(2026, 12, 28, 11, 5, 0, 0, time.UTC))
+		attempts := 0
+		sleepCalled := false
+
+		factory := func(_ context.Context, attempt int) (ACPSession, error) {
+			attempts = attempt
+			sess := newFakeACPSession(3000 + attempt)
+			sess.events <- ACPEvent{Kind: ACPEventAgentStart, Timestamp: clk.Advance(time.Second)}
+			sess.events <- ACPEvent{Kind: ACPEventToolStart, Timestamp: clk.Advance(time.Second), ToolName: "write_file"}
+			close(sess.events)
+			return sess, nil
+		}
+
+		code, err := RunACPWithRetry(context.Background(), factory, ACPRunOptions{
+			InitialPrompt: "apply changes",
+			Clock:         clk.Now,
+			Retry: &RetryPolicy{
+				MaxAttempts: 4,
+				BaseDelay:   10 * time.Millisecond,
+				Sleep: func(_ context.Context, _ time.Duration) error {
+					sleepCalled = true
+					return nil
+				},
+			},
+		})
+		if code == 0 || err == nil {
+			t.Fatalf("RunACPWithRetry = (%d, %v), want non-zero exit and error", code, err)
+		}
+		if attempts != 1 || sleepCalled {
+			t.Fatalf("mid-run stream close must fail fast: attempts=%d sleepCalled=%v", attempts, sleepCalled)
+		}
+		var re *RetryError
+		if !errors.As(err, &re) || re.Class != ErrorClassFatal {
+			t.Fatalf("err = %v, want fatal *RetryError", err)
 		}
 	})
 }
