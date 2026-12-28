@@ -165,3 +165,46 @@ func TestAgyObservationDrivesAntigravityGeminiProvider(t *testing.T) {
 		}
 	})
 }
+
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
+func TestAgyObservationForFamilyIsIndependentPerFamily(t *testing.T) {
+	home, bin := t.TempDir(), t.TempDir()
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cfg := config.Config{RepoRoot: t.TempDir(), Usage: config.DefaultUsage()}
+	soon, later := time.Now().Add(time.Hour).UTC().Truncate(time.Second), time.Now().Add(48*time.Hour).UTC().Truncate(time.Second)
+	bucket := func(id string, remaining float64, reset time.Time) string {
+		return `{"id":"` + id + `","remaining_fraction":` + strconv.FormatFloat(remaining, 'f', -1, 64) + `,"reset_time":"` + reset.Format(time.RFC3339) + `"}`
+	}
+
+	t.Run("claude windows alone leave gemini unobserved", func(t *testing.T) {
+		writeFakeAgyCLI(t, bin, `[`+bucket("3p-5h", 0.04, soon)+`,`+bucket("3p-weekly", 0.5, later)+`]`)
+		agy := NewAgyUsage(cfg, nil)
+		agy.Probe(t.Context())
+		if agy.ObservedFamily("gemini") || agy.Observed() || agy.Observation(time.Now()).Known {
+			t.Fatal("gemini observed from 3p windows only")
+		}
+		if !agy.ObservedFamily("claude") {
+			t.Fatal("claude not observed after reading 3p windows")
+		}
+		obs := agy.ObservationForFamily("claude", time.Now())
+		if !obs.Detected || !obs.Fresh || obs.FreshPct < 95.9 || obs.FreshPct > 96.1 || !obs.FreshReset.Equal(soon) {
+			t.Fatalf("claude observation = %+v, want fresh at 96%% resetting %v", obs, soon)
+		}
+	})
+
+	t.Run("a missing 3p window leaves claude undetected without touching gemini", func(t *testing.T) {
+		writeFakeAgyCLI(t, bin, `[`+bucket("gemini-5h", 0.7, soon)+`,`+bucket("gemini-weekly", 0.7, later)+`,`+bucket("3p-5h", 0.5, soon)+`]`)
+		agy := NewAgyUsage(cfg, nil)
+		agy.Probe(t.Context())
+		if obs := agy.ObservationForFamily("claude", time.Now()); !obs.Known || obs.Detected {
+			t.Fatalf("claude = %+v, want Known and not Detected", obs)
+		}
+		if obs := agy.Observation(time.Now()); !obs.Detected || obs.FreshPct < 29.9 || obs.FreshPct > 30.1 {
+			t.Fatalf("gemini = %+v, want fresh at 30%%", obs)
+		}
+	})
+}

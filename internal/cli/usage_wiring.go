@@ -188,8 +188,8 @@ func buildUsageWiring(cfg config.Config, agy *conductor.AgyUsage, notify func(st
 	providers := make([]throttle.FleetProvider, 0, len(keys))
 	for i, k := range keys {
 		w.pools = append(w.pools, providerPool{key: k, present: !u.DiscoverAccounts})
-		if k == events.ProviderGoogleAIUltra {
-			providers = append(providers, agyFleetProvider(k, u.ProviderWeights[k], agy, w.now))
+		if family, ok := agyFamilyOf(k); ok {
+			providers = append(providers, agyFleetProvider(k, family, u.ProviderWeights[k], agy, w.now))
 			continue
 		}
 		providers = append(providers, throttle.FleetProvider{
@@ -202,20 +202,35 @@ func buildUsageWiring(cfg config.Config, agy *conductor.AgyUsage, notify func(st
 	return w
 }
 
-// agyFleetProvider is the google-ai-ultra throttle provider: observed from
-// the native agy Gemini windows (conductor.AgyUsage.Observation) rather than
-// a ~/.lotan/usage.json rotation, and discovered only once agy has read a
-// Gemini window. A nil agy (Antigravity polling off) is never discovered, so
-// its share moves to the other providers.
-func agyFleetProvider(key string, weight int, agy *conductor.AgyUsage, now func() time.Time) throttle.FleetProvider {
+// agyFamilyOf is the agy quota family ("gemini" or "claude") a throttle
+// provider key is observed from: google-ai-ultra and agy-gemini share the
+// Gemini windows, agy-claude observes the 3p windows. Any other key is a
+// ~/.lotan/usage.json rotation provider.
+func agyFamilyOf(key string) (string, bool) {
+	switch key {
+	case events.ProviderGoogleAIUltra, events.ProviderAgyGemini:
+		return "gemini", true
+	case events.ProviderAgyClaude:
+		return "claude", true
+	}
+	return "", false
+}
+
+// agyFleetProvider is an agy-observed throttle provider (google-ai-ultra,
+// agy-gemini or agy-claude): observed from the native agy windows of family
+// (conductor.AgyUsage.ObservationForFamily) rather than a ~/.lotan/usage.json
+// rotation, and discovered only once agy has read one of that family's
+// windows. Each family is independent. A nil agy (Antigravity polling off) is
+// never discovered, so its share moves to the other providers.
+func agyFleetProvider(key, family string, weight int, agy *conductor.AgyUsage, now func() time.Time) throttle.FleetProvider {
 	if agy == nil {
 		return throttle.FleetProvider{Key: key, Weight: weight,
 			Observe:    func() throttle.PooledObservation { return throttle.PooledObservation{} },
 			Discovered: func() bool { return false }}
 	}
 	return throttle.FleetProvider{Key: key, Weight: weight,
-		Observe:    func() throttle.PooledObservation { return agy.Observation(now()) },
-		Discovered: agy.Observed}
+		Observe:    func() throttle.PooledObservation { return agy.ObservationForFamily(family, now()) },
+		Discovered: func() bool { return agy.ObservedFamily(family) }}
 }
 
 // usagePass is what one observation pass saw: the resolved rotations (or why

@@ -26,13 +26,16 @@ roles throttle from the same validated file, matched against the rotations they
 resolve themselves from the stock policy (see
 [Reading the usage snapshot](#reading-the-usage-snapshot)). In subscription
 mode with `[antigravity] publish_mixed_cache = true` (the default; local opt-out
-`false`, unpolled in API mode), the elected conductor also polls Antigravity
-quota into the optional `antigravity` section of `~/.lotan/usage.json` and
-feeds the Gemini windows (both `gemini-5h` and `gemini-weekly` present, fresh,
+`false`) or `"agy"` in `[worker] harnesses` (unpolled in API mode), the elected
+conductor also polls Antigravity quota (publishing it into the optional
+`antigravity` section of `~/.lotan/usage.json` when `publish_mixed_cache` is
+true) and feeds the Gemini windows (both `gemini-5h` and `gemini-weekly` present, fresh,
 and `> 5%` remaining, `Allowance("gemini", 1, 0) > 0`) to the `google-ai-ultra`
 throttle provider, which is the way Antigravity quota gates Pi pane admission
 (see [The google-ai-ultra provider](#the-google-ai-ultra-provider)). Native
-quota observation is not documented on a separate page.
+quota observation is not documented on a separate page; the Claude (`3p-*`)
+windows feed the `agy-claude` provider (see
+[The agy-gemini and agy-claude providers](#the-agy-gemini-and-agy-claude-providers)).
 When a rotation holds several subscription accounts, lotan reads every one of
 them and sizes the fleet from the **fresh** readings, with the last reading of
 an older account as a lower bound (see
@@ -265,6 +268,28 @@ listed key on its own:
 - **Older ledgers fold in.** Ledger records written before providers existed
   count as provider `auth_keys[0]`.
 
+#### The agy-gemini and agy-claude providers
+
+`agy-gemini` and `agy-claude` are the throttle providers of the `agy` harness's
+two model families. Like `google-ai-ultra` they pool no `~/.lotan/usage.json`
+rotation member; each is observed from its family's native windows of the
+conductor's `agy usage --json` poll (`conductor.AgyUsage.ObservationForFamily`):
+`agy-gemini` (and `google-ai-ultra`) from `gemini-5h` and `gemini-weekly`,
+`agy-claude` from `3p-5h` and `3p-weekly`. The poll runs in subscription mode
+when `"agy"` is in `[worker] harnesses` or `publish_mixed_cache = true`, and
+the whole sample, both families, is published to the `antigravity` section of
+`~/.lotan/usage.json` when `publish_mixed_cache` is true.
+
+Each family follows the [google-ai-ultra](#the-google-ai-ultra-provider) rules
+(fresh reading at the larger used percentage, fail-closed when a window is
+stale or absent, discovered once one of its windows was read) and is throttled
+**independently**: its own weighted share, soft caps, halt and 95% forced
+handoffs. When `3p-5h` reaches 96% used while `gemini-*` sits at 30%,
+`agy-claude` halts and only `agy-claude` panes are asked for a handoff, while
+`agy-gemini` absorbs the redistributed share and keeps admitting. When both
+families are halted the fleet halts admission until the first provider's reset
+resumes it.
+
 #### The google-ai-ultra provider
 
 `google-ai-ultra` is the native Pi Google AI Ultra provider. Its throttle quota
@@ -277,7 +302,7 @@ Gemini windows, not a `~/.lotan/usage.json` rotation. The retired
 `antigravity-gemini` label is refused as an `auth_keys` entry.
 
 - **Observation.** In subscription mode with `[antigravity]
-  publish_mixed_cache = true`, its pooled observation comes from the
+  publish_mixed_cache = true` or `"agy"` in `[worker] harnesses`, its pooled observation comes from the
   conductor's `agy usage --json` poll: when `gemini-5h` and `gemini-weekly`
   are both fresh, it is a fresh reading at the larger used percentage, its
   reset the latest reset among the windows at or above the binding
@@ -287,7 +312,7 @@ Gemini windows, not a `~/.lotan/usage.json` rotation. The retired
   `~/.lotan/usage.json` rotations are untouched.
 - **Discovery.** It is discovered once `agy` has reported a `gemini-5h` or
   `gemini-weekly` window. A machine without `agy`, with
-  `publish_mixed_cache = false`, or before the conductor's first probe leaves
+  `publish_mixed_cache = false` and no `agy` harness, or before the conductor's first probe leaves
   it undiscovered, so the other providers receive its share and the fleet is
   never halted on its account.
 - **Independent halt.** Its halt is its own. A halted `anthropic` does not

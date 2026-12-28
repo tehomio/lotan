@@ -65,18 +65,31 @@ func (a *AgyUsage) CrossFamily() bool {
 	return room > 0
 }
 
-// agyGeminiBuckets are the native Gemini windows behind the
-// antigravity-gemini throttle provider.
-var agyGeminiBuckets = [...]usage.AgyBucket{usage.AgyGeminiFiveHour, usage.AgyGeminiWeekly}
+// agyBucketsForFamily are the native quota windows behind one agy family's
+// throttle provider: "gemini" (gemini-5h, gemini-weekly) and "claude" (3p-5h,
+// 3p-weekly). Any other family has none.
+func agyBucketsForFamily(family string) []usage.AgyBucket {
+	var out []usage.AgyBucket
+	for b := range usage.AgyBucketCount {
+		if b.Family() == family {
+			out = append(out, b)
+		}
+	}
+	return out
+}
 
 // Observed reports whether a probe has ever read a gemini-5h or
-// gemini-weekly window. It is the antigravity-gemini provider's Discovered
-// seam: a machine whose agy never reported Gemini quota leaves that provider
+// gemini-weekly window; it is ObservedFamily("gemini").
+func (a *AgyUsage) Observed() bool { return a.ObservedFamily("gemini") }
+
+// ObservedFamily reports whether a probe has ever read a window of family
+// ("gemini" or "claude"). It is that family's provider's Discovered seam: a
+// machine whose agy never reported the family's quota leaves its provider
 // undiscovered, so its share moves to the other providers.
-func (a *AgyUsage) Observed() bool {
+func (a *AgyUsage) ObservedFamily(family string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, b := range agyGeminiBuckets {
+	for _, b := range agyBucketsForFamily(family) {
 		if _, ok := a.sample.Buckets[b.ID()]; ok {
 			return true
 		}
@@ -84,31 +97,39 @@ func (a *AgyUsage) Observed() bool {
 	return false
 }
 
-// Observation is the antigravity-gemini provider's pooled observation at now.
-// Before any Gemini window was read it is {Known: false}, keeping the
-// persisted state. When both Gemini windows are fresh it is detected and
-// fresh at the larger used percentage, its reset the latest reset among the
-// windows at or above the binding threshold. When either window is stale or
-// absent it is known but undetected, so the controller holds or halts the
-// provider fail-closed.
+// Observation is the antigravity-gemini provider's pooled observation at
+// now; it is ObservationForFamily("gemini", now).
 func (a *AgyUsage) Observation(now time.Time) throttle.PooledObservation {
-	if !a.Observed() {
+	return a.ObservationForFamily("gemini", now)
+}
+
+// ObservationForFamily is family's provider's pooled observation at now.
+// Before any of the family's windows was read it is {Known: false}, keeping
+// the persisted state. When both windows are fresh it is detected and fresh
+// at the larger used percentage, its reset the latest reset among the windows
+// at or above the binding threshold. When either window is stale or absent it
+// is known but undetected, so the controller holds or halts the provider
+// fail-closed. Families are independent: another family's windows never
+// affect it.
+func (a *AgyUsage) ObservationForFamily(family string, now time.Time) throttle.PooledObservation {
+	if !a.ObservedFamily(family) {
 		return throttle.PooledObservation{Known: false}
 	}
 	a.mu.Lock()
 	sample := a.sample
 	a.mu.Unlock()
+	buckets := agyBucketsForFamily(family)
 	quota := throttle.AgyLimits(sample, now, a.stale)
 	obs := throttle.PooledObservation{Known: true, At: time.UnixMilli(sample.SampledAtMs)}
 	maxUsed := 0.0
-	for _, b := range agyGeminiBuckets {
+	for _, b := range buckets {
 		if quota[b].State != "fresh" {
 			return obs
 		}
 		maxUsed = max(maxUsed, quota[b].Used)
 	}
 	var reset time.Time
-	for _, b := range agyGeminiBuckets {
+	for _, b := range buckets {
 		r := sample.Buckets[b.ID()]
 		if quota[b].Used >= throttle.BindingThreshold(maxUsed) && r.ResetAtMs != 0 {
 			if at := time.UnixMilli(r.ResetAtMs); at.After(reset) {
