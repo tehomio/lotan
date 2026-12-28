@@ -368,12 +368,13 @@ check as skipped and exits `0`. Otherwise it checks both directions:
   requirement, or to a `MODIFIED` one from an unchanged file with no drift-review
   note (`spec-drift`).
 - **Spec to test:** duplicate normalized `### Requirement:` headings within one
-  canonical spec file (`duplicate-requirement`), and a requirement with neither
-  a binding nor a waiver (`uncovered-requirement`) is a finding for the
-  requirements the diff against `--diff-base` adds or modifies (`coverage_mode =
-  "diff"`, the default; the base defaults to `[worktree] base_ref`) or for every
-  requirement (`coverage_mode = "all"`, or `--all`). With `require_every_spec`
-  (or `--require-every-spec`) a spec file with no binding at all and an unwaived
+  canonical spec file are always a `duplicate-requirement` error regardless of
+  `coverage_mode` or `--diff-base`. A requirement with neither a binding nor a
+  waiver (`uncovered-requirement`) is a finding for the requirements the diff
+  against `--diff-base` adds or modifies (`coverage_mode = "diff"`, the default;
+  the base defaults to `[worktree] base_ref`) or for every requirement
+  (`coverage_mode = "all"`, or `--all`). With `require_every_spec` (or
+  `--require-every-spec`) a spec file with no binding at all and an unwaived
   requirement is an `uncovered-spec-file`.
 - **Planning deltas:** both coverage modes, and the drift rules, see only
   canonical spec files under `spec_glob`. An unarchived delta under

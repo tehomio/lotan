@@ -14,6 +14,7 @@ import (
 const (
 	authSpec    = "openspec/specs/app/auth/spec.md"
 	billingSpec = "openspec/specs/app/billing/spec.md"
+	nestedSpec  = "openspec/specs/app/a/b/c/spec.md"
 	pyTest      = "tests/test_auth.py"
 	tsTest      = "web/auth.test.ts"
 	rsTest      = "src/auth_test.rs"
@@ -66,6 +67,14 @@ const billingSrc = `# billing Specification
 Totals add up.
 `
 
+const nestedSrc = `# c Specification
+
+## Requirements
+
+### Requirement: Deep nested
+Nested four levels.
+`
+
 const goSrc = `package itest_test
 
 import (
@@ -91,13 +100,14 @@ func baseRepo() map[string]string {
 	return map[string]string{
 		authSpec:    authSrc,
 		billingSpec: billingSrc,
+		nestedSpec:  nestedSrc,
 		pyTest:      "import pytest\n\n# @spec-ref: openspec/specs/app/auth/spec.md#Token rotation\ndef test_rotation():\n    assert \"# @spec-ref: openspec/specs/app/auth/spec.md#Ghost\"\n",
 		tsTest: "// @spec-waiver: openspec/specs/app/auth/spec.md#External IdP | verified in IdP repo\n" +
 			"/*\n * @spec-ref: openspec/specs/app/auth/spec.md#Password reset\n */\ntest('reset', () => {});\n",
 		rsTest:   "#[test]\n/// @spec-ref: openspec/specs/app/auth/spec.md#Session   expiry\nfn expires() {}\n",
 		sqlTest:  "-- @spec-ref: openspec/specs/app/billing/spec.md#Invoice totals\nSELECT 1;\n",
 		goTest:   goSrc,
-		htmlTest: "<!-- @spec-ref: openspec/specs/app/auth/spec.md#Login banner -->\n<p>banner</p>\n",
+		htmlTest: "<!-- @spec-ref: openspec/specs/app/auth/spec.md#Login banner -->\n<!-- @spec-ref: openspec/specs/app/a/b/c/spec.md#Deep nested -->\n<p>banner</p>\n",
 	}
 }
 
@@ -182,11 +192,12 @@ func TestCheckResolvesBindingsInEveryLanguage(t *testing.T) {
 	writeRepo(t, dir, baseRepo())
 	r := check(t, dir, spectrace.Options{CoverageMode: spectrace.CoverageAll, RequireEverySpec: true})
 	wantFindings(t, r, nil)
-	// Seven requirements (the fenced heading is not one): six linked from
-	// Python, TypeScript block comment, Rust, SQL, Go Register and HTML, one
-	// waived from TypeScript; the string-literal annotations bind nothing.
-	if r.RequirementsTotal != 7 || r.RequirementsCovered != 6 || r.RequirementsWaived != 1 ||
-		r.SpecsTotal != 2 || r.SpecsCovered != 2 || r.SpecsWaived != 0 {
+	// Eight requirements across two 2-level specs and one 4-level nested spec
+	// (the fenced heading is not one): seven linked from Python, TypeScript
+	// block comment, Rust, SQL, Go Register and HTML, one waived from
+	// TypeScript; the string-literal annotations bind nothing.
+	if r.RequirementsTotal != 8 || r.RequirementsCovered != 7 || r.RequirementsWaived != 1 ||
+		r.SpecsTotal != 3 || r.SpecsCovered != 3 || r.SpecsWaived != 0 {
 		t.Fatalf("counters = %+v", r)
 	}
 }
@@ -253,7 +264,7 @@ func TestCheckCountsAFullyWaivedSpecFile(t *testing.T) {
 	}))
 	r := check(t, dir, spectrace.Options{CoverageMode: spectrace.CoverageAll, RequireEverySpec: true, WaiverFile: waivers})
 	wantFindings(t, r, nil)
-	if r.SpecsTotal != 3 || r.SpecsCovered != 2 || r.SpecsWaived != 1 || r.RequirementsWaived != 2 {
+	if r.SpecsTotal != 4 || r.SpecsCovered != 3 || r.SpecsWaived != 1 || r.RequirementsWaived != 2 {
 		t.Fatalf("counters = %+v", r)
 	}
 }
@@ -326,6 +337,9 @@ func TestCheckAgainstADiffBase(t *testing.T) {
 			[]string{"uncovered-requirement " + authSpec + "#Refresh tokens"}},
 		{"archived delta is ignored", nil,
 			map[string]string{"openspec/changes/archive/2026-01-01-old/specs/app/auth/spec.md": "## ADDED Requirements\n\n### Requirement: Old thing\nx\n"}, nil},
+		{"nested 4-level spec drift and uncovered addition", nil,
+			map[string]string{nestedSpec: strings.Replace(nestedSrc, "Nested four levels.", "Nested revised.", 1) + "\n### Requirement: Deep nested extra\nExtra.\n"},
+			[]string{"spec-drift " + nestedSpec + "#Deep nested", "uncovered-requirement " + nestedSpec + "#Deep nested extra"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, git := gitRepo(t, with(baseRepo(), tc.base))
@@ -367,8 +381,8 @@ func TestCheckCoverageIgnoresUnarchivedPlanningDeltas(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := check(t, dir, o)
 			wantFindings(t, r, nil)
-			if r.RequirementsTotal != 8 || r.RequirementsCovered != 6 || r.RequirementsWaived != 2 ||
-				r.SpecsTotal != 3 || r.SpecsCovered != 2 || r.SpecsWaived != 1 {
+			if r.RequirementsTotal != 9 || r.RequirementsCovered != 7 || r.RequirementsWaived != 2 ||
+				r.SpecsTotal != 4 || r.SpecsCovered != 3 || r.SpecsWaived != 1 {
 				t.Fatalf("counters = %+v", r)
 			}
 		})
@@ -474,48 +488,4 @@ func TestCheckReportsDuplicateRequirements(t *testing.T) {
 		r := check(t, dir, spectrace.Options{CoverageMode: spectrace.CoverageAll})
 		wantFindings(t, r, nil)
 	})
-}
-
-// @spec-ref: openspec/specs/lotan/testing/spec.md#Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor
-func TestCheckIndexesAndDiffsNestedSpecs(t *testing.T) {
-	const spec3 = "openspec/specs/a/b/c/spec.md"
-	const spec4 = "openspec/specs/a/b/c/d/spec.md"
-	const nestedTest = "tests/test_nested.py"
-
-	base := map[string]string{
-		spec3: "# c\n\n## Requirements\n\n### Requirement: Deep three\nThree levels.\n",
-		spec4: "# d\n\n## Requirements\n\n### Requirement: Deep four\nFour levels.\n",
-		nestedTest: "# @spec-ref: " + spec3 + "#Deep three\n" +
-			"# @spec-ref: " + spec4 + "#Deep four\n",
-	}
-
-	dir, git := gitRepo(t, base)
-	r := check(t, dir, spectrace.Options{CoverageMode: spectrace.CoverageAll, RequireEverySpec: true})
-	wantFindings(t, r, nil)
-	if r.SpecsTotal != 2 || r.SpecsCovered != 2 || r.RequirementsTotal != 2 || r.RequirementsCovered != 2 {
-		t.Fatalf("counters = %+v", r)
-	}
-
-	// Modify a requirement in the 3-level spec without updating its test, and
-	// add an uncovered requirement to the 4-level spec.
-	writeRepo(t, dir, map[string]string{
-		spec3: "# c\n\n## Requirements\n\n### Requirement: Deep three\nThree levels revised.\n",
-		spec4: base[spec4] + "\n### Requirement: Deep four extra\nExtra.\n",
-	})
-	git("add", "-A")
-	git("commit", "-q", "-m", "nested spec edits")
-
-	wantFindings(t, check(t, dir, spectrace.Options{DiffBase: "main"}), []string{
-		"spec-drift " + spec3 + "#Deep three",
-		"uncovered-requirement " + spec4 + "#Deep four extra",
-	})
-
-	// Update the test file to cover the added requirement and review the drift.
-	writeRepo(t, dir, map[string]string{
-		nestedTest: base[nestedTest] + "# @spec-ref: " + spec4 + "#Deep four extra\n",
-	})
-	git("add", "-A")
-	git("commit", "-q", "-m", "cover nested edits")
-
-	wantFindings(t, check(t, dir, spectrace.Options{DiffBase: "main", RequireEverySpec: true}), nil)
 }

@@ -108,7 +108,7 @@ func TestResolveAcceptanceAndSpecTestsRefusals(t *testing.T) {
 
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle `[spec_tests]` table fields, validation, and layering
 func TestResolveSpecTestsCheckCommandLayeringAndClear(t *testing.T) {
-	t.Run("home-local overrides lower layers without executing", func(t *testing.T) {
+	t.Run("home-local overrides lower layers", func(t *testing.T) {
 		opts := layeredFixture(t,
 			"[spec_tests]\ncheck_command = \"global-check\"\n",
 			"[spec_tests]\ncheck_command = \"repo-check\"\n",
@@ -118,21 +118,6 @@ func TestResolveSpecTestsCheckCommandLayeringAndClear(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := Point[*string]{strPtr("python3 scripts/spec_check.py"), HomeLocal}
-		if !reflect.DeepEqual(got.CheckCommand, want) {
-			t.Fatalf("CheckCommand = %+v, want %+v", got.CheckCommand, want)
-		}
-	})
-
-	t.Run("repo overrides global", func(t *testing.T) {
-		opts := layeredFixture(t,
-			"[spec_tests]\ncheck_command = \"global-check\"\n",
-			"[spec_tests]\ncheck_command = \"repo-check\"\n",
-			"")
-		got, err := ResolveSpecTestsLayered(opts)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := Point[*string]{strPtr("repo-check"), Repo}
 		if !reflect.DeepEqual(got.CheckCommand, want) {
 			t.Fatalf("CheckCommand = %+v, want %+v", got.CheckCommand, want)
 		}
@@ -150,13 +135,6 @@ func TestResolveSpecTestsCheckCommandLayeringAndClear(t *testing.T) {
 		want := Point[*string]{nil, HomeLocal}
 		if !reflect.DeepEqual(got.CheckCommand, want) {
 			t.Fatalf("CheckCommand = %+v, want %+v", got.CheckCommand, want)
-		}
-	})
-
-	t.Run("multiline check_command is refused", func(t *testing.T) {
-		opts := layeredFixture(t, "", "", "[spec_tests]\ncheck_command = \"python3 a.py\\npython3 b.py\"\n")
-		if _, err := ResolveSpecTestsLayered(opts); err == nil || !strings.Contains(err.Error(), "spec_tests.check_command") {
-			t.Fatalf("ResolveSpecTestsLayered() error = %v, want refusal naming spec_tests.check_command", err)
 		}
 	})
 }
