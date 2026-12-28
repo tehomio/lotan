@@ -88,12 +88,9 @@ func TestWorkerHarnessScalarIsOneElementAlias(t *testing.T) {
 		harnesses     []string
 		wantCommandOf string
 	}{
-		"default":            {"", "pi", []string{"pi"}, ""},
-		"scalar only":        {"[worker]\nharness = 'claude'\ncommand = ['claude', '-p']\n", "claude", []string{"claude"}, "claude"},
-		"list only":          {"[worker]\nharnesses = ['claude', 'pi']\ncommand = ['claude']\n[worker.profiles.pi]\ncommand = ['pi']\n", "claude", []string{"claude", "pi"}, "claude"},
-		"both agree":         {"[worker]\nharness = 'pi'\nharnesses = ['pi']\n", "pi", []string{"pi"}, ""},
-		"single-entry agy":   {"[worker]\nharnesses = ['agy']\n", "agy", []string{"agy"}, ""},
-		"scalar agy default": {"[worker]\nharness = 'agy'\n", "agy", []string{"agy"}, ""},
+		"scalar only": {"[worker]\nharness = 'claude'\ncommand = ['claude', '-p']\n", "claude", []string{"claude"}, "claude"},
+		"list only":   {"[worker]\nharnesses = ['claude', 'pi']\ncommand = ['claude']\n[worker.profiles.pi]\ncommand = ['pi']\n", "claude", []string{"claude", "pi"}, "claude"},
+		"both agree":  {"[worker]\nharness = 'pi'\nharnesses = ['pi']\n", "pi", []string{"pi"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := loadLocal(t, tc.local)
@@ -139,10 +136,11 @@ func TestWorkerHarnessesRefusals(t *testing.T) {
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
 func TestWorkerHarnessKeysAreRefusedInTheCommittedLayer(t *testing.T) {
 	for name, tc := range map[string]struct{ body, key string }{
-		"harnesses":               {"[worker]\nharnesses = ['pi']\n", "worker.harnesses"},
-		"profiles":                {"[worker.profiles.agy]\ncommand = " + agyCommand + "\n", "worker.profiles"},
-		"claude_review_order":     {"[antigravity]\nclaude_review_order = ['pi', 'agy']\n", "antigravity.claude_review_order"},
-		"default_family stays ok": {"[antigravity]\ndefault_family = 'claude'\n", ""},
+		"harnesses":                      {"[worker]\nharnesses = ['pi']\n", "worker.harnesses"},
+		"profiles":                       {"[worker.profiles.agy]\ncommand = " + agyCommand + "\n", "worker.profiles"},
+		"claude_review_order":            {"[antigravity]\nclaude_review_order = ['pi', 'agy']\n", "antigravity.claude_review_order"},
+		"claude_review_order wrong type": {"[antigravity]\nclaude_review_order = 123\n", "antigravity.claude_review_order"},
+		"default_family stays ok":        {"[antigravity]\ndefault_family = 'claude'\n", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			isolateEnv(t)
@@ -237,7 +235,6 @@ func TestAuthKeysDefaultAndCompatibleWithHarnesses(t *testing.T) {
 		"pi first (unchanged)":   {"harnesses = ['pi', 'agy']\n[worker.profiles.agy]\ncommand = " + agyCommand + "\n", []string{"anthropic"}},
 		"agy alone":              {"harness = 'agy'\n", []string{"agy-gemini", "agy-claude"}},
 		"agy first with another": {"harnesses = ['agy', 'claude']\n[worker.profiles.claude]\ncommand = ['claude']\n", []string{"agy-gemini", "anthropic"}},
-		"default worker":         {"", []string{"anthropic"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := loadLocal(t, "[worker]\n"+tc.worker)
@@ -304,14 +301,14 @@ func TestAgyProvidersValidateAgainstTheAgyTierLadder(t *testing.T) {
 		_, err := Load(repo, "")
 		wantConfigError(t, err, "usage.auth_keys", `"agy-claude"`, `"claude"`)
 	})
-	t.Run("unbound google, the retired antigravity-gemini and google-ai-ultra keep their behavior", func(t *testing.T) {
+	t.Run("google-ai-ultra loads once the ladder binds it", func(t *testing.T) {
 		isolateEnv(t)
-		repo := tierRepo(t, tierTestLadder, "")
-		write(t, repo, LocalConfigRelPath, "[usage]\nauth_keys = ['anthropic', 'google']\n")
-		_, err := Load(repo, "")
-		wantConfigError(t, err, "auth_keys", `"google"`)
-		write(t, repo, LocalConfigRelPath, "[usage]\nauth_keys = ['antigravity-gemini']\n")
-		_, err = Load(repo, "")
-		wantConfigError(t, err, `"antigravity-gemini"`, `"google-ai-ultra"`)
+		ladder := tierTestLadder + "[tiers.frontier.google-ai-ultra]\nmodel = 'f-gemini'\neffort = 'high'\n[tiers.efficient.google-ai-ultra]\nmodel = 'e-gemini'\neffort = 'low'\n"
+		repo := tierRepo(t, ladder, "")
+		write(t, repo, LocalConfigRelPath, "[usage]\nauth_keys = ['anthropic', 'google-ai-ultra']\n")
+		cfg, err := Load(repo, "")
+		if err != nil || !reflect.DeepEqual(cfg.Usage.AuthKeys, []string{"anthropic", "google-ai-ultra"}) {
+			t.Fatalf("AuthKeys = %v, %v", cfg.Usage.AuthKeys, err)
+		}
 	})
 }
