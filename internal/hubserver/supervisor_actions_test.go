@@ -2998,6 +2998,24 @@ func TestRenovateMergeRefusedDuringRolloutSoakDeployHoldAndForFixOrMajorBypass(t
 		`{"title":"bad renovate fix","labels":["no-spec","renovate-fix","gate:merged-pr"]}`); code != http.StatusBadRequest {
 		t.Fatalf("create renovate-fix bead with gate:merged-pr = %d %v, want 400", code, body)
 	}
+	for _, variant := range []string{"Gate:ready-pr", " gate:ready-pr", "GATE:READY-PR"} {
+		payload := fmt.Sprintf(`{"title":"fix renovate variant","labels":["no-spec","renovate-fix",%q]}`, variant)
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/beads", supTok, payload)
+		if code != http.StatusCreated {
+			t.Fatalf("create renovate-fix bead with %q = %d %v, want 201", variant, code, body)
+		}
+		beadObj, _ := body["bead"].(map[string]any)
+		rawLabels, _ := beadObj["labels"].([]any)
+		var gotLabels []string
+		for _, l := range rawLabels {
+			if s, ok := l.(string); ok {
+				gotLabels = append(gotLabels, s)
+			}
+		}
+		if !slices.Contains(gotLabels, "gate:ready-pr") {
+			t.Fatalf("renovate-fix with %q labels = %v, want canonical gate:ready-pr added", variant, gotLabels)
+		}
+	}
 
 	// Once the upstream run finishes, approving the pending card succeeds and merges.
 	run.State, run.UpdatedAt = hubstore.ReleaseRunReleased, now.Add(2*time.Minute)

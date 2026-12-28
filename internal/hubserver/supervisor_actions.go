@@ -29,6 +29,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubrotate"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/releaseplan"
@@ -834,20 +835,22 @@ type beadCreateResponse struct {
 const dedupLabelPrefix = "dedup:"
 
 // enforceRenovateFixGateLabels keeps hand-filed renovate-fix beads
-// non-merging: it refuses gate:merged-pr and adds gate:ready-pr automatically
-// whenever no gate:* label is supplied.
+// non-merging: it refuses any case/space variant of gate:merged-pr and adds
+// gate:ready-pr automatically whenever no canonical gate:<token> label is
+// supplied.
 func enforceRenovateFixGateLabels(labels []string) ([]string, error) {
 	var hasRenovateFix, hasGate, hasMergedPR bool
 	for _, l := range labels {
 		norm := strings.ToLower(strings.TrimSpace(l))
 		if norm == supervisorflows.RenovateFixLabel {
 			hasRenovateFix = true
+			continue
 		}
-		if strings.HasPrefix(norm, "gate:") {
+		if token, ok := strings.CutPrefix(norm, "gate:"); ok && strings.TrimSpace(token) == "merged-pr" {
+			hasMergedPR = true
+		}
+		if _, ok := lifecycleconfig.GateLabel(l); ok {
 			hasGate = true
-			if norm == "gate:merged-pr" {
-				hasMergedPR = true
-			}
 		}
 	}
 	if !hasRenovateFix {

@@ -197,6 +197,27 @@ func TestGrantsRenovateFixBeadIsNeverClaimedUnderAMerge(t *testing.T) {
 			t.Errorf("ClaimCalls = %v, Errors = %q, want never-merges refusal", fb2.ClaimCalls, report2.Errors)
 		}
 	})
+	t.Run("non-canonical gate variants never fall back to merged-pr", func(t *testing.T) {
+		for i, badGate := range []string{"Gate:ready-pr", " gate:ready-pr", "GATE:READY-PR"} {
+			s, _, p, report := claimRetryDrainsRig(t)
+			s.Config.Worker.Command = []string{"pi", "--grants={grants}"}
+			s.Lifecycle = lifecycleStub("merged-pr", nil)
+			id := "tevel-g" + string(rune('1'+i))
+			candidate := candidateFor(id)
+			candidate.Labels = []string{"no-spec", "renovate-fix", badGate}
+
+			if ok, err := s.start(candidate, p, "rust", report); err != nil || !ok {
+				t.Fatalf("gate=%q: start = %v, %v (errors %v), want true, nil", badGate, ok, err, report.Errors)
+			}
+			claimed := findEvent(readJournal(t, s, id), events.RunClaimed)
+			if claimed == nil || claimed.Data[events.RunClaimedTerminalGateKey] != "ready-pr" {
+				t.Fatalf("gate=%q: run.claimed = %+v, want terminal_gate ready-pr", badGate, claimed)
+			}
+			if argv := fakeOf(t, s).Spawns[0].Argv; slices.Contains(argv, "--grants="+config.GrantsSentence) {
+				t.Errorf("gate=%q: worker argv %q grants a merge to a renovate-fix bead", badGate, argv)
+			}
+		}
+	})
 }
 
 func TestGrantsLegacyClaimWithoutLifecycleKeepsTheMergedPRSentence(t *testing.T) {

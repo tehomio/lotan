@@ -56,8 +56,9 @@ func (s *Scheduler) resolveLifecycle(labels []string) (lifecycleconfig.Effective
 const renovateFixLabel = "renovate-fix"
 
 // renovateFixGate keeps a renovate-fix bead short of a merge whoever filed
-// it: one with no gate:* label is claimed under gate:ready-pr, and one
-// labelled gate:merged-pr is refused. Other beads' labels pass unchanged.
+// it: one with no canonical gate:* label is claimed under gate:ready-pr, and
+// one carrying any case/space variant of gate:merged-pr is refused. Other
+// beads' labels pass unchanged.
 func renovateFixGate(labels []string) ([]string, error) {
 	var hasRenovateFix, gated, hasMergedPR bool
 	for _, label := range labels {
@@ -66,10 +67,10 @@ func renovateFixGate(labels []string) ([]string, error) {
 			hasRenovateFix = true
 			continue
 		}
-		if token, ok := strings.CutPrefix(norm, "gate:"); ok {
-			if token == "merged-pr" {
-				hasMergedPR = true
-			}
+		if token, ok := strings.CutPrefix(norm, "gate:"); ok && strings.TrimSpace(token) == "merged-pr" {
+			hasMergedPR = true
+		}
+		if _, ok := lifecycleconfig.GateLabel(label); ok {
 			gated = true
 		}
 	}
