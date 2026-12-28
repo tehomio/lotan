@@ -1,0 +1,1824 @@
+#!/usr/bin/env python3
+# spec-checker-version: 1.0.0
+"""Standalone zero-dependency OpenSpec traceability and structural linter.
+
+Requires Python 3.11+ (uses stdlib tomllib).
+Exit codes:
+  0: clean, warnings only, or skipped (when disabled in lifecycle config)
+  1: traceability or structural error findings (or warnings under --strict-warnings)
+  2: usage, configuration, filesystem, or git error
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import posixpath
+import re
+import subprocess
+import sys
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote
+
+SCHEMA = "lotan.spec.check/v1"
+DEFAULT_SPEC_GLOB = "openspec/specs/**/spec.md"
+COVERAGE_DIFF = "diff"
+COVERAGE_ALL = "all"
+
+EXIT_CLEAN = 0
+EXIT_FINDINGS = 1
+EXIT_ERROR = 2
+
+SEVERITY_ERROR = "error"
+SEVERITY_WARNING = "warning"
+
+# Traceability rules (1:1 parity with internal/spectrace).
+RULE_DANGLING_REF = "dangling-ref"
+RULE_SPEC_DRIFT = "spec-drift"
+RULE_UNCOVERED_REQUIREMENT = "uncovered-requirement"
+RULE_UNCOVERED_SPEC_FILE = "uncovered-spec-file"
+RULE_INVALID_WAIVER = "invalid-waiver"
+RULE_INVALID_ANNOTATION = "invalid-annotation"
+RULE_DUPLICATE_REQUIREMENT = "duplicate-requirement"
+
+# Structural lint rules (aligned with internal/specstd & internal/speclint).
+RULE_SECTIONS_REQUIRED = "sections-required"
+RULE_REQUIREMENT_TITLE_UNIQUE = "requirement-title-unique"
+RULE_SCENARIO_REQUIRED = "scenario-required"
+RULE_LINKS_VALID = "links-valid"
+RULE_PATH_LEAK = "path-leak"
+RULE_SECRET_LEAK = "secret-leak"
+RULE_PATH_KEBAB_CASE = "path-kebab-case"
+RULE_RFC2119_KEYWORD = "rfc2119-keyword"
+RULE_SCENARIO_MARKERS_BOLD = "scenario-markers-bold"
+RULE_TAXONOMY_LEAF_ONLY = "taxonomy-leaf-only"
+RULE_TAXONOMY_DEPTH = "taxonomy-depth"
+RULE_SPEC_MONOLITH_SIZE = "spec-monolith-size"
+RULE_WAIVER_CATEGORY = "waiver-category"
+
+# Limits from internal/specstd/standards.toml.
+MIN_PATH_DEPTH = 2
+MAX_PATH_DEPTH = 4
+MAX_SPEC_LINES = 500
+MAX_REQUIREMENTS_PER_SPEC = 30
+
+CHANGES_DIR = "openspec/changes"
+CANONICAL_DIR = "openspec/specs"
+ARCHIVE_NAME = "archive"
+
+OP_ADDED = "ADDED"
+OP_MODIFIED = "MODIFIED"
+OP_REMOVED = "REMOVED"
+
+KIND_REF = "ref"
+KIND_WAIVER = "waiver"
+
+# Compiled regexes.
+REQ_HEADING_RE = re.compile(r"^###\s+Requirement:\s*(.*?)\s*$")
+DELTA_SECTION_RE = re.compile(
+    r"^##\s+(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements\s*$"
+)
+PURPOSE_HEADING_RE = re.compile(r"^##\s+Purpose\s*$")
+REQUIREMENTS_HEADING_RE = re.compile(r"^##\s+Requirements\s*$")
+SCENARIO_HEADING_RE = re.compile(r"^####\s+Scenario:\s*.*$")
+HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+ANNOTATION_LINE_RE = re.compile(
+    r"^\s*(?://+!?|#+|/\*+|\*+|--+|<!--)?\s*@spec-(ref|waiver|drift-reviewed):(.*)$"
+)
+MARKER_LINE_RE = re.compile(r"^\s*(?://|#|/\*|\*|--|<!--)")
+
+KEBAB_SEG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+RFC2119_RE = re.compile(r"\b(?:SHALL|MUST|SHOULD|MAY)\b")
+UNBOLDED_SCENARIO_MARKER_RE = re.compile(
+    r"^\s*[-*]\s+(GIVEN|WHEN|THEN|AND)\b", re.IGNORECASE
+)
+
+# Mirrors internal/mdstruct/pathleak.go.
+PATH_LEAK_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9_.~/-])("
+    r"/home/[A-Za-z0-9_][A-Za-z0-9_.-]*/|"
+    r"/Users/[A-Za-z0-9_][A-Za-z0-9_.-]*/|"
+    r"[A-Za-z]:\\Users\\[A-Za-z0-9_][^\\\s]*\\"
+    r")"
+)
+
+# Anchored credential regexes matching internal/speclint (never unanchored s.).
+SECRET_LEAK_RES = (
+    ("PEM private key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    (
+        "Vault service token",
+        re.compile(r"(?<![A-Za-z0-9._-])s\.[A-Za-z0-9]{24}\b"),
+    ),
+    ("Vault token", re.compile(r"hvs\.[A-Za-z0-9_-]{20,}")),
+    ("GitHub token", re.compile(r"ghp_[A-Za-z0-9]{36}")),
+    ("GitLab token", re.compile(r"glpat-[A-Za-z0-9_-]{20,}")),
+    ("AWS access key", re.compile(r"AKIA[0-9A-Z]{16}")),
+    ("Anthropic API key", re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}")),
+)
+
+MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)*?\1")
+
+KNOWN_SPEC_CHECK_KEYS = frozenset(
+    {
+        "enabled",
+        "spec_glob",
+        "test_globs",
+        "coverage_mode",
+        "require_every_spec",
+        "waiver_file",
+        "waiver_categories",
+        "diff_base",
+        "lint",
+        "strict_warnings",
+    }
+)
+
+
+class CheckerError(Exception):
+    """Operational, usage, configuration, or git error (exit 2)."""
+
+
+@dataclass
+class Config:
+    enabled: bool = True
+    spec_glob: str = DEFAULT_SPEC_GLOB
+    test_globs: list[str] = field(default_factory=list)
+    coverage_mode: str = COVERAGE_DIFF
+    require_every_spec: bool = False
+    waiver_file: str = ""
+    waiver_categories: list[str] = field(default_factory=list)
+    diff_base: str = ""
+    lint: bool = True
+    lint_only: bool = False
+    strict_warnings: bool = False
+    json_output: bool = False
+
+
+@dataclass
+class Finding:
+    severity: str
+    rule: str
+    message: str
+    file: str = ""
+    line: int = 0
+    spec_ref: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "severity": self.severity,
+            "rule": self.rule,
+        }
+        if self.file:
+            out["file"] = self.file
+        if self.line > 0:
+            out["line"] = self.line
+        if self.spec_ref:
+            out["spec_ref"] = self.spec_ref
+        out["message"] = self.message
+        return out
+
+
+@dataclass
+class Span:
+    title: str
+    op: str
+    start: int
+    end: int = 0
+
+
+@dataclass
+class Requirement:
+    key: str
+    spec_file: str
+    title: str
+    source: str
+    line: int
+
+
+@dataclass
+class Binding:
+    kind: str
+    file: str
+    line: int
+    raw: str
+    reason: str = ""
+
+
+@dataclass
+class Problem:
+    rule: str
+    file: str
+    line: int
+    ref: str
+    message: str
+
+
+@dataclass
+class Index:
+    reqs: dict[str, Requirement] = field(default_factory=dict)
+    spec_files: dict[str, list[str]] = field(default_factory=dict)
+    canonical: set[str] = field(default_factory=set)
+    problems: list[Problem] = field(default_factory=list)
+
+
+@dataclass
+class ChangedLines:
+    old: list[int] = field(default_factory=list)
+    new: list[int] = field(default_factory=list)
+
+
+@dataclass
+class DiffScope:
+    changed: set[str] = field(default_factory=set)
+    ops: dict[str, str] = field(default_factory=dict)
+
+    def set_op(self, key: str, op: str) -> None:
+        rank = {OP_ADDED: 1, OP_MODIFIED: 2, OP_REMOVED: 3}
+        if rank.get(op, 0) > rank.get(self.ops.get(key, ""), 0):
+            self.ops[key] = op
+
+
+# ---------------------------------------------------------------------------
+# Custom ** repo-relative glob matching (mirrors internal/spectrace/specs.go)
+# ---------------------------------------------------------------------------
+
+_SEG_REGEX_CACHE: dict[str, re.Pattern[str]] = {}
+
+
+def _compile_segment(seg: str) -> re.Pattern[str]:
+    cached = _SEG_REGEX_CACHE.get(seg)
+    if cached is not None:
+        return cached
+    i = 0
+    n = len(seg)
+    parts = ["^"]
+    while i < n:
+        ch = seg[i]
+        if ch == "*":
+            parts.append(".*")
+            i += 1
+        elif ch == "?":
+            parts.append(".")
+            i += 1
+        elif ch == "[":
+            j = i + 1
+            if j < n and seg[j] in ("^", "!"):
+                j += 1
+            if j < n and seg[j] == "]":
+                j += 1
+            while j < n and seg[j] != "]":
+                j += 1
+            if j >= n:
+                raise CheckerError(f"glob segment {seg!r}: syntax error in pattern")
+            body = seg[i + 1 : j]
+            if not body or body in ("^", "!"):
+                raise CheckerError(f"glob segment {seg!r}: syntax error in pattern")
+            neg = body[0] in ("^", "!")
+            chars = body[1:] if neg else body
+            escaped = chars.replace("\\", "\\\\")
+            if neg:
+                parts.append(f"[^{escaped}]")
+            else:
+                parts.append(f"[{escaped}]")
+            i = j + 1
+        else:
+            parts.append(re.escape(ch))
+            i += 1
+    parts.append("$")
+    try:
+        pat = re.compile("".join(parts))
+    except re.error as exc:
+        raise CheckerError(f"glob segment {seg!r}: {exc}") from exc
+    _SEG_REGEX_CACHE[seg] = pat
+    return pat
+
+
+def validate_glob(pattern: str) -> None:
+    if not pattern or pattern.startswith("/") or "\\" in pattern:
+        raise CheckerError(f"glob {pattern!r} must be a non-empty repo-relative pattern")
+    for seg in pattern.split("/"):
+        if seg in ("..", ""):
+            raise CheckerError(
+                f"glob {pattern!r} must be a clean repo-relative pattern"
+            )
+        if seg == "**":
+            continue
+        _compile_segment(seg)
+
+
+def validate_rel_path(rel: str, label: str) -> None:
+    if not rel or rel.startswith("/") or "\\" in rel:
+        raise CheckerError(f"{label} {rel!r} must be a clean repo-relative path")
+    for seg in rel.split("/"):
+        if seg in ("..", ""):
+            raise CheckerError(f"{label} {rel!r} must be a clean repo-relative path")
+
+
+def glob_root(pattern: str) -> str:
+    segs = pattern.split("/")
+    lit: list[str] = []
+    for seg in segs[:-1]:
+        if any(c in seg for c in "*?["):
+            break
+        lit.append(seg)
+    return "/".join(lit) if lit else "."
+
+
+def _match_segs(pat: list[str], name: list[str]) -> bool:
+    pi = 0
+    ni = 0
+    while pi < len(pat):
+        if pat[pi] == "**":
+            rest_pat = pat[pi + 1 :]
+            for k in range(ni, len(name) + 1):
+                if _match_segs(rest_pat, name[k:]):
+                    return True
+            return False
+        if ni >= len(name):
+            return False
+        if not _compile_segment(pat[pi]).match(name[ni]):
+            return False
+        pi += 1
+        ni += 1
+    return ni == len(name)
+
+
+def match_glob(pattern: str, name: str) -> bool:
+    return _match_segs(pattern.split("/"), name.split("/"))
+
+
+def glob_files(root: Path, pattern: str) -> list[str]:
+    validate_glob(pattern)
+    prefix = glob_root(pattern)
+    start = root if prefix == "." else root / prefix
+    if not start.exists():
+        return []
+    out: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(start):
+        dirnames[:] = sorted(d for d in dirnames if d != ".git")
+        for fname in filenames:
+            full = Path(dirpath) / fname
+            if not full.is_file():
+                continue
+            rel = full.relative_to(root).as_posix()
+            if match_glob(pattern, rel):
+                out.append(rel)
+    out.sort()
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Spec parsing & indexing (mirrors internal/spectrace/specs.go)
+# ---------------------------------------------------------------------------
+
+
+def normalize_title(title: str) -> str:
+    return " ".join(title.split())
+
+
+def ref_key(spec_file: str, title: str) -> str:
+    return f"{spec_file}#{normalize_title(title)}"
+
+
+def parse_ref(ref: str) -> tuple[str, bool]:
+    trimmed = ref.strip()
+    if "#" not in trimmed:
+        return "", False
+    file_part, title_part = trimmed.split("#", 1)
+    file_part = file_part.strip()
+    title_part = normalize_title(title_part)
+    if not file_part or not title_part:
+        return "", False
+    return ref_key(file_part, title_part), True
+
+
+def requirement_spans(text: str) -> list[Span]:
+    spans: list[Span] = []
+    last_non_blank = 0
+
+    def close_open() -> None:
+        if spans and spans[-1].end == 0:
+            spans[-1].end = last_non_blank
+
+    fenced = False
+    op = ""
+    for line_no, raw in enumerate(text.splitlines(), start=1):
+        trimmed = raw.strip()
+        if trimmed.startswith("```") or trimmed.startswith("~~~"):
+            fenced = not fenced
+            last_non_blank = line_no
+            continue
+        if fenced:
+            if trimmed:
+                last_non_blank = line_no
+            continue
+        m = REQ_HEADING_RE.match(raw)
+        if m:
+            close_open()
+            last_non_blank = line_no
+            spans.append(Span(title=normalize_title(m.group(1)), op=op, start=line_no))
+            continue
+        if raw.startswith("# ") or raw.startswith("## "):
+            close_open()
+            op = ""
+            dm = DELTA_SECTION_RE.match(raw)
+            if dm:
+                op = dm.group(1)
+            continue
+        if trimmed:
+            last_non_blank = line_no
+    close_open()
+    return spans
+
+
+def delta_target(path_str: str) -> tuple[str, bool]:
+    prefix = f"{CHANGES_DIR}/"
+    if not path_str.startswith(prefix):
+        return "", False
+    rest = path_str[len(prefix) :]
+    if "/" not in rest:
+        return "", False
+    change, rest = rest.split("/", 1)
+    if change == ARCHIVE_NAME:
+        return "", False
+    if not rest.startswith("specs/"):
+        return "", False
+    rest = rest[len("specs/") :]
+    if posixpath.basename(rest) != "spec.md":
+        return "", False
+    return f"{CANONICAL_DIR}/{rest}", True
+
+
+def read_text(root: Path, rel: str) -> str:
+    try:
+        return (root / rel).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise CheckerError(f"read {rel}: {exc}") from exc
+
+
+def build_index(root: Path, spec_glob: str) -> Index:
+    idx = Index()
+    canonical_files = glob_files(root, spec_glob)
+    for f in canonical_files:
+        src = read_text(root, f)
+        idx.spec_files[f] = []
+        idx.canonical.add(f)
+        for s in requirement_spans(src):
+            key = ref_key(f, s.title)
+            if key in idx.reqs:
+                prev = idx.reqs[key]
+                idx.problems.append(
+                    Problem(
+                        rule=RULE_DUPLICATE_REQUIREMENT,
+                        file=f,
+                        line=s.start,
+                        ref=key,
+                        message=(
+                            f'duplicate requirement "{s.title}" '
+                            f"(first defined on line {prev.line})"
+                        ),
+                    )
+                )
+                continue
+            idx.reqs[key] = Requirement(
+                key=key, spec_file=f, title=s.title, source=f, line=s.start
+            )
+            idx.spec_files[f].append(key)
+
+    delta_files = glob_files(root, f"{CHANGES_DIR}/*/specs/**/spec.md")
+    for d in delta_files:
+        target, ok = delta_target(d)
+        if not ok or not match_glob(spec_glob, target):
+            continue
+        src = read_text(root, d)
+        for s in requirement_spans(src):
+            if s.op not in (OP_ADDED, OP_MODIFIED):
+                continue
+            key = ref_key(target, s.title)
+            if key in idx.reqs:
+                continue
+            idx.reqs[key] = Requirement(
+                key=key, spec_file=target, title=s.title, source=d, line=s.start
+            )
+            idx.spec_files.setdefault(target, []).append(key)
+    return idx
+
+
+# ---------------------------------------------------------------------------
+# Comment scanner (mirrors internal/spectrace/parser.go)
+# ---------------------------------------------------------------------------
+
+
+def block_state(line: str, closer: str) -> str:
+    while True:
+        if closer:
+            idx = line.find(closer)
+            if idx < 0:
+                return closer
+            line = line[idx + len(closer) :]
+            closer = ""
+            continue
+        c = line.find("/*")
+        h = line.find("<!--")
+        if c < 0 and h < 0:
+            return ""
+        if h < 0 or (0 <= c < h):
+            line = line[c + 2 :]
+            closer = "*/"
+        else:
+            line = line[h + 4 :]
+            closer = "-->"
+
+
+def scan_test_file(
+    rel: str, text: str
+) -> tuple[list[Binding], bool, list[Problem]]:
+    bindings: list[Binding] = []
+    drift_reviewed = False
+    problems: list[Problem] = []
+    closer = ""
+    for line_no, raw in enumerate(text.splitlines(), start=1):
+        in_block = closer != ""
+        closer = block_state(raw, closer)
+        if not in_block and not MARKER_LINE_RE.match(raw):
+            continue
+        m = ANNOTATION_LINE_RE.match(raw)
+        if not m:
+            continue
+        kind = m.group(1)
+        value = m.group(2).strip()
+        for end in ("*/", "-->"):
+            idx = value.find(end)
+            if idx >= 0:
+                value = value[:idx].strip()
+        if kind == "ref":
+            bindings.append(Binding(kind=KIND_REF, file=rel, line=line_no, raw=value))
+        elif kind == "waiver":
+            if "|" not in value:
+                ref = value.strip()
+                problems.append(
+                    Problem(
+                        rule=RULE_INVALID_WAIVER,
+                        file=rel,
+                        line=line_no,
+                        ref=ref,
+                        message=(
+                            "@spec-waiver needs `<spec-file>#<Title> | <reason>` "
+                            "with a non-empty reason"
+                        ),
+                    )
+                )
+                continue
+            ref_part, reason_part = value.split("|", 1)
+            ref_part = ref_part.strip()
+            reason_part = reason_part.strip()
+            if not reason_part:
+                problems.append(
+                    Problem(
+                        rule=RULE_INVALID_WAIVER,
+                        file=rel,
+                        line=line_no,
+                        ref=ref_part,
+                        message=(
+                            "@spec-waiver needs `<spec-file>#<Title> | <reason>` "
+                            "with a non-empty reason"
+                        ),
+                    )
+                )
+                continue
+            bindings.append(
+                Binding(
+                    kind=KIND_WAIVER,
+                    file=rel,
+                    line=line_no,
+                    raw=ref_part,
+                    reason=reason_part,
+                )
+            )
+        elif kind == "drift-reviewed":
+            if value.split():
+                drift_reviewed = True
+            else:
+                problems.append(
+                    Problem(
+                        rule=RULE_INVALID_ANNOTATION,
+                        file=rel,
+                        line=line_no,
+                        ref="",
+                        message="@spec-drift-reviewed needs a change or PR id",
+                    )
+                )
+    return bindings, drift_reviewed, problems
+
+
+# ---------------------------------------------------------------------------
+# TOML waiver loader (mirrors internal/spectrace/waivers.go)
+# ---------------------------------------------------------------------------
+
+
+def load_waivers(root: Path, rel: str) -> tuple[list[Binding], list[Problem]]:
+    validate_rel_path(rel, "waiver_file")
+    try:
+        raw = (root / rel).read_bytes()
+    except OSError as exc:
+        raise CheckerError(f"waiver_file: {exc}") from exc
+    try:
+        doc = tomllib.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise CheckerError(f"waiver_file {rel}: {exc}") from exc
+
+    unknown_top = sorted(k for k in doc if k != "waiver")
+    if unknown_top:
+        raise CheckerError(
+            f"waiver_file {rel}: unknown keys {', '.join(unknown_top)}"
+        )
+
+    entries = doc.get("waiver", [])
+    if not isinstance(entries, list):
+        raise CheckerError(f"waiver_file {rel}: waiver must be an array of tables")
+
+    out: list[Binding] = []
+    problems: list[Problem] = []
+    seen: set[str] = set()
+    for i, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict):
+            raise CheckerError(f"waiver_file {rel}: [[waiver]] #{i} must be a table")
+        unknown_keys = sorted(k for k in entry if k not in ("spec_ref", "reason"))
+        if unknown_keys:
+            raise CheckerError(
+                f"waiver_file {rel}: unknown keys {', '.join(f'waiver.{k}' for k in unknown_keys)}"
+            )
+        raw_ref = entry.get("spec_ref", "")
+        raw_reason = entry.get("reason", "")
+        if not isinstance(raw_ref, str) or not isinstance(raw_reason, str):
+            raise CheckerError(
+                f"waiver_file {rel}: [[waiver]] #{i}: spec_ref and reason must be strings"
+            )
+        ref = raw_ref.strip()
+        reason = raw_reason.strip()
+        if not ref:
+            problems.append(
+                Problem(
+                    rule=RULE_INVALID_WAIVER,
+                    file=rel,
+                    line=0,
+                    ref=ref,
+                    message=f"[[waiver]] #{i}: spec_ref is empty",
+                )
+            )
+        elif not reason:
+            problems.append(
+                Problem(
+                    rule=RULE_INVALID_WAIVER,
+                    file=rel,
+                    line=0,
+                    ref=ref,
+                    message=(
+                        f"[[waiver]] #{i}: reason is empty; "
+                        "every waiver needs a justification"
+                    ),
+                )
+            )
+        elif ref in seen:
+            problems.append(
+                Problem(
+                    rule=RULE_INVALID_WAIVER,
+                    file=rel,
+                    line=0,
+                    ref=ref,
+                    message=f"[[waiver]] #{i}: spec_ref {ref} is waived more than once",
+                )
+            )
+        else:
+            seen.add(ref)
+            out.append(
+                Binding(kind=KIND_WAIVER, file=rel, line=0, raw=ref, reason=reason)
+            )
+    return out, problems
+
+
+# ---------------------------------------------------------------------------
+# Git diff runner (mirrors internal/spectrace/check.go)
+# ---------------------------------------------------------------------------
+
+
+def _scrubbed_git_env() -> dict[str, str]:
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+    }
+
+
+def run_git(root: Path, *args: str) -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), *args],
+            env=_scrubbed_git_env(),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise CheckerError(f"git {' '.join(args)}: {exc}") from exc
+    if proc.returncode != 0:
+        stderr = proc.stderr.strip()
+        suffix = f": {stderr}" if stderr else ""
+        raise CheckerError(
+            f"git {' '.join(args)}: exit status {proc.returncode}{suffix}"
+        )
+    return proc.stdout
+
+
+def git_show(root: Path, rev: str, rel: str) -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "show", f"{rev}:{rel}"],
+            env=_scrubbed_git_env(),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return ""
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def _line_range(start_str: str, count_str: str | None) -> list[int]:
+    start = int(start_str)
+    count = int(count_str) if count_str is not None else 1
+    return [start + i for i in range(count)]
+
+
+def parse_unified_zero(diff_text: str) -> dict[str, ChangedLines]:
+    out: dict[str, ChangedLines] = {}
+    cur: ChangedLines | None = None
+    old_path = ""
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            cur = None
+            old_path = ""
+        elif line.startswith("--- "):
+            p = line[4:]
+            old_path = p[2:] if p.startswith("a/") else p
+        elif line.startswith("+++ "):
+            p = line[4:]
+            p = p[2:] if p.startswith("b/") else p
+            if p == "/dev/null":
+                p = old_path
+            cur = ChangedLines()
+            out[p] = cur
+        else:
+            m = HUNK_HEADER_RE.match(line)
+            if not m or cur is None:
+                continue
+            cur.old.extend(_line_range(m.group(1), m.group(2)))
+            cur.new.extend(_line_range(m.group(3), m.group(4)))
+    return out
+
+
+def titles_at(spans: list[Span], lines: list[int]) -> list[Span]:
+    out: list[Span] = []
+    for s in spans:
+        for ln in lines:
+            if s.start <= ln <= s.end:
+                out.append(s)
+                break
+    return out
+
+
+def load_diff(root: Path, base: str, spec_glob: str) -> DiffScope:
+    try:
+        mb = run_git(root, "merge-base", base, "HEAD").strip()
+    except CheckerError as exc:
+        raise CheckerError(f"diff base {base}: {exc}") from exc
+    names_out = run_git(root, "diff", "--name-only", "--no-renames", mb, "HEAD")
+    scope = DiffScope()
+    for line in names_out.strip().splitlines():
+        if line:
+            scope.changed.add(line)
+
+    args = ["diff", "-U0", "--no-renames", "--no-color", mb, "HEAD", "--"]
+    groot = glob_root(spec_glob)
+    if groot != ".":
+        args.append(groot)
+    hunks_out = run_git(root, *args)
+    hunks = parse_unified_zero(hunks_out)
+    for f in sorted(hunks):
+        if not match_glob(spec_glob, f):
+            continue
+        h = hunks[f]
+        base_spans = requirement_spans(git_show(root, mb, f))
+        head_spans = requirement_spans(git_show(root, "HEAD", f))
+        in_base = {s.title for s in base_spans}
+        in_head = {s.title for s in head_spans}
+        touched = titles_at(base_spans, h.old) + titles_at(head_spans, h.new)
+        for s in touched:
+            if s.title not in in_base:
+                op = OP_ADDED
+            elif s.title not in in_head:
+                op = OP_REMOVED
+            else:
+                op = OP_MODIFIED
+            scope.set_op(ref_key(f, s.title), op)
+    return scope
+
+
+# ---------------------------------------------------------------------------
+# Bidirectional traceability check (mirrors internal/spectrace/check.go)
+# ---------------------------------------------------------------------------
+
+
+def _sort_findings(findings: list[Finding]) -> None:
+    findings.sort(key=lambda f: (f.file, f.line, f.rule, f.spec_ref, f.message))
+
+
+def run_traceability(
+    root: Path, cfg: Config
+) -> tuple[dict[str, Any], list[Binding]]:
+    if cfg.coverage_mode not in (COVERAGE_DIFF, COVERAGE_ALL):
+        raise CheckerError(
+            f'coverage_mode "{cfg.coverage_mode}" must be "{COVERAGE_DIFF}" or "{COVERAGE_ALL}"'
+        )
+    validate_glob(cfg.spec_glob)
+    for g in cfg.test_globs:
+        validate_glob(g)
+
+    idx = build_index(root, cfg.spec_glob)
+    findings: list[Finding] = []
+    for p in idx.problems:
+        findings.append(
+            Finding(
+                severity=SEVERITY_ERROR,
+                rule=p.rule,
+                file=p.file,
+                line=p.line,
+                spec_ref=p.ref,
+                message=p.message,
+            )
+        )
+
+    # Scan test files.
+    test_files: set[str] = set()
+    for g in cfg.test_globs:
+        test_files.update(glob_files(root, g))
+
+    bindings: list[Binding] = []
+    review: dict[str, bool] = {}
+    for tf in sorted(test_files):
+        src = read_text(root, tf)
+        t_bindings, t_reviewed, t_problems = scan_test_file(tf, src)
+        for p in t_problems:
+            findings.append(
+                Finding(
+                    severity=SEVERITY_ERROR,
+                    rule=p.rule,
+                    file=p.file,
+                    line=p.line,
+                    spec_ref=p.ref,
+                    message=p.message,
+                )
+            )
+        review[tf] = t_reviewed
+        bindings.extend(t_bindings)
+
+    if cfg.waiver_file:
+        w_bindings, w_problems = load_waivers(root, cfg.waiver_file)
+        for p in w_problems:
+            findings.append(
+                Finding(
+                    severity=SEVERITY_ERROR,
+                    rule=p.rule,
+                    file=p.file,
+                    line=p.line,
+                    spec_ref=p.ref,
+                    message=p.message,
+                )
+            )
+        bindings.extend(w_bindings)
+
+    diff: DiffScope | None = None
+    if cfg.diff_base:
+        diff = load_diff(root, cfg.diff_base, cfg.spec_glob)
+
+    linked: dict[str, list[Binding]] = {}
+    waived: set[str] = set()
+    drifted: set[tuple[str, str]] = set()
+
+    def add_drift(key: str, b: Binding, what: str) -> None:
+        pair = (key, b.file)
+        if pair in drifted:
+            return
+        drifted.add(pair)
+        findings.append(
+            Finding(
+                severity=SEVERITY_ERROR,
+                rule=RULE_SPEC_DRIFT,
+                file=b.file,
+                line=b.line,
+                spec_ref=key,
+                message=f"requirement {key} {what}",
+            )
+        )
+
+    for b in bindings:
+        what = "waiver" if b.kind == KIND_WAIVER else "@spec-ref"
+        key, ok = parse_ref(b.raw)
+        if not ok:
+            findings.append(
+                Finding(
+                    severity=SEVERITY_ERROR,
+                    rule=RULE_DANGLING_REF,
+                    file=b.file,
+                    line=b.line,
+                    spec_ref=b.raw,
+                    message=f'{what} "{b.raw}" must be <spec-file>#<Requirement Title>',
+                )
+            )
+            continue
+        op = diff.ops.get(key, "") if diff is not None else ""
+        if b.kind == KIND_REF and op == OP_REMOVED:
+            add_drift(key, b, "is REMOVED but still referenced; retire or rebind the test")
+            continue
+        req = idx.reqs.get(key)
+        if req is None:
+            file_part, title_part = key.split("#", 1)
+            if file_part not in idx.spec_files:
+                msg = (
+                    f"{what} {key}: no spec file {file_part} "
+                    f"matched by spec_glob {cfg.spec_glob}"
+                )
+            else:
+                msg = f"{what} {key}: {file_part} has no `### Requirement: {title_part}` heading"
+            findings.append(
+                Finding(
+                    severity=SEVERITY_ERROR,
+                    rule=RULE_DANGLING_REF,
+                    file=b.file,
+                    line=b.line,
+                    spec_ref=key,
+                    message=msg,
+                )
+            )
+            continue
+        if b.kind == KIND_WAIVER:
+            waived.add(key)
+            continue
+        linked.setdefault(key, []).append(b)
+        if (
+            op == OP_MODIFIED
+            and diff is not None
+            and b.file not in diff.changed
+            and not review.get(b.file, False)
+        ):
+            add_drift(
+                key,
+                b,
+                "is MODIFIED but the referencing test file is unchanged; "
+                "update the test or add `@spec-drift-reviewed: <change-or-pr>`",
+            )
+
+    # Coverage (canonical specs only).
+    universe = {k for k, r in idx.reqs.items() if r.source == r.spec_file}
+    reqs_total = len(universe)
+    reqs_covered = 0
+    reqs_waived = 0
+    for key in universe:
+        if linked.get(key):
+            reqs_covered += 1
+        elif key in waived:
+            reqs_waived += 1
+
+    if cfg.coverage_mode == COVERAGE_ALL:
+        in_scope = set(universe)
+    elif diff is not None:
+        in_scope = {
+            k
+            for k, op in diff.ops.items()
+            if op in (OP_ADDED, OP_MODIFIED) and k in universe
+        }
+    else:
+        in_scope = set()
+
+    for key in sorted(in_scope):
+        if linked.get(key) or key in waived:
+            continue
+        req = idx.reqs[key]
+        findings.append(
+            Finding(
+                severity=SEVERITY_ERROR,
+                rule=RULE_UNCOVERED_REQUIREMENT,
+                file=req.source,
+                line=req.line,
+                spec_ref=key,
+                message=(
+                    f"requirement {key} has no linked test "
+                    "(@spec-ref or Scenario SpecRefs) and no waiver"
+                ),
+            )
+        )
+
+    specs_total = 0
+    specs_covered = 0
+    specs_waived = 0
+    for f in sorted(idx.spec_files):
+        if f not in idx.canonical:
+            continue
+        keys = [k for k in idx.spec_files[f] if k in universe]
+        specs_total += 1
+        has_link = any(bool(linked.get(k)) for k in keys)
+        all_waived = bool(keys) and all(k in waived for k in keys)
+        if has_link:
+            specs_covered += 1
+        elif all_waived:
+            specs_waived += 1
+        elif cfg.require_every_spec and keys:
+            unwaived = sum(1 for k in keys if k not in waived)
+            findings.append(
+                Finding(
+                    severity=SEVERITY_ERROR,
+                    rule=RULE_UNCOVERED_SPEC_FILE,
+                    file=f,
+                    message=(
+                        f"spec file {f} has no linked test and {unwaived} of its "
+                        f"{len(keys)} requirements are unwaived"
+                    ),
+                )
+            )
+
+    _sort_findings(findings)
+    report: dict[str, Any] = {
+        "schema": SCHEMA,
+        "enabled": True,
+        "skipped": False,
+        "coverage_mode": cfg.coverage_mode,
+        "require_every_spec": cfg.require_every_spec,
+        "diff_base": cfg.diff_base,
+        "specs_total": specs_total,
+        "specs_covered": specs_covered,
+        "specs_waived": specs_waived,
+        "requirements_total": reqs_total,
+        "requirements_covered": reqs_covered,
+        "requirements_waived": reqs_waived,
+        "findings": [f.to_dict() for f in findings],
+        "exit_code": EXIT_FINDINGS if findings else EXIT_CLEAN,
+    }
+    waiver_bindings = [b for b in bindings if b.kind == KIND_WAIVER]
+    return report, waiver_bindings
+
+
+# ---------------------------------------------------------------------------
+# Core structural spec lint
+# ---------------------------------------------------------------------------
+
+
+def _extract_link_dest(raw_dest: str) -> str:
+    dest = raw_dest.strip()
+    if dest.startswith("<") and ">" in dest:
+        return dest[1 : dest.index(">")].strip()
+    # Strip optional title: path "title" or path 'title'
+    parts = dest.split()
+    return parts[0] if parts else ""
+
+
+def _check_relative_links(
+    root: Path, root_resolved: Path, rel: str, lines: list[str]
+) -> list[Finding]:
+    out: list[Finding] = []
+    fenced = False
+    for line_no, raw in enumerate(lines, start=1):
+        trimmed = raw.strip()
+        if trimmed.startswith("```") or trimmed.startswith("~~~"):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        # Remove inline code spans so code examples don't trigger link checks.
+        cleaned = INLINE_CODE_RE.sub("", raw)
+        for m in MD_LINK_RE.finditer(cleaned):
+            dest = _extract_link_dest(m.group(1))
+            if not dest or SCHEME_RE.match(dest) or dest.startswith("//"):
+                continue
+            path_part = dest.split("#", 1)[0].split("?", 1)[0]
+            if not path_part:
+                continue
+            path_part = unquote(path_part)
+            if path_part.startswith("/") or "\\" in path_part:
+                out.append(
+                    Finding(
+                        severity=SEVERITY_ERROR,
+                        rule=RULE_LINKS_VALID,
+                        file=rel,
+                        line=line_no,
+                        message=f'link "{dest}" is not a relative path',
+                    )
+                )
+                continue
+            target = posixpath.normpath(
+                posixpath.join(posixpath.dirname(rel), path_part)
+            )
+            if target == ".." or target.startswith("../"):
+                out.append(
+                    Finding(
+                        severity=SEVERITY_ERROR,
+                        rule=RULE_LINKS_VALID,
+                        file=rel,
+                        line=line_no,
+                        message=f'link "{dest}" leaves the repository root',
+                    )
+                )
+                continue
+            full_target = root / target
+            if not full_target.exists():
+                out.append(
+                    Finding(
+                        severity=SEVERITY_ERROR,
+                        rule=RULE_LINKS_VALID,
+                        file=rel,
+                        line=line_no,
+                        message=f'link "{dest}": {target} does not exist',
+                    )
+                )
+                continue
+            try:
+                resolved = full_target.resolve()
+                if not resolved.is_relative_to(root_resolved):
+                    out.append(
+                        Finding(
+                            severity=SEVERITY_ERROR,
+                            rule=RULE_LINKS_VALID,
+                            file=rel,
+                            line=line_no,
+                            message=f'link "{dest}" resolves outside the repository root',
+                        )
+                    )
+            except OSError:
+                out.append(
+                    Finding(
+                        severity=SEVERITY_ERROR,
+                        rule=RULE_LINKS_VALID,
+                        file=rel,
+                        line=line_no,
+                        message=f'link "{dest}": cannot resolve {target}',
+                    )
+                )
+    return out
+
+
+def _lint_spec_file(
+    root: Path,
+    root_resolved: Path,
+    rel: str,
+    text: str,
+    warn_sev: str,
+) -> tuple[list[Finding], int]:
+    out: list[Finding] = []
+    lines = text.splitlines()
+
+    # 1. path-kebab-case & taxonomy-depth
+    if rel.startswith(f"{CANONICAL_DIR}/"):
+        inner = rel[len(f"{CANONICAL_DIR}/") :]
+        dir_part = posixpath.dirname(inner)
+        dir_segs = [s for s in dir_part.split("/") if s]
+        depth = len(dir_segs)
+        if depth < MIN_PATH_DEPTH or depth > MAX_PATH_DEPTH:
+            out.append(
+                Finding(
+                    severity=warn_sev,
+                    rule=RULE_TAXONOMY_DEPTH,
+                    file=rel,
+                    message=(
+                        f"spec path depth {depth} under {CANONICAL_DIR}/ "
+                        f"is outside [{MIN_PATH_DEPTH}, {MAX_PATH_DEPTH}]"
+                    ),
+                )
+            )
+    else:
+        dir_part = posixpath.dirname(rel)
+        dir_segs = [s for s in dir_part.split("/") if s]
+
+    for seg in dir_segs:
+        if not KEBAB_SEG_RE.match(seg):
+            out.append(
+                Finding(
+                    severity=SEVERITY_ERROR,
+                    rule=RULE_PATH_KEBAB_CASE,
+                    file=rel,
+                    message=f"directory segment {seg!r} must be lowercase kebab-case",
+                )
+            )
+            break
+
+    # 2. path-leak & secret-leak (whole file, including code blocks)
+    for line_no, raw in enumerate(lines, start=1):
+        pm = PATH_LEAK_RE.search(raw)
+        if pm:
+            out.append(
+                Finding(
+                    severity=SEVERITY_ERROR,
+                    rule=RULE_PATH_LEAK,
+                    file=rel,
+                    line=line_no,
+                    message=f'machine-specific path "{pm.group(1)}"',
+                )
+            )
+        for label, s_re in SECRET_LEAK_RES:
+            if s_re.search(raw):
+                out.append(
+                    Finding(
+                        severity=SEVERITY_ERROR,
+                        rule=RULE_SECRET_LEAK,
+                        file=rel,
+                        line=line_no,
+                        message=f"potential credential detected ({label})",
+                    )
+                )
+                break
+
+    # 3. links-valid
+    out.extend(_check_relative_links(root, root_resolved, rel, lines))
+
+    # 4. Structure: sections-required, requirement-title-unique, scenario-required,
+    #    rfc2119-keyword, scenario-markers-bold, spec-monolith-size.
+    has_purpose = False
+    purpose_non_empty = False
+    has_requirements = False
+    in_purpose = False
+    fenced = False
+
+    seen_titles: dict[str, int] = {}
+    req_count = 0
+    cur_req_title = ""
+    cur_req_line = 0
+    cur_req_has_scenario = False
+    cur_req_in_scenario = False
+    cur_req_prose: list[str] = []
+
+    def close_req() -> None:
+        nonlocal cur_req_title, cur_req_line, cur_req_has_scenario
+        nonlocal cur_req_in_scenario, cur_req_prose
+        if not cur_req_title:
+            return
+        if not cur_req_has_scenario:
+            out.append(
+                Finding(
+                    severity=SEVERITY_ERROR,
+                    rule=RULE_SCENARIO_REQUIRED,
+                    file=rel,
+                    line=cur_req_line,
+                    spec_ref=ref_key(rel, cur_req_title),
+                    message=(
+                        f'requirement "{cur_req_title}" must have at least one '
+                        "`#### Scenario:` block"
+                    ),
+                )
+            )
+        prose = "\n".join(cur_req_prose)
+        if not RFC2119_RE.search(prose):
+            out.append(
+                Finding(
+                    severity=warn_sev,
+                    rule=RULE_RFC2119_KEYWORD,
+                    file=rel,
+                    line=cur_req_line,
+                    spec_ref=ref_key(rel, cur_req_title),
+                    message=(
+                        f'requirement "{cur_req_title}" should include an uppercase '
+                        "RFC 2119 keyword (SHALL, MUST, SHOULD, or MAY)"
+                    ),
+                )
+            )
+        cur_req_title = ""
+        cur_req_line = 0
+        cur_req_has_scenario = False
+        cur_req_in_scenario = False
+        cur_req_prose = []
+
+    for line_no, raw in enumerate(lines, start=1):
+        trimmed = raw.strip()
+        if trimmed.startswith("```") or trimmed.startswith("~~~"):
+            fenced = not fenced
+            if in_purpose:
+                purpose_non_empty = True
+            continue
+        if fenced:
+            if in_purpose and trimmed:
+                purpose_non_empty = True
+            continue
+
+        if PURPOSE_HEADING_RE.match(raw):
+            close_req()
+            has_purpose = True
+            in_purpose = True
+            continue
+        if REQUIREMENTS_HEADING_RE.match(raw):
+            close_req()
+            has_requirements = True
+            in_purpose = False
+            continue
+        if raw.startswith("# ") or raw.startswith("## "):
+            close_req()
+            in_purpose = False
+            continue
+
+        if in_purpose:
+            if trimmed:
+                purpose_non_empty = True
+            continue
+
+        rm = REQ_HEADING_RE.match(raw)
+        if rm:
+            close_req()
+            req_count += 1
+            title = normalize_title(rm.group(1))
+            if title in seen_titles:
+                out.append(
+                    Finding(
+                        severity=SEVERITY_ERROR,
+                        rule=RULE_REQUIREMENT_TITLE_UNIQUE,
+                        file=rel,
+                        line=line_no,
+                        spec_ref=ref_key(rel, title),
+                        message=(
+                            f'duplicate requirement "{title}" '
+                            f"(first defined on line {seen_titles[title]})"
+                        ),
+                    )
+                )
+            else:
+                seen_titles[title] = line_no
+            cur_req_title = title
+            cur_req_line = line_no
+            cur_req_has_scenario = False
+            cur_req_in_scenario = False
+            cur_req_prose = []
+            continue
+
+        if cur_req_title:
+            if SCENARIO_HEADING_RE.match(raw):
+                cur_req_has_scenario = True
+                cur_req_in_scenario = True
+                continue
+            if cur_req_in_scenario:
+                if UNBOLDED_SCENARIO_MARKER_RE.match(raw):
+                    out.append(
+                        Finding(
+                            severity=warn_sev,
+                            rule=RULE_SCENARIO_MARKERS_BOLD,
+                            file=rel,
+                            line=line_no,
+                            spec_ref=ref_key(rel, cur_req_title),
+                            message=(
+                                "scenario step bullet should use bold marker "
+                                "(- **GIVEN**, - **WHEN**, - **THEN**, or - **AND**)"
+                            ),
+                        )
+                    )
+            else:
+                cur_req_prose.append(raw)
+
+    close_req()
+
+    if not has_purpose or not purpose_non_empty:
+        msg = (
+            "missing `## Purpose` section"
+            if not has_purpose
+            else "`## Purpose` section must not be empty"
+        )
+        out.append(
+            Finding(
+                severity=SEVERITY_ERROR,
+                rule=RULE_SECTIONS_REQUIRED,
+                file=rel,
+                message=msg,
+            )
+        )
+    if not has_requirements:
+        out.append(
+            Finding(
+                severity=SEVERITY_ERROR,
+                rule=RULE_SECTIONS_REQUIRED,
+                file=rel,
+                message="missing `## Requirements` section",
+            )
+        )
+
+    if len(lines) > MAX_SPEC_LINES or req_count > MAX_REQUIREMENTS_PER_SPEC:
+        out.append(
+            Finding(
+                severity=warn_sev,
+                rule=RULE_SPEC_MONOLITH_SIZE,
+                file=rel,
+                message=(
+                    f"spec has {len(lines)} lines and {req_count} requirements "
+                    f"(limits: {MAX_SPEC_LINES} lines, {MAX_REQUIREMENTS_PER_SPEC} requirements)"
+                ),
+            )
+        )
+
+    return out, req_count
+
+
+def run_lint(
+    root: Path, cfg: Config, waiver_bindings: list[Binding]
+) -> tuple[list[Finding], int, int]:
+    validate_glob(cfg.spec_glob)
+    spec_files = glob_files(root, cfg.spec_glob)
+    warn_sev = SEVERITY_ERROR if cfg.strict_warnings else SEVERITY_WARNING
+    root_resolved = root.resolve()
+
+    findings: list[Finding] = []
+    reqs_total = 0
+
+    for rel in spec_files:
+        src = read_text(root, rel)
+        file_findings, req_count = _lint_spec_file(
+            root, root_resolved, rel, src, warn_sev
+        )
+        findings.extend(file_findings)
+        reqs_total += req_count
+
+    # taxonomy-leaf-only across all matched spec files
+    dirs = [posixpath.dirname(f) for f in spec_files]
+    for rel, d in zip(spec_files, dirs):
+        prefix = f"{d}/" if d else ""
+        has_descendant = any(
+            other != d and (other.startswith(prefix) if prefix else bool(other))
+            for other in dirs
+        )
+        if has_descendant:
+            findings.append(
+                Finding(
+                    severity=warn_sev,
+                    rule=RULE_TAXONOMY_LEAF_ONLY,
+                    file=rel,
+                    message=f"directory {d!r} holds spec.md and also has nested descendant spec.md files",
+                )
+            )
+
+    # waiver-category (optional allowlist)
+    if cfg.waiver_categories:
+        for w in waiver_bindings:
+            if not any(w.reason.startswith(cat) for cat in cfg.waiver_categories):
+                findings.append(
+                    Finding(
+                        severity=warn_sev,
+                        rule=RULE_WAIVER_CATEGORY,
+                        file=w.file,
+                        line=w.line,
+                        spec_ref=w.raw,
+                        message=(
+                            f"waiver reason must begin with one of: "
+                            f"{', '.join(cfg.waiver_categories)}"
+                        ),
+                    )
+                )
+
+    _sort_findings(findings)
+    return findings, len(spec_files), reqs_total
+
+
+# ---------------------------------------------------------------------------
+# Configuration discovery & CLI parsing
+# ---------------------------------------------------------------------------
+
+
+def _load_toml_file(path: Path, label: str) -> dict[str, Any]:
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise CheckerError(f"{label}: {exc}") from exc
+    try:
+        return tomllib.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise CheckerError(f"{label}: {exc}") from exc
+
+
+def _apply_config_table(
+    cfg: Config,
+    table: dict[str, Any],
+    source: str,
+    *,
+    strict_keys: bool,
+    default_enabled: bool,
+) -> None:
+    if strict_keys:
+        unknown = sorted(k for k in table if k not in KNOWN_SPEC_CHECK_KEYS)
+        if unknown:
+            raise CheckerError(f"{source}: unknown keys {', '.join(unknown)}")
+
+    if "enabled" in table:
+        if not isinstance(table["enabled"], bool):
+            raise CheckerError(f"{source}: enabled must be a boolean")
+        cfg.enabled = table["enabled"]
+    else:
+        cfg.enabled = default_enabled
+
+    if "spec_glob" in table:
+        if not isinstance(table["spec_glob"], str):
+            raise CheckerError(f"{source}: spec_glob must be a string")
+        cfg.spec_glob = table["spec_glob"]
+
+    if "test_globs" in table:
+        val = table["test_globs"]
+        if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+            raise CheckerError(f"{source}: test_globs must be a list of strings")
+        cfg.test_globs = list(val)
+
+    if "coverage_mode" in table:
+        if not isinstance(table["coverage_mode"], str):
+            raise CheckerError(f"{source}: coverage_mode must be a string")
+        cfg.coverage_mode = table["coverage_mode"]
+
+    if "require_every_spec" in table:
+        if not isinstance(table["require_every_spec"], bool):
+            raise CheckerError(f"{source}: require_every_spec must be a boolean")
+        cfg.require_every_spec = table["require_every_spec"]
+
+    if "waiver_file" in table:
+        if not isinstance(table["waiver_file"], str):
+            raise CheckerError(f"{source}: waiver_file must be a string")
+        cfg.waiver_file = table["waiver_file"]
+
+    if "waiver_categories" in table:
+        val = table["waiver_categories"]
+        if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+            raise CheckerError(
+                f"{source}: waiver_categories must be a list of strings"
+            )
+        cfg.waiver_categories = list(val)
+
+    if "diff_base" in table:
+        if not isinstance(table["diff_base"], str):
+            raise CheckerError(f"{source}: diff_base must be a string")
+        cfg.diff_base = table["diff_base"]
+
+    if "lint" in table:
+        if not isinstance(table["lint"], bool):
+            raise CheckerError(f"{source}: lint must be a boolean")
+        cfg.lint = table["lint"]
+
+    if "strict_warnings" in table:
+        if not isinstance(table["strict_warnings"], bool):
+            raise CheckerError(f"{source}: strict_warnings must be a boolean")
+        cfg.strict_warnings = table["strict_warnings"]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="spec_check.py",
+        description="Check OpenSpec bidirectional traceability and structural quality.",
+    )
+    p.add_argument("--config", default=None, help="Path to TOML configuration file.")
+    p.add_argument("--spec-glob", default=None, help="Repo-relative glob for canonical specs.")
+    p.add_argument(
+        "--test-glob",
+        action="append",
+        default=None,
+        help="Repeatable repo-relative glob for test files.",
+    )
+    p.add_argument("--waiver-file", default=None, help="Repo-relative TOML waiver file.")
+    p.add_argument("--diff-base", default=None, help="Git ref to diff HEAD against.")
+    p.add_argument(
+        "--all",
+        action="store_true",
+        help="Require every canonical requirement to be covered.",
+    )
+    p.add_argument(
+        "--require-every-spec",
+        action="store_true",
+        help="Require every canonical spec file to have a linked test or be fully waived.",
+    )
+    p.add_argument(
+        "--coverage-mode",
+        default=None,
+        help="Coverage mode: diff or all.",
+    )
+    p.add_argument(
+        "--waiver-category",
+        action="append",
+        default=None,
+        help="Repeatable allowed waiver reason prefix (e.g. external-repo:).",
+    )
+    p.add_argument(
+        "--no-lint",
+        action="store_true",
+        help="Disable structural spec linting and run traceability only.",
+    )
+    p.add_argument(
+        "--lint-only",
+        action="store_true",
+        help="Run structural spec linting only and skip traceability.",
+    )
+    p.add_argument(
+        "--strict-warnings",
+        action="store_true",
+        help="Treat advisory lint warnings as errors (exit 1).",
+    )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit lotan.spec.check/v1 JSON to stdout.",
+    )
+    return p
+
+
+def resolve_config(root: Path, ns: argparse.Namespace) -> Config:
+    if ns.no_lint and ns.lint_only:
+        raise CheckerError("--no-lint and --lint-only cannot be used together")
+    if ns.diff_base is not None:
+        if not ns.diff_base.strip() or ns.diff_base.startswith("-"):
+            raise CheckerError(
+                f"--diff-base must name a git ref, not {ns.diff_base!r}"
+            )
+
+    cfg = Config()
+
+    # Precedence: CLI > --config FILE > openspec/spec-check.toml > .agents/lifecycle.toml [spec_tests] > defaults.
+    if ns.config is not None:
+        cfg_path = Path(ns.config)
+        if not cfg_path.is_absolute():
+            cfg_path = root / cfg_path
+        doc = _load_toml_file(cfg_path, ns.config)
+        if "spec_tests" in doc and isinstance(doc["spec_tests"], dict) and not (
+            set(doc) & KNOWN_SPEC_CHECK_KEYS
+        ):
+            _apply_config_table(
+                cfg,
+                doc["spec_tests"],
+                ns.config,
+                strict_keys=False,
+                default_enabled=False,
+            )
+        else:
+            _apply_config_table(
+                cfg, doc, ns.config, strict_keys=True, default_enabled=True
+            )
+    else:
+        spec_check_toml = root / "openspec" / "spec-check.toml"
+        lifecycle_toml = root / ".agents" / "lifecycle.toml"
+        if spec_check_toml.is_file():
+            doc = _load_toml_file(spec_check_toml, "openspec/spec-check.toml")
+            _apply_config_table(
+                cfg,
+                doc,
+                "openspec/spec-check.toml",
+                strict_keys=True,
+                default_enabled=True,
+            )
+        elif lifecycle_toml.is_file():
+            doc = _load_toml_file(lifecycle_toml, ".agents/lifecycle.toml")
+            table = doc.get("spec_tests")
+            if isinstance(table, dict):
+                _apply_config_table(
+                    cfg,
+                    table,
+                    ".agents/lifecycle.toml [spec_tests]",
+                    strict_keys=False,
+                    default_enabled=False,
+                )
+            elif table is not None:
+                raise CheckerError(".agents/lifecycle.toml: spec_tests must be a table")
+            else:
+                cfg.enabled = False
+
+    # Apply CLI overrides.
+    has_override = any(
+        [
+            ns.spec_glob is not None,
+            ns.test_glob is not None,
+            ns.waiver_file is not None,
+            ns.all,
+            ns.require_every_spec,
+            ns.lint_only,
+        ]
+    )
+    if has_override:
+        cfg.enabled = True
+    if ns.spec_glob is not None:
+        cfg.spec_glob = ns.spec_glob
+    if ns.test_glob is not None:
+        cfg.test_globs = list(ns.test_glob)
+    if ns.waiver_file is not None:
+        cfg.waiver_file = ns.waiver_file
+    if ns.diff_base is not None:
+        cfg.diff_base = ns.diff_base
+    if ns.coverage_mode is not None:
+        cfg.coverage_mode = ns.coverage_mode
+    if ns.all:
+        cfg.coverage_mode = COVERAGE_ALL
+    if ns.require_every_spec:
+        cfg.require_every_spec = True
+    if ns.waiver_category is not None:
+        cfg.waiver_categories = list(ns.waiver_category)
+    if ns.no_lint:
+        cfg.lint = False
+    if ns.lint_only:
+        cfg.lint = True
+        cfg.lint_only = True
+    if ns.strict_warnings:
+        cfg.strict_warnings = True
+    cfg.json_output = bool(ns.json)
+    return cfg
+
+
+def format_text(report: dict[str, Any]) -> str:
+    if report.get("skipped"):
+        return "spec check: skipped ([spec_tests] is disabled; pass --all or --require-every-spec to run it)\n"
+    lines: list[str] = []
+    for f in report.get("findings", []):
+        loc = f"{f['file']}:{f['line']}" if f.get("line") else f.get("file", "")
+        lines.append(f"{f['severity']} [{f['rule']}] {loc}: {f['message']}")
+    for lf in report.get("lint_findings", []):
+        loc = f"{lf['file']}:{lf['line']}" if lf.get("line") else lf.get("file", "")
+        lines.append(f"{lf['severity']} [{lf['rule']}] {loc}: {lf['message']}")
+    base = report.get("diff_base") or "none"
+    lint_suffix = ""
+    if "lint_findings" in report:
+        lint_suffix = f", {len(report['lint_findings'])} lint findings"
+    lines.append(
+        f"spec check (coverage {report['coverage_mode']}, diff base {base}): "
+        f"{report['requirements_covered']}/{report['requirements_total']} requirements covered "
+        f"({report['requirements_waived']} waived), "
+        f"{report['specs_covered']}/{report['specs_total']} spec files covered "
+        f"({report['specs_waived']} waived), "
+        f"{len(report['findings'])} findings{lint_suffix}"
+    )
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    ns = parser.parse_args(argv)
+    root = Path.cwd()
+    try:
+        cfg = resolve_config(root, ns)
+        if not cfg.enabled:
+            report: dict[str, Any] = {
+                "schema": SCHEMA,
+                "enabled": False,
+                "skipped": True,
+                "coverage_mode": "",
+                "require_every_spec": False,
+                "diff_base": "",
+                "specs_total": 0,
+                "specs_covered": 0,
+                "specs_waived": 0,
+                "requirements_total": 0,
+                "requirements_covered": 0,
+                "requirements_waived": 0,
+                "findings": [],
+                "exit_code": EXIT_CLEAN,
+            }
+        elif cfg.lint_only:
+            waiver_bindings: list[Binding] = []
+            if cfg.waiver_file and cfg.waiver_categories:
+                waiver_bindings, _ = load_waivers(root, cfg.waiver_file)
+            lint_findings, specs_total, reqs_total = run_lint(
+                root, cfg, waiver_bindings
+            )
+            has_lint_err = any(f.severity == SEVERITY_ERROR for f in lint_findings)
+            report = {
+                "schema": SCHEMA,
+                "enabled": True,
+                "skipped": False,
+                "coverage_mode": cfg.coverage_mode,
+                "require_every_spec": cfg.require_every_spec,
+                "diff_base": cfg.diff_base,
+                "specs_total": specs_total,
+                "specs_covered": 0,
+                "specs_waived": 0,
+                "requirements_total": reqs_total,
+                "requirements_covered": 0,
+                "requirements_waived": 0,
+                "findings": [],
+                "lint_findings": [f.to_dict() for f in lint_findings],
+                "exit_code": EXIT_FINDINGS if has_lint_err else EXIT_CLEAN,
+            }
+        else:
+            report, waiver_bindings = run_traceability(root, cfg)
+            if cfg.lint:
+                lint_findings, _, _ = run_lint(root, cfg, waiver_bindings)
+                report["lint_findings"] = [f.to_dict() for f in lint_findings]
+                if any(f.severity == SEVERITY_ERROR for f in lint_findings):
+                    report["exit_code"] = EXIT_FINDINGS
+    except CheckerError as exc:
+        print(f"spec_check.py: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+
+    if cfg.json_output:
+        print(json.dumps(report, indent=2))
+    else:
+        sys.stdout.write(format_text(report))
+    return int(report["exit_code"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

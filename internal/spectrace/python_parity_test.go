@@ -1,0 +1,502 @@
+package spectrace_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/tehomio/lotan/internal/spectrace"
+)
+
+type pythonReport struct {
+	Schema              string              `json:"schema"`
+	Enabled             bool                `json:"enabled"`
+	Skipped             bool                `json:"skipped"`
+	CoverageMode        string              `json:"coverage_mode"`
+	RequireEverySpec    bool                `json:"require_every_spec"`
+	DiffBase            string              `json:"diff_base"`
+	SpecsTotal          int                 `json:"specs_total"`
+	SpecsCovered        int                 `json:"specs_covered"`
+	SpecsWaived         int                 `json:"specs_waived"`
+	RequirementsTotal   int                 `json:"requirements_total"`
+	RequirementsCovered int                 `json:"requirements_covered"`
+	RequirementsWaived  int                 `json:"requirements_waived"`
+	Findings            []spectrace.Finding `json:"findings"`
+	LintFindings        []spectrace.Finding `json:"lint_findings"`
+	ExitCode            int                 `json:"exit_code"`
+}
+
+func requirePython311(t *testing.T) string {
+	t.Helper()
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not found on PATH")
+	}
+	out, err := exec.Command(py, "-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')").Output()
+	if err != nil {
+		t.Skipf("python3 version check failed: %v", err)
+	}
+	parts := strings.Split(strings.TrimSpace(string(out)), ".")
+	if len(parts) < 2 {
+		t.Skipf("unexpected python3 version output: %q", string(out))
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil || major < 3 || (major == 3 && minor < 11) {
+		t.Skipf("python3 >= 3.11 required, found %s", strings.TrimSpace(string(out)))
+	}
+	return py
+}
+
+func specCheckScriptPath(t *testing.T) string {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	script := filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", ".lotan", "scripts", "spec_check.py"))
+	if _, err := os.Stat(script); err != nil {
+		t.Fatalf("spec_check.py not found at %s: %v", script, err)
+	}
+	return script
+}
+
+func runPythonChecker(t *testing.T, py, script, dir string, args ...string) (pythonReport, int, string) {
+	t.Helper()
+	cmd := exec.Command(py, append([]string{script}, args...)...)
+	cmd.Dir = dir
+	// Scrub git vars just in case the test runs inside a git hook.
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if name != "GIT_DIR" && name != "GIT_WORK_TREE" && name != "GIT_INDEX_FILE" {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	exitCode := 0
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			exitCode = ee.ExitCode()
+		} else {
+			t.Fatalf("exec python3 spec_check.py: %v", err)
+		}
+	}
+	var rep pythonReport
+	if stdout.Len() > 0 && exitCode != spectrace.ExitError {
+		if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+			t.Fatalf("unmarshal python JSON (exit=%d, stderr=%q): %v\nstdout:\n%s", exitCode, stderr.String(), err, stdout.String())
+		}
+	}
+	return rep, exitCode, stderr.String()
+}
+
+func parityGitInit(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	writeRepo(t, dir, files)
+	g := spectrace.RepoGit(dir)
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.email", "test@example.com"},
+		{"config", "user.name", "Test User"},
+		{"config", "commit.gpgsign", "false"},
+		{"add", "-A"},
+		{"commit", "-m", "base"},
+	} {
+		if _, err := g(args...); err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+}
+
+func parityGitCommit(t *testing.T, dir string, edits map[string]string, msg string) {
+	t.Helper()
+	for rel, body := range edits {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if body == "" {
+			if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := spectrace.RepoGit(dir)
+	for _, args := range [][]string{
+		{"add", "-A"},
+		{"commit", "-m", msg},
+	} {
+		if _, err := g(args...); err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+}
+
+// parityBaseRepo uses comment annotations across Python, TypeScript, Rust, SQL,
+// HTML, and Go so both Go spectrace and standalone Python spec_check.py see the
+// exact same bindings.
+func parityBaseRepo() map[string]string {
+	return map[string]string{
+		authSpec:    authSrc,
+		billingSpec: billingSrc,
+		nestedSpec:  nestedSrc,
+		pyTest:      "import pytest\n\n# @spec-ref: openspec/specs/app/auth/spec.md#Token rotation\ndef test_rotation():\n    assert \"# @spec-ref: openspec/specs/app/auth/spec.md#Ghost\"\n",
+		tsTest: "// @spec-waiver: openspec/specs/app/auth/spec.md#External IdP | external-repo: verified in IdP repo\n" +
+			"/*\n * @spec-ref: openspec/specs/app/auth/spec.md#Password reset\n */\ntest('reset', () => {});\n",
+		rsTest:   "#[test]\n/// @spec-ref: openspec/specs/app/auth/spec.md#Session   expiry\nfn expires() {}\n",
+		sqlTest:  "-- @spec-ref: openspec/specs/app/billing/spec.md#Invoice totals\nSELECT 1;\n",
+		goTest:   "package itest_test\n\n// @spec-ref: openspec/specs/app/auth/spec.md#Login audit\nfunc TestLoginAudit() {}\n",
+		htmlTest: "<!-- @spec-ref: openspec/specs/app/auth/spec.md#Login banner -->\n<!-- @spec-ref: openspec/specs/app/a/b/c/spec.md#Deep nested -->\n<p>banner</p>\n",
+	}
+}
+
+func findingKeys(fs []spectrace.Finding) []string {
+	out := make([]string, 0, len(fs))
+	for _, f := range fs {
+		out = append(out, f.Severity+"|"+f.Rule+"|"+f.File+"|"+strconv.Itoa(f.Line)+"|"+f.SpecRef)
+	}
+	return out
+}
+
+func assertGoPythonParity(t *testing.T, py, script, dir string, o spectrace.Options) (spectrace.Report, pythonReport) {
+	t.Helper()
+	goOpts := o
+	goOpts.FS = os.DirFS(dir)
+	goOpts.Git = spectrace.RepoGit(dir)
+	if goOpts.TestGlobs == nil {
+		goOpts.TestGlobs = testGlobs
+	}
+	goRep, err := spectrace.Check(goOpts)
+	if err != nil {
+		t.Fatalf("spectrace.Check error: %v", err)
+	}
+
+	args := []string{"--no-lint", "--json"}
+	if goOpts.SpecGlob != "" {
+		args = append(args, "--spec-glob", goOpts.SpecGlob)
+	}
+	for _, g := range goOpts.TestGlobs {
+		args = append(args, "--test-glob", g)
+	}
+	if goOpts.WaiverFile != "" {
+		args = append(args, "--waiver-file", goOpts.WaiverFile)
+	}
+	if goOpts.DiffBase != "" {
+		args = append(args, "--diff-base", goOpts.DiffBase)
+	}
+	if goOpts.CoverageMode != "" {
+		args = append(args, "--coverage-mode", goOpts.CoverageMode)
+	}
+	if goOpts.RequireEverySpec {
+		args = append(args, "--require-every-spec")
+	}
+
+	pyRep, pyExit, stderr := runPythonChecker(t, py, script, dir, args...)
+	if pyExit != goRep.ExitCode {
+		t.Fatalf("exit code mismatch: python=%d (stderr=%q) go=%d\npython findings: %+v\ngo findings: %+v",
+			pyExit, stderr, goRep.ExitCode, pyRep.Findings, goRep.Findings)
+	}
+	if pyRep.Schema != spectrace.Schema || pyRep.ExitCode != goRep.ExitCode {
+		t.Fatalf("header mismatch: python=(schema=%q exit=%d) go=(schema=%q exit=%d)",
+			pyRep.Schema, pyRep.ExitCode, goRep.Schema, goRep.ExitCode)
+	}
+	if pyRep.SpecsTotal != goRep.SpecsTotal || pyRep.SpecsCovered != goRep.SpecsCovered || pyRep.SpecsWaived != goRep.SpecsWaived ||
+		pyRep.RequirementsTotal != goRep.RequirementsTotal || pyRep.RequirementsCovered != goRep.RequirementsCovered || pyRep.RequirementsWaived != goRep.RequirementsWaived {
+		t.Fatalf("counter mismatch:\npython: specs=%d/%d/%d reqs=%d/%d/%d\ngo:     specs=%d/%d/%d reqs=%d/%d/%d",
+			pyRep.SpecsTotal, pyRep.SpecsCovered, pyRep.SpecsWaived, pyRep.RequirementsTotal, pyRep.RequirementsCovered, pyRep.RequirementsWaived,
+			goRep.SpecsTotal, goRep.SpecsCovered, goRep.SpecsWaived, goRep.RequirementsTotal, goRep.RequirementsCovered, goRep.RequirementsWaived)
+	}
+	gotPy := findingKeys(pyRep.Findings)
+	gotGo := findingKeys(goRep.Findings)
+	if !slices.Equal(gotPy, gotGo) {
+		t.Fatalf("findings mismatch:\npython:\n  %s\ngo:\n  %s",
+			strings.Join(gotPy, "\n  "), strings.Join(gotGo, "\n  "))
+	}
+	return goRep, pyRep
+}
+
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Zero-dependency Python standalone checker parity
+func TestPythonParityTraceabilityFixtures(t *testing.T) {
+	py := requirePython311(t)
+	script := specCheckScriptPath(t)
+
+	t.Run("clean with 4-level nested spec", func(t *testing.T) {
+		dir := t.TempDir()
+		parityGitInit(t, dir, parityBaseRepo())
+		goRep, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			CoverageMode:     spectrace.CoverageAll,
+			RequireEverySpec: true,
+		})
+		if goRep.ExitCode != spectrace.ExitClean || goRep.SpecsTotal != 3 || goRep.RequirementsTotal != 8 {
+			t.Fatalf("unexpected clean report: %+v", goRep)
+		}
+	})
+
+	t.Run("dangling-ref", func(t *testing.T) {
+		dir := t.TempDir()
+		parityGitInit(t, dir, with(parityBaseRepo(), map[string]string{
+			pyTest: "# @spec-ref: openspec/specs/app/auth/spec.md#Token rotation\n# @spec-ref: openspec/specs/app/auth/spec.md#Missing req\n",
+		}))
+		goRep, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			CoverageMode: spectrace.CoverageAll,
+		})
+		if goRep.ExitCode != spectrace.ExitFindings || len(goRep.Findings) != 1 || goRep.Findings[0].Rule != spectrace.RuleDanglingRef {
+			t.Fatalf("expected 1 dangling-ref finding, got %+v", goRep.Findings)
+		}
+	})
+
+	t.Run("uncovered-requirement", func(t *testing.T) {
+		dir := t.TempDir()
+		parityGitInit(t, dir, with(parityBaseRepo(), map[string]string{
+			sqlTest: "SELECT 1;\n",
+		}))
+		goRep, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			CoverageMode:     spectrace.CoverageAll,
+			RequireEverySpec: true,
+		})
+		if goRep.ExitCode != spectrace.ExitFindings {
+			t.Fatalf("expected findings, got clean")
+		}
+		rules := make([]string, 0, len(goRep.Findings))
+		for _, f := range goRep.Findings {
+			rules = append(rules, f.Rule)
+		}
+		if !slices.Contains(rules, spectrace.RuleUncoveredRequirement) || !slices.Contains(rules, spectrace.RuleUncoveredSpecFile) {
+			t.Fatalf("expected uncovered-requirement and uncovered-spec-file, got %v", rules)
+		}
+	})
+
+	t.Run("duplicate-requirement", func(t *testing.T) {
+		dir := t.TempDir()
+		dupBilling := "# billing Specification\n\n## Requirements\n\n### Requirement: Invoice totals\nTotals add up.\n\n### Requirement:   Invoice  totals\nDuplicate.\n"
+		parityGitInit(t, dir, with(parityBaseRepo(), map[string]string{
+			billingSpec: dupBilling,
+		}))
+		goRep, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			CoverageMode: spectrace.CoverageAll,
+		})
+		if goRep.ExitCode != spectrace.ExitFindings || len(goRep.Findings) != 1 || goRep.Findings[0].Rule != spectrace.RuleDuplicateRequirement {
+			t.Fatalf("expected 1 duplicate-requirement finding, got %+v", goRep.Findings)
+		}
+	})
+
+	t.Run("spec-drift MODIFIED and REMOVED", func(t *testing.T) {
+		dir := t.TempDir()
+		parityGitInit(t, dir, parityBaseRepo())
+
+		// Branch modifies Token rotation (pyTest untouched) and removes Invoice totals (sqlTest still binds it).
+		modAuth := strings.Replace(authSrc, "Tokens rotate.", "Tokens rotate every hour.", 1)
+		remBilling := "# billing Specification\n\n## Requirements\n"
+		parityGitCommit(t, dir, map[string]string{
+			authSpec:    modAuth,
+			billingSpec: remBilling,
+		}, "modify auth and remove billing req")
+
+		goRep, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			DiffBase:     "HEAD~1",
+			CoverageMode: spectrace.CoverageDiff,
+		})
+		if goRep.ExitCode != spectrace.ExitFindings || len(goRep.Findings) != 2 {
+			t.Fatalf("expected 2 spec-drift findings, got %+v", goRep.Findings)
+		}
+		for _, f := range goRep.Findings {
+			if f.Rule != spectrace.RuleSpecDrift {
+				t.Fatalf("expected spec-drift, got %+v", f)
+			}
+		}
+
+		// Acknowledging MODIFIED with @spec-drift-reviewed clears that drift while REMOVED stays.
+		parityGitCommit(t, dir, map[string]string{
+			pyTest: "# @spec-drift-reviewed: change-1\n# @spec-ref: openspec/specs/app/auth/spec.md#Token rotation\n",
+		}, "acknowledge auth drift")
+
+		goRep2, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			DiffBase:     "HEAD~2",
+			CoverageMode: spectrace.CoverageDiff,
+		})
+		if goRep2.ExitCode != spectrace.ExitFindings || len(goRep2.Findings) != 1 || goRep2.Findings[0].Rule != spectrace.RuleSpecDrift {
+			t.Fatalf("expected 1 remaining spec-drift finding for REMOVED, got %+v", goRep2.Findings)
+		}
+	})
+
+	t.Run("waiver file and inline waiver", func(t *testing.T) {
+		dir := t.TempDir()
+		waiverTOML := "[[waiver]]\nspec_ref = \"" + billingSpec + "#Invoice totals\"\nreason = \"external-repo: tested in billing service\"\n"
+		parityGitInit(t, dir, with(parityBaseRepo(), map[string]string{
+			sqlTest: "SELECT 1;\n",
+			waivers: waiverTOML,
+		}))
+		goRep, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			WaiverFile:       waivers,
+			CoverageMode:     spectrace.CoverageAll,
+			RequireEverySpec: true,
+		})
+		if goRep.ExitCode != spectrace.ExitClean || goRep.RequirementsWaived != 2 || goRep.SpecsWaived != 1 {
+			t.Fatalf("expected clean with 2 waived reqs (1 inline + 1 TOML) and 1 waived spec, got %+v", goRep)
+		}
+	})
+
+	t.Run("unarchived planning delta indexed for resolution only", func(t *testing.T) {
+		dir := t.TempDir()
+		deltaSrc := "# auth delta\n\n## ADDED Requirements\n\n### Requirement: Passkey login\nPasskeys SHALL work.\n"
+		parityGitInit(t, dir, with(parityBaseRepo(), map[string]string{
+			delta: deltaSrc,
+			pyTest: "# @spec-ref: openspec/specs/app/auth/spec.md#Token rotation\n" +
+				"# @spec-ref: openspec/specs/app/auth/spec.md#Passkey login\n",
+		}))
+		goRep, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			CoverageMode:     spectrace.CoverageAll,
+			RequireEverySpec: true,
+		})
+		if goRep.ExitCode != spectrace.ExitClean || goRep.RequirementsTotal != 8 {
+			t.Fatalf("planning delta should resolve without increasing canonical RequirementsTotal=8, got %+v", goRep)
+		}
+	})
+}
+
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Zero-dependency Python standalone checker parity
+func TestPythonStructuralLintAndConfigDiscovery(t *testing.T) {
+	py := requirePython311(t)
+	script := specCheckScriptPath(t)
+
+	t.Run("lint catches structural errors and advisory warnings", func(t *testing.T) {
+		dir := t.TempDir()
+		// Build a clean nested spec and a flawed spec with multiple defects.
+		badSpec := "openspec/specs/app/Bad_Name/spec.md"
+		parentSpec := "openspec/specs/app/spec.md"
+		childSpec := "openspec/specs/app/sub/spec.md"
+
+		// Construct synthetic secret tokens at runtime so static scanners do not flag test fixtures.
+		fakeGitHubToken := "ghp_" + strings.Repeat("A", 36)
+		fakeVaultToken := "s." + strings.Repeat("B", 24)
+
+		writeRepo(t, dir, map[string]string{
+			badSpec: "# Bad Spec\n\n" +
+				"## Requirements\n\n" +
+				"### Requirement: Duplicate title\n" +
+				"This prose lacks a normative keyword and mentions /home/alice/secret.txt and [broken](./does-not-exist.md).\n\n" +
+				"### Requirement: Duplicate title\n" +
+				"Token " + fakeGitHubToken + " and " + fakeVaultToken + " and benign file.s.txt.\n\n" +
+				"#### Scenario: Unbolded step\n" +
+				"- WHEN something happens\n" +
+				"- THEN it fails\n",
+			parentSpec: "# Parent\n\n## Purpose\nParent.\n\n## Requirements\n\n### Requirement: P\nIt SHALL work.\n\n#### Scenario: ok\n- **WHEN** x\n- **THEN** y\n",
+			childSpec:  "# Child\n\n## Purpose\nChild.\n\n## Requirements\n\n### Requirement: C\nIt SHALL work.\n\n#### Scenario: ok\n- **WHEN** x\n- **THEN** y\n",
+		})
+
+		rep, exitCode, stderr := runPythonChecker(t, py, script, dir, "--lint-only", "--json")
+		if exitCode != spectrace.ExitFindings {
+			t.Fatalf("expected exit 1, got %d (stderr=%q)", exitCode, stderr)
+		}
+		errRules := map[string]bool{}
+		warnRules := map[string]bool{}
+		for _, f := range rep.LintFindings {
+			switch f.Severity {
+			case spectrace.SeverityError:
+				errRules[f.Rule] = true
+			case "warning":
+				warnRules[f.Rule] = true
+			}
+		}
+		for _, wantErr := range []string{
+			"sections-required",
+			"requirement-title-unique",
+			"scenario-required",
+			"path-kebab-case",
+			"path-leak",
+			"secret-leak",
+			"links-valid",
+		} {
+			if !errRules[wantErr] {
+				t.Errorf("missing expected lint error rule %q in %+v", wantErr, rep.LintFindings)
+			}
+		}
+		for _, wantWarn := range []string{
+			"rfc2119-keyword",
+			"scenario-markers-bold",
+			"taxonomy-leaf-only",
+			"taxonomy-depth",
+		} {
+			if !warnRules[wantWarn] {
+				t.Errorf("missing expected lint warning rule %q in %+v", wantWarn, rep.LintFindings)
+			}
+		}
+	})
+
+	t.Run("strict-warnings promotes advisory warnings and waiver-category to error", func(t *testing.T) {
+		dir := t.TempDir()
+		specPath := "openspec/specs/app/core/spec.md"
+		writeRepo(t, dir, map[string]string{
+			specPath: "# Core\n\n## Purpose\nCore.\n\n## Requirements\n\n### Requirement: Core rule\nCore works.\n\n#### Scenario: ok\n- **WHEN** x\n- **THEN** y\n",
+			waivers:  "[[waiver]]\nspec_ref = \"" + specPath + "#Core rule\"\nreason = \"uncategorized reason\"\n",
+		})
+
+		// Without --strict-warnings: exit 0 with warnings.
+		rep, exitCode, stderr := runPythonChecker(t, py, script, dir,
+			"--all", "--waiver-file", waivers, "--waiver-category", "external-repo:", "--json")
+		if exitCode != spectrace.ExitClean {
+			t.Fatalf("expected exit 0 without --strict-warnings, got %d (stderr=%q, lint=%+v)", exitCode, stderr, rep.LintFindings)
+		}
+		hasWaiverCat := false
+		for _, f := range rep.LintFindings {
+			if f.Rule == "waiver-category" && f.Severity == "warning" {
+				hasWaiverCat = true
+			}
+		}
+		if !hasWaiverCat {
+			t.Fatalf("expected waiver-category warning, got %+v", rep.LintFindings)
+		}
+
+		// With --strict-warnings: exit 1.
+		repStrict, exitStrict, _ := runPythonChecker(t, py, script, dir,
+			"--all", "--waiver-file", waivers, "--waiver-category", "external-repo:", "--strict-warnings", "--json")
+		if exitStrict != spectrace.ExitFindings || repStrict.ExitCode != spectrace.ExitFindings {
+			t.Fatalf("expected exit 1 with --strict-warnings, got %d (report=%+v)", exitStrict, repStrict)
+		}
+	})
+
+	t.Run("openspec/spec-check.toml discovery and precedence", func(t *testing.T) {
+		dir := t.TempDir()
+		specPath := "openspec/specs/app/core/spec.md"
+		writeRepo(t, dir, map[string]string{
+			specPath:             "# Core\n\n## Purpose\nCore.\n\n## Requirements\n\n### Requirement: Core rule\nCore SHALL work.\n\n#### Scenario: ok\n- **WHEN** x\n- **THEN** y\n",
+			"tests/test_core.py": "# @spec-ref: " + specPath + "#Core rule\n",
+			"openspec/spec-check.toml": "spec_glob = \"openspec/specs/**/spec.md\"\n" +
+				"test_globs = [\"tests/**/test_*.py\"]\n" +
+				"coverage_mode = \"all\"\n" +
+				"require_every_spec = true\n",
+			".agents/lifecycle.toml": "[spec_tests]\nenabled = false\n",
+		})
+
+		// openspec/spec-check.toml takes precedence over .agents/lifecycle.toml.
+		rep, exitCode, stderr := runPythonChecker(t, py, script, dir, "--json")
+		if exitCode != spectrace.ExitClean || !rep.Enabled || rep.Skipped || rep.CoverageMode != "all" || rep.RequirementsCovered != 1 {
+			t.Fatalf("spec-check.toml discovery failed: exit=%d stderr=%q rep=%+v", exitCode, stderr, rep)
+		}
+
+		// Remove openspec/spec-check.toml -> falls back to .agents/lifecycle.toml [spec_tests] enabled = false -> skips cleanly.
+		if err := os.Remove(filepath.Join(dir, "openspec", "spec-check.toml")); err != nil {
+			t.Fatal(err)
+		}
+		repSkip, exitSkip, stderrSkip := runPythonChecker(t, py, script, dir, "--json")
+		if exitSkip != spectrace.ExitClean || repSkip.Enabled || !repSkip.Skipped {
+			t.Fatalf("expected skipped report from disabled lifecycle.toml, got exit=%d stderr=%q rep=%+v", exitSkip, stderrSkip, repSkip)
+		}
+	})
+}

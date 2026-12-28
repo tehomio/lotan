@@ -1183,7 +1183,7 @@ answer "where does X live?".
 | `internal/skillaudit`, `internal/personaaudit`, `internal/contextaudit` and their `*lint`, `*test`, `*eval`, `*std` siblings | Offline audits of skills, personas, and context files |
 | `internal/researchstd` | Embedded research-source catalog (`sources.toml`) cited by the `skill`, `persona`, `context`, and `spec` standards manifests behind `lotan standards status` and `lotan standards check` |
 | `internal/specstd` | Embedded spec-authoring standards manifest (`standards.toml`), hydrated from `internal/researchstd`, and fail-closed `.agents/spec-standards.toml` overlay loader (`Resolve`, `Load`, `Merge`) that only tightens limits and rules |
-| `internal/spectrace` | Offline, language-neutral spec-to-test traceability behind `lotan spec check`: OpenSpec `### Requirement:` headings (plus active change deltas) against `@spec-ref:`/`@spec-waiver:`/`@spec-drift-reviewed:` test comments, Go `itest.Register` `SpecRefs` and a TOML waiver file, checked both ways under the lifecycle `[spec_tests]` policy; reports `lotan.spec.check/v1` |
+| `internal/spectrace` | Offline, language-neutral spec-to-test traceability behind `lotan spec check`: OpenSpec `### Requirement:` headings (plus active change deltas) against `@spec-ref:`/`@spec-waiver:`/`@spec-drift-reviewed:` test comments, Go `itest.Register` `SpecRefs` and a TOML waiver file, checked both ways under the lifecycle `[spec_tests]` policy; reports `lotan.spec.check/v1`. `.lotan/scripts/spec_check.py` (bundled in `payload.tar.gz`) mirrors comment-based traceability and adds core structural spec lint in zero-dependency Python 3.11+ for repositories without `lotan`. `internal/spectrace/python_parity_test.go` locks its traceability findings and exit codes to `internal/spectrace` |
 
 ## 4. Cross-cutting contracts and error-handling strategy
 
@@ -1868,8 +1868,10 @@ unavailable instead of running the agent unsandboxed.
   waiver, malformed annotation, or unreviewed drift on a bound requirement,
   and 2 on invalid options, an unreadable repository, or a Git failure. It
   skips with 0 only when `[spec_tests]` is disabled and no flag forces the
-  check. CI runs it on every pull request against the base branch and on
-  every push to `main`.
+  check. `.lotan/scripts/spec_check.py` enforces the same 0/1/2 exit-code
+  contract for traceability and structural lint (with `--strict-warnings`
+  promoting advisory warnings to exit 1). CI runs `lotan spec check` on every
+  pull request against the base branch and on every push to `main`.
 - The alert webhook route answers `401` to a missing or unmatched secret,
   `403` to a worker or out-of-scope supervisor, `413` to a body over 1 MiB,
   `400` to invalid JSON, a missing `alerts` array, more than 200 alerts, or an
