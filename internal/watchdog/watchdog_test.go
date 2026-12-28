@@ -15,6 +15,7 @@ func TestAssess(t *testing.T) {
 		want State
 	}{
 		{"fresh heartbeat", Observation{HeartbeatSeen: true, HeartbeatAt: t0.Add(-time.Minute)}, Healthy},
+		{"heartbeat without a readable stamp", Observation{HeartbeatSeen: true}, Healthy},
 		{"stale heartbeat", Observation{HeartbeatSeen: true, HeartbeatAt: t0.Add(-11 * time.Minute)}, Unresponsive},
 		{"stale heartbeat, recent journal", Observation{
 			HeartbeatSeen: true, HeartbeatAt: t0.Add(-time.Hour), LastActivity: t0.Add(-time.Minute),

@@ -112,7 +112,9 @@ func Assess(o Observation, p Policy) Verdict {
 		}
 		return Verdict{State: Healthy}
 	}
-	if !o.HeartbeatSeen || o.RateLimited || p.StaleAfter <= 0 {
+	// A heartbeat with no usable stamp carries no age: fail safe to Healthy
+	// rather than measuring from the zero time.
+	if !o.HeartbeatSeen || o.HeartbeatAt.IsZero() || o.RateLimited || p.StaleAfter <= 0 {
 		return Verdict{State: Healthy}
 	}
 	newest := o.HeartbeatAt

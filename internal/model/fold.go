@@ -451,6 +451,15 @@ func foldRunAttached(state RunState, record events.Event, data map[string]any, f
 		// Only the same wrapper keeps the marker; a different pane, or an
 		// unnamed one, is unknown and so unmarked.
 		spawnEnv = minted != "" && minted == prevToken && prevEnv
+		// The pid is that wrapper's too: it survives only an adoption of the
+		// wrapper the run already had (same token, or none known on either
+		// side). Adopting a pane that wears a different token — or one this
+		// journal never launched into, after a run that had a token — is a
+		// different process, and the lost predecessor's pid would be a dead
+		// one that a liveness probe reads as this pane's crash.
+		if minted != prevToken {
+			state.WorkerPID = nil
+		}
 		// an adoption inherits a pane whose history this journal may not hold;
 		// it is judged on the normal grace.
 		state.AwaitingFirstReport = false
@@ -483,7 +492,8 @@ func foldRunAttached(state RunState, record events.Event, data map[string]any, f
 		state.Failure = ""
 		// Same rule as ExitCode, same reason: a fresh process has not reported
 		// a pid yet, and an ADOPTION's inherited wrapper keeps whatever pid it
-		// last reported (or none, if it never has).
+		// last reported (or none, if it never has) — unless it is a different
+		// wrapper than the run had, which the adoption branch above clears.
 		state.WorkerPID = nil
 		// An adoption inherits nothing here either: the pane was started by a
 		// scheduler whose source this one cannot know, which is precisely the

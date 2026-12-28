@@ -63,6 +63,12 @@ const (
 	workerWatchdogBy = "watchdog"
 	// workerWatchdogReason is the run.exhausted "reason" this phase writes.
 	workerWatchdogReason = "worker-watchdog"
+	// workerReplacementGrace is how long a pane ended for replacement may
+	// stay in the snapshot before the replacement is called failed: the
+	// pane's close is normally seen on the very next tick, so a pane still
+	// there after this long was never closed (a close-pane that exits 0 with
+	// no client attached, a wrapper that ignored its SIGTERM).
+	workerReplacementGrace = 5 * time.Minute
 )
 
 // workerWatchdogPolicy is the thresholds this phase judges with, from config
@@ -116,11 +122,29 @@ func (s *Scheduler) checkWorkerHealth(
 				fmt.Sprintf("%s: worker watchdog: could not read its journal: %v", run.RunID, err))
 			continue
 		}
-		if replacementPending(records) {
+		// The snapshot above is older than the verdict: a worker that wrote
+		// worker.finished / worker.failed and exited between the two would
+		// read as crashed. Judge the run as its journal reads NOW, and leave
+		// a reported exit to phase 9/10.
+		if !s.stillWorkerHealthEligible(run, records) {
+			continue
+		}
+		if at, by, pending := pendingReplacement(records); pending {
 			// The pane was ended for a re-dispatch — by the spawn-budget
 			// backstop a moment ago, or by this phase on an earlier tick —
 			// and is not gone from the snapshot yet. Judging it again would
-			// count one failure twice.
+			// count one failure twice. The spawn-budget backstop sees its own
+			// unclosed pane through (it exhausts at its second budget); this
+			// phase's own pane that outlives the grace was never closed, and
+			// holding off forever would strand the run.
+			endedAt, ok := events.ParseTS(at)
+			if by != workerWatchdogBy || !ok || s.Clock().Sub(endedAt) < workerReplacementGrace {
+				continue
+			}
+			if err := s.exhaustWorker(run, verdict, map[string]any{"run": run.RunID},
+				"its pane was ended for replacement but is still open", report); err != nil {
+				return err
+			}
 			continue
 		}
 		if verdict.State == watchdog.Unresponsive && s.heldByWorkerActivity(run, policy, report) {
@@ -140,7 +164,10 @@ func (s *Scheduler) observeWorker(run model.RunState, policy watchdog.Policy) wa
 	if quiet := s.quietFor(run); quiet != nil {
 		obs.LastActivity = now.Add(-seconds(*quiet))
 	}
-	if policy.CrashGrace > 0 && run.WorkerPID != nil {
+	// The pid is only this attach's wrapper's when the run names its wrapper
+	// (SpawnToken) and that wrapper has spoken: an adopted pane can inherit a
+	// lost predecessor's dead pid, and probing it would kill a live pane.
+	if policy.CrashGrace > 0 && run.WorkerPID != nil && run.SpawnToken != "" && run.WorkerStarted {
 		obs.ProcessGone = s.wrapperGone(*run.WorkerPID)
 	}
 	if policy.StaleAfter > 0 && run.SpawnToken != "" {
@@ -149,9 +176,11 @@ func (s *Scheduler) observeWorker(run model.RunState, policy watchdog.Policy) wa
 		// one writes its first.
 		hb, err := worker.ReadACPHeartbeat(s.Config.RunDir(run.RunID))
 		if err == nil && hb.Spawn == run.SpawnToken {
-			obs.HeartbeatSeen = true
-			obs.RateLimited = hb.RateLimited
+			// A heartbeat without a readable last_event_at says nothing of
+			// when the worker last moved: not seen, never stale.
 			if at, ok := hb.LastEventTime(); ok {
+				obs.HeartbeatSeen = true
+				obs.RateLimited = hb.RateLimited
 				obs.HeartbeatAt = at
 			}
 		}
@@ -193,21 +222,29 @@ func (s *Scheduler) heldByWorkerActivity(run model.RunState, policy watchdog.Pol
 	return true
 }
 
-// replacementPending reports whether the scheduler has already ended the
-// current pane for a re-dispatch: a run.respawned by the scheduler or the
-// watchdog after the current attach record. A fresh attach (run.revived)
-// closes it.
-func replacementPending(records []events.Event) bool {
+// stillWorkerHealthEligible re-checks run against its freshly read journal:
+// the board this phase judged from may predate an exit, a park or a pane loss
+// the worker or another writer journalled since.
+func (s *Scheduler) stillWorkerHealthEligible(run model.RunState, records []events.Event) bool {
+	fresh := model.Replay(run.RunID, records)
+	return spawnBudgetAttached(fresh) && !spawnBudgetSettled(fresh) && !spawnBudgetAwaited(fresh)
+}
+
+// pendingReplacement reports whether the scheduler has already ended the
+// current pane for a re-dispatch — a run.respawned by the scheduler or the
+// watchdog after the current attach record — and the stamp and "by" of the
+// latest such record. A fresh attach (run.revived) closes it.
+func pendingReplacement(records []events.Event) (at, by string, pending bool) {
 	attachIdx, _ := budgetJournalMarks(records)
 	for i := attachIdx + 1; i < len(records); i++ {
 		if records[i].Event != events.RunRespawned {
 			continue
 		}
-		if by, _ := records[i].Data["by"].(string); by == spawnBudgetBy || by == workerWatchdogBy {
-			return true
+		if who, _ := records[i].Data["by"].(string); who == spawnBudgetBy || who == workerWatchdogBy {
+			at, by, pending = records[i].TS, who, true
 		}
 	}
-	return false
+	return at, by, pending
 }
 
 // watchdogReplacements counts the replacements this watchdog already made in
@@ -248,6 +285,13 @@ func (s *Scheduler) actOnWorkerVerdict(
 		why = "it is at a merge or deploy step"
 	case !s.ReviveEnabled:
 		why = "revive is disabled"
+	default:
+		// A pane closeRunPane would refuse can never be ended, so a
+		// run.respawned for it would only strand the run behind the pending
+		// check: send it to a person instead.
+		if _, kind := paneRefusal(run, snapshot, tabs, homePaneID); kind != "" {
+			why = "its pane (" + kind + ") cannot be ended"
+		}
 	}
 	detail := map[string]any{
 		"run":              run.RunID,
@@ -256,15 +300,8 @@ func (s *Scheduler) actOnWorkerVerdict(
 		"max_replacements": maxReplacements,
 	}
 	if why != "" {
-		detail["reason"] = workerWatchdogReason
 		detail["detail"] = verdict.Reason
-		if _, err := s.Store.Record(run.RunID, events.RunExhausted, detail, events.ActorScheduler); err != nil {
-			return err
-		}
-		// Nothing is signalled or closed here: park culls the pane next tick.
-		report.Add("exhausted", run.RunID, fmt.Sprintf(
-			"worker %s (%s) and %s; parked for a person", verdict.State, verdict.Reason, why))
-		return nil
+		return s.exhaustWorker(run, verdict, detail, why, report)
 	}
 	data := detail
 	data["by"] = workerWatchdogBy
@@ -279,5 +316,24 @@ func (s *Scheduler) actOnWorkerVerdict(
 	if !s.endRunGroup(run, snapshot, tabs, homePaneID, report) {
 		s.closeRunPane(run, snapshot, tabs, homePaneID, report)
 	}
+	return nil
+}
+
+// exhaustWorker journals run.exhausted (reason worker-watchdog) for a worker
+// that cannot be replaced, for park to take to a person. Nothing is signalled
+// or closed here: park culls the pane next tick.
+func (s *Scheduler) exhaustWorker(
+	run model.RunState, verdict watchdog.Verdict, detail map[string]any, why string, report *TickReport,
+) error {
+	detail["state"] = string(verdict.State)
+	detail["reason"] = workerWatchdogReason
+	if _, ok := detail["detail"]; !ok {
+		detail["detail"] = verdict.Reason
+	}
+	if _, err := s.Store.Record(run.RunID, events.RunExhausted, detail, events.ActorScheduler); err != nil {
+		return err
+	}
+	report.Add("exhausted", run.RunID, fmt.Sprintf(
+		"worker %s (%s) and %s; parked for a person", verdict.State, verdict.Reason, why))
 	return nil
 }

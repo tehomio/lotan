@@ -3,11 +3,13 @@ package scheduler
 import (
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/terminate"
 	"github.com/tehomio/lotan/internal/watchdog"
 	"github.com/tehomio/lotan/internal/worker"
 )
@@ -274,5 +276,58 @@ func TestWorkerWatchdogOffWithItsThresholds(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(w.tick().Errors, "\n"), "watchdog") {
 		t.Error("a disabled watchdog reported an error")
+	}
+}
+
+// -- invariants the first review found broken -------------------------------
+
+// A replacement whose pane close is a silent no-op (zellij with no client
+// attached) must not park the run's fate forever: held off within the grace,
+// then exhausted for a person.
+func TestWorkerWatchdogExhaustsAReplacementWhosePaneNeverClosed(t *testing.T) {
+	w, paneID := healthWorld(t)
+	w.S.Mux = adaptFake(failingZellij{Client: w.Zellij, closeNoop: true})
+	w.advanceBoth(20 * time.Minute)
+	writeHeartbeat(t, w, 20*time.Minute, false)
+
+	w.tick()
+	if _, still := w.Zellij.Pane(paneID); !still {
+		t.Fatal("fixture: the no-op close took the pane")
+	}
+	w.advanceBoth(time.Minute)
+	w.tick()
+	if n := len(watchdogRespawns(w)); n != 1 || countEvents(w.journal(whRun), events.RunExhausted) != 0 {
+		t.Fatalf("inside the grace: respawns = %d, exhausted = %d, want 1 and 0",
+			n, countEvents(w.journal(whRun), events.RunExhausted))
+	}
+
+	w.advanceBoth(workerReplacementGrace)
+	w.tick()
+
+	exhausted := eventsNamed(w.journal(whRun), events.RunExhausted)
+	if len(exhausted) != 1 || exhausted[0].Data["reason"] != workerWatchdogReason {
+		t.Fatalf("run.exhausted = %v, want one with reason %q", exhausted, workerWatchdogReason)
+	}
+	if n := len(watchdogRespawns(w)); n != 1 {
+		t.Errorf("watchdog respawns = %d, want it to stay at 1", n)
+	}
+}
+
+// A worker that journals its exit and leaves between the board snapshot and
+// the pid probe is phase 9's, not a crash.
+func TestWorkerWatchdogLeavesAnExitJournalledDuringTheProbe(t *testing.T) {
+	w, _ := healthWorld(t)
+	token := w.run(whRun).SpawnToken
+	w.record(whRun, events.WorkerStarted, map[string]any{"pid": 4242, "spawn": token}, events.ActorWorker)
+	w.advanceBoth(3 * time.Minute)
+	w.S.OpenProcess = func(int) (terminate.Process, error) {
+		w.record(whRun, events.WorkerFailed, map[string]any{"exit_code": 1, "spawn": token}, events.ActorWorker)
+		return nil, syscall.ESRCH
+	}
+
+	w.tick()
+
+	if n := len(watchdogRespawns(w)); n != 0 {
+		t.Errorf("watchdog replaced a worker that had reported its exit (%d run.respawned)", n)
 	}
 }
