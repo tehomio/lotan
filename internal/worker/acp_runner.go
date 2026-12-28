@@ -9,6 +9,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/tehomio/lotan/internal/audit"
+	"github.com/tehomio/lotan/internal/telemetry"
 )
 
 const (
@@ -191,10 +194,34 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 		}
 	}()
 
+	startedAt := clock()
+	emitACP := func(event, outcome string, auditOutcome audit.Outcome, action, reason, detail string, fields map[string]any, dur float64) {
+		telemetry.RecordACPLifecycle(ctx, telemetry.Current().Meter(), telemetry.ACPLifecycleEvent{
+			Harness:         opts.Harness,
+			Event:           event,
+			Outcome:         outcome,
+			DurationSeconds: dur,
+		})
+		audit.Record(ctx, audit.Event{
+			Category: audit.CategoryACP,
+			Action:   action,
+			Outcome:  auditOutcome,
+			Harness:  opts.Harness,
+			Reason:   reason,
+			Detail:   detail,
+			Fields:   fields,
+		})
+	}
+
 	if err := sess.Start(ctx); err != nil {
 		_ = closeWithGrace(sess, abortGrace)
+		emitACP("start", "failed", audit.OutcomeFailed, "acp.start", "spawn_failed", scrubber.scrub(err.Error()), nil, 0)
 		return exitCouldNotStart, fmt.Errorf("start acp session: %w", err)
 	}
+	emitACP("start", "ok", audit.OutcomeOK, "acp.start", "", "", map[string]any{
+		"pid":   sess.PID(),
+		"model": opts.Model,
+	}, 0)
 
 	if opts.RunDir != "" {
 		pid := sess.PID()
@@ -297,6 +324,7 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 						SteerID:   c.ID,
 						Error:     scrubbedErr,
 					})
+					emitACP("steer_rejected", "denied", audit.OutcomeDenied, "acp.steer", "steer_rejected", scrubbedErr, map[string]any{"steer_id": c.ID}, 0)
 					c.Remove()
 					continue
 				}
@@ -312,6 +340,7 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 						SteerKind: c.Message.Kind,
 						Error:     scrubbedErr,
 					})
+					emitACP("steer_error", "failed", audit.OutcomeFailed, "acp.steer", "steer_error", scrubbedErr, map[string]any{"steer_id": c.ID, "steer_kind": c.Message.Kind}, 0)
 					c.Remove()
 					continue
 				}
@@ -329,6 +358,7 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 					SteerKind: c.Message.Kind,
 					Text:      scrubbedText,
 				})
+				emitACP("steer_delivered", "ok", audit.OutcomeOK, "acp.steer", "", "", map[string]any{"steer_id": c.ID, "steer_kind": c.Message.Kind}, 0)
 				out.writeLine("[worker] steer (%s): %s", c.Message.Kind, singleLinePreview(scrubbedText, 120))
 				flushHeartbeat(now, true)
 				c.Remove()
@@ -352,9 +382,16 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 		abortCancel()
 
 		closeErr := closeWithGrace(sess, abortGrace)
+		dur := clock().Sub(startedAt).Seconds()
 		if sig != 0 {
+			emitACP("signal", "failed", audit.OutcomeFailed, "acp.exit", "signal", "", map[string]any{"signal": int(sig), "event_seq": hb.EventSeq}, dur)
 			return -int(sig), closeErr
 		}
+		detail := ""
+		if cause != nil {
+			detail = scrubber.scrub(cause.Error())
+		}
+		emitACP("abort", "failed", audit.OutcomeFailed, "acp.exit", "aborted", detail, map[string]any{"event_seq": hb.EventSeq}, dur)
 		if closeErr != nil && cause == nil {
 			return 1, closeErr
 		}
@@ -408,7 +445,9 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 						err:      streamErr,
 					}
 				}
-				return nonZeroExitCode(sess.ExitCode(), 1), streamErr
+				exitCode := nonZeroExitCode(sess.ExitCode(), 1)
+				emitACP("crash", "failed", audit.OutcomeFailed, "acp.exit", "crashed", scrubber.scrub(streamErr.Error()), map[string]any{"exit_code": exitCode, "event_seq": hb.EventSeq}, now.Sub(startedAt).Seconds())
+				return exitCode, streamErr
 			}
 
 			evTime := ev.Timestamp
@@ -468,6 +507,7 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 							hb.RateLimited = true
 							hb.RateLimitDetail = detail
 							immediateFlush = true
+							emitACP("rate_limited", "denied", audit.OutcomeDenied, "acp.rate_limit", "rate_limit", detail, map[string]any{"event_seq": hb.EventSeq}, 0)
 						}
 					}
 				} else {
@@ -529,6 +569,7 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 				if scrubbedErr == "" {
 					scrubbedErr = fmt.Sprintf("exit code %d", code)
 				}
+				emitACP("crash", "failed", audit.OutcomeFailed, "acp.exit", "crashed", scrubbedErr, map[string]any{"exit_code": code, "event_seq": hb.EventSeq}, evTime.Sub(startedAt).Seconds())
 				return code, fmt.Errorf("acp process exited: %s", scrubbedErr)
 
 			case ACPEventAgentEnd:
@@ -552,12 +593,16 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 				out.writeLine("[worker] turn ended")
 				flushHeartbeat(evTime, true)
 				closeErr := closeWithGrace(sess, abortGrace)
+				dur := evTime.Sub(startedAt).Seconds()
 				if lastTurnErr != "" {
+					emitACP("error", "failed", audit.OutcomeFailed, "acp.exit", "crashed", lastTurnErr, map[string]any{"exit_code": 1, "event_seq": hb.EventSeq}, dur)
 					return 1, fmt.Errorf("acp turn ended with error: %s", lastTurnErr)
 				}
 				if closeErr != nil {
+					emitACP("error", "failed", audit.OutcomeFailed, "acp.exit", "crashed", scrubber.scrub(closeErr.Error()), map[string]any{"exit_code": 1, "event_seq": hb.EventSeq}, dur)
 					return 1, closeErr
 				}
+				emitACP("complete", "ok", audit.OutcomeOK, "acp.exit", "completed", "", map[string]any{"exit_code": 0, "event_seq": hb.EventSeq}, dur)
 				return 0, nil
 			}
 

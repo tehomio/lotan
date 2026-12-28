@@ -13,8 +13,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tehomio/lotan/internal/audit"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/redact"
+	"github.com/tehomio/lotan/internal/telemetry"
 )
 
 const (
@@ -469,14 +471,36 @@ func RunACPWithRetry(ctx context.Context, factory func(ctx context.Context, atte
 		lastCode  = exitCouldNotStart
 		termSig   syscall.Signal
 		sigErr    error
+		attempts  int
 		origRetry = p.OnRetry
 		origSleep = p.Sleep
 	)
 
 	p.OnRetry = func(attempt int, cl Classification, delay time.Duration, err error) {
+		scrubbed := singleLinePreview(scrubber.scrub(err.Error()), 200)
 		diagf("worker: retryable %s failure (attempt %d/%d, backoff %s): %s",
-			cl.Category, attempt, p.MaxAttempts, delay.Round(time.Millisecond),
-			singleLinePreview(scrubber.scrub(err.Error()), 200))
+			cl.Category, attempt, p.MaxAttempts, delay.Round(time.Millisecond), scrubbed)
+		telemetry.RecordWorkerRetry(ctx, telemetry.Current().Meter(), telemetry.WorkerRetryEvent{
+			Harness:        opts.Harness,
+			ErrorClass:     string(cl.Class),
+			ErrorCategory:  string(cl.Category),
+			Decision:       "retry",
+			BackoffSeconds: delay.Seconds(),
+		})
+		audit.Record(ctx, audit.Event{
+			Category: audit.CategoryWorker,
+			Action:   "worker.retry",
+			Outcome:  audit.OutcomeRetried,
+			Harness:  opts.Harness,
+			Reason:   string(cl.Category),
+			Detail:   scrubbed,
+			Fields: map[string]any{
+				"attempt":      attempt,
+				"max_attempts": p.MaxAttempts,
+				"error_class":  string(cl.Class),
+				"backoff_ms":   delay.Milliseconds(),
+			},
+		})
 		if origRetry != nil {
 			origRetry(attempt, cl, delay, err)
 		}
@@ -524,6 +548,7 @@ func RunACPWithRetry(ctx context.Context, factory func(ctx context.Context, atte
 	}
 
 	err := Retry(ctx, p, func(rctx context.Context, attempt int) error {
+		attempts = attempt
 		sess, ferr := factory(rctx, attempt)
 		if ferr != nil {
 			lastCode = exitCouldNotStart
@@ -546,8 +571,64 @@ func RunACPWithRetry(ctx context.Context, factory func(ctx context.Context, atte
 		return -int(termSig), sigErr
 	}
 	if err != nil {
-		diagf("worker: %s", scrubber.scrub(err.Error()))
+		scrubbed := scrubber.scrub(err.Error())
+		diagf("worker: %s", scrubbed)
+		var re *RetryError
+		errClass, errCat, decision := string(ErrorClassFatal), string(CategoryUnknown), "fatal"
+		att, maxAtt := attempts, p.MaxAttempts
+		if errors.As(err, &re) {
+			errClass = string(re.Class)
+			errCat = string(re.Category)
+			att = re.Attempts
+			maxAtt = re.Max
+			switch {
+			case re.Category == CategoryCanceled:
+				decision = "canceled"
+			case re.Class == ErrorClassTransient && re.Attempts >= re.Max && re.Max > 0:
+				decision = "exhausted"
+			default:
+				decision = "fatal"
+			}
+		}
+		telemetry.RecordWorkerRetry(ctx, telemetry.Current().Meter(), telemetry.WorkerRetryEvent{
+			Harness:       opts.Harness,
+			ErrorClass:    errClass,
+			ErrorCategory: errCat,
+			Decision:      decision,
+		})
+		audit.Record(ctx, audit.Event{
+			Category: audit.CategoryWorker,
+			Action:   "worker.retry.failed",
+			Outcome:  audit.OutcomeFailed,
+			Harness:  opts.Harness,
+			Reason:   errCat,
+			Detail:   scrubbed,
+			Fields: map[string]any{
+				"attempts":     att,
+				"max_attempts": maxAtt,
+				"error_class":  errClass,
+				"decision":     decision,
+			},
+		})
 		return nonZeroExitCode(lastCode, 1), err
+	}
+	if attempts > 1 {
+		telemetry.RecordWorkerRetry(ctx, telemetry.Current().Meter(), telemetry.WorkerRetryEvent{
+			Harness:       opts.Harness,
+			ErrorClass:    "none",
+			ErrorCategory: "none",
+			Decision:      "recovered",
+		})
+		audit.Record(ctx, audit.Event{
+			Category: audit.CategoryWorker,
+			Action:   "worker.retry.recovered",
+			Outcome:  audit.OutcomeOK,
+			Harness:  opts.Harness,
+			Fields: map[string]any{
+				"attempts":     attempts,
+				"max_attempts": p.MaxAttempts,
+			},
+		})
 	}
 	return 0, nil
 }

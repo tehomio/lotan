@@ -146,3 +146,11 @@
     - Updates `ARCHITECTURE.md` (containers, `internal/agyacp`, `internal/subagent`, `agy` worker sandbox staging, steering IPC) and `openspec/specs/lotan/README.md` registry entries.
     - Documents `[worker] harnesses`, `[worker.profiles.*]`, `lotan subagent run|mcp`, `lotan attach --run`, `[antigravity] claude_review_order`, dual-family `agy-gemini`/`agy-claude` throttling, and `[usage.api_budget]` fail-closed rule in `docs/scheduler-enterprise.md`, `docs/scheduler-usage-throttle.md`, and `.agents/docs/reference/scheduler-cli.md`.
     - `lotan spec check --all --require-every-spec --json`, `mise run go:it:audit`, `mise run go:context:lint`, and `mise run go:lint` exit `0`.
+
+- [x] **T14: Dynamic fleet operational metrics and structured `lotan.fleet.audit/v1` audit logging (`lotan-6e8w6.9`)**
+  - **Owner:** `senior-engineer`
+  - **Depends on:** T7, T8, T10
+  - **Files:** `internal/telemetry/attrs.go`, `internal/telemetry/fleet.go`, `internal/telemetry/fleet_test.go`, `internal/audit/audit.go`, `internal/audit/filesink.go`, `internal/audit/audit_test.go`, `internal/harness/select.go`, `internal/harness/select_telemetry_test.go`, `internal/throttle/fleet.go`, `internal/throttle/fleet_telemetry_test.go`, `internal/scheduler/fleettelemetry.go`, `internal/scheduler/fleettelemetry_test.go`, `internal/worker/acp_runner.go`, `internal/worker/retry.go`, `internal/worker/retry_telemetry_test.go`, `openspec/changes/agy-full-orchestration/specs/lotan/observability/spec.md`
+  - **Acceptance:**
+    - Emits closed-set bounded `lotan.fleet.*` operational metrics (`operations`, `harness.{selections,failovers}`, `scale.{target,decisions}`, `worker.{retries,retry.backoff_seconds}`, `acp.{events,duration}`) with zero run/bead/session identifiers.
+    - Emits redacted, control-char-stripped, length-bounded `lotan.fleet.audit/v1` OTel log records (`audit.<action>`) across scheduler (`spawn`/`reap`/`revive`/`release`/handoff/admit), harness (`select`/`failover`), throttle (`scale.advance`/`throttle.transition`), worker retry, and ACP lifecycle, coexisting with journal and tick-error logs; unit tests bind `@spec-ref:`.

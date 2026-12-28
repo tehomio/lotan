@@ -14,6 +14,7 @@
 package scheduler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,10 +24,12 @@ import (
 
 	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/assetroots"
+	"github.com/tehomio/lotan/internal/audit"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/harness"
+	"github.com/tehomio/lotan/internal/telemetry"
 	"github.com/tehomio/lotan/internal/tiers"
 )
 
@@ -199,6 +202,24 @@ func (s *Scheduler) buildPaneModel(workflow, runID string) (paneModel, error) {
 		// cross-family by Claude only while anthropic is available.
 		route.AgyFallback = true
 		route.CrossFamily = anthropicAvailable(s.heldOrders(s.paneOrders))
+		if runID != "" {
+			harnessName := s.effectiveHarness("")
+			telemetry.RecordHarnessFailover(context.Background(), s.fleetMeter(), telemetry.HarnessFailoverEvent{
+				FromHarness: config.WorkerHarnessAgy,
+				ToHarness:   harnessName,
+				Provider:    route.Provider,
+				Reason:      "agy_fallback",
+			})
+			s.auditFleet(audit.Event{
+				Category: audit.CategoryHarness,
+				Action:   "harness.failover",
+				Outcome:  audit.OutcomeOK,
+				RunID:    runID,
+				Harness:  harnessName,
+				Provider: route.Provider,
+				Reason:   "agy_fallback",
+			})
+		}
 	}
 	provider := route.launchProvider()
 	// The floor below checks the provider-merged entries, so the model and
