@@ -11,7 +11,7 @@ suite — runbooks, orchestration prose, role definitions, executable formulas,
 the scripts and schema those formulas use, and the adapter render inputs — as
 **one gzipped tar**, `payload.tar.gz`. The `lotan` subcommands `init`
 (tevel-g0xvi.13), `verify` (tevel-g0xvi.8) and `update` (tevel-g0xvi.11)
-consume it through `Entries()`, `Digest()` and `Roots()` and nothing else.
+consume it through `Entries()`, `Digest()`, `Roots()` and `HarnessBundle()` and nothing else.
 
 ## Roots and exclusions
 
@@ -361,6 +361,7 @@ Consumers (`internal/install`'s `Verify` and `Shadowed`, through the `verify` co
 - `Digest(e) string` — lowercase hex sha256 of the content.
 - `Roots() []string` — a copy of `archive.Roots`.
 - `Compressed() []byte` — a copy of the embedded bytes.
+- `HarnessBundle(harness string) ([]archive.Entry, error)` — the embedded entries of one harness's runtime bundle, after the completeness check under [Per-harness runtime bundle completeness](#per-harness-runtime-bundle-completeness).
 
 ### Per-scope expected set
 

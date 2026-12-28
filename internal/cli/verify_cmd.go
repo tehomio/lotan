@@ -21,6 +21,7 @@ import (
 	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/overlay"
 	"github.com/tehomio/lotan/internal/payload"
+	"github.com/tehomio/lotan/internal/payload/archive"
 	"github.com/tehomio/lotan/internal/sandbox"
 	"github.com/tehomio/lotan/internal/term"
 )
@@ -513,15 +514,15 @@ func verifySandbox(cfg config.Config, consumer bool) (*verifyFinding, *verifyFin
 }
 
 // verifyHarnessBundles checks the embedded payload carries the complete
-// runtime bundle of every configured worker harness that has one (pi, agy),
+// runtime bundle of every configured worker harness that has one (archive.HarnessBundles),
 // so a worker run is never dispatched to a harness whose bundle is broken.
 func verifyHarnessBundles(cfg config.Config) []verifyFinding {
 	var findings []verifyFinding
-	for _, h := range []string{config.WorkerHarnessPi, config.WorkerHarnessAgy} {
-		if !cfg.Worker.HasHarness(h) {
+	for _, b := range archive.HarnessBundles {
+		if !cfg.Worker.HasHarness(b.Harness) {
 			continue
 		}
-		if _, err := payload.HarnessBundle(h); err != nil {
+		if _, err := payload.HarnessBundle(b.Harness); err != nil {
 			findings = append(findings, verifyFinding{Check: "harness-bundle", Detail: err.Error()})
 		}
 	}
