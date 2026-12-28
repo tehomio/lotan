@@ -21,6 +21,7 @@ type AgyUsage struct {
 	now         func() time.Time
 	mu          sync.Mutex
 	sample      usage.AgySample
+	observed    map[string]bool // per-family latch: a probe has ever read one of the family's windows
 	healthy     bool
 	cancel      context.CancelFunc
 	done        chan struct{}
@@ -83,18 +84,15 @@ func agyBucketsForFamily(family string) []usage.AgyBucket {
 func (a *AgyUsage) Observed() bool { return a.ObservedFamily("gemini") }
 
 // ObservedFamily reports whether a probe has ever read a window of family
+// (a latch set by Probe and never cleared, so a later partial probe that
+// omits the family does not unobserve it)
 // ("gemini" or "claude"). It is that family's provider's Discovered seam: a
 // machine whose agy never reported the family's quota leaves its provider
 // undiscovered, so its share moves to the other providers.
 func (a *AgyUsage) ObservedFamily(family string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, b := range agyBucketsForFamily(family) {
-		if _, ok := a.sample.Buckets[b.ID()]; ok {
-			return true
-		}
-	}
-	return false
+	return a.observed[family]
 }
 
 // Observation is the antigravity-gemini provider's pooled observation at
@@ -112,12 +110,12 @@ func (a *AgyUsage) Observation(now time.Time) throttle.PooledObservation {
 // fail-closed. Families are independent: another family's windows never
 // affect it.
 func (a *AgyUsage) ObservationForFamily(family string, now time.Time) throttle.PooledObservation {
-	if !a.ObservedFamily(family) {
+	a.mu.Lock()
+	known, sample := a.observed[family], a.sample
+	a.mu.Unlock()
+	if !known {
 		return throttle.PooledObservation{Known: false}
 	}
-	a.mu.Lock()
-	sample := a.sample
-	a.mu.Unlock()
 	buckets := agyBucketsForFamily(family)
 	quota := throttle.AgyLimits(sample, now, a.stale)
 	obs := throttle.PooledObservation{Known: true, At: time.UnixMilli(sample.SampledAtMs)}
@@ -156,6 +154,16 @@ func (a *AgyUsage) Probe(ctx context.Context) bool {
 	a.mu.Lock()
 	if err == nil {
 		a.sample = sample
+		for _, family := range []string{"gemini", "claude"} {
+			for _, b := range agyBucketsForFamily(family) {
+				if _, ok := sample.Buckets[b.ID()]; ok {
+					if a.observed == nil {
+						a.observed = make(map[string]bool)
+					}
+					a.observed[family] = true
+				}
+			}
+		}
 	}
 	a.healthy = healthy
 	a.mu.Unlock()

@@ -189,7 +189,7 @@ func buildUsageWiring(cfg config.Config, agy *conductor.AgyUsage, notify func(st
 	for i, k := range keys {
 		w.pools = append(w.pools, providerPool{key: k, present: !u.DiscoverAccounts})
 		if family, ok := agyFamilyOf(k); ok {
-			providers = append(providers, agyFleetProvider(k, family, u.ProviderWeights[k], agy, w.now))
+			providers = append(providers, agyFleetProvider(k, family, u.ProviderWeights[k], agy, func() time.Time { return w.now() }))
 			continue
 		}
 		providers = append(providers, throttle.FleetProvider{

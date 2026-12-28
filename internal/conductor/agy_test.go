@@ -211,6 +211,45 @@ func TestAgyObservationForFamilyIsIndependentPerFamily(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
+func TestAgyObservationLatchesFamilyAcrossPartialProbes(t *testing.T) {
+	home, bin := t.TempDir(), t.TempDir()
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cfg := config.Config{RepoRoot: t.TempDir(), Usage: config.DefaultUsage()}
+	soon, later := time.Now().Add(time.Hour).UTC().Truncate(time.Second), time.Now().Add(48*time.Hour).UTC().Truncate(time.Second)
+	bucket := func(id string, remaining float64, reset time.Time) string {
+		return `{"id":"` + id + `","remaining_fraction":` + strconv.FormatFloat(remaining, 'f', -1, 64) + `,"reset_time":"` + reset.Format(time.RFC3339) + `"}`
+	}
+	gemini := bucket("gemini-5h", 0.7, soon) + `,` + bucket("gemini-weekly", 0.7, later)
+	claude := bucket("3p-5h", 0.5, soon) + `,` + bucket("3p-weekly", 0.5, later)
+
+	for _, tc := range []struct{ name, family, full, partial string }{
+		{"claude stays observed after a gemini-only probe", "claude", gemini + `,` + claude, gemini},
+		{"gemini stays observed after a claude-only probe", "gemini", gemini + `,` + claude, claude},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFakeAgyCLI(t, bin, `[`+tc.full+`]`)
+			agy := NewAgyUsage(cfg, nil)
+			agy.Probe(t.Context())
+			if !agy.ObservedFamily(tc.family) {
+				t.Fatalf("%s not observed after a full probe", tc.family)
+			}
+			writeFakeAgyCLI(t, bin, `[`+tc.partial+`]`)
+			agy.Probe(t.Context())
+			if !agy.ObservedFamily(tc.family) {
+				t.Fatalf("%s unobserved after a partial probe omitting it", tc.family)
+			}
+			if obs := agy.ObservationForFamily(tc.family, time.Now()); !obs.Known || obs.Detected {
+				t.Fatalf("%s = %+v, want Known and not Detected", tc.family, obs)
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
 func TestAgyHarnessPublishesBothFamiliesWithoutMixedCache(t *testing.T) {
 	root, home, bin := t.TempDir(), t.TempDir(), t.TempDir()
 	if err := os.Chmod(home, 0o700); err != nil {
