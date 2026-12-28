@@ -300,10 +300,11 @@ and Playwright specs, so a requirement binds at whichever boundary verifies it
 most cheaply. `coverage_mode = "all"` holds every canonical requirement to a
 binding or a waiver, not just the ones a branch touches.
 
-`test_globs` is required when `enabled` is true; `run_command` is a single line
-that `lotan` never runs itself (a Build or Epic Acceptance gate runs it); the
-globs and `waiver_file` are clean repository-relative paths. The full key list
-and layering are in
+`test_globs` is required when `enabled` is true; `run_command` and
+`check_command` are optional single-line commands that `lotan` config resolution
+never runs itself (a Build or Epic Acceptance gate runs them); the globs and
+`waiver_file` are clean repository-relative paths. The full key list and
+layering are in
 [`scheduler-lifecycle-selection.md`](./scheduler-lifecycle-selection.md#the-acceptance-and-spec_tests-tables).
 
 ### Binding a test to a requirement
@@ -366,13 +367,15 @@ check as skipped and exits `0`. Otherwise it checks both directions:
   without a reason (`invalid-waiver`), and a test still bound to a `REMOVED`
   requirement, or to a `MODIFIED` one from an unchanged file with no drift-review
   note (`spec-drift`).
-- **Spec to test:** a requirement with neither a binding nor a waiver
-  (`uncovered-requirement`) is a finding for the requirements the diff against
-  `--diff-base` adds or modifies (`coverage_mode = "diff"`, the default; the base
-  defaults to `[worktree] base_ref`) or for every requirement (`coverage_mode =
-  "all"`, or `--all`). With `require_every_spec` (or `--require-every-spec`) a
-  spec file with no binding at all and an unwaived requirement is an
-  `uncovered-spec-file`.
+- **Spec to test:** duplicate normalized `### Requirement:` headings within one
+  canonical spec file are always a `duplicate-requirement` error regardless of
+  `coverage_mode` or `--diff-base`. A requirement with neither a binding nor a
+  waiver (`uncovered-requirement`) is a finding for the requirements the diff
+  against `--diff-base` adds or modifies (`coverage_mode = "diff"`, the default;
+  the base defaults to `[worktree] base_ref`) or for every requirement
+  (`coverage_mode = "all"`, or `--all`). With `require_every_spec` (or
+  `--require-every-spec`) a spec file with no binding at all and an unwaived
+  requirement is an `uncovered-spec-file`.
 - **Planning deltas:** both coverage modes, and the drift rules, see only
   canonical spec files under `spec_glob`. An unarchived delta under
   `openspec/changes/<change>/specs/` describes work not built yet, so it is not
