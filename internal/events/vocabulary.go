@@ -99,7 +99,11 @@ const (
 
 	// RunRespawned: a persona spawn whose wall-clock budget expired was
 	// re-spawned once, by the pane or by the scheduler backstop. Data: run,
-	// step, persona, budget_seconds, elapsed_seconds, by (pane|scheduler).
+	// step, persona, budget_seconds, elapsed_seconds, by (pane|scheduler). The
+	// scheduler's worker-health watchdog also writes it, with by "watchdog",
+	// when it ends the pane of a crashed or unresponsive worker for revive to
+	// replace: run, by, state (crashed|unresponsive), reason, quiet_seconds,
+	// replacement (1-based count in the current episode), max_replacements.
 	RunRespawned = "run.respawned"
 
 	// RunSummary: one terminal summary of a Build run (lotan-build or
