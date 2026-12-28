@@ -810,7 +810,7 @@ worker_tags = ["gpu"]           # optional; matched by worker-tag:<tag> bead lab
 # lease_renew_interval = "1m"   # optional; defaults to the hub's announced period
 ```
 
-The worker registers its capabilities (`[worker] harness`, the `[usage]
+The worker registers its capabilities (every `[worker] harnesses` entry, the `[usage]
 auth_keys` providers, OS, architecture, `worker_tags`, `max_slots` =
 `[zellij] max_panes`) and its tracker (Dolt host, port and database, the
 `.beads/config.yaml` `issue-prefix`, the `origin` remote URL and the

@@ -508,9 +508,9 @@ func verifySandbox(cfg config.Config, consumer bool) (*verifyFinding, *verifyFin
 	return nil, nil
 }
 
-// piHarness reports whether the configured worker harness is Pi (the default).
+// piHarness reports whether Pi is among the configured worker harnesses (the default).
 func piHarness(cfg config.Config) bool {
-	return cfg.Worker.Harness == "" || cfg.Worker.Harness == config.WorkerHarnessPi
+	return cfg.Worker.Harness == "" || cfg.Worker.HasHarness(config.WorkerHarnessPi)
 }
 
 // verifyPiSettings compares .pi/settings.json with what activating the repo's

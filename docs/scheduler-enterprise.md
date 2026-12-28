@@ -81,10 +81,11 @@ These are local-only, and a committed layer that sets them is refused:
   (including every `[supervisor.<plugin>]` table, `[supervisor.plugins.<name>]` and
   `[supervisor.runtime]`, see [Supervisor plugins](#supervisor-plugins) and
   [Supervisor runtime](#supervisor-runtime));
-- `[worker] harness`, `command`, `research_command`, `acceptance_command`, `wrapper`, `env`, and the
+- `[worker] harness`, `harnesses`, `profiles`, `command`, `research_command`, `acceptance_command`, `wrapper`, `env`, and the
   `[worker.env_policy]`, `[worker.sandbox]` and `[worker.limits]` tables;
 - `[worktree] enabled`, `root`, `name_template`, `copy_paths`, `setup_commands`;
 - `[forge] host` and `token_env` (a committed host would redirect GitHub credentials);
+- `[antigravity] claude_review_order`;
 - `[usage] mode`, `auth_file`, `auth_key` and `api_budget`;
 - `[zellij] session` and `max_panes`, and any `[telemetry]` key other than `enabled`
   and `attributes`.
@@ -295,14 +296,44 @@ and [the payload roots](./scheduler-payload.md#overlays-and-asset-roots).
 
 ## Multi-harness workers
 
-`[worker] harness` selects the agent CLI a pane runs. The default is `pi`; the
-retired `agy` value reads as `pi` with a warning.
+`[worker] harnesses` is the ordered, local-only list of agent CLIs this
+workstation may launch (non-empty, unique, each of `pi`, `claude`, `codex`,
+`agy` or `generic`); the default is `["pi"]`. The scalar `[worker] harness`
+stays as a one-element alias: set alone it reads as `harnesses = [harness]`,
+set with `harnesses` it must equal `harnesses[0]` (else config load fails with
+exit 2), and after load `harness == harnesses[0]`. The top-level `command`,
+`research_command` and `acceptance_command` belong to the first harness; every
+later harness needs a `[worker.profiles.<name>]` table with its own `command`
+(and optionally `research_command` and `acceptance_command`). Profile keys must
+be listed harnesses, and `harnesses` and `profiles` are refused in the committed
+layer.
+
+```toml
+[worker]
+harnesses = ["agy", "pi"]
+[worker.profiles.agy]
+command = ["agy", "acp", "--dangerously-skip-permissions", "--model", "{model}", "{grants}"]
+[worker.profiles.pi]
+command = ["pi", "--model", "{model}", "{grants}"]
+```
+
+Each `[usage] auth_keys` provider needs a harness that can serve it: `agy-gemini`
+and `agy-claude` need `agy` listed, and every other provider (including an
+enterprise-defined one) needs at least one non-agy harness. Unset `auth_keys`
+default to `["anthropic"]`, to `["agy-gemini", "agy-claude"]` when `agy` is the
+only harness, and to `["agy-gemini", "anthropic"]` when `agy` leads a longer
+list. A positive `[usage.api_budget]` cap with `agy` listed is refused (exit 2):
+agy usage cannot be metered, so a hard budget could not be enforced.
+`[antigravity] claude_review_order` (local-only, default `["agy", "pi"]`) is the
+non-empty, unique subset of `agy` and `pi` that Claude-family reviews try in
+order.
 
 | `harness` | Command must start with | Harness-specific flags and mounts |
 |---|---|---|
 | `pi` | `pi` or a literal absolute path to it | one `--skill <rendered>/.agents/skills/<name>` per rendered skill the worktree does not commit as `.agents/skills/<name>/SKILL.md`; model and effort come from `<rendered>/.pi/settings.json`, else the tier ladder (a consumer's committed `.pi/settings.json` is never read) |
 | `claude` | `claude` or a literal absolute path | `--add-dir <rendered>/.claude` when it exists |
 | `codex` | `codex` or a literal absolute path | `CODEX_HOME=<rendered>/.codex` when it exists; `-c model=…` and `-c model_reasoning_effort=…` when placeholders resolve |
+| `agy` | `agy` or a literal absolute path to it, then `acp`; `--server` is refused | none at load (the agy adapter and sandbox are added separately) |
 | `generic` | any literal executable with no `{`/`}` and no `..` element | none |
 
 Command validation is `requireHarnessCommand` in `internal/config/types.go`.

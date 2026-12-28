@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -110,7 +111,7 @@ var MinUsagePollSeconds = 30.0
 // validateUsage validates the Go-only [usage] section. Every check runs in
 // both billing modes: an API-mode section must still be well-formed, so
 // switching to subscription later cannot surface a latent typo.
-func validateUsage(section Usage, repoRoot string, layers usageKeyLayers) (Usage, error) {
+func validateUsage(section Usage, harnesses []string, repoRoot string, layers usageKeyLayers) (Usage, error) {
 	if err := validateUsageMode(section.Mode, layers.mode); err != nil {
 		return Usage{}, err
 	}
@@ -120,7 +121,7 @@ func validateUsage(section Usage, repoRoot string, layers usageKeyLayers) (Usage
 	if err := validateUsageDurations(&section); err != nil {
 		return Usage{}, err
 	}
-	if err := resolveAuthKeys(&section, layers); err != nil {
+	if err := resolveAuthKeys(&section, harnesses, layers); err != nil {
 		return Usage{}, err
 	}
 	authFile, err := resolveAuthFile(section.AuthFile, repoRoot)
@@ -219,7 +220,7 @@ var accountSlotSuffix = regexp.MustCompile(`^-account-[0-9]+$`)
 
 // resolveAuthKeys folds the legacy auth_key into auth_keys, validates the
 // list and the weights, and sets AuthKey to AuthKeys[0].
-func resolveAuthKeys(section *Usage, layers usageKeyLayers) error {
+func resolveAuthKeys(section *Usage, harnesses []string, layers usageKeyLayers) error {
 	section.AuthKey = strings.TrimSpace(section.AuthKey)
 	keys := make([]string, len(section.AuthKeys))
 	for i, k := range section.AuthKeys {
@@ -242,7 +243,7 @@ func resolveAuthKeys(section *Usage, layers usageKeyLayers) error {
 		if layers.authKey != "" {
 			return errs.Configf("usage.auth_key must not be empty")
 		}
-		keys = []string{usage.DefaultAuthKey}
+		keys = defaultAuthKeys(harnesses)
 	}
 	seen := map[string]bool{}
 	for _, k := range keys {
@@ -271,6 +272,9 @@ func resolveAuthKeys(section *Usage, layers usageKeyLayers) error {
 			}
 		}
 	}
+	if err := requireProviderHarnesses(keys, harnesses, layers); err != nil {
+		return err
+	}
 	weights := make(map[string]int, len(keys))
 	for _, k := range keys {
 		w, ok := section.ProviderWeights[k]
@@ -286,6 +290,51 @@ func resolveAuthKeys(section *Usage, layers usageKeyLayers) error {
 	section.ProviderWeights = weights
 	section.AuthKey = keys[0]
 	return nil
+}
+
+// defaultAuthKeys is the auth_keys an unset list means: anthropic, unless the
+// first listed harness is agy, which serves the agy families (gemini and
+// claude) when agy is the only harness, and gemini beside anthropic when a
+// non-agy harness is listed too.
+func defaultAuthKeys(harnesses []string) []string {
+	switch {
+	case len(harnesses) == 0 || harnesses[0] != WorkerHarnessAgy:
+		return []string{usage.DefaultAuthKey}
+	case len(harnesses) == 1:
+		return []string{events.ProviderAgyGemini, events.ProviderAgyClaude}
+	}
+	return []string{events.ProviderAgyGemini, events.ProviderAnthropic}
+}
+
+// requireProviderHarnesses refuses an auth_keys provider no listed harness
+// can serve (ProviderHarnessCompatible): an agy family needs agy listed and
+// every other provider needs a non-agy harness.
+func requireProviderHarnesses(keys, harnesses []string, layers usageKeyLayers) error {
+	for _, k := range keys {
+		if slices.ContainsFunc(harnesses, func(h string) bool { return ProviderHarnessCompatible(k, h) }) {
+			continue
+		}
+		key, layer := "usage.auth_keys", layers.authKeys
+		if layers.authKey != "" && layers.authKeys == "" {
+			key, layer = "usage.auth_key", layers.authKey
+		}
+		return errs.Configf("%s (set in %s) lists provider %q, which no harness in worker.harnesses %s can serve: "+
+			"%s", key, layerLabel(layer), k, quotedList(harnesses), providerHarnessHint(k))
+	}
+	return nil
+}
+
+func providerHarnessHint(provider string) string {
+	if isAgyProvider(provider) {
+		return fmt.Sprintf("an agy provider needs %q in worker.harnesses", WorkerHarnessAgy)
+	}
+	return fmt.Sprintf("a non-agy provider needs a harness other than %q in worker.harnesses, or remove it from usage.auth_keys", WorkerHarnessAgy)
+}
+
+// HasCaps reports whether any hard spend cap (USD or tokens, per run or per
+// day) is set.
+func (b APIBudget) HasCaps() bool {
+	return b.MaxUSDPerRun > 0 || b.MaxUSDPerDay > 0 || b.MaxTokensPerRun > 0 || b.MaxTokensPerDay > 0
 }
 
 // APIBudget is [usage.api_budget] (local-only): the spend caps and rate-limit
