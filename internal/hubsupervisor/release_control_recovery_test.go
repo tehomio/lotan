@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
@@ -1588,4 +1589,63 @@ func TestReleaseControlSupervisorResume(t *testing.T) {
 			t.Fatalf("post-rollout resume by supervisor: got %v, want ErrReleaseRunSupervisorDenied naming rollout already merged", err)
 		}
 	})
+}
+
+func TestReleaseControlSupervisorResumeSyncsRerunGreenQualification(t *testing.T) {
+	ctx := context.Background()
+
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.until(t, run.RunID, hubstore.ReleaseRunQualifying, 15)
+
+	// Attempt 1 of rc_qualify.yml fails at rcMainSHA; controller ingests it and parks the run in retrying.
+	failAt := g.clk.now().Add(time.Minute)
+	g.clk.t = failAt
+	g.f.setWorkflowRuns(repoID, hubsupervisor.DefaultRCQualifyWorkflow, github.WorkflowRun{
+		DatabaseID: 801, HeadSHA: rcMainSHA, HeadBranch: "main", Event: "push",
+		Status: "completed", Conclusion: "failure", RunAttempt: 1,
+		CreatedAt: failAt, UpdatedAt: failAt,
+	})
+	g.f.setRunJobs(801, forge.RunJobsResult{Jobs: []forge.ActionsJob{
+		{Name: "rc_sandbox_layer1", Status: "completed", Conclusion: "failure", RunMS: 5000},
+	}})
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
+
+	// While attempt 1 is still failed, supervisor resume is refused with ErrReleaseRunGateNotGreen.
+	if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunGateNotGreen) {
+		t.Fatalf("failed qual resume: got %v, want ErrReleaseRunGateNotGreen", err)
+	}
+
+	// Rerun of rc_qualify.yml goes green on the forge (attempt 2), without any manual DB update or tick.
+	passAt := failAt.Add(time.Minute)
+	g.clk.t = passAt
+	g.f.setWorkflowRuns(repoID, hubsupervisor.DefaultRCQualifyWorkflow, github.WorkflowRun{
+		DatabaseID: 801, HeadSHA: rcMainSHA, HeadBranch: "main", Event: "push",
+		Status: "completed", Conclusion: "success", RunAttempt: 2,
+		CreatedAt: failAt, UpdatedAt: passAt,
+	})
+	g.f.setRunJobs(801, forge.RunJobsResult{Jobs: []forge.ActionsJob{
+		{Name: "rc_sandbox_layer1", Status: "completed", Conclusion: "success", RunMS: 12000},
+		{Name: "rc_attest", Status: "completed", Conclusion: "success", RunMS: 2000},
+	}})
+	g.f.setArtifact(repoID, 801, "rc-sandbox-report", "lotan-rc-sandbox-report.json",
+		[]byte(`{"schema":"lotan.release.sandbox/v1","rc_version":"0.16.0-rc.1","head_sha":"`+rcMainSHA+`","verdict":"passed","database_rollback":"proven","elapsed_s":12,"stages":[{"name":"golden_tier_a","status":"passed","duration_ms":1000}]}`))
+
+	// Supervisor resume must sync the rerun-green qualification before reading latestQual.
+	if _, err := g.c.Resume(ctx, run.RunID, false, supActor); err != nil {
+		t.Fatalf("supervisor resume after rerun-green qual: %v", err)
+	}
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunQualifying {
+		t.Fatalf("state after qual resume = %s, want qualifying", got.State)
+	}
+	if st := g.steps(t, run.RunID, 1)["fix"]; st.Status != hubstore.ReleaseStepSucceeded {
+		t.Fatalf("fix step = %s, want succeeded", st.Status)
+	}
+	q, err := g.st.LatestQualificationForSHA(ctx, repoID, rcMainSHA, "")
+	if err != nil {
+		t.Fatalf("LatestQualificationForSHA: %v", err)
+	}
+	if q.Status != hubstore.ReleaseQualPassed {
+		t.Fatalf("qualification status = %s, want passed", q.Status)
+	}
 }

@@ -613,6 +613,18 @@ func (c *ReleaseController) resumeAsSupervisor(ctx context.Context, run hubstore
 			return false, fmt.Errorf("%w: main_ci is not green at failed commit %s", ErrReleaseRunGateNotGreen, shortSHA(failedSHA))
 		}
 	case releasecontrol.StepQualification:
+		if c.o.Pipeline != nil {
+			pol := c.o.Pipeline.policy(repo)
+			wf := pol.RCQualifyWorkflow
+			if r.archetype() == releasecontrol.ArchetypeVersionedArtifact {
+				wf = cmp.Or(wf, DefaultRCQualifyWorkflow)
+			}
+			if wf != "" {
+				if _, err := c.o.Pipeline.SyncMainQualification(ctx, c.o.Forge, repo, plan, wf, failedSHA); err != nil {
+					return false, fmt.Errorf("syncing RC qualification for %s: %w", shortSHA(failedSHA), err)
+				}
+			}
+		}
 		q, ok, err := r.latestQual()
 		if err != nil {
 			return false, fmt.Errorf("reading qualifications for plan %s: %w", plan.PlanID, err)
