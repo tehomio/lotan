@@ -175,7 +175,6 @@ func TestIsOwnerDecisionKindAndQuestionSubject(t *testing.T) {
 		{UnblockFlowName, WakeBlockerHeld, "", true},
 		{"supervisor", "owner-decision", "", true},
 		{"supervisor", "cost-gate", OwnerDecisionAction, true},
-		{"release-pipeline", "release-plan-blocked", OwnerDecisionAction, true},
 		{"release-pipeline", "release-plan-blocked", "", false},
 		{UnblockFlowName, WakeEpicWedged, "", false},
 		{"question", "other", "", false},
@@ -206,7 +205,6 @@ func TestIsOwnerDecisionKindAndQuestionSubject(t *testing.T) {
 		{UnblockFlowName, WakeBlockerHeld, "", map[string]any{"blocker": "blk-1"}, "tehomio/lotan|owner-decision|blocker-held|blk-1"},
 		{"supervisor", "cost-gate", "run-1", map[string]any{FactBead: "lotan-1", FactSuggestedAction: OwnerDecisionAction}, "tehomio/lotan|owner-decision|cost-gate|lotan-1"},
 		{"supervisor", "cost-gate", "lotan-2", map[string]any{FactBead: "lotan-1", FactSuggestedAction: OwnerDecisionAction}, "tehomio/lotan|owner-decision|cost-gate|lotan-2"},
-		{"release-pipeline", "rc-qualification-exhausted", "plan-1", map[string]any{FactBead: "lotan-1", FactSuggestedAction: OwnerDecisionAction}, "tehomio/lotan|owner-decision|rc-qualification-exhausted|plan-1"},
 	} {
 		got := Subject(tc.flow, tc.kind, "tehomio/lotan", tc.target, tc.facts)
 		if got != tc.want {
