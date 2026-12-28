@@ -61,7 +61,8 @@ export interface ClientList {
 export type SupervisorStatus =
   | "SUPERVISOR_STATUS_UNSPECIFIED"
   | "SUPERVISOR_STATUS_LIVE"
-  | "SUPERVISOR_STATUS_STALE";
+  | "SUPERVISOR_STATUS_STALE"
+  | "SUPERVISOR_STATUS_DEGRADED";
 
 export interface SupervisorInfo {
   supervisorId: string;
@@ -96,6 +97,8 @@ export interface SupervisorInfo {
   digestEscalations?: number;
   /** Role of the credential the supervisor authenticated with ("supervisor" or "admin"); empty or absent when unknown. */
   credentialRole?: string;
+  /** Why the supervisor is degraded; empty or absent when not degraded. */
+  degradedReason?: string;
 }
 
 export interface SupervisorList {
@@ -585,6 +588,10 @@ export interface SupervisorRuntimeState {
   escalations?: SupervisorEscalation[];
   /** Escalations closed in the last 24 hours, newest first, with closedAt and closeReason; absent from older runners. */
   recentlyClosed?: SupervisorEscalation[];
+  /** Whether the supervisor is degraded (connected but not working wakes); absent from older runners. */
+  degraded?: boolean;
+  /** Why the supervisor is degraded; empty or absent when not degraded. */
+  degradedReason?: string;
 }
 
 export type SupervisorEventKind =

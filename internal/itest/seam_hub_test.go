@@ -1433,6 +1433,8 @@ type forgePR struct {
 	Title  string
 	Ref    string
 	SHA    string
+	// BaseSHA is base.sha of the pull request; "" defaults to g.mainSHA (or forgeBaseSHA).
+	BaseSHA string
 	// Merged marks it merged at MergeSHA. Closed marks it closed without merging.
 	Merged   bool
 	Closed   bool
@@ -1475,6 +1477,8 @@ type fakeGitHub struct {
 	heads    int
 	// mainSHA is main's head; "" is forgeBaseSHA.
 	mainSHA string
+	// repoFullName is the owner/name reported in head.repo and base.repo; "" defaults to "org/app".
+	repoFullName string
 	// ext serves the routes a scenario mounts beyond these (mount).
 	ext *http.ServeMux
 
@@ -1483,7 +1487,8 @@ type fakeGitHub struct {
 	actions []fakeActionsRun
 }
 
-// mount serves the routes of ext that the fake does not serve itself.
+// mount installs ext ahead of the fake's built-in routes, so ext can both add
+// endpoints and override built-in ones.
 func (g *fakeGitHub) mount(ext *http.ServeMux) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1560,7 +1565,17 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 	m.HandleFunc("GET /repos/org/app/commits/{sha}/status", g.authed(func(w http.ResponseWriter, _ *http.Request) {
 		g.json(w, http.StatusOK, map[string]any{"state": "success", "statuses": []any{}})
 	}))
+	m.HandleFunc("GET /repos/org/app/contents/{path...}", g.authed(func(w http.ResponseWriter, _ *http.Request) {
+		g.json(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+	}))
+	m.HandleFunc("GET /repos/org/app/actions/workflows/{wf}/runs", g.authed(func(w http.ResponseWriter, _ *http.Request) {
+		g.json(w, http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}})
+	}))
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		g.record(r.Method + " " + r.URL.Path + " (unhandled)")
+		http.NotFound(w, r)
+	})
+	g.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		ext := g.ext
 		g.mu.Unlock()
@@ -1570,10 +1585,8 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 				return
 			}
 		}
-		g.record(r.Method + " " + r.URL.Path + " (unhandled)")
-		http.NotFound(w, r)
-	})
-	g.Server = httptest.NewServer(m)
+		m.ServeHTTP(w, r)
+	}))
 	t.Cleanup(g.Close)
 	return g
 }
@@ -1635,11 +1648,13 @@ func (g *fakeGitHub) wire(p forgePR) map[string]any {
 	for _, l := range p.Labels {
 		labels = append(labels, map[string]any{"name": l})
 	}
+	repo := cmp.Or(g.repoFullName, "org/app")
 	out := map[string]any{
 		"number": p.Number, "title": p.Title, "body": p.Body, "state": "open", "draft": false,
-		"html_url": "https://github.example/org/app/pull/" + strconv.Itoa(p.Number),
+		"html_url": "https://github.example/" + repo + "/pull/" + strconv.Itoa(p.Number),
 		"user":     map[string]any{"login": cmp.Or(p.Author, "dev")}, "labels": labels,
-		"head": map[string]any{"ref": p.Ref, "sha": p.SHA}, "base": map[string]any{"ref": "main", "sha": forgeBaseSHA},
+		"head":      map[string]any{"ref": p.Ref, "sha": p.SHA, "repo": map[string]any{"full_name": repo}},
+		"base":      map[string]any{"ref": "main", "sha": cmp.Or(p.BaseSHA, g.mainSHA, forgeBaseSHA), "repo": map[string]any{"full_name": repo}},
 		"mergeable": state != "dirty", "mergeable_state": state,
 	}
 	if p.Merged {

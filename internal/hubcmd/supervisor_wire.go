@@ -1478,6 +1478,9 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		if postDeployRun != nil {
 			pipelineMgr.Rollback = postDeployRun
 		}
+		if deps.Forge != nil {
+			pipelineMgr.Forge = deps.Forge
+		}
 		o.ReleasePipeline = pipelineMgr
 		o.ReleasePipelineInterval = c.ReleasePipeline.PollInterval
 	}

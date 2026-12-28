@@ -15,7 +15,10 @@ import (
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/defects"
+	"github.com/tehomio/lotan/internal/forge"
+	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/hubdeploy"
+	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/releaseplan"
@@ -48,6 +51,9 @@ const (
 
 	// DefaultReleasePipelineInterval is the manager's cadence.
 	DefaultReleasePipelineInterval = 2 * time.Minute
+	// DefaultRCQualifyWorkflow is the default workflow filename ingested for
+	// versioned-artifact repositories when no rc_qualify_workflow is set.
+	DefaultRCQualifyWorkflow = "rc_qualify.yml"
 	// MaxRCCyclesCeiling is the hard ceiling on RC fix-retest cycles.
 	MaxRCCyclesCeiling = 2
 
@@ -95,6 +101,9 @@ type ReleasePipelineRepoPolicy struct {
 	// AutoFileFixBead files and drains a repro-first fix bead on a Ring 1
 	// soak failure.
 	AutoFileFixBead bool
+	// RCQualifyWorkflow is the Actions workflow file whose runs qualify main's
+	// tip for release-controlled repositories (e.g. "rc_qualify.yml").
+	RCQualifyWorkflow string
 }
 
 // DefaultReleasePipelineRepoPolicy is the policy of an enabled repository
@@ -153,6 +162,17 @@ type ReleaseBeadFiler interface {
 
 var _ ReleaseBeadFiler = (*HubDefectsAdapter)(nil)
 
+// ReleasePipelineForge is the narrow forge surface ReleasePipelineManager uses
+// to ingest rc_qualify.yml runs and verify Release Please PR base commits.
+type ReleasePipelineForge interface {
+	hubserver.ReleasePRContentForge
+	ListWorkflowFileRuns(ctx context.Context, repo hubstore.Repo, workflow string, q hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error)
+	ListRunJobs(ctx context.Context, repo hubstore.Repo, runID int64, attempt int) (forge.RunJobsResult, error)
+	ReadWorkflowArtifactFile(ctx context.Context, repo hubstore.Repo, runID int64, artifactName, entryName string) ([]byte, error)
+}
+
+var _ ReleasePipelineForge = (*hubforge.Client)(nil)
+
 // ReleasePipelineManager drives the release plans of every repository whose
 // policy enables the pipeline (hub_release_plans, hub_release_qualifications,
 // hub_release_promotions):
@@ -172,6 +192,9 @@ var _ ReleaseBeadFiler = (*HubDefectsAdapter)(nil)
 type ReleasePipelineManager struct {
 	Store  ReleasePipelineStore
 	Policy func(repo hubstore.Repo) ReleasePipelineRepoPolicy
+	// Forge reads workflow runs, jobs, artifacts, and PR content for
+	// base-commit verification and rc_qualify ingestion; nil fails closed.
+	Forge ReleasePipelineForge
 	// Beads files the repro-first RC and soak bug beads; nil files none and
 	// wakes instead.
 	Beads ReleaseBeadFiler
@@ -271,6 +294,44 @@ func (m *ReleasePipelineManager) Tick(ctx context.Context) ([]supervisorflows.Wa
 		}
 	}
 	return wakes, errors.Join(errs...)
+}
+
+// ReconcilePlanQualification applies the latest qualification to planID on repo
+// once and returns any wakes it produced. Unlike Tick, it touches only planID
+// and only when that plan is in a qualification-eligible state, leaving
+// promotion, soak, and other plans to the periodic pass.
+func (m *ReleasePipelineManager) ReconcilePlanQualification(ctx context.Context, repo hubstore.Repo, planID string) ([]supervisorflows.WakeException, error) {
+	if m == nil || m.Policy == nil || m.Store == nil {
+		return nil, nil
+	}
+	pol := m.Policy(repo)
+	if !pol.Enabled {
+		return nil, nil
+	}
+	r := m.newRun(repo, pol)
+	r.ctx = ctx
+	if err := r.loadOwner(); err != nil {
+		return nil, err
+	}
+	p, err := m.Store.GetReleasePlan(ctx, planID)
+	if errors.Is(err, hubstore.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading release plan %s: %w", planID, err)
+	}
+	switch p.State {
+	case hubstore.ReleasePlanActive, hubstore.ReleasePlanQualifying,
+		hubstore.ReleasePlanAwaitingPromotionApproval, hubstore.ReleasePlanNeedsHuman:
+		r.qualify(p)
+		if r.owner == nil && isWaitingOwnerReason(p.WaitingReason) && !r.planUpdated[p.PlanID] {
+			next := p
+			next.WaitingReason = ""
+			r.transition(p, next, releaseplan.EventRecordWaiting, "release ownership returned")
+		}
+	}
+	r.notify()
+	return r.wakes, errors.Join(r.errs...)
 }
 
 // plRun is one repository's pass.
@@ -1055,21 +1116,19 @@ func (r *plRun) promoting(p hubstore.ReleasePlan) {
 		r.fail("plan %s: listing release PRs: %w", p.PlanID, err)
 		return
 	}
-	i := slices.IndexFunc(rows, func(row hubstore.ReleasePR) bool {
-		return strings.EqualFold(row.HeadSHA, p.RCHeadSHA) && (p.Component == "" || row.Component == p.Component)
-	})
-	if i < 0 && !p.RequiresPromoteApproval && p.PromoteApprovalID == "" {
+	matchedHead := p.RCHeadSHA
+	row, viaBase, found := r.matchReleasePR(p.PlanID, rows, p.Component, p.RCHeadSHA)
+	if !found && !p.RequiresPromoteApproval && p.PromoteApprovalID == "" {
 		if q, ok := r.latestQual(p); ok && q.HeadSHA != "" && !strings.EqualFold(q.HeadSHA, p.RCHeadSHA) &&
 			releaseplan.AttestationSatisfied(qualOf(q), q.HeadSHA) && stagingSatisfied(p, q) {
-			i = slices.IndexFunc(rows, func(row hubstore.ReleasePR) bool {
-				return strings.EqualFold(row.HeadSHA, q.HeadSHA) && (p.Component == "" || row.Component == p.Component)
-			})
+			if qRow, qViaBase, qFound := r.matchReleasePR(p.PlanID, rows, p.Component, q.HeadSHA); qFound {
+				row, viaBase, found, matchedHead = qRow, qViaBase, true, q.HeadSHA
+			}
 		}
 	}
-	if i < 0 {
+	if !found {
 		return
 	}
-	row := rows[i]
 	commit := cmp.Or(row.MergeSHA, row.HeadSHA)
 	tag := cmp.Or(row.Version, p.TargetVersion)
 	if tag != "" && !strings.HasPrefix(tag, "v") {
@@ -1094,9 +1153,41 @@ func (r *plRun) promoting(p hubstore.ReleasePlan) {
 		Ring: hubstore.ReleaseRing2Fleet, Status: hubstore.ReleasePromoPending,
 	}, promoFacts{}, releaseplan.EventPromoOpen, releaseplan.EventPromoRecord)
 	next := p
-	next.RCHeadSHA = row.HeadSHA
+	if viaBase {
+		next.RCHeadSHA = matchedHead
+	} else {
+		next.RCHeadSHA = row.HeadSHA
+	}
 	next.State = hubstore.ReleasePlanSoaking
 	r.transition(p, next, releaseplan.EventReleased, "released "+tag+"; Ring 1 soak open")
+}
+
+// matchReleasePR finds the release PR matching head directly (row.HeadSHA) or,
+// failing that, via a forge-verified base commit (row.BaseSHA) whose PR diff
+// touches only the version manifest and changelog. Forge errors fail closed.
+func (r *plRun) matchReleasePR(planID string, rows []hubstore.ReleasePR, component, head string) (hubstore.ReleasePR, bool, bool) {
+	if i := slices.IndexFunc(rows, func(row hubstore.ReleasePR) bool {
+		return strings.EqualFold(row.HeadSHA, head) && (component == "" || row.Component == component)
+	}); i >= 0 {
+		return rows[i], false, true
+	}
+	if r.m.Forge == nil {
+		return hubstore.ReleasePR{}, false, false
+	}
+	for _, row := range rows {
+		if !strings.EqualFold(row.BaseSHA, head) || (component != "" && row.Component != component) {
+			continue
+		}
+		ok, _, err := hubserver.VerifyReleasePRBaseCommit(r.ctx, r.m.Forge, r.repo, row.PRNumber, cmp.Or(component, row.Component), row.BaseRef, row.BaseSHA, false)
+		if err != nil {
+			r.fail("plan %s: verifying release PR #%d base commit: %w", planID, row.PRNumber, err)
+			return hubstore.ReleasePR{}, false, false
+		}
+		if ok {
+			return row, true, true
+		}
+	}
+	return hubstore.ReleasePR{}, false, false
 }
 
 // prodSoakID is the repository's active lgw5 deploy soak of the prod soak
@@ -1681,53 +1772,83 @@ type AttestationVerdict struct {
 	Readiness *releasetrain.ReadinessGate
 }
 
-// AttestationGate decides whether a Release Please PR's exact head SHA is
-// qualified for release; *ReleasePipelineManager implements it.
+// ReleasePRCheck identifies the Release Please pull request evaluated by
+// AttestationGate.CheckReleasePR.
+type ReleasePRCheck struct {
+	Number    int
+	Component string
+	HeadSHA   string
+	BaseRef   string
+	BaseSHA   string
+}
+
+// AttestationGate decides whether a Release Please PR's head SHA (or its
+// forge-verified base commit on main when changing only manifest and
+// changelog) is qualified for release; *ReleasePipelineManager implements it.
 type AttestationGate interface {
-	CheckReleasePR(ctx context.Context, repo hubstore.Repo, component, headSHA string, class releasetrain.Classification, observedAt time.Time) (AttestationVerdict, error)
+	CheckReleasePR(ctx context.Context, repo hubstore.Repo, pr ReleasePRCheck, class releasetrain.Classification, observedAt time.Time) (AttestationVerdict, error)
 }
 
 var _ AttestationGate = (*ReleasePipelineManager)(nil)
 
 // CheckReleasePR implements AttestationGate. A repository that does not
-// require attestation is always satisfied. Otherwise non-waived qualifications
-// of the component pinned to any other head recorded at or before observedAt
-// (when non-zero) are superseded first unless headSHA is itself already
-// superseded (so a stale-head tick cannot clobber a newer head's qualification),
-// and the PR is satisfied only when the latest qualification of exactly headSHA
-// passed (with Ring 0b staging when its plan requires it) or holds an admin
-// waiver, its plan is not frozen or cancelled, and, for a solo plan or a major
-// release, its release-promote card for that head is approved (or an admin
-// promoted the promote-approval plan at that head directly). The plan is the
-// promoting or soaking plan approved at headSHA when there is one
-// (hubserver.ApprovedReleasePlanForHead, the merge route's own resolution),
-// so a newer plan never displaces the head a person approved.
-func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubstore.Repo, component, headSHA string, class releasetrain.Classification, observedAt time.Time) (AttestationVerdict, error) {
+// require attestation is always satisfied. Otherwise it resolves the effective
+// qualified SHA: pr.HeadSHA first, or else pr.BaseSHA when it holds a
+// non-superseded qualification and VerifyReleasePRBaseCommit confirms baseSHA
+// matches baseRef's tip and the PR changes only the version manifest and
+// changelog. Non-waived qualifications of the component pinned to any other
+// head recorded at or before observedAt (when non-zero) are superseded ONLY
+// when a qualified effective SHA exists (never against an unqualified Release
+// Please PR head). The PR is satisfied only when that qualification passed
+// (with Ring 0b staging when its plan requires it) or holds an admin waiver,
+// its plan is not frozen or cancelled, and, for a solo plan or a major
+// release, its release-promote card for effectiveSHA is approved (or an admin
+// promoted the promote-approval plan at effectiveSHA directly).
+func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubstore.Repo, pr ReleasePRCheck, class releasetrain.Classification, observedAt time.Time) (AttestationVerdict, error) {
 	pol := m.policy(repo)
 	if !pol.Enabled || !pol.RequireAttestationForReleasePR {
 		return AttestationVerdict{Satisfied: true}, nil
 	}
-	head := strings.ToLower(strings.TrimSpace(headSHA))
+	head := strings.ToLower(strings.TrimSpace(pr.HeadSHA))
+	base := strings.ToLower(strings.TrimSpace(pr.BaseSHA))
 	hold := AttestationVerdict{Reason: "awaiting RC qualification for " + shortSHA7(head), Readiness: &releasetrain.ReadinessGate{Required: true}}
 	if head == "" {
 		return hold, nil
 	}
-	q, qErr := m.Store.LatestQualificationForSHA(ctx, repo.HubRepoID, head, component)
+	q, qErr := m.Store.LatestQualificationForSHA(ctx, repo.HubRepoID, head, pr.Component)
 	if qErr != nil && !errors.Is(qErr, hubstore.ErrNotFound) {
 		return hold, fmt.Errorf("reading the attestation: %w", qErr)
 	}
 	if qErr == nil && q.Status == hubstore.ReleaseQualSuperseded {
 		return hold, nil
 	}
-	n, err := m.Store.SupersedeOldQualificationsBefore(ctx, repo.HubRepoID, component, head, observedAt, m.now())
+	var effectiveSHA string
+	if qErr == nil {
+		effectiveSHA = head
+	} else if base != "" && m.Forge != nil {
+		bq, bqErr := m.Store.LatestQualificationForSHA(ctx, repo.HubRepoID, base, pr.Component)
+		if bqErr != nil && !errors.Is(bqErr, hubstore.ErrNotFound) {
+			return hold, fmt.Errorf("reading the base attestation: %w", bqErr)
+		}
+		if bqErr == nil && bq.Status != hubstore.ReleaseQualSuperseded {
+			ok, _, verr := hubserver.VerifyReleasePRBaseCommit(ctx, m.Forge, repo, pr.Number, pr.Component, pr.BaseRef, base, true)
+			if verr != nil {
+				return hold, fmt.Errorf("verifying release PR #%d base commit: %w", pr.Number, verr)
+			}
+			if ok {
+				q, effectiveSHA = bq, base
+			}
+		}
+	}
+	if effectiveSHA == "" {
+		return hold, nil
+	}
+	n, err := m.Store.SupersedeOldQualificationsBefore(ctx, repo.HubRepoID, pr.Component, effectiveSHA, observedAt, m.now())
 	if err != nil {
 		return hold, fmt.Errorf("superseding stale attestations: %w", err)
 	}
 	if n > 0 && m.OnChange != nil {
 		m.OnChange(repo.HubRepoID)
-	}
-	if errors.Is(qErr, hubstore.ErrNotFound) {
-		return hold, nil
 	}
 	var namedPlan *hubstore.ReleasePlan
 	if q.PlanID != "" {
@@ -1743,7 +1864,7 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 		hold.Reason = "release plan " + namedPlan.PlanID + " is " + namedPlan.State
 		return hold, nil
 	}
-	activePlan, plans, err := m.activeGatePlan(ctx, repo.HubRepoID, component)
+	activePlan, plans, err := m.activeGatePlan(ctx, repo.HubRepoID, pr.Component)
 	if err != nil {
 		return hold, fmt.Errorf("listing release plans: %w", err)
 	}
@@ -1751,9 +1872,9 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 		hold.Reason = "release plan " + activePlan.PlanID + " is " + activePlan.State
 		return hold, nil
 	}
-	// The plan a person approved at head governs first, exactly as at the
-	// hub's merge route, so the two gates cannot disagree about head.
-	approvedPlan, err := hubserver.ApprovedReleasePlanForHead(ctx, m.Store, repo.HubRepoID, plans, head)
+	// The plan a person approved at effectiveSHA governs first, exactly as at
+	// the hub's merge route, so the two gates cannot disagree about it.
+	approvedPlan, err := hubserver.ApprovedReleasePlanForHead(ctx, m.Store, repo.HubRepoID, plans, effectiveSHA)
 	if err != nil {
 		return hold, fmt.Errorf("reading the promote approval: %w", err)
 	}
@@ -1763,7 +1884,7 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 		plan = approvedPlan
 	case plan == nil:
 		plan = namedPlan
-	case namedPlan != nil && isActiveGatePlanForComponent(*namedPlan, repo.HubRepoID, component) &&
+	case namedPlan != nil && isActiveGatePlanForComponent(*namedPlan, repo.HubRepoID, pr.Component) &&
 		(!activePlan.RequiresPromoteApproval || namedPlan.RequiresPromoteApproval) &&
 		(!activePlan.RequiresStaging || namedPlan.RequiresStaging ||
 			namedPlan.State == hubstore.ReleasePlanPromoting || namedPlan.State == hubstore.ReleasePlanSoaking):
@@ -1776,26 +1897,500 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 	promotionRequired := plan != nil && plan.RequiresPromoteApproval
 	approved := approvedPlan != nil
 	if !approved && plan != nil && (promotionRequired || class == releasetrain.ClassReleaseMajor) {
-		if approved, err = hubserver.ReleasePromoteApproved(ctx, m.Store, repo.HubRepoID, *plan, head); err != nil {
+		if approved, err = hubserver.ReleasePromoteApproved(ctx, m.Store, repo.HubRepoID, *plan, effectiveSHA); err != nil {
 			return hold, fmt.Errorf("reading the promote approval: %w", err)
 		}
 	}
 	if !approved && plan != nil && promotionRequired && class != releasetrain.ClassReleaseMajor && m.controlled(repo) {
 		// A retried release run carries its promote approval to the new head.
-		if approved, err = m.Control.PromoteCarried(ctx, repo, plan.PlanID, head); err != nil {
+		if approved, err = m.Control.PromoteCarried(ctx, repo, plan.PlanID, effectiveSHA); err != nil {
 			return hold, fmt.Errorf("reading the carried promote approval: %w", err)
 		}
 	}
-	gate := releaseplan.NewReadinessGate(new(qualOf(satisfied)), head, promotionRequired, approved)
+	var gate *releasetrain.ReadinessGate
+	if effectiveSHA != head {
+		gate = releaseplan.NewBaseReadinessGate(new(qualOf(satisfied)), head, effectiveSHA, promotionRequired, approved)
+	} else {
+		gate = releaseplan.NewReadinessGate(new(qualOf(satisfied)), head, promotionRequired, approved)
+	}
 	ok, reason := releasetrain.CheckReadiness(gate, class, head)
 	switch {
 	case ok:
 		return AttestationVerdict{Satisfied: true, Readiness: gate}, nil
 	case reason == releasetrain.ReasonReleasePromoteApprovalRequired:
-		return AttestationVerdict{Reason: "awaiting release-promote approval for " + shortSHA7(head), Readiness: gate}, nil
+		return AttestationVerdict{Reason: "awaiting release-promote approval for " + shortSHA7(effectiveSHA), Readiness: gate}, nil
 	}
 	hold.Readiness = gate
 	return hold, nil
+}
+
+// ---- hub-side rc_qualify.yml ingestion ----
+
+const (
+	rcQualifyJobLayer1        = "rc_sandbox_layer1"
+	rcQualifyJobLayer2        = "rc_agentic_layer2"
+	rcQualifyJobAttest        = "rc_attest"
+	rcSandboxReportArtifact   = "rc-sandbox-report"
+	rcSandboxReportEntry      = "lotan-rc-sandbox-report.json"
+	rcDatabaseRollbackDefault = "unproven"
+)
+
+// SyncMainQualification ingests the latest qualifying workflow run (e.g.
+// rc_qualify.yml) for mainTip on repo's default branch into
+// hub_release_qualifications for plan. It is intended for release-controlled
+// repositories only (returning false, nil if m.Control != nil and repo is not
+// controlled), fails closed when forge/workflow/mainTip are missing or invalid,
+// never overwrites admin-waived or waived rows, adopts any existing cycle-1
+// row at (repo, mainTip, component) under its own QualID, and is idempotent.
+func (m *ReleasePipelineManager) SyncMainQualification(ctx context.Context, f ReleasePipelineForge, repo hubstore.Repo, plan hubstore.ReleasePlan, workflow, mainTip string) (bool, error) {
+	if f == nil {
+		f = m.Forge
+	}
+	workflow = strings.TrimSpace(workflow)
+	normTip, ok := normalizeFullCommitSHA(mainTip)
+	if f == nil || workflow == "" || !ok {
+		return false, nil
+	}
+	if m.Control != nil && !m.controlled(repo) {
+		return false, nil
+	}
+	defaultBranch := cmp.Or(strings.TrimSpace(repo.DefaultBranch), "main")
+	runs, err := f.ListWorkflowFileRuns(ctx, repo, workflow, hubforge.WorkflowRunQuery{
+		Branch:  defaultBranch,
+		HeadSHA: normTip,
+	})
+	if err != nil {
+		return false, fmt.Errorf("listing %s runs for %s: %w", workflow, shortSHA7(normTip), err)
+	}
+	var candidates []github.WorkflowRun
+	for _, run := range runs {
+		if !strings.EqualFold(strings.TrimSpace(run.HeadSHA), normTip) {
+			continue
+		}
+		if strings.TrimSpace(run.HeadBranch) != defaultBranch {
+			continue
+		}
+		ev := strings.ToLower(strings.TrimSpace(run.Event))
+		if ev != "push" && ev != "workflow_dispatch" {
+			continue
+		}
+		candidates = append(candidates, run)
+	}
+	if len(candidates) == 0 {
+		return false, nil
+	}
+	slices.SortFunc(candidates, func(a, b github.WorkflowRun) int {
+		return cmp.Compare(b.DatabaseID, a.DatabaseID)
+	})
+
+	rows, err := m.Store.ListReleaseQualifications(ctx, hubstore.ReleaseQualificationFilter{
+		HubRepoID: repo.HubRepoID,
+		HeadSHA:   normTip,
+	})
+	if err != nil {
+		return false, fmt.Errorf("listing release qualifications for %s: %w", shortSHA7(normTip), err)
+	}
+	var existing *hubstore.ReleaseQualification
+	for i := range rows {
+		row := rows[i]
+		if row.Component != plan.Component {
+			continue
+		}
+		if releaseplan.AdminWaived(qualOf(row)) {
+			return false, nil
+		}
+		if row.Cycle == 1 {
+			if row.Status == hubstore.ReleaseQualWaived || strings.TrimSpace(row.WaivedBy) != "" {
+				return false, nil
+			}
+			if existing == nil {
+				cp := row
+				existing = &cp
+			}
+		}
+	}
+	qualID := "qual-" + releaseFingerprint(repo.HubRepoID, normTip, plan.Component, "1")
+	var (
+		existingRCTag      string
+		existingStaging    string
+		existingFiledBeads string
+		existingAttJSON    string
+	)
+	if existing != nil {
+		qualID = existing.QualID
+		existingRCTag = existing.RCTag
+		existingStaging = existing.StagingStatus
+		existingFiledBeads = existing.FiledBeadsJSON
+		existingAttJSON = existing.AttestationJSON
+	}
+	now := m.now()
+
+	// A recorded pass for this commit and plan is preserved across re-runs:
+	// starting a re-run (queued/in_progress) or seeing a subsequent failed
+	// re-run must never clear or downgrade a recorded pass.
+	if existing != nil && existing.Status == hubstore.ReleaseQualPassed && existing.PlanID == plan.PlanID {
+		return false, nil
+	}
+
+	for _, run := range candidates {
+		attempt := max(run.RunAttempt, 1)
+		if !strings.EqualFold(strings.TrimSpace(run.Status), "completed") {
+			if existing != nil {
+				switch existing.Status {
+				case hubstore.ReleaseQualPassed:
+					// Never downgrade a recorded pass when someone starts a re-run.
+					return false, nil
+				case hubstore.ReleaseQualFailed:
+					// Treat a higher attempt of the same run (or a newer run)
+					// after a recorded failure as pending instead of keeping the
+					// old failure.
+					if !isNewerQualAttempt(existing, run.DatabaseID, attempt) {
+						return false, nil
+					}
+				}
+			}
+			qualStatus := hubstore.ReleaseQualRunning
+			layer1Status := hubstore.ReleaseCheckRunning
+			switch strings.ToLower(strings.TrimSpace(run.Status)) {
+			case "queued", "waiting", "pending", "requested":
+				qualStatus = hubstore.ReleaseQualQueued
+				layer1Status = hubstore.ReleaseCheckPending
+			}
+			if existing != nil && existing.Status == qualStatus && existing.PlanID == plan.PlanID {
+				return false, nil
+			}
+			q := hubstore.ReleaseQualification{
+				QualID:          qualID,
+				HubRepoID:       repo.HubRepoID,
+				PlanID:          plan.PlanID,
+				HeadSHA:         normTip,
+				RCTag:           existingRCTag,
+				Component:       plan.Component,
+				Cycle:           1,
+				Status:          qualStatus,
+				Layer1Status:    layer1Status,
+				StagingStatus:   cmp.Or(existingStaging, hubstore.ReleaseCheckSkipped),
+				AttestationJSON: existingAttJSON,
+				FiledBeadsJSON:  existingFiledBeads,
+				StartedAt:       cmpTime(run.CreatedAt, now),
+				UpdatedAt:       now,
+			}
+			if _, err := m.Store.UpsertReleaseQualification(ctx, q); err != nil {
+				return false, fmt.Errorf("recording %s qualification for %s: %w", qualStatus, shortSHA7(normTip), err)
+			}
+			if m.OnChange != nil {
+				m.OnChange(repo.HubRepoID)
+			}
+			return true, nil
+		}
+
+		conc := strings.ToLower(strings.TrimSpace(run.Conclusion))
+		switch conc {
+		case "success":
+			if sameTerminalQualRun(existing, plan.PlanID, run.DatabaseID, attempt) {
+				return false, nil
+			}
+			jobsRes, err := f.ListRunJobs(ctx, repo, run.DatabaseID, attempt)
+			if err != nil {
+				return false, fmt.Errorf("listing jobs for run %d: %w", run.DatabaseID, err)
+			}
+			layer1Job, layer2Job, attestJob := findQualifyJobs(jobsRes.Jobs)
+			if jobsRes.Throttled && (layer1Job == nil || attestJob == nil) {
+				return false, fmt.Errorf("listing jobs for run %d was throttled before required jobs were found", run.DatabaseID)
+			}
+			if layer1Job == nil || attestJob == nil || !jobSucceeded(*layer1Job) || !jobSucceeded(*attestJob) {
+				continue
+			}
+
+			verdict := releaseplan.StatusPassed
+			dbRollback := rcDatabaseRollbackDefault
+			rcTag := existingRCTag
+			goldenTierA := ""
+			layer1DurationMS := layer1Job.RunMS
+			raw, aerr := f.ReadWorkflowArtifactFile(ctx, repo, run.DatabaseID, rcSandboxReportArtifact, rcSandboxReportEntry)
+			if aerr != nil && !errors.Is(aerr, hubforge.ErrArtifactNotFound) {
+				return false, fmt.Errorf("reading %s artifact for run %d: %w", rcSandboxReportArtifact, run.DatabaseID, aerr)
+			}
+			if aerr == nil {
+				if report, perr := releaseplan.ParseSandboxReport(raw); perr == nil {
+					dbRollback = report.DatabaseRollback
+					if report.RCTag != "" {
+						rcTag = report.RCTag
+					}
+					if report.GoldenTierA != "" {
+						goldenTierA = report.GoldenTierA
+					}
+					if layer1DurationMS <= 0 && report.ElapsedS > 0 {
+						layer1DurationMS = int64(report.ElapsedS) * 1000
+					}
+					if !strings.EqualFold(report.HeadSHA, normTip) || report.Verdict != releaseplan.StatusPassed {
+						verdict = releaseplan.StatusFailed
+					}
+				}
+			}
+			if existing != nil && existing.Status == hubstore.ReleaseQualPassed && verdict != releaseplan.StatusPassed {
+				return false, nil
+			}
+			layer2Status := hubstore.ReleaseCheckSkipped
+			var layer2DurationMS int64
+			if layer2Job != nil {
+				layer2DurationMS = layer2Job.RunMS
+				layer2Status = jobCheckStatus(*layer2Job)
+			}
+			goldenTierB := hubstore.ReleaseCheckSkipped
+			switch layer2Status {
+			case hubstore.ReleaseCheckPassed:
+				goldenTierB = hubstore.ReleaseCheckPassed
+			case hubstore.ReleaseCheckFailed:
+				goldenTierB = hubstore.ReleaseCheckFailed
+			}
+			if !isValidGoldenStatus(goldenTierA) {
+				goldenTierA = verdict
+			}
+			stagingStatus := cmp.Or(existingStaging, hubstore.ReleaseCheckSkipped)
+			rd := releaseplan.Readiness{
+				Schema:           releaseplan.ReadinessSchemaV1,
+				HeadSHA:          normTip,
+				RCTag:            rcTag,
+				PlanID:           plan.PlanID,
+				Component:        plan.Component,
+				Cycle:            1,
+				Layer1:           verdict,
+				Layer1DurationMS: layer1DurationMS,
+				Layer2:           layer2Status,
+				Layer2DurationMS: layer2DurationMS,
+				Staging:          stagingStatus,
+				GoldenTierA:      goldenTierA,
+				GoldenTierB:      goldenTierB,
+				DatabaseRollback: dbRollback,
+				WorkflowRunID:    run.DatabaseID,
+				RunAttempt:       attempt,
+				Verdict:          verdict,
+			}
+			attRaw, err := json.Marshal(rd)
+			if err != nil {
+				return false, fmt.Errorf("marshaling readiness for %s: %w", shortSHA7(normTip), err)
+			}
+			if _, err := m.Store.SupersedeOldQualifications(ctx, repo.HubRepoID, plan.Component, normTip, now); err != nil {
+				return false, fmt.Errorf("superseding old qualifications for %s: %w", shortSHA7(normTip), err)
+			}
+			completedAt := cmpTime(run.UpdatedAt, now)
+			q := hubstore.ReleaseQualification{
+				QualID:            qualID,
+				HubRepoID:         repo.HubRepoID,
+				PlanID:            plan.PlanID,
+				HeadSHA:           normTip,
+				RCTag:             rcTag,
+				Component:         plan.Component,
+				Cycle:             1,
+				Status:            verdict,
+				Layer1Status:      verdict,
+				Layer1DurationMS:  layer1DurationMS,
+				Layer2Status:      layer2Status,
+				Layer2DurationMS:  layer2DurationMS,
+				StagingStatus:     stagingStatus,
+				GoldenTierAStatus: goldenTierA,
+				GoldenTierBStatus: goldenTierB,
+				AttestationJSON:   string(attRaw),
+				FiledBeadsJSON:    existingFiledBeads,
+				StartedAt:         cmpTime(run.CreatedAt, now),
+				CompletedAt:       &completedAt,
+				UpdatedAt:         now,
+			}
+			if _, err := m.Store.UpsertReleaseQualification(ctx, q); err != nil {
+				return false, fmt.Errorf("recording %s qualification for %s: %w", verdict, shortSHA7(normTip), err)
+			}
+			if m.OnChange != nil {
+				m.OnChange(repo.HubRepoID)
+			}
+			return true, nil
+
+		case "failure", "timed_out", "startup_failure":
+			if existing != nil && existing.Status == hubstore.ReleaseQualPassed {
+				// Never overwrite a recorded pass with a failed re-run.
+				return false, nil
+			}
+			if sameTerminalQualRun(existing, plan.PlanID, run.DatabaseID, attempt) {
+				return false, nil
+			}
+			dbRollback := rcDatabaseRollbackDefault
+			rcTag := existingRCTag
+			goldenTierA := ""
+			var layer1DurationMS int64
+			raw, aerr := f.ReadWorkflowArtifactFile(ctx, repo, run.DatabaseID, rcSandboxReportArtifact, rcSandboxReportEntry)
+			if aerr != nil && !errors.Is(aerr, hubforge.ErrArtifactNotFound) {
+				return false, fmt.Errorf("reading %s artifact for run %d: %w", rcSandboxReportArtifact, run.DatabaseID, aerr)
+			}
+			if aerr == nil {
+				if report, perr := releaseplan.ParseSandboxReport(raw); perr == nil {
+					dbRollback = report.DatabaseRollback
+					if report.RCTag != "" {
+						rcTag = report.RCTag
+					}
+					if report.GoldenTierA != "" {
+						goldenTierA = report.GoldenTierA
+					}
+					if report.ElapsedS > 0 {
+						layer1DurationMS = int64(report.ElapsedS) * 1000
+					}
+				}
+			}
+			if !isValidGoldenStatus(goldenTierA) {
+				goldenTierA = hubstore.ReleaseCheckFailed
+			}
+			stagingStatus := cmp.Or(existingStaging, hubstore.ReleaseCheckSkipped)
+			rd := releaseplan.Readiness{
+				Schema:           releaseplan.ReadinessSchemaV1,
+				HeadSHA:          normTip,
+				RCTag:            rcTag,
+				PlanID:           plan.PlanID,
+				Component:        plan.Component,
+				Cycle:            1,
+				Layer1:           hubstore.ReleaseCheckFailed,
+				Layer1DurationMS: layer1DurationMS,
+				Layer2:           hubstore.ReleaseCheckSkipped,
+				Staging:          stagingStatus,
+				GoldenTierA:      goldenTierA,
+				GoldenTierB:      hubstore.ReleaseCheckSkipped,
+				DatabaseRollback: dbRollback,
+				WorkflowRunID:    run.DatabaseID,
+				RunAttempt:       attempt,
+				Verdict:          releaseplan.StatusFailed,
+			}
+			attRaw, err := json.Marshal(rd)
+			if err != nil {
+				return false, fmt.Errorf("marshaling failed readiness for %s: %w", shortSHA7(normTip), err)
+			}
+			if _, err := m.Store.SupersedeOldQualifications(ctx, repo.HubRepoID, plan.Component, normTip, now); err != nil {
+				return false, fmt.Errorf("superseding old qualifications for %s: %w", shortSHA7(normTip), err)
+			}
+			completedAt := cmpTime(run.UpdatedAt, now)
+			q := hubstore.ReleaseQualification{
+				QualID:            qualID,
+				HubRepoID:         repo.HubRepoID,
+				PlanID:            plan.PlanID,
+				HeadSHA:           normTip,
+				RCTag:             rcTag,
+				Component:         plan.Component,
+				Cycle:             1,
+				Status:            hubstore.ReleaseQualFailed,
+				Layer1Status:      hubstore.ReleaseCheckFailed,
+				Layer1DurationMS:  layer1DurationMS,
+				Layer2Status:      hubstore.ReleaseCheckSkipped,
+				StagingStatus:     stagingStatus,
+				GoldenTierAStatus: goldenTierA,
+				GoldenTierBStatus: hubstore.ReleaseCheckSkipped,
+				AttestationJSON:   string(attRaw),
+				FiledBeadsJSON:    existingFiledBeads,
+				StartedAt:         cmpTime(run.CreatedAt, now),
+				CompletedAt:       &completedAt,
+				UpdatedAt:         now,
+			}
+			if _, err := m.Store.UpsertReleaseQualification(ctx, q); err != nil {
+				return false, fmt.Errorf("recording failed qualification for %s: %w", shortSHA7(normTip), err)
+			}
+			if m.OnChange != nil {
+				m.OnChange(repo.HubRepoID)
+			}
+			return true, nil
+
+		default:
+			// skipped, cancelled, neutral, etc.: ignore and check older candidate runs.
+			continue
+		}
+	}
+	return false, nil
+}
+
+func sameTerminalQualRun(existing *hubstore.ReleaseQualification, planID string, runID int64, attempt int) bool {
+	if existing == nil || existing.PlanID != planID {
+		return false
+	}
+	if existing.Status != hubstore.ReleaseQualPassed && existing.Status != hubstore.ReleaseQualFailed {
+		return false
+	}
+	rd, err := releaseplan.ParseReadiness([]byte(existing.AttestationJSON))
+	if err != nil || rd.WorkflowRunID != runID {
+		return false
+	}
+	// Missing run_attempt in older readiness documents means attempt 1.
+	return max(rd.RunAttempt, 1) >= max(attempt, 1)
+}
+
+func isNewerQualAttempt(existing *hubstore.ReleaseQualification, runID int64, attempt int) bool {
+	if existing == nil {
+		return true
+	}
+	rd, err := releaseplan.ParseReadiness([]byte(existing.AttestationJSON))
+	if err != nil || rd.WorkflowRunID <= 0 {
+		return false
+	}
+	if runID > rd.WorkflowRunID {
+		return true
+	}
+	return runID == rd.WorkflowRunID && max(attempt, 1) > max(rd.RunAttempt, 1)
+}
+
+func findQualifyJobs(jobs []forge.ActionsJob) (layer1, layer2, attest *forge.ActionsJob) {
+	for i := range jobs {
+		switch jobs[i].Name {
+		case rcQualifyJobLayer1:
+			layer1 = &jobs[i]
+		case rcQualifyJobLayer2:
+			layer2 = &jobs[i]
+		case rcQualifyJobAttest:
+			attest = &jobs[i]
+		}
+	}
+	return layer1, layer2, attest
+}
+
+func jobSucceeded(j forge.ActionsJob) bool {
+	return strings.EqualFold(strings.TrimSpace(j.Status), "completed") &&
+		strings.EqualFold(strings.TrimSpace(j.Conclusion), "success")
+}
+
+func jobCheckStatus(j forge.ActionsJob) string {
+	if !strings.EqualFold(strings.TrimSpace(j.Status), "completed") {
+		return hubstore.ReleaseCheckSkipped
+	}
+	switch strings.ToLower(strings.TrimSpace(j.Conclusion)) {
+	case "success":
+		return hubstore.ReleaseCheckPassed
+	case "failure", "timed_out", "startup_failure":
+		return hubstore.ReleaseCheckFailed
+	default:
+		return hubstore.ReleaseCheckSkipped
+	}
+}
+
+func isValidGoldenStatus(s string) bool {
+	switch s {
+	case hubstore.ReleaseCheckPending, hubstore.ReleaseCheckPassed, hubstore.ReleaseCheckFailed, hubstore.ReleaseCheckSkipped:
+		return true
+	}
+	return false
+}
+
+func normalizeFullCommitSHA(raw string) (string, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if len(s) != 40 && len(s) != 64 {
+		return "", false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return "", false
+		}
+	}
+	return s, true
+}
+
+func cmpTime(t, fallback time.Time) time.Time {
+	if !t.IsZero() {
+		return t.UTC()
+	}
+	return fallback
 }
 
 // activeGatePlanStates mirrors hubserver's activeGatePlanStates: the plan

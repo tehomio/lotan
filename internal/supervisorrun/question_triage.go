@@ -143,11 +143,16 @@ func (r *Runner) queueTriageWake(key string, item promptItem) {
 	r.triageWoken[key] = true
 	w := buildTriageWake(r.cfg.Prompts, *item.q)
 	w.triageKey = key
-	idx := 0
-	for idx < len(r.pending) && r.pending[idx].triageKey != "" {
-		idx++
+	if w.createdAt.IsZero() {
+		w.createdAt = r.clock.Now().UTC()
 	}
-	r.pending = slices.Insert(r.pending, idx, w)
+	r.mutatePending(func(pending []Wake) []Wake {
+		idx := 0
+		for idx < len(pending) && pending[idx].triageKey != "" {
+			idx++
+		}
+		return slices.Insert(pending, idx, w)
+	})
 	r.notify(w)
 }
 
@@ -156,7 +161,9 @@ func (r *Runner) queueTriageWake(key string, item promptItem) {
 func (r *Runner) endTriage(key string) {
 	delete(r.triageWoken, key)
 	delete(r.triageFailed, key)
-	r.pending = slices.DeleteFunc(r.pending, func(w Wake) bool { return w.triageKey == key })
+	r.mutatePending(func(pending []Wake) []Wake {
+		return slices.DeleteFunc(pending, func(w Wake) bool { return w.triageKey == key })
+	})
 }
 
 // triageEnvelope is the untrusted question data of a triage wake.

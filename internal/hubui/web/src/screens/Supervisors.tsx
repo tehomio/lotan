@@ -102,7 +102,9 @@ import {
   exhaustedRunTarget,
   isLive,
   isSupervisorAdminToken,
+  isSupervisorDegraded,
   isSupervisorLive,
+  isSupervisorStale,
   repoLabel,
   scopedClients,
   useHub,
@@ -110,7 +112,7 @@ import {
 } from "../hub";
 import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, Kbd, LoadError, modKey, Skeleton, useAction, useLoad, useNow } from "../ui";
-import { hubRepoAnchor } from "./Overview";
+import { hubRepoAnchor, SupervisorStatusPill } from "./Overview";
 import { ReleaseBumpBadge, ReleasePRRow, SafeLink, useReleasePRs } from "./RepoPage";
 import { isHubDrainActive, isWedged } from "./SharedDrains";
 import type {
@@ -2217,7 +2219,9 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
   }
   // Commands need an open SupervisorConnect stream; the hub answers 409
   // otherwise, so gate them on what its supervisor list says.
-  const live = isSupervisorLive(info);
+  const degraded = isSupervisorDegraded(info);
+  const stale = isSupervisorStale(info);
+  const degradedReason = info.degradedReason || state?.degradedReason || "";
   const adminToken = isSupervisorAdminToken(info);
   const label = supervisorLabel(info, supervisors);
   const questions = activeQuestions(hubState, info.managedRepos);
@@ -2247,7 +2251,7 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
           <h1 title={info.supervisorId} className="m-0 flex min-w-0 flex-wrap items-center gap-2">
             <span className="min-w-0 break-all">{info.host || info.supervisorId}</span>
-            <LivePill live={live} />
+            <SupervisorStatusPill supervisor={info} />
             {adminToken && (
               <Pill
                 tone="warn"
@@ -2278,7 +2282,7 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
                 {plural(approvals.length, "approval")} waiting
               </a>
             )}
-            {!live && (
+            {stale && (
               <DeleteSupervisor
                 supervisor={info}
                 label={label}
@@ -2303,6 +2307,12 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
         <Banner tone="warn" icon={ShieldAlert}>
           Admin token: this supervisor is connected with an admin token instead of a scoped supervisor token, so release
           ownership and human-only restrictions are not enforced on it.
+        </Banner>
+      )}
+      {degraded && (
+        <Banner tone="warn" icon={TriangleAlert}>
+          <strong className="font-semibold">Degraded:</strong>{" "}
+          {degradedReason || "this supervisor is connected and heartbeating, but not working wakes."}
         </Banner>
       )}
       {!online && (
@@ -2505,14 +2515,21 @@ function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number 
 }
 
 function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: string; questions: number }) {
-  const live = isSupervisorLive(s);
+  const degraded = isSupervisorDegraded(s);
+  const stale = isSupervisorStale(s);
   const adminToken = isSupervisorAdminToken(s);
   const needsYou = s.needsYouEscalations ?? 0;
   const nameId = useId();
   const used = s.contextTokens ?? 0;
   const high = s.contextHighTokens ?? 0;
   return (
-    <article aria-labelledby={nameId} className="flex min-w-0 flex-col gap-3 rounded-lg border border-line bg-panel p-4">
+    <article
+      aria-labelledby={nameId}
+      className={cx(
+        "flex min-w-0 flex-col gap-3 rounded-lg border bg-panel p-4",
+        degraded ? "border-warn/50" : "border-line",
+      )}
+    >
       <header className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Link
@@ -2523,7 +2540,7 @@ function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: str
           >
             {s.host || s.supervisorId}
           </Link>
-          <LivePill live={live} />
+          <SupervisorStatusPill supervisor={s} />
           {s.managedRuntime && (
             <Pill tone="accent" icon={Bot}>
               managed
@@ -2544,8 +2561,14 @@ function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: str
             </Pill>
           )}
         </div>
-        {!live && <DeleteSupervisor supervisor={s} label={label} />}
+        {stale && <DeleteSupervisor supervisor={s} label={label} />}
       </header>
+      {degraded && s.degradedReason && (
+        <p className="m-0 flex items-start gap-1.5 text-[0.8125rem] text-warn">
+          <TriangleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+          <span className="min-w-0 break-words">{s.degradedReason}</span>
+        </p>
+      )}
       {s.statusText && <p className="m-0 text-sm">{s.statusText}</p>}
       {s.managedRuntime && high > 0 && (
         <div>
@@ -3237,9 +3260,10 @@ export function AuditLog() {
 export function Supervisors() {
   const hubState = useHub();
   const { supervisors, hub } = hubState;
-  // Live supervisors first; the hub list is already sorted by host.
-  const ordered = [...supervisors].sort((a, b) => Number(isSupervisorLive(b)) - Number(isSupervisorLive(a)));
-  const stale = supervisors.length - supervisors.filter((s) => isSupervisorLive(s)).length;
+  // Degraded and live supervisors before stale; the hub list is already sorted by host.
+  const rank = (s: SupervisorInfo) => (isSupervisorDegraded(s) ? 2 : isSupervisorLive(s) ? 1 : 0);
+  const ordered = [...supervisors].sort((a, b) => rank(b) - rank(a));
+  const stale = supervisors.filter((s) => isSupervisorStale(s)).length;
   return (
     <>
       <header className="mb-4">

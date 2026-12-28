@@ -2487,6 +2487,64 @@ func (s *Server) decideReleasePromoteReject(w http.ResponseWriter, r *http.Reque
 	s.succeed(w, r, decideEv, http.StatusOK, newApprovalView(a))
 }
 
+// ReleasePRContentForge reads the base branch head, changed files, and
+// repository files at a pinned commit to verify whether a Release Please PR
+// qualifies via its base commit on the target branch. Kept hubforge-free so
+// hubserver never imports hubforge.
+type ReleasePRContentForge interface {
+	BranchHeadSHA(ctx context.Context, repo hubstore.Repo, branch string) (string, error)
+	PRFiles(ctx context.Context, repo hubstore.Repo, number int) ([]string, error)
+	ReadRepoFile(ctx context.Context, repo hubstore.Repo, ref, path string) (data []byte, found bool, err error)
+}
+
+const releasePleaseConfigFile = "release-please-config.json"
+
+// VerifyReleasePRBaseCommit verifies from the forge that a Release Please PR
+// may reuse a qualification recorded for its baseSHA: baseSHA must be a full
+// commit SHA, match baseRef's current tip when checkTip is true, and the PR's
+// changed files must contain only the manifest and changelog permitted by
+// release-please-config.json at baseSHA (never headSHA). Any missing input,
+// stale base, disallowed file, or forge read error fails closed.
+func VerifyReleasePRBaseCommit(ctx context.Context, forge ReleasePRContentForge, repo hubstore.Repo, prNumber int, component, baseRef, baseSHA string, checkTip bool) (bool, string, error) {
+	if forge == nil {
+		return false, "release PR content forge is unavailable", nil
+	}
+	if prNumber <= 0 {
+		return false, "invalid pull request number", nil
+	}
+	normBase, ok := normalizeFullCommitSHA(baseSHA)
+	if !ok {
+		return false, "release PR base SHA is not a full commit SHA", nil
+	}
+	if checkTip {
+		branch := strings.TrimSpace(baseRef)
+		if branch == "" {
+			return false, "release PR base branch is empty", nil
+		}
+		tip, err := forge.BranchHeadSHA(ctx, repo, branch)
+		if err != nil {
+			return false, "", fmt.Errorf("read %s head SHA: %w", branch, err)
+		}
+		normTip, ok := normalizeFullCommitSHA(tip)
+		if !ok {
+			return false, fmt.Sprintf("branch %q head SHA is not a full commit SHA", branch), nil
+		}
+		if normTip != normBase {
+			return false, fmt.Sprintf("release PR base %s does not match %s tip %s", normBase, branch, normTip), nil
+		}
+	}
+	files, err := forge.PRFiles(ctx, repo, prNumber)
+	if err != nil {
+		return false, "", fmt.Errorf("list files for PR #%d: %w", prNumber, err)
+	}
+	cfg, found, err := forge.ReadRepoFile(ctx, repo, normBase, releasePleaseConfigFile)
+	if err != nil {
+		return false, "", fmt.Errorf("read %s at %s: %w", releasePleaseConfigFile, normBase, err)
+	}
+	ok, reason := releaseplan.ReleasePRChangesOnlyManifestAndChangelog(files, cfg, found, component)
+	return ok, reason, nil
+}
+
 // ---- handlePRMerge plan and readiness gate wiring ----
 
 // applyReleasePipelineGates populates req.ActivePlan and req.ReleaseReadiness
@@ -2565,35 +2623,36 @@ func (s *Server) applyReleasePipelineGates(ctx context.Context, st hubstore.Stor
 		}
 	}
 	componentActive := gatePlan
-	promotionRequired := false
-	promotionApproved := false
-	if headSHA != "" {
-		approvedPlan, aerr := ApprovedReleasePlanForHead(ctx, st, repo.HubRepoID, gatePlans, headSHA)
-		if aerr != nil {
-			return aerr
-		}
-		if approvedPlan != nil {
-			gatePlan, promotionApproved = approvedPlan, true
-		}
-	}
-	if gatePlan != nil {
-		if !resolved {
-			component = gatePlan.Component
-		}
-		promotionRequired = gatePlan.RequiresPromoteApproval
-		if headSHA != "" && !promotionApproved {
-			ok, aerr := ReleasePromoteApproved(ctx, st, repo.HubRepoID, *gatePlan, headSHA)
+
+	resolvePlanForSHA := func(targetSHA string) (comp string, promotionRequired, promotionApproved bool, err error) {
+		comp = component
+		plan := componentActive
+		if targetSHA != "" {
+			approvedPlan, aerr := ApprovedReleasePlanForHead(ctx, st, repo.HubRepoID, gatePlans, targetSHA)
 			if aerr != nil {
-				return aerr
+				return "", false, false, aerr
 			}
-			promotionApproved = ok
+			if approvedPlan != nil {
+				plan, promotionApproved = approvedPlan, true
+			}
 		}
+		if plan != nil {
+			if !resolved {
+				comp = plan.Component
+			}
+			promotionRequired = plan.RequiresPromoteApproval
+			if targetSHA != "" && !promotionApproved {
+				ok, aerr := ReleasePromoteApproved(ctx, st, repo.HubRepoID, *plan, targetSHA)
+				if aerr != nil {
+					return "", false, false, aerr
+				}
+				promotionApproved = ok
+			}
+		}
+		return comp, promotionRequired, promotionApproved, nil
 	}
 
-	var qual *releaseplan.Qualification
-	if q, qerr := st.LatestQualificationForSHA(ctx, repo.HubRepoID, headSHA, component); qerr == nil {
-		rq := storeQualToReleasePlan(q)
-		qual = &rq
+	qualHeld := func(q hubstore.ReleaseQualification) (bool, error) {
 		// A frozen or cancelled plan holds the head, whichever card approved
 		// it: the plan the qualification names or the component's active
 		// gate plan (the same hold CheckReleasePR answers).
@@ -2603,15 +2662,67 @@ func (s *Server) applyReleasePipelineGates(ctx context.Context, st hubstore.Stor
 			case perr == nil:
 				namedPlan = &p
 			case !errors.Is(perr, hubstore.ErrNotFound):
-				return fmt.Errorf("read release plan: %w", perr)
+				return false, fmt.Errorf("read release plan: %w", perr)
 			}
 		}
-		if ReleasePlanHeld(namedPlan) || ReleasePlanHeld(componentActive) {
-			qual = nil
+		return ReleasePlanHeld(namedPlan) || ReleasePlanHeld(componentActive), nil
+	}
+
+	headComponent, promotionRequired, promotionApproved, err := resolvePlanForSHA(headSHA)
+	if err != nil {
+		return err
+	}
+
+	var qual *releaseplan.Qualification
+	headHeld := false
+	if q, qerr := st.LatestQualificationForSHA(ctx, repo.HubRepoID, headSHA, headComponent); qerr == nil {
+		rq := storeQualToReleasePlan(q)
+		held, herr := qualHeld(q)
+		if herr != nil {
+			return herr
+		}
+		if held {
+			headHeld = true
+		} else {
+			qual = &rq
 		}
 	} else if !errors.Is(qerr, hubstore.ErrNotFound) {
 		return fmt.Errorf("read release qualification: %w", qerr)
 	}
+
+	headSatisfied := qual != nil && releaseplan.AttestationSatisfied(*qual, headSHA)
+	baseSHA := strings.ToLower(strings.TrimSpace(req.BaseSHA))
+	if !headSatisfied && !headHeld && releasetrain.IsReleasePleasePR(req.HeadRef, req.PRLabels) && baseSHA != "" {
+		if contentForge, ok := s.opts.PullRequests.(ReleasePRContentForge); ok && contentForge != nil {
+			baseComponent, basePromoReq, basePromoAppr, berr := resolvePlanForSHA(baseSHA)
+			if berr != nil {
+				return berr
+			}
+			switch bq, bqerr := st.LatestQualificationForSHA(ctx, repo.HubRepoID, baseSHA, baseComponent); {
+			case bqerr == nil && bq.Status != hubstore.ReleaseQualSuperseded:
+				verified, _, verr := VerifyReleasePRBaseCommit(ctx, contentForge, repo, req.Number, baseComponent, req.BaseRef, baseSHA, true)
+				if verr != nil {
+					return fmt.Errorf("verify release PR #%d base commit: %w", req.Number, verr)
+				}
+				if verified {
+					var bqual *releaseplan.Qualification
+					held, herr := qualHeld(bq)
+					if herr != nil {
+						return herr
+					}
+					if !held {
+						brq := storeQualToReleasePlan(bq)
+						bqual = &brq
+					}
+					req.ReleaseReadiness = releaseplan.NewBaseReadinessGate(bqual, headSHA, baseSHA, basePromoReq, basePromoAppr)
+					return nil
+				}
+			case bqerr != nil && !errors.Is(bqerr, hubstore.ErrNotFound):
+				return fmt.Errorf("read release qualification: %w", bqerr)
+			}
+		}
+	}
+
 	req.ReleaseReadiness = releaseplan.NewReadinessGate(qual, headSHA, promotionRequired, promotionApproved)
 	return nil
 }

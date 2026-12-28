@@ -204,7 +204,7 @@ func (r *rcRun) exec(steps []rcStep, s *rcStep) {
 	case releasecontrol.StepMainCI:
 		r.execMainCI(steps, s)
 	case releasecontrol.StepQualification:
-		r.execQualification(s)
+		r.execQualification(steps, s)
 	case releasecontrol.StepPromote:
 		r.execPromote(s)
 	case releasecontrol.StepRelease:
@@ -1001,7 +1001,44 @@ func (r *rcRun) earlierSteps(kind releasecontrol.StepKind) ([]rcStep, error) {
 	return out, nil
 }
 
-func (r *rcRun) execQualification(s *rcStep) {
+func (r *rcRun) execQualification(steps []rcStep, s *rcStep) {
+	earlier, err := r.earlierSteps(releasecontrol.StepQualification)
+	if err != nil {
+		r.fail("run %s: listing earlier attempts: %w", r.run.RunID, err)
+		return
+	}
+	qualSynced := false
+	if r.c.o.Pipeline != nil {
+		mainTip := ""
+		if mainCI := findStep(steps, releasecontrol.StepMainCI); mainCI != nil {
+			mainTip = strings.TrimSpace(mainCI.detail.HeadSHA)
+		}
+		pol := r.c.o.Pipeline.policy(r.repo)
+		wf := pol.RCQualifyWorkflow
+		if r.archetype() == releasecontrol.ArchetypeVersionedArtifact {
+			wf = cmp.Or(wf, DefaultRCQualifyWorkflow)
+		}
+		usedInEarlier := mainTip != "" && slices.ContainsFunc(earlier, func(e rcStep) bool {
+			return e.detail.HeadSHA != "" && strings.EqualFold(e.detail.HeadSHA, mainTip)
+		})
+		if wf != "" && mainTip != "" && !usedInEarlier {
+			changed, syncErr := r.c.o.Pipeline.SyncMainQualification(r.ctx, r.c.o.Forge, r.repo, r.plan, wf, mainTip)
+			if syncErr != nil {
+				r.wait(s, fmt.Sprintf("syncing RC qualification for %s: %s", shortSHA(mainTip), scrubError(syncErr)))
+				return
+			}
+			qualSynced = changed
+		}
+	}
+	if qualSynced && r.c.o.ReconcileQualification != nil {
+		if rerr := r.c.o.ReconcileQualification(r.ctx, r.repo, r.plan.PlanID); rerr != nil {
+			r.wait(s, fmt.Sprintf("reconciling release plan %s: %s", r.plan.PlanID, scrubError(rerr)))
+			return
+		}
+		if refreshed, gerr := r.c.o.Store.GetReleasePlan(r.ctx, r.plan.PlanID); gerr == nil {
+			r.plan = refreshed
+		}
+	}
 	q, ok, err := r.latestQual()
 	if err != nil {
 		r.fail("run %s: reading qualifications: %w", r.run.RunID, err)
@@ -1010,11 +1047,6 @@ func (r *rcRun) execQualification(s *rcStep) {
 	if ok {
 		// A retry qualifies again: an earlier attempt's head (its failed
 		// version) never qualifies this attempt.
-		earlier, err := r.earlierSteps(releasecontrol.StepQualification)
-		if err != nil {
-			r.fail("run %s: listing earlier attempts: %w", r.run.RunID, err)
-			return
-		}
 		if slices.ContainsFunc(earlier, func(e rcStep) bool { return e.detail.HeadSHA != "" && strings.EqualFold(e.detail.HeadSHA, q.HeadSHA) }) {
 			r.wait(s, fmt.Sprintf("awaiting a new RC qualification: %s qualified an earlier attempt", shortSHA(q.HeadSHA)))
 			return
@@ -1069,6 +1101,22 @@ func (r *rcRun) execRelease(s *rcStep) {
 	i := slices.IndexFunc(rows, func(row hubstore.ReleasePR) bool {
 		return head != "" && strings.EqualFold(row.HeadSHA, head) && (r.plan.Component == "" || row.Component == r.plan.Component)
 	})
+	if i < 0 && head != "" {
+		for idx, row := range rows {
+			if !strings.EqualFold(row.BaseSHA, head) || (r.plan.Component != "" && row.Component != r.plan.Component) {
+				continue
+			}
+			ok, _, verr := hubserver.VerifyReleasePRBaseCommit(r.ctx, r.c.o.Forge, r.repo, row.PRNumber, cmp.Or(r.plan.Component, row.Component), row.BaseRef, row.BaseSHA, false)
+			if verr != nil {
+				r.wait(s, fmt.Sprintf("verifying release PR #%d base commit: %s", row.PRNumber, scrubError(verr)))
+				return
+			}
+			if ok {
+				i = idx
+				break
+			}
+		}
+	}
 	if i < 0 {
 		r.wait(s, "awaiting the release PR of "+shortSHA(head))
 		return
@@ -1382,6 +1430,39 @@ func (r *rcRun) mergeRolloutPR(repo hubstore.Repo, tag string, s *rcStep) bool {
 	if !mergeReady(pr) {
 		if why := r.mergeStuck(s, repo, pr, "rollout"); why != "" {
 			r.failStep(s, why, true, releasecontrol.Stop{Code: stopMergeStuck, Detail: why})
+			return false
+		}
+		if !companion && !pr.Draft && !prConflicting(pr) &&
+			strings.TrimSpace(pr.ChecksState) == "" && !pr.ChecksHeld &&
+			s.detail.FluxChecksTriggeredPR != n &&
+			s.detail.MergeSince != nil && strings.EqualFold(s.detail.MergeHead, pr.HeadSHA) &&
+			r.now.Sub(*s.detail.MergeSince) >= ReleaseFluxChecksGrace {
+			if !pr.HeadInBaseRepo() {
+				r.wait(s, fmt.Sprintf("rollout %s#%d head branch is from a fork or unknown repository; skipping empty commit trigger and waiting for green checks at %s", repo.HubRepoID, n, shortSHA(pr.HeadSHA)))
+				return false
+			}
+			if r.personSaysNo(s, repo) {
+				return false
+			}
+			s.detail.FluxChecksTriggeredPR = n
+			s.detail.FluxChecksTriggeredSHA = pr.HeadSHA
+			if !r.putStep(s) {
+				return false
+			}
+			msg := fmt.Sprintf("chore(release): trigger checks for %s (release run %s)", tag, r.run.RunID)
+			newSHA, err := r.c.o.Forge.CreateEmptyCommit(r.ctx, repo, pr.HeadRef, pr.HeadSHA, msg)
+			if err != nil {
+				if errors.Is(err, hubforge.ErrCommitConflict) {
+					r.wait(s, fmt.Sprintf("rollout %s#%d moved while triggering checks; waiting for checks", repo.HubRepoID, n))
+					return false
+				}
+				r.wait(s, fmt.Sprintf("triggering checks on rollout %s#%d: %s", repo.HubRepoID, n, scrubError(err)))
+				return false
+			}
+			r.audit(AuditActionReleaseRunStep, fmt.Sprintf("%s#%d", repo.HubRepoID, n), hubstore.AuditOK, "triggered Flux PR checks",
+				map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "pr": n, "head_sha": pr.HeadSHA, "trigger_sha": newSHA})
+			r.forgetOpen(repo)
+			r.wait(s, fmt.Sprintf("triggered checks on rollout %s#%d at %s; waiting for green checks", repo.HubRepoID, n, shortSHA(newSHA)))
 			return false
 		}
 		r.wait(s, fmt.Sprintf("rollout %s#%d waits for green checks at %s", repo.HubRepoID, n, shortSHA(pr.HeadSHA)))

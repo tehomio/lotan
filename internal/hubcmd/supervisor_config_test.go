@@ -732,6 +732,7 @@ enabled = false
 			ProdSoakAdapter:                "prod-soak",
 			FreezeOnSoakFailure:            false,
 			AutoFileFixBead:                false,
+			RCQualifyWorkflow:              hubsupervisor.DefaultRCQualifyWorkflow,
 		}
 		for _, repo := range []hubstore.Repo{{HubRepoID: "org/app"}, {HubRepoID: "hub-1", RepoName: "Org/App"}} {
 			if got := cfg.ReleasePipelinePolicy(repo); got != want {
@@ -744,6 +745,36 @@ enabled = false
 		other := cfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/other"})
 		if !other.Enabled || !other.RequireAttestationForReleasePR || other.MaxRCCycles != 1 || !other.FreezeOnSoakFailure || !other.AutoFileFixBead {
 			t.Fatalf("inherited repo policy = %+v", other)
+		}
+	})
+
+	t.Run("defaults rc_qualify_workflow for versioned-artifact only", func(t *testing.T) {
+		doc := `
+[release_pipeline]
+enabled = true
+
+[repos."org/va".release_pipeline]
+archetype = "versioned-artifact"
+
+[repos."org/va-custom".release_pipeline]
+archetype = "versioned-artifact"
+rc_qualify_workflow = "custom_qualify.yml"
+
+[repos."org/mono".release_pipeline]
+archetype = "staged-monorepo"
+`
+		cfg, err := ParseSupervisorConfig(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/va"}).RCQualifyWorkflow; got != hubsupervisor.DefaultRCQualifyWorkflow {
+			t.Fatalf("versioned-artifact default RCQualifyWorkflow = %q, want %q", got, hubsupervisor.DefaultRCQualifyWorkflow)
+		}
+		if got := cfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/va-custom"}).RCQualifyWorkflow; got != "custom_qualify.yml" {
+			t.Fatalf("explicit RCQualifyWorkflow = %q, want custom_qualify.yml", got)
+		}
+		if got := cfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/mono"}).RCQualifyWorkflow; got != "" {
+			t.Fatalf("staged-monorepo default RCQualifyWorkflow = %q, want empty", got)
 		}
 	})
 
