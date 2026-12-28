@@ -1124,11 +1124,25 @@ type AgyCommand struct {
 
 // AgyState is the agy shim. Invoked as `agy acp ...` it is an ACP agent
 // (JSON-RPC 2.0, one message per line): Reply, EscalateTriage, CrashOn,
-// UsedTokens and Commands apply. With any other argv it is one-shot: every
-// run prints Output and exits ExitCode.
+// UsedTokens and Commands apply. Invoked as `agy usage --json` it prints
+// UsageJSON (when set) and exits UsageExitCode. Invoked as one-shot
+// `agy --no-server -p ...` it checks Fail429Families against the requested
+// --model family ("claude" if the model contains "claude", else "gemini") and
+// returns HTTP 429 on match, otherwise prints SubagentOutput (or Reply).
+// With any other argv it prints Output and exits ExitCode.
 type AgyState struct {
 	Output   string `json:"output"`
 	ExitCode int    `json:"exit_code"`
+	// UsageJSON, when set, is printed verbatim for `agy usage --json`.
+	UsageJSON string `json:"usage_json,omitempty"`
+	// UsageExitCode is the exit code for `agy usage --json` (default 0).
+	UsageExitCode int `json:"usage_exit_code,omitempty"`
+	// SubagentOutput is printed for one-shot `agy --no-server -p ...` calls
+	// when not fault-injected (defaults to Reply / "ok").
+	SubagentOutput string `json:"subagent_output,omitempty"`
+	// Fail429Families injects HTTP 429 errors on one-shot `agy --no-server -p`
+	// calls whose --model belongs to a keyed family ("gemini" or "claude").
+	Fail429Families map[string]bool `json:"fail_429_families,omitempty"`
 	// Reply is the assistant text every ACP prompt gets (default "ok").
 	Reply string `json:"reply,omitempty"`
 	// EscalateTriage, when set to a lotan binary path, causes the ACP shim to
@@ -1161,9 +1175,27 @@ func (st *AgyState) reply() string {
 
 func agyShim(s *shimIO) int {
 	acp := len(s.args) > 0 && s.args[0] == "acp"
+	usageReq := slices.Equal(s.args, []string{"usage", "--json"})
+	subagentReq := slices.Contains(s.args, "--no-server") && slices.Contains(s.args, "-p")
 	code := runLocked(s, func(st *AgyState) int {
 		st.Calls = append(st.Calls, s.call())
 		if acp {
+			return 0
+		}
+		if usageReq && (st.UsageJSON != "" || st.UsageExitCode != 0) {
+			if st.UsageJSON != "" {
+				_, _ = fmt.Fprintln(s.stdout, st.UsageJSON)
+			}
+			return st.UsageExitCode
+		}
+		if subagentReq {
+			family := agyModelFamily(s.args)
+			if st.Fail429Families[family] {
+				_, _ = fmt.Fprintf(s.stderr, "HTTP 429 Too Many Requests: rate limit exceeded for %s\n", family)
+				return 1
+			}
+			out := cmp.Or(st.SubagentOutput, st.reply())
+			_, _ = fmt.Fprintln(s.stdout, out)
 			return 0
 		}
 		if st.Output != "" {
@@ -1175,6 +1207,56 @@ func agyShim(s *shimIO) int {
 		return code
 	}
 	return agyACP(s)
+}
+
+// agyModelFamily infers "claude" or "gemini" from --model in a one-shot
+// `agy --no-server -p` invocation.
+func agyModelFamily(args []string) string {
+	for i := 0; i < len(args); i++ {
+		var model string
+		switch {
+		case args[i] == "--model" && i+1 < len(args):
+			model = args[i+1]
+		case strings.HasPrefix(args[i], "--model="):
+			model = strings.TrimPrefix(args[i], "--model=")
+		default:
+			continue
+		}
+		if strings.Contains(strings.ToLower(model), "claude") {
+			return "claude"
+		}
+		return "gemini"
+	}
+	return "gemini"
+}
+
+// agyUsageEnvelope builds a valid `agy usage --json` response with the four
+// stock quota windows (remaining fractions in [0, 1]).
+func agyUsageEnvelope(gemini5hRem, geminiWkRem, claude5hRem, claudeWkRem float64, reset time.Time) string {
+	resetStr := reset.UTC().Format(time.RFC3339)
+	doc := map[string]any{
+		"status": "SUCCESS",
+		"command": map[string]any{
+			"name": "usage",
+			"data": map[string]any{
+				"groups": []any{
+					map[string]any{
+						"buckets": []any{
+							map[string]any{"id": "gemini-5h", "remaining_fraction": gemini5hRem, "reset_time": resetStr},
+							map[string]any{"id": "gemini-weekly", "remaining_fraction": geminiWkRem, "reset_time": resetStr},
+							map[string]any{"id": "3p-5h", "remaining_fraction": claude5hRem, "reset_time": resetStr},
+							map[string]any{"id": "3p-weekly", "remaining_fraction": claudeWkRem, "reset_time": resetStr},
+						},
+					},
+				},
+			},
+		},
+	}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
 }
 
 // acpRequest is one line of the supervisor driver's ACP traffic.
@@ -1955,10 +2037,26 @@ func TestHarnessShimStatePersists(t *testing.T) {
 		t.Errorf("pi state: commands %+v, %d calls; want the ping prompt and 2 invocations", pi.Commands, len(pi.Calls))
 	}
 
-	// agy: scripted output and exit code.
-	e.InstallShim("agy", &AgyState{Output: "quota exhausted", ExitCode: 3})
+	// agy: scripted output, usage JSON, and one-shot --no-server -p with per-family 429 fault injection.
+	usageBody := agyUsageEnvelope(0.90, 0.95, 0.05, 0.80, time.Now().Add(time.Hour))
+	e.InstallShim("agy", &AgyState{
+		Output:          "quota exhausted",
+		ExitCode:        3,
+		UsageJSON:       usageBody,
+		SubagentOutput:  "subagent ok",
+		Fail429Families: map[string]bool{"claude": true},
+	})
 	if res := run("agy", "chat"); res.Code != 3 || !strings.Contains(res.Stdout, "quota exhausted") {
 		t.Errorf("agy: exit %d %q, want 3 with the scripted output", res.Code, res.Stdout)
+	}
+	if res := run("agy", "usage", "--json"); res.Code != 0 || !strings.Contains(res.Stdout, `"3p-5h"`) {
+		t.Errorf("agy usage --json: exit %d %q, want 0 with usage envelope", res.Code, res.Stdout)
+	}
+	if res := run("agy", "--no-server", "-p", "--model", "gemini-4-neon-high", "review"); res.Code != 0 || !strings.Contains(res.Stdout, "subagent ok") {
+		t.Errorf("agy one-shot gemini: exit %d %q, want 0 with subagent ok", res.Code, res.Stdout)
+	}
+	if res := run("agy", "--no-server", "-p", "--model", "claude-4-sonnet", "review"); res.Code != 1 || !strings.Contains(res.Stderr, "429") {
+		t.Errorf("agy one-shot claude 429: exit %d stderr %q, want 1 with 429", res.Code, res.Stderr)
 	}
 
 	// agy acp: the real supervisor ACP driver completes a handshake, a turn
