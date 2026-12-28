@@ -1786,24 +1786,26 @@ unavailable instead of running the agent unsandboxed.
   `gate:ready-pr`. Both `internal/scheduler/grants.go` (`claimGate`) and
   `POST /api/v1/repos/{repoId}/beads` (`enforceRenovateFixGateLabels`, using
   `lifecycleconfig.GateLabel`) attach `gate:ready-pr` when no canonical
-  `gate:*` label is supplied and refuse `gate:merged-pr` (`400 bad-request` on
-  the hub; config error in the scheduler). `CloseoutFlow` skips `renovate/*`
-  branches. Non-override `POST /api/v1/repos/{repoId}/prs/{number}/merge` calls
-  naming a `renovate-fix` bead fail closed with `409 renovate-fix-no-merge`.
-  Even when `auto_merge_majors = true`,
-  `supervisorflows.ClassifyStatefulOrLiveMajor` requires a `renovate-merge`
-  card unless four conditions hold: the repository does not deploy on merge
-  (`SupervisorConfig.DeploysOnMerge` on the hub, `localDeploysOnMerge`
-  locally), changed files are readable and non-empty, every path is a
-  recognized library manifest, lockfile, toolchain file, or
-  `.github/workflows/*` file outside live, infra, or migration directories, and
-  no stateful or live component token matches. Non-admin direct merges of those
-  major Renovate PRs read changed files through `PRFileLister` (failing closed
-  when absent or unreadable) and answer `409 major-approval-required`. Renovate
-  auto-merges, direct merges, and approved `renovate-merge` cards hold (`409
-  rollout-in-progress` on hub routes) during `release_hold`, `deploy_hold`, an
-  active deploy soak, or any non-terminal post-merge release run
-  (`hubstore.RenovateHoldReleaseRunStates`; `hubstore.ReleaseRunHoldsRenovate`
+  `gate:*` label is supplied. Both refuse `gate:merged-pr` (`400 bad-request`
+  on the hub; config error in the scheduler). `CloseoutFlow` never merges
+  `renovate/*` branches. Non-override
+  `POST /api/v1/repos/{repoId}/prs/{number}/merge` calls naming a
+  `renovate-fix` bead fail closed with `409 renovate-fix-no-merge`. Even when
+  `auto_merge_majors = true`, `supervisorflows.ClassifyStatefulOrLiveMajor`
+  requires a `renovate-merge` card unless four conditions hold. First, the
+  repository does not deploy on merge (`SupervisorConfig.DeploysOnMerge` on the
+  hub, `localDeploysOnMerge` locally). Second, changed files are readable and
+  non-empty. Third, every path is a library manifest, lockfile, toolchain file,
+  or `.github/workflows/*` file outside live, infra, or migration directories.
+  Fourth, no stateful or live component token matches. Non-admin direct merges
+  of major Renovate PRs read changed files through `PRFileLister` (failing
+  closed when absent or unreadable) and answer `409 major-approval-required`.
+  Renovate auto-merges, direct merges, and approved `renovate-merge` cards hold
+  during `release_hold` (`hubcloseout.CheckMerge` on hub routes, `RolloutHold`
+  in `RenovateFlow`). They also hold (`409 rollout-in-progress` on hub routes
+  via `checkRenovateRolloutHold`) during `deploy_hold`, an active deploy soak,
+  or any non-terminal post-merge release run. Those runs follow
+  `hubstore.RenovateHoldReleaseRunStates` (`hubstore.ReleaseRunHoldsRenovate`
   fails closed on unknown states) for the repository or targeting it via
   `Options.RolloutRepoFor` or a release step's `TargetRepo`.
   `ServerRenovateTargets` (`RenovateRolloutReader`) and
