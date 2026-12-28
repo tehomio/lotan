@@ -88,45 +88,140 @@ import (
 // rather than by this sentence.
 var terminalControl = regexp.MustCompile(`[\x{00}-\x{08}\x{0b}-\x{1f}\x{7f}-\x{9f}]`)
 
-// escapeSequence matches one COMPLETE terminal escape sequence: a CSI (ESC [
-// or U+009B, parameter and intermediate bytes, a final byte), an OSC (ESC ] or
-// U+009D through its BEL, ESC \\ or U+009C terminator; an unterminated OSC runs
-// to the next terminator-class byte or the end, as a terminal would treat it),
-// or any other ESC-introduced sequence (ESC, optional intermediates, one
-// final byte). ScrubTerminalText deletes only the single control code points,
-// which leaves a sequence's parameter bytes ("[31m", "]0;title") behind as
-// printable text that can glue onto, or split, a credential.
-var escapeSequence = regexp.MustCompile(`(?:\x1b\[|\x{9b})[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x{9d})[^\x07\x1b\x{9c}]*(?:\x07|\x1b\\|\x{9c})?|\x1b[ -/]*[0-Z\\^-~]`)
+// Parser states of the escape-sequence scanner behind StripEscapeSequences.
+const (
+	stGround = iota // not in a sequence
+	stEscape        // after ESC: intermediates, then a final byte or an introducer
+	stCSI           // after ESC [ or U+009B: parameters, intermediates, a final byte
+	stString        // after OSC/DCS/SOS/PM/APC: payload up to BEL or ST
+)
 
-// interleavedControl matches the controls a sequence cannot contain and a
-// terminal ignores inside one: C0 other than ESC, tab and newline (BEL included,
-// since a complete OSC has already been consumed whole by escapeSequence), DEL,
-// and the C1 code points that do not introduce a sequence (U+009B CSI and
-// U+009D OSC stay, so the next pass can still match them).
-var interleavedControl = regexp.MustCompile(`[\x{00}-\x{08}\x{0b}-\x{1a}\x{1c}-\x{1f}\x{7f}-\x{9a}\x{9c}\x{9e}\x{9f}]`)
+// controlAt decodes the control-relevant value at text[i]: the code point, or,
+// for a raw byte that is not valid UTF-8, that byte's own value, so an orphan
+// 0x9b reads as the 8-bit CSI it is to a terminal in 8-bit mode. It never
+// re-encodes anything: the caller only uses the value to classify and the size
+// to skip (TRAP 3).
+func controlAt(text string, i int) (rune, int) {
+	r, size := utf8.DecodeRuneInString(text[i:])
+	if r == utf8.RuneError && size == 1 {
+		return rune(text[i]), 1
+	}
+	return r, size
+}
 
-// StripEscapeSequences deletes every complete terminal escape sequence from
-// text (see escapeSequence), repeating until none is left so a sequence
-// spliced into another cannot survive as a fusion. The generic ESC branch
-// excludes "[" so an interrupted CSI ("ESC [ ESC [ 0 m 3 1 m") is not
-// swallowed together with the nested sequence, which would strand its
-// parameters; the nested sequence goes first and the outer one is whole on
-// the next pass. When no complete sequence is left, the controls a terminal
-// ignores mid-sequence (NUL, BEL, ... see interleavedControl) are deleted and
-// the scan runs again, so "ESC NUL [ 3 1 m" does not leave "[31m" behind once
-// the control scrubber deletes ESC and NUL separately. It only deletes, so
-// the bytes it keeps are verbatim (TRAP 3) and it always terminates. Run it
-// BEFORE credential redaction: removing just the ESC byte would leave "[31m"
-// glued into a token. A lone ESC and the other control characters are
-// ScrubTerminalText's job.
+// introducerState reports the state a sequence starts in when c is seen in
+// ground state: ESC, the C1 CSI (U+009B), or a C1 string introducer
+// (DCS U+0090, SOS U+0098, OSC U+009D, PM U+009E, APC U+009F).
+func introducerState(c rune) int {
+	switch c {
+	case 0x1b:
+		return stEscape
+	case 0x9b:
+		return stCSI
+	case 0x90, 0x98, 0x9d, 0x9e, 0x9f:
+		return stString
+	}
+	return stGround
+}
+
+// sequenceEnd returns the index just past the escape sequence whose body
+// starts at text[i] in the given state, modelled on how an ECMA-48 / VT100
+// parser reads it:
+//
+//   - a C0 control other than ESC, CAN and SUB (TAB, LF, CR, NUL, BEL, ...), DEL,
+//     or a C1 control that introduces nothing is EXECUTED and the sequence goes
+//     on, so "ESC [ TAB 3 1 m" and "ESC LF [ 3 1 m" are ONE sequence;
+//   - CAN and SUB abort it (consumed with it);
+//   - ESC or a C1 introducer restarts: the sequence so far ends BEFORE it and
+//     the caller scans from there;
+//   - BEL (strings only), ST (U+009C) or a final byte ends it;
+//   - a character no state accepts ends it before that character.
+//
+// A string sequence with no terminator runs to the end of the input, which
+// fails closed. ST spelled ESC \ needs no case of its own: ESC ends the string
+// and the escape state reads "\" as a final byte.
+func sequenceEnd(text string, i, state int) int {
+	for i < len(text) {
+		c, size := controlAt(text, i)
+		switch {
+		case c == 0x18 || c == 0x1a || c == 0x9c:
+			return i + size
+		case c == 0x1b || introducerState(c) != stGround:
+			return i
+		case c == 0x07 && state == stString:
+			return i + size
+		case c < 0x20 || c == 0x7f || (c >= 0x80 && c <= 0x9f):
+			i += size
+			continue
+		}
+		switch state {
+		case stString:
+		case stEscape:
+			switch {
+			case c >= 0x20 && c <= 0x2f:
+			case c == '[':
+				state = stCSI
+			case c == ']' || c == 'P' || c == 'X' || c == '^' || c == '_':
+				state = stString
+			case c >= 0x30 && c <= 0x7e:
+				return i + size
+			default:
+				return i
+			}
+		case stCSI:
+			switch {
+			case c >= 0x20 && c <= 0x3f:
+			case c >= 0x40 && c <= 0x7e:
+				return i + size
+			default:
+				return i
+			}
+		}
+		i += size
+	}
+	return len(text)
+}
+
+// stripOnce deletes every escape sequence sequenceEnd delimits, in one scan.
+func stripOnce(text string) string {
+	var out []byte
+	keep := 0 // start of the verbatim span not yet copied to out
+	for i := 0; i < len(text); {
+		c, size := controlAt(text, i)
+		state := introducerState(c)
+		if state == stGround {
+			i += size
+			continue
+		}
+		end := sequenceEnd(text, i+size, state)
+		if out == nil {
+			out = make([]byte, 0, len(text))
+		}
+		out = append(out, text[keep:i]...)
+		keep = end
+		i = end
+	}
+	if out == nil {
+		return text
+	}
+	return string(append(out, text[keep:]...))
+}
+
+// StripEscapeSequences deletes every terminal escape sequence from text — CSI,
+// OSC and the other string sequences, and ESC-introduced functions — together
+// with every control interleaved inside one (see sequenceEnd for the parser
+// model: only CAN and SUB abort a sequence, ESC restarts it, every other C0
+// control, TAB, LF and CR included, is executed without interrupting it). It
+// repeats until nothing is left so a sequence spliced into another cannot
+// survive as a fusion. It only deletes, so the bytes it keeps are verbatim
+// (TRAP 3), and it always terminates. Run it BEFORE credential redaction:
+// removing just the ESC byte would leave "[31m" glued into a token. A lone
+// control character outside a sequence is ScrubTerminalText's job.
 func StripEscapeSequences(text string) string {
 	for {
-		stripped := escapeSequence.ReplaceAllString(text, "")
+		stripped := stripOnce(text)
 		if stripped == text {
-			stripped = interleavedControl.ReplaceAllString(text, "")
-			if stripped == text {
-				return text
-			}
+			return text
 		}
 		text = stripped
 	}

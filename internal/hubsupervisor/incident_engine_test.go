@@ -368,9 +368,11 @@ func TestSuppressScrubsTheNoteAndRefusesAResolvedIncident(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Nested and control-interleaved escape sequences: the "[31m" parameters
-	// must not strand next to a credential (tokens assembled at runtime).
+	// must not strand next to a credential, and an interrupted ESC [ (ESC
+	// restarts the sequence) must not swallow the credential's first letter
+	// (tokens assembled at runtime).
 	skTok := "sk-" + strings.Repeat("Zq9", 8)
-	note3 := "\u001b[\u001b[0m31m" + skTok + " \u001b\u0000[31m" + skTok + " \u001b[\u000031m" + skTok + " \u001b\u0000[31m" + pat
+	note3 := "\u001b[\u001b[0m" + skTok + " \u001b\u0000[31m" + skTok + " \u001b[\u000031m" + skTok + " \u001b\u0000[31m" + pat
 	note3JSON, err := json.Marshal(map[string]string{"note": note3})
 	if err != nil {
 		t.Fatal(err)
@@ -411,13 +413,40 @@ func TestSuppressScrubsTheNoteAndRefusesAResolvedIncident(t *testing.T) {
 	}
 	clean("nested suppress response", resp)
 	clean("nested suppressed_by", h.incident("check:prowlarr").SuppressedBy)
+	// A terminal executes TAB, LF and CR inside a sequence without ending it,
+	// so none of these may strand "31m" next to a credential. Each form rides
+	// in its own note (the cap is 256 bytes) and also has to survive
+	// ScrubLine's line collapsing.
+	for _, c := range []string{"\t", "\n", "\r", "\r\n"} {
+		for _, form := range []string{
+			"\u001b[" + c + "31m", "\u001b" + c + "[31m", "\u009b" + c + "31m", "\u001b[3" + c + "1m",
+			"\u001b" + c + "]0;evil\u0007", "\u001b]0;ev" + c + "il\u0007", "\u001b]0;evil" + c + "\u0007",
+		} {
+			noteJSON, err := json.Marshal(map[string]string{"note": "x " + form + skTok + form + " tail [ok] a]b arr[0]"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, resp = h.do(http.MethodPost, h.incidentURL+"/suppress", h.admin, string(noteJSON))
+			if code != http.StatusOK {
+				t.Fatalf("suppress with %q = %d %s, want 200", form, code, resp)
+			}
+			clean("interleaved suppress response "+form, resp)
+			by := h.incident("check:prowlarr").SuppressedBy
+			clean("interleaved suppressed_by "+form, by)
+			if !strings.Contains(by, "tail [ok] a]b arr[0]") {
+				t.Fatalf("suppressed_by = %q for %q; want the legitimate tail kept", by, form)
+			}
+		}
+	}
 	// An unknown incident id in the path is caller text: the 404 audit row's
 	// target must be scrubbed, whatever route audits it.
 	badID := url.PathEscape(pat + "\u001b[31mFakeIncidentId")
 	for _, route := range []string{"/suppress", "/resolve", "/remediate"} {
-		if code, resp := h.do(http.MethodPost, "/api/v1/repos/"+repoID+"/incidents/"+badID+route, h.admin, `{}`); code != http.StatusNotFound {
+		code, resp := h.do(http.MethodPost, "/api/v1/repos/"+repoID+"/incidents/"+badID+route, h.admin, `{}`)
+		if code != http.StatusNotFound {
 			t.Fatalf("%s of an unknown id = %d %s, want 404", route, code, resp)
 		}
+		clean("404 response of "+route, resp)
 	}
 	code, resp = h.do(http.MethodPost, h.incidentURL+"/resolve", h.admin, string(note2JSON))
 	if code != http.StatusOK {
@@ -428,27 +457,27 @@ func TestSuppressScrubsTheNoteAndRefusesAResolvedIncident(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// One redacted-target 404 row per route, bound to its own action: the
+	// remediate route records incident.remediate.request.
+	redactedByAction := map[string]int{}
 	seen := map[string]bool{}
-	notFound := 0
 	for _, row := range rows {
-		if row.Target == "[REDACTED]" {
-			notFound++
-		}
-		if row.Action == "incident.remediate" {
-			clean("audit remediate target", row.Target)
-		}
-		if row.Action != "incident.suppress" && row.Action != "incident.resolve" {
+		switch row.Action {
+		case "incident.suppress", "incident.resolve", "incident.remediate.request":
+		default:
 			continue
 		}
 		clean("audit "+row.Action+" target", row.Target)
-		seen[row.Action] = true
 		clean("audit "+row.Action+" detail", row.DetailJSON+row.Reason)
+		seen[row.Action] = true
+		if row.Target == "[REDACTED]" {
+			redactedByAction[row.Action]++
+		}
 	}
-	if notFound != 3 {
-		t.Fatalf("want 3 redacted-target audit rows for the unknown ids, got %d in %+v", notFound, rows)
-	}
-	if !seen["incident.suppress"] || !seen["incident.resolve"] {
-		t.Fatalf("want both incident.suppress and incident.resolve audit rows, got %v in %+v", seen, rows)
+	for _, action := range []string{"incident.suppress", "incident.resolve", "incident.remediate.request"} {
+		if !seen[action] || redactedByAction[action] != 1 {
+			t.Fatalf("want exactly one redacted-target 404 audit row for %s, got %v in %+v", action, redactedByAction, rows)
+		}
 	}
 	if code, resp := h.do(http.MethodPost, h.incidentURL+"/suppress", h.admin, `{}`); code != http.StatusConflict || !strings.Contains(resp, "incident-resolved") {
 		t.Fatalf("suppress of a resolved incident = %d %s, want 409", code, resp)

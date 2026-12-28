@@ -53,9 +53,12 @@ func ScrubText(s string, limit int) string {
 }
 
 // ScrubLine is ScrubText for single-line fields: CR and LF collapse to
-// spaces first so the result never contains a line break.
+// spaces so the result never contains a line break. Escape sequences go FIRST:
+// a terminal executes a CR or LF inside a sequence without ending it, so
+// collapsing before stripping would turn "ESC CR [31m" into "ESC SP [31m" and
+// hide the sequence from the strip.
 func ScrubLine(s string, limit int) string {
-	return ScrubText(collapseLines(s), limit)
+	return ScrubText(collapseLines(term.StripEscapeSequences(s)), limit)
 }
 
 var lineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
