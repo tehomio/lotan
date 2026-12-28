@@ -42,7 +42,17 @@ var watchStart = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 
 func newWatchEnv(t *testing.T, s hubsupervisor.WatcherSettings, quiet hubsupervisor.QuietHours) *watchEnv {
 	t.Helper()
+	return newWatchEnvOver(t, nil, s, quiet)
+}
+
+// newWatchEnvOver is newWatchEnv over the hub store wrapped by wrap (nil
+// keeps the bare store), e.g. in a hubserver.NotifyStore.
+func newWatchEnvOver(t *testing.T, wrap func(hubstore.Store) hubstore.Store, s hubsupervisor.WatcherSettings, quiet hubsupervisor.QuietHours) *watchEnv {
+	t.Helper()
 	st := newStore(t)
+	if wrap != nil {
+		st = wrap(st)
+	}
 	clock := &fakeClock{now: watchStart}
 	d := hubsupervisor.NewWatchDispatcher(hubsupervisor.WatchDispatcherOptions{Now: clock.Now})
 	notes := &fakeNotifier{name: "ops"}

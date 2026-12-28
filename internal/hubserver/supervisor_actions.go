@@ -87,6 +87,11 @@ const (
 	approvalKindSecurityRotate   = supervisorflows.SecurityRotateApprovalKind
 	approvalKindSecurityCVEMerge = security.SecurityCVEMergeApprovalKind
 	approvalKindReleasePRMerge   = supervisorflows.ReleasePRMergeApprovalKind
+	// approvalKindIncidentRemediate is the card of a Tier 1 incident
+	// remediation (hubsupervisor.IncidentRemediateKind, which hubserver
+	// cannot import): approving it is admin-only with a recent sign-in, an
+	// operator may reject it.
+	approvalKindIncidentRemediate = "incident-remediate"
 )
 
 // BeadWriter is the tracker write surface the bead routes use;

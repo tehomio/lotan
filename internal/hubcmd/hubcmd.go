@@ -290,6 +290,22 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		}
 	}
 	trackers := hubdispatch.DoltTrackers(os.Getenv(string(envDoltUser)), os.Getenv(string(envDoltPassword)), *doltTLS)
+	// The incident engine: a trusted supervisor config hosts the WatchDispatcher
+	// the HubService hands watcher runners' jobs to and the WatcherCoordinator
+	// (patrols, incident ledger, Tier 1 approvals, NotifierHub) driven by the
+	// supervisor host. incidents is read late by the HTTP API.
+	var (
+		watchDispatcher *hubsupervisor.WatchDispatcher
+		incidents       *hubsupervisor.WatcherCoordinator
+	)
+	incidentMetrics := telemetry.NewIncidentRecorder(tel.Meter(), telemetry.NewIncidentLabelLimiter())
+	if supCfg != nil {
+		watchDispatcher = hubsupervisor.NewWatchDispatcher(hubsupervisor.WatchDispatcherOptions{Metrics: incidentMetrics, Log: log})
+		if incidents, err = supCfg.incidentEngine(store, watchDispatcher, trackers, incidentMetrics, log); err != nil {
+			_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
+			return 1
+		}
+	}
 	mirrors := &hubcloseout.Mirrors{Dir: cfg.WorkspaceDir, Log: log}
 	mirrorsFor(mirrors, forgeClient, forgeCfg)
 	loops, stopLoops := context.WithCancel(ctx)
@@ -410,6 +426,11 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 			}
 		},
 	}
+	srvOpts.IncidentRetention = effectiveSup.incidentRetention()
+	if incidents != nil {
+		srvOpts.Watch = watchDispatcher
+		srvOpts.Incidents = hubsupervisor.IncidentEngine{Coordinator: func() *hubsupervisor.WatcherCoordinator { return incidents }}
+	}
 	if cfg.OIDC != nil {
 		srvOpts.OIDC = oidcrp.New(cfg.OIDC)
 		log.Info("OIDC sign-in enabled", "issuer", cfg.OIDC.Issuer, "public_urls", len(cfg.OIDC.PublicURLs))
@@ -526,6 +547,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 			Webhooks:         webhooks,
 			DefectWebhooks:   defectWebhooks,
 			SecurityWebhooks: securityWebhooks,
+			Incidents:        incidents,
 			VaultPreflight:   vaultPreflight,
 			Host:             func() *hubsupervisor.Host { return host },
 			Fleet:            srv,
@@ -551,6 +573,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	})
 	if host != nil {
 		wg.Go(func() { host.Run(loops) })
+	}
+	if incidents != nil && incidents.Notifier() != nil {
+		wg.Go(func() { runEscalationNotifier(loops, incidents.Notifier(), srv, escalationNotifyInterval, log) })
 	}
 	err = srv.Serve(ctx, l)
 	stopLoops()

@@ -547,11 +547,14 @@ reauth_window = "15m"                           # default 15m
   token and session administration and terminal attach), including a
   repository's security summary, findings, single finding and rotations
   (`GET .../security/summary`, `.../security/findings`,
-  `.../security/findings/{findingId}`, `.../security/rotations`); `operator`
+  `.../security/findings/{findingId}`, `.../security/rotations`) and its
+  incidents, watcher checks and the connected watcher runners; `operator`
   adds the routine actions: answering questions, approval cards and
   escalations (resolve, park, unpark), adding and removing drains, `unblock`,
-  lease `abort`, `clear-exhausted` and triggering an on-demand security audit
-  (`POST .../security/audit`); `admin` (the existing admin role) may do
+  lease `abort`, `clear-exhausted`, triggering an on-demand security audit
+  (`POST .../security/audit`) and resolving or suppressing an incident or
+  running a watcher check now (`POST .../incidents/{incidentId}/resolve`,
+  `.../suppress`, `POST .../watcher/run-check`); `admin` (the existing admin role) may do
   everything the admin token can in the browser. The table is checked before
   any handler and is **default deny: a route not classified for viewer or
   operator is admin-only**, answered `403 forbidden-role` and audited.
@@ -1042,6 +1045,38 @@ the window ends, then delivered (as one digest per notifier with
 severe first. Every delivery is a `hub_notification_log` row (`sent` or
 `failed`). Every event field (title, summary, service, runbook, URL, dedup
 key and field keys and values) is scrubbed before it is stored or delivered.
+
+**HTTP and SSE API.** Reads (`viewer`, `operator`, `admin`, or a `supervisor`
+token scoped to the repository): `GET /api/v1/repos/{repoId}/incidents`
+(`?status=&active=&roots=&service=&sourceKind=&parent=&limit=`),
+`GET .../incidents/{incidentId}` (evidence with recent changes, the event and
+action timeline and the blast-radius children),
+`GET .../watcher/checks` (the newest run of each check, or one check's history
+with `?check=&limit=`) and `GET /api/v1/watcher/runners` (the connected
+runners, each row shown only when the token covers its repository). Actions,
+for `operator`, `admin` and a scoped `supervisor`, each an audited row:
+`POST .../incidents/{incidentId}/resolve` and `.../suppress` (`{"note"?}`) and
+`POST .../watcher/run-check` (`{"check"}`; `202`, the result arrives as a
+check run; `409 check-in-flight`, `503 no-runner`, `404 check-not-found` for a
+check of another repository). `POST .../incidents/{incidentId}/remediate`
+(`{"params"?}`) runs the incident's Tier 1 playbook on request: it is
+`admin`-only, human-only (a `supervisor` or `worker` token gets `403`), needs a
+recent OIDC sign-in, and its call is the approval, so no card opens while the
+parameter allowlist, circuit breaker, cooldown and attempt window still apply
+(`400 invalid-params`, `409 not-remediable` or `remediation-held`); audited as
+`incident.remediate.request`, recording the parameter names only. A `worker`
+token is refused `403` on every one of these routes. An `incident-remediate`
+card is decided with `POST /api/v1/approvals/{approvalId}/decide` like any
+card: approving needs the `admin` role and, for an OIDC session, a recent
+sign-in; an `operator` may reject; a `supervisor` or `worker` token gets `403`.
+The decision is queued to the incident engine (`Host.QueueApprovalDecided`),
+which dispatches the `remediate` job after an approval. Every write to the
+incident ledger publishes an `incidents` SSE event (`{"hubRepoId"}`) to the
+streams that cover the repository. The hub prunes the ledger once at start and
+daily by `[watcher] incident_retention_days`, `check_retention_days` and
+`notification_retention_days`. A hub with a `--supervisor-config` hosts the
+dispatcher, coordinator and notifier hub; open `needs_decision` escalations
+are offered to the notifiers every 30 seconds.
 
 ### Running the hub in k3s
 

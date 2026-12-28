@@ -72,6 +72,9 @@ const (
 	// ChangeReleaseRuns: a release run or one of its steps of HubRepoID
 	// changed (SSE event "release-runs").
 	ChangeReleaseRuns ChangeKind = "release-runs"
+	// ChangeIncidents: an incident, its timeline, a patrol check run or a
+	// remediation action of HubRepoID changed (SSE event "incidents").
+	ChangeIncidents ChangeKind = "incidents"
 	// ChangeResync: the subscriber fell behind and lost changes; it should
 	// re-read everything.
 	ChangeResync ChangeKind = "resync"

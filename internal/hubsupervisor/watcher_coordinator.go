@@ -333,12 +333,30 @@ type patrolState struct {
 	fresh time.Time
 }
 
-// Errors of the operator seams (the run-check route).
+// Errors of the operator seams (the run-check and remediate routes).
 var (
 	// ErrCheckInFlight is returned by RunCheck while the check's previous
 	// job has not finished.
 	ErrCheckInFlight = errors.New("hubsupervisor: the check already has a job in flight")
+	// ErrRemediationParams marks a Remediate refusal: the parameters failed
+	// the playbook's allowlist.
+	ErrRemediationParams = errors.New("hubsupervisor: remediation parameters refused")
+	// ErrRemediationUnavailable marks a Remediate refusal: the incident has
+	// no enabled Tier 1 playbook or is no longer active.
+	ErrRemediationUnavailable = errors.New("hubsupervisor: incident is not remediable")
 )
+
+// taggedError keeps err's text and matches the sentinel tag under errors.Is.
+type taggedError struct {
+	err error
+	tag error
+}
+
+func (e taggedError) Error() string        { return e.err.Error() }
+func (e taggedError) Unwrap() error        { return e.err }
+func (e taggedError) Is(target error) bool { return target == e.tag }
+
+func tagged(tag, err error) error { return taggedError{err: err, tag: tag} }
 
 // AlertObservation is one push alert as the incident ledger records it.
 type AlertObservation struct {
@@ -1168,7 +1186,7 @@ func (c *WatcherCoordinator) gateRemediation(ctx context.Context, inc hubstore.I
 	if err != nil {
 		c.audit(ctx, inc.HubRepoID, actor, inc.IncidentID+":"+playbook, hubstore.AuditDenied, watcher.ScrubError(err))
 		c.event(ctx, inc, "comment", "Tier 1 "+playbook+" refused: parameters failed the allowlist", map[string]any{"error": watcher.ScrubError(err)})
-		return err
+		return tagged(ErrRemediationParams, err)
 	}
 	act := hubstore.IncidentAction{
 		ActionID: newWatchID(), IncidentID: inc.IncidentID, HubRepoID: inc.HubRepoID, Playbook: playbook, Plugin: pb.Plugin,
@@ -1864,18 +1882,18 @@ func (c *WatcherCoordinator) Remediate(ctx context.Context, incidentID, actor st
 	}
 	chk, ok := c.o.Settings.Checks[inc.CheckName]
 	if !ok || chk.Remediation == "" {
-		return fmt.Errorf("watcher: incident %s has no Tier 1 playbook", incidentID)
+		return tagged(ErrRemediationUnavailable, fmt.Errorf("watcher: incident %s has no Tier 1 playbook", incidentID))
 	}
 	pb, ok := c.o.Settings.Remediations[chk.Remediation]
 	if !ok || !pb.Enabled {
-		return fmt.Errorf("watcher: playbook %q is not enabled", chk.Remediation)
+		return tagged(ErrRemediationUnavailable, fmt.Errorf("watcher: playbook %q is not enabled", chk.Remediation))
 	}
 	if !active(inc) {
-		return fmt.Errorf("watcher: incident %s is %s", incidentID, inc.Status)
+		return tagged(ErrRemediationUnavailable, fmt.Errorf("watcher: incident %s is %s", incidentID, inc.Status))
 	}
 	if _, err := pb.AllowedParams.Validate(params); err != nil {
 		c.audit(ctx, inc.HubRepoID, actor, inc.IncidentID+":"+chk.Remediation, hubstore.AuditDenied, watcher.ScrubError(err))
-		return err
+		return tagged(ErrRemediationParams, err)
 	}
 	pb.Unattended = true
 	if inc.Status == incidentAwaitingApproval {
@@ -1889,6 +1907,16 @@ func (c *WatcherCoordinator) Remediate(ctx context.Context, incidentID, actor st
 		inc.Status = incidentOpen
 	}
 	return c.gateRemediation(ctx, inc, c.repoOf(ctx, inc.HubRepoID), chk.Remediation, pb, params, actor)
+}
+
+// CheckRepo returns the hub repository of the configured check name, for the
+// run-check route's repository scope check.
+func (c *WatcherCoordinator) CheckRepo(ctx context.Context, name string) (string, bool) {
+	chk, ok := c.o.Settings.Checks[name]
+	if !ok {
+		return "", false
+	}
+	return c.repoOf(ctx, chk.Repo).HubRepoID, true
 }
 
 // RunCheck dispatches check name now, whatever its schedule (the run-check
