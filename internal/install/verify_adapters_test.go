@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/adapters"
@@ -248,10 +249,17 @@ func TestVerifyReportsObsoleteUserPrivateWrappersOnly(t *testing.T) {
 
 // A Gemini plugin skill wrapper an older release installed for a skill the
 // payload dropped is retired by a user reconcile; an unmarked file is not.
+// The reconcile publishes and verify accepts the wrappers of the current core
+// skills and workflows.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope Gemini plugin publishes all core skills and workflows
 func TestReconcileRetiresDroppedGeminiSkillWrapper(t *testing.T) {
-	entries := realEntries(t)
 	user := Target{Scope: ScopeUser, Root: t.TempDir(), Harness: testHarnessDirs(t)}
-	installAll(t, user, entries)
+	entries, err := ExpectedEntries(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The install predates the expanded plugin: only the payload is on disk.
+	installAll(t, user, realEntries(t))
 	gone := adapters.UserGeminiSkillWrapperPath("zz-gone")
 	mine := adapters.UserGeminiSkillWrapperPath("zz-mine")
 	writeAt(t, user.Path(gone), []byte(marked))
@@ -262,6 +270,19 @@ func TestReconcileRetiresDroppedGeminiSkillWrapper(t *testing.T) {
 	}
 	if !slices.Equal(rep.Retired, []string{gone}) || !slices.Equal(unexpectedPaths(rep.After), []string{mine}) {
 		t.Fatalf("reconcile retired %v, after unexpected %v; want %s retired and %s left", rep.Retired, unexpectedPaths(rep.After), gone, mine)
+	}
+	for name, want := range map[string]string{
+		"lotan-build":       user.Root + "/.lotan/workflows/lotan-build.md",
+		"lotan-research":    user.Root + "/.lotan/skills/lotan-research.md",
+		"lotan-skill-audit": "disable-model-invocation: true",
+	} {
+		p := adapters.UserGeminiSkillWrapperPath(name)
+		if a := find(t, rep.After, p); a.State != Matches {
+			t.Errorf("%s after reconcile: %+v", p, a)
+		}
+		if body := readFile(t, user.Path(p)); !strings.Contains(body, want) {
+			t.Errorf("%s lacks %q:\n%s", p, want, body)
+		}
 	}
 }
 

@@ -85,6 +85,7 @@ var supervisorServerActionUsage = []string{
 	"pr merge --hub-repo R --head-sha SHA [--method squash|merge|rebase] [--bead ID] [--override] [--json] NUMBER",
 	"pr update-branch --hub-repo R [--head-sha SHA] [--json] NUMBER",
 	"pr closeout --hub-repo R [--head-sha SHA] [--json] NUMBER",
+	"pr ready --hub-repo R --head-sha SHA --reason TEXT [--bead ID] [--approval ID] [--json] NUMBER",
 	"epic waive (--hub-repo R | --local) --head-sha SHA --reason TEXT [--json] EPIC_ID",
 	"deploy run --hub-repo R --adapter A [--bead ID] [--deploy-sha SHA] [--changed-file PATH] [--approval ID] [--preflight-secret ID]... [--preflight-auto-seed] [--json]",
 	"vault status --hub-repo R [--json]",
@@ -151,6 +152,8 @@ func (e *hubActionError) hint() string {
 		Limit          int    `json:"limit"`
 		WindowHours    int    `json:"windowHours"`
 		ExistingBeadID string `json:"existingBeadId"`
+		ApprovalID     string `json:"approvalId"`
+		Approval       string `json:"approval"`
 	}
 	_ = json.Unmarshal(e.body, &doc)
 	switch {
@@ -167,6 +170,14 @@ func (e *hubActionError) hint() string {
 		return "another actor owns the release for this repository; report to the operator and stop, do not retry"
 	case e.status == http.StatusConflict && e.code == "commit-not-on-default-branch":
 		return "deploys run only from commits already on the default branch; merge the branch first or defer to a post-merge bead"
+	case e.status == http.StatusConflict && e.code == "approval-required":
+		if doc.ApprovalID != "" {
+			if doc.Approval == "rejected" || doc.Approval == "withdrawn" {
+				return fmt.Sprintf("approval %s was %s; escalate to a human rather than retrying", doc.ApprovalID, doc.Approval)
+			}
+			return fmt.Sprintf("approval %s is pending a human decision (dashboard or POST /api/v1/approvals/%s/decide); wait for a person to approve it, then retry", doc.ApprovalID, doc.ApprovalID)
+		}
+		return "this action requires a human approval card; escalate to a human"
 	}
 	return ""
 }
@@ -271,6 +282,7 @@ var supervisorActionBuilders = map[string]actionBuilder{
 	"pr merge":             buildPRMerge,
 	"pr update-branch":     buildPRUpdateBranch,
 	"pr closeout":          buildPRCloseout,
+	"pr ready":             buildPRReady,
 	"deploy run":           buildDeployRun,
 	"vault status":         buildVaultStatus,
 	"vault probe":          buildVaultProbe,
@@ -856,6 +868,43 @@ func buildPRCloseout(fs *pflag.FlagSet) func() (serverAction, error) {
 		}
 		return serverAction{method: http.MethodPost, path: repoPath(*hubRepo, "prs", n, "closeout"), body: body, render: func(raw []byte) string {
 			return fmt.Sprintf("closeout of #%s accepted", n)
+		}}, nil
+	}
+}
+
+func buildPRReady(fs *pflag.FlagSet) func() (serverAction, error) {
+	hubRepo := hubRepoFlag(fs)
+	headSHA := fs.String("head-sha", "", "head commit that must still be the PR's head (required)")
+	reason := fs.String("reason", "", "audited reason for marking the PR ready (required)")
+	bead := fs.String("bead", "", "bead id for this PR (optional; validated against branch)")
+	approval := fs.String("approval", "", "human-approved pr-ready approval card id (optional)")
+	return func() (serverAction, error) {
+		n, err := oneArg(fs, "PR number")
+		if err == nil {
+			n, err = prNumber(n)
+		}
+		if err != nil {
+			return serverAction{}, err
+		}
+		if err := requireFlags("hub-repo", *hubRepo, "head-sha", *headSHA, "reason", *reason); err != nil {
+			return serverAction{}, err
+		}
+		body := map[string]any{
+			"headSha": *headSHA,
+			"reason":  *reason,
+		}
+		if *bead != "" {
+			body["beadId"] = *bead
+		}
+		if *approval != "" {
+			body["approvalId"] = *approval
+		}
+		return serverAction{method: http.MethodPost, path: repoPath(*hubRepo, "prs", n, "ready"), body: body, render: func(raw []byte) string {
+			sha := jsonField[string](raw, "headSha")
+			if jsonField[bool](raw, "alreadyReady") {
+				return fmt.Sprintf("#%s was already ready at %s", n, sha)
+			}
+			return fmt.Sprintf("marked #%s ready at %s", n, sha)
 		}}, nil
 	}
 }

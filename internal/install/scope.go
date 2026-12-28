@@ -75,8 +75,8 @@ const RenderedPrefix = config.RenderedDirName + "/"
 // tiers.OverridePath as the override layer when it exists).
 //
 // The user scope holds the payload (payload.Entries), harness entries
-// included, plus the Gemini plugin wrappers of the supervisor and session
-// handoff skills (adapters.RenderUserGeminiSkills), the inlined Gemini plugin
+// included, plus the Gemini plugin wrappers of every core skill and workflow
+// (adapters.RenderUserGeminiSkills), the inlined Gemini plugin
 // and Pi persona agents (adapters.RenderUserGeminiAgents,
 // adapters.RenderUserPiAgents) and, for a Target with UserLayerDir, the agy
 // overlay agents of every registered repository whose rendered root exists
@@ -87,7 +87,7 @@ const RenderedPrefix = config.RenderedDirName + "/"
 // A Target with UserLayerDir also carries the user render: the core adapters
 // plus ~/.lotan/overlay (adapters.RenderRepoLayered with absolute pointers) under
 // RenderedPrefix, a global overlay formula landing in FormulasDir. The Gemini
-// supervisor wrappers and the user-scope Gemini/Pi persona agents are harness
+// plugin skill wrappers and the user-scope Gemini/Pi persona agents are harness
 // entries owned unconditionally; a rendered adapter is owned only while it
 // carries the generated marker. A user Target built by hand with an empty Root
 // names no core root and carries the payload bytes unrewritten.
