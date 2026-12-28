@@ -65,6 +65,10 @@ const sessionPruneAfter = 24 * time.Hour
 // securityPruneAfter.
 const SecurityPruneInterval = 24 * time.Hour
 
+// IncidentPruneInterval is how often a hub prunes the incident ledger
+// (hubstore.IncidentStore.PruneIncidents).
+const IncidentPruneInterval = 24 * time.Hour
+
 // securityPruneAfter is how long terminal security records stay in the store
 // before periodic pruning deletes them.
 const securityPruneAfter = 90 * 24 * time.Hour
@@ -132,6 +136,17 @@ type Options struct {
 	// Watch, when set, routes beadless WatchJobs to watcher runners and
 	// watch-capable workers (ServiceOptions.Watch); nil sends none.
 	Watch WatchRouter
+	// Incidents is the incident engine behind the incident action routes and
+	// the runners list (hubsupervisor.IncidentEngine); nil answers the action
+	// routes 503 and lists no runners. The incident reads need only Store.
+	Incidents IncidentBackend
+	// IncidentRetention sets how long the daily prune keeps resolved
+	// incidents, check runs and terminal notifications; a zero field takes
+	// the hubstore default.
+	IncidentRetention hubstore.IncidentRetention
+	// IncidentPruneTicks drives the prune of the incident ledger (tests); nil
+	// ticks every IncidentPruneInterval.
+	IncidentPruneTicks <-chan time.Time
 	// Trackers opens a hub repository's tracker, for the repo list's tracker
 	// health and the shared drains' progress and admission checks; nil
 	// reports no tracker health and refuses drain admission (503).
@@ -485,6 +500,7 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	}
 	if s.opts.Store != nil {
 		bg.Go(func() { s.pruneSecurityRecords(bgCtx) })
+		bg.Go(func() { s.pruneIncidents(bgCtx) })
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(l) }()
@@ -547,6 +563,32 @@ func (s *Server) pruneSecurityRecords(ctx context.Context) {
 			s.log.Warn("terminal security records could not be pruned", "err", err)
 		case n > 0:
 			s.log.Debug("pruned terminal security records", "count", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+		}
+	}
+}
+
+// pruneIncidents applies the incident retention (resolved and suppressed
+// incidents, old check runs, terminal notifications), once at start and then
+// on every tick, until ctx ends.
+func (s *Server) pruneIncidents(ctx context.Context) {
+	ticks := s.opts.IncidentPruneTicks
+	if ticks == nil {
+		t := time.NewTicker(IncidentPruneInterval)
+		defer t.Stop()
+		ticks = t.C
+	}
+	for {
+		res, err := s.opts.Store.PruneIncidents(ctx, s.auth.now().UTC(), s.opts.IncidentRetention)
+		switch {
+		case err != nil && ctx.Err() == nil:
+			s.log.Warn("the incident ledger could not be pruned", "err", err)
+		case res.Incidents+res.Checks+res.Notifications > 0:
+			s.log.Debug("pruned the incident ledger", "incidents", res.Incidents, "checks", res.Checks, "notifications", res.Notifications)
 		}
 		select {
 		case <-ctx.Done():
@@ -678,6 +720,14 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/repos/{repoId}/defects/{defectId}/retro", s.handleDefectRetro)
 	m.HandleFunc("GET /api/v1/repos/{repoId}/soaks", s.handleSoakList)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/rollback", s.handleRollback)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/incidents", s.handleIncidentList)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/incidents/{incidentId}", s.handleIncidentGet)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/incidents/{incidentId}/resolve", s.handleIncidentResolve)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/incidents/{incidentId}/suppress", s.handleIncidentSuppress)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/incidents/{incidentId}/remediate", s.handleIncidentRemediate)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/watcher/checks", s.handleWatcherChecks)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/watcher/run-check", s.handleWatcherRunCheck)
+	m.HandleFunc("GET /api/v1/watcher/runners", s.handleWatcherRunners)
 	if s.opts.DefectWebhooks != nil {
 		m.HandleFunc("POST /api/v1/defects/ingest/{source}", s.handleDefectIngest)
 	}

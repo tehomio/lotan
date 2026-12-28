@@ -342,6 +342,12 @@ func (r *watchRunner) matches(repoName, plugin string, tags []string) bool {
 	return true
 }
 
+// available is matches plus a free slot on a runner not held: the one
+// eligibility predicate Dispatch and AvailableRunners share.
+func (r *watchRunner) available(repoName, plugin string, tags []string) bool {
+	return r.matches(repoName, plugin, tags) && r.free() > 0
+}
+
 func (r *watchRunner) free() int {
 	if r.holdReason != "" {
 		return 0
@@ -367,6 +373,21 @@ func (d *WatchDispatcher) MatchingRunners(repoName, plugin string, tags []string
 	return n
 }
 
+// AvailableRunners counts the attached runners Dispatch could send a job
+// matching repoName, plugin and tags to now: matching, not held and with a
+// free slot.
+func (d *WatchDispatcher) AvailableRunners(repoName, plugin string, tags []string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	n := 0
+	for _, r := range d.runners {
+		if r.available(repoName, plugin, tags) {
+			n++
+		}
+	}
+	return n
+}
+
 // Dispatch sends req to the matching runner with the most free slots (ties by
 // client id) and returns the job's reference; ErrNoWatchRunner when none can
 // take it. The outcome arrives later on the outcome handler.
@@ -386,7 +407,7 @@ func (d *WatchDispatcher) Dispatch(_ context.Context, req WatchRequest) (WatchJo
 	d.mu.Lock()
 	var best *watchRunner
 	for _, r := range d.runners {
-		if !r.matches(req.RepoName, req.Plugin, req.Tags) || r.free() <= 0 {
+		if !r.available(req.RepoName, req.Plugin, req.Tags) {
 			continue
 		}
 		if best == nil || r.free() > best.free() || (r.free() == best.free() && r.r.ClientID < best.r.ClientID) {

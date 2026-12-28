@@ -27,11 +27,11 @@ const (
 
 var summaryLineBreaks = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ")
 
-// ScrubText removes terminal control sequences first (so escape codes cannot
+// ScrubText removes terminal control sequences (whole ANSI sequences, then stray control characters) first (so escape codes cannot
 // split a credential past the redactor), replaces exact known secrets (and
 // their base64 encodings), and applies redact.SecretsAndPII.
 func ScrubText(s string, secrets ...string) string {
-	s = term.ScrubTerminalText(strings.ToValidUTF8(s, ""))
+	s = strings.ToValidUTF8(term.ScrubTerminalText(term.StripEscapeSequences(s)), "")
 	if len(secrets) > 0 {
 		ordered := orderSecretsLongestFirst(secrets)
 		for _, sec := range ordered {
@@ -77,22 +77,34 @@ func ScrubEvidence(v any, secrets ...string) (evidenceJSON string, truncated boo
 	var decoded any
 	switch raw := v.(type) {
 	case []byte:
-		if d, ok := decodeSingleJSON(raw); ok {
+		// Strip escape sequences from the RAW bytes first: the JSON decoder
+		// rewrites an invalid-UTF-8 C1 introducer (0x9b CSI, 0x9d OSC) to
+		// U+FFFD, after which StripEscapeSequences can no longer see it and
+		// the sequence body ("31m") glues onto the next token.
+		clean := term.StripEscapeSequences(string(raw))
+		if d, ok := decodeSingleJSON([]byte(clean)); ok {
 			decoded = d
 		} else {
-			decoded = map[string]any{"raw": string(raw)}
+			decoded = map[string]any{"raw": clean}
 		}
 	case string:
 		if strings.TrimSpace(raw) == "" {
 			return "{}", false
 		}
-		if d, ok := decodeSingleJSON([]byte(raw)); ok {
+		clean := term.StripEscapeSequences(raw)
+		if d, ok := decodeSingleJSON([]byte(clean)); ok {
 			decoded = d
 		} else {
-			decoded = map[string]any{"raw": raw}
+			decoded = map[string]any{"raw": clean}
 		}
 	default:
-		b, err := json.Marshal(v)
+		// json.Marshal also rewrites raw C1 bytes to U+FFFD, so strip escape
+		// sequences from the strings (and map keys) of the common dynamic
+		// shapes before marshaling. Arbitrary structs are marshaled as-is:
+		// their string fields cannot be rewritten without reflection that
+		// would lose json tags, so callers must not put raw terminal bytes in
+		// struct fields (the built-in callers pass maps, slices and strings).
+		b, err := json.Marshal(stripEscapesDeep(v, 0))
 		if err != nil {
 			return `{"error":"marshal_failed"}`, false
 		}
@@ -172,6 +184,47 @@ func TruncateUTF8(s string, maxBytes int) string {
 		cut--
 	}
 	return s[:cut]
+}
+
+// stripEscapesDeep returns v with term.StripEscapeSequences applied to every
+// string (and map key) reachable through string, map[string]any, []any,
+// map[string]string and []string. Other values are returned unchanged.
+// Nesting beyond maxScrubDepth is left as-is: scrubJSONValue replaces it with
+// the placeholder anyway.
+func stripEscapesDeep(v any, depth int) any {
+	if depth > maxScrubDepth {
+		return v
+	}
+	switch val := v.(type) {
+	case string:
+		return term.StripEscapeSequences(val)
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, elem := range val {
+			out[term.StripEscapeSequences(k)] = stripEscapesDeep(elem, depth+1)
+		}
+		return out
+	case []any:
+		out := make([]any, len(val))
+		for i, elem := range val {
+			out[i] = stripEscapesDeep(elem, depth+1)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(val))
+		for k, elem := range val {
+			out[term.StripEscapeSequences(k)] = term.StripEscapeSequences(elem)
+		}
+		return out
+	case []string:
+		out := make([]string, len(val))
+		for i, elem := range val {
+			out[i] = term.StripEscapeSequences(elem)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func decodeSingleJSON(raw []byte) (any, bool) {

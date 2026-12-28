@@ -2,11 +2,13 @@ package hubsupervisor_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/watcher"
 )
@@ -106,4 +108,36 @@ func (n *fakeNotifier) got(kind string) []watcher.NotificationEvent {
 		}
 	}
 	return out
+}
+
+// resolveFailingStore fails every incident resolution.
+type resolveFailingStore struct{ hubstore.Store }
+
+var errResolveDown = errors.New("store down")
+
+func (resolveFailingStore) ResolveIncident(context.Context, string, string, string, time.Time) (hubstore.Incident, error) {
+	return hubstore.Incident{}, errResolveDown
+}
+
+// fakeApprovalsHook is the WatcherCoordinatorOptions.OnApprovalsChange hook
+// of a test that builds the coordinator before its server: bind sets the
+// publisher once the server exists, as hubcmd's late-read srv does.
+type fakeApprovalsHook struct {
+	mu sync.Mutex
+	fn func(hubRepoID string)
+}
+
+func (f *fakeApprovalsHook) bind(fn func(hubRepoID string)) {
+	f.mu.Lock()
+	f.fn = fn
+	f.mu.Unlock()
+}
+
+func (f *fakeApprovalsHook) changed(hubRepoID string) {
+	f.mu.Lock()
+	fn := f.fn
+	f.mu.Unlock()
+	if fn != nil {
+		fn(hubRepoID)
+	}
 }

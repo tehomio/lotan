@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/tehomio/lotan/internal/security"
 )
 
 // ParamType identifies the allowed JSON/TOML scalar or list type for one
@@ -89,7 +91,7 @@ func (s ParamSchema) Validate(params map[string]any) (map[string]any, error) {
 	}
 	for _, k := range sortedAnyKeys(params) {
 		if _, ok := s[k]; !ok {
-			return nil, fmt.Errorf("watcher: unknown parameter %q", k)
+			return nil, fmt.Errorf("watcher: unknown parameter %s", security.SafeIdentifier(k, 64))
 		}
 	}
 
@@ -143,10 +145,10 @@ func validateParamValue(key string, spec ParamSpec, raw any) (any, error) {
 		}
 		f := float64(n)
 		if spec.Min != nil && f < *spec.Min {
-			return nil, fmt.Errorf("watcher: param %q value %d is below min %v", key, n, *spec.Min)
+			return nil, fmt.Errorf("watcher: param %q is below min %v", key, *spec.Min)
 		}
 		if spec.Max != nil && f > *spec.Max {
-			return nil, fmt.Errorf("watcher: param %q value %d exceeds max %v", key, n, *spec.Max)
+			return nil, fmt.Errorf("watcher: param %q exceeds max %v", key, *spec.Max)
 		}
 		return n, nil
 
@@ -159,10 +161,10 @@ func validateParamValue(key string, spec ParamSpec, raw any) (any, error) {
 			return nil, fmt.Errorf("watcher: param %q must be a finite number", key)
 		}
 		if spec.Min != nil && f < *spec.Min {
-			return nil, fmt.Errorf("watcher: param %q value %v is below min %v", key, f, *spec.Min)
+			return nil, fmt.Errorf("watcher: param %q is below min %v", key, *spec.Min)
 		}
 		if spec.Max != nil && f > *spec.Max {
-			return nil, fmt.Errorf("watcher: param %q value %v exceeds max %v", key, f, *spec.Max)
+			return nil, fmt.Errorf("watcher: param %q exceeds max %v", key, *spec.Max)
 		}
 		return f, nil
 

@@ -36,13 +36,25 @@ type watchEnv struct {
 	notes   *fakeNotifier
 	tracker *fakeDoltTracker
 	sink    *fakeSink
+	// approvals is the coordinator's OnApprovalsChange hook, bound late.
+	approvals *fakeApprovalsHook
 }
 
 var watchStart = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 
 func newWatchEnv(t *testing.T, s hubsupervisor.WatcherSettings, quiet hubsupervisor.QuietHours) *watchEnv {
 	t.Helper()
+	return newWatchEnvOver(t, nil, s, quiet)
+}
+
+// newWatchEnvOver is newWatchEnv over the hub store wrapped by wrap (nil
+// keeps the bare store), e.g. in a hubserver.NotifyStore.
+func newWatchEnvOver(t *testing.T, wrap func(hubstore.Store) hubstore.Store, s hubsupervisor.WatcherSettings, quiet hubsupervisor.QuietHours) *watchEnv {
+	t.Helper()
 	st := newStore(t)
+	if wrap != nil {
+		st = wrap(st)
+	}
 	clock := &fakeClock{now: watchStart}
 	d := hubsupervisor.NewWatchDispatcher(hubsupervisor.WatchDispatcherOptions{Now: clock.Now})
 	notes := &fakeNotifier{name: "ops"}
@@ -55,8 +67,9 @@ func newWatchEnv(t *testing.T, s hubsupervisor.WatcherSettings, quiet hubsupervi
 		QuietHours: quiet, Plugins: reg, Store: st, Now: clock.Now,
 	})
 	tracker := newFakeDoltTracker("r1")
+	approvals := &fakeApprovalsHook{}
 	c, err := hubsupervisor.NewWatcherCoordinator(hubsupervisor.WatcherCoordinatorOptions{
-		Settings: s, Store: st, Dispatcher: d, Notifier: nh, Now: clock.Now,
+		Settings: s, Store: st, Dispatcher: d, Notifier: nh, Now: clock.Now, OnApprovalsChange: approvals.changed,
 		Beads: &hubsupervisor.DoltIncidentBeads{Repos: st, Trackers: func(hubstore.Repo) (hubsupervisor.IncidentBeadTracker, error) { return tracker, nil }},
 	})
 	if err != nil {
@@ -64,7 +77,7 @@ func newWatchEnv(t *testing.T, s hubsupervisor.WatcherSettings, quiet hubsupervi
 	}
 	sink := &fakeSink{}
 	host := newHost(t, hubsupervisor.Options{Incidents: c, Sink: sink, Now: clock.Now})
-	return &watchEnv{t: t, ctx: context.Background(), st: st, clock: clock, d: d, c: c, host: host, notes: notes, tracker: tracker, sink: sink}
+	return &watchEnv{t: t, ctx: context.Background(), st: st, clock: clock, d: d, c: c, host: host, notes: notes, tracker: tracker, sink: sink, approvals: approvals}
 }
 
 func (e *watchEnv) tick() {
@@ -811,12 +824,20 @@ func TestHeldTier1ResumesOnceItsHoldExpiresAndBackoffNeverOverflows(t *testing.T
 	})
 }
 
-func TestApprovedCardForMissingOrDisabledPlaybookFailsClosed(t *testing.T) {
+func TestApprovedCardForMissingOrDisabledPlaybookOrWatcherFailsClosed(t *testing.T) {
 	disabled := syncPlaybook()
 	disabled.Enabled = false
-	e := newWatchEnv(t, hubsupervisor.WatcherSettings{Remediations: map[string]hubsupervisor.WatchRemediation{"sync": disabled}}, hubsupervisor.QuietHours{})
-	r := attachWatchRunner(e.d, "run-1", repoID, inCluster, []string{"http"})
-	for _, playbook := range []string{"gone", "sync"} {
+	// "gone" (no such playbook) and "sync" (a disabled one) run under an
+	// enabled watcher so the playbook guards, not the watcher guard, refuse;
+	// "live" is an enabled playbook under `[watcher] enabled = false`.
+	enabled := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: true, Remediations: map[string]hubsupervisor.WatchRemediation{"sync": disabled}}, hubsupervisor.QuietHours{})
+	off := newWatchEnv(t, hubsupervisor.WatcherSettings{Enabled: false, Remediations: map[string]hubsupervisor.WatchRemediation{"live": syncPlaybook()}}, hubsupervisor.QuietHours{})
+	runners := []*fakeWatchRunner{attachWatchRunner(enabled.d, "run-1", repoID, inCluster, []string{"http"}), attachWatchRunner(off.d, "run-1", repoID, inCluster, []string{"http"})}
+	for _, c := range []struct {
+		playbook string
+		e        *watchEnv
+	}{{"gone", enabled}, {"sync", enabled}, {"live", off}} {
+		playbook, e := c.playbook, c.e
 		up, err := e.st.UpsertIncident(e.ctx, hubstore.Incident{HubRepoID: repoID, Fingerprint: "check:" + playbook, Source: playbook, SourceKind: "probe",
 			CheckName: playbook, Severity: "sev2", Title: playbook + " failing", LastSeenAt: watchStart})
 		if err != nil {
@@ -838,8 +859,10 @@ func TestApprovedCardForMissingOrDisabledPlaybookFailsClosed(t *testing.T) {
 			t.Fatalf("%s: action %s, incident %+v; want the action failed and the incident escalated to a bead", playbook, act.Status, in)
 		}
 	}
-	if n := len(r.jobs(watcher.JobKindRemediate)); n != 0 {
-		t.Fatalf("remediate jobs = %d; want none for a missing or disabled playbook", n)
+	for _, r := range runners {
+		if n := len(r.jobs(watcher.JobKindRemediate)); n != 0 {
+			t.Fatalf("remediate jobs = %d; want none for a missing or disabled playbook or watcher", n)
+		}
 	}
 }
 
@@ -971,15 +994,6 @@ func TestOpenIncidentGaugeReturnsToZeroWhenItsLastIncidentResolves(t *testing.T)
 	if got := openGauge(t, reader); got[key] != 0 {
 		t.Fatalf("open gauge = %v; want %s back to 0 once its last incident resolved", got, key)
 	}
-}
-
-// resolveFailingStore fails every incident resolution.
-type resolveFailingStore struct{ hubstore.Store }
-
-var errResolveDown = errors.New("store down")
-
-func (resolveFailingStore) ResolveIncident(context.Context, string, string, string, time.Time) (hubstore.Incident, error) {
-	return hubstore.Incident{}, errResolveDown
 }
 
 func TestWatcherOperatorSeamsReturnTheirFailures(t *testing.T) {

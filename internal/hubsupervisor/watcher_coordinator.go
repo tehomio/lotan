@@ -198,6 +198,7 @@ var _ WatcherStore = hubstore.Store(nil)
 type WatchJobDispatcher interface {
 	Dispatch(ctx context.Context, req WatchRequest) (WatchJobRef, error)
 	MatchingRunners(repoName, plugin string, tags []string) int
+	AvailableRunners(repoName, plugin string, tags []string) int
 	Sweep(ctx context.Context)
 	SetOutcomeHandler(fn func(ctx context.Context, o WatchOutcome))
 }
@@ -293,6 +294,10 @@ type WatcherCoordinatorOptions struct {
 	// Wake delivers a supervisor wake; Host sets it to its EmitWake when nil.
 	Wake    func(ctx context.Context, e supervisorflows.WakeException)
 	Metrics *telemetry.IncidentRecorder
+	// OnApprovalsChange is called with the repository after the coordinator
+	// opens or withdraws an incident-remediate card (the Hub's `approvals`
+	// SSE update); nil publishes nothing.
+	OnApprovalsChange func(hubRepoID string)
 	// Tick is Host's cadence for the coordinator; zero is DefaultWatcherTick.
 	Tick time.Duration
 	Now  func() time.Time
@@ -333,12 +338,35 @@ type patrolState struct {
 	fresh time.Time
 }
 
-// Errors of the operator seams (the run-check route).
+// Errors of the operator seams (the run-check and remediate routes).
 var (
 	// ErrCheckInFlight is returned by RunCheck while the check's previous
 	// job has not finished.
 	ErrCheckInFlight = errors.New("hubsupervisor: the check already has a job in flight")
+	// ErrRemediationParams marks a Remediate refusal: the parameters failed
+	// the playbook's allowlist.
+	ErrRemediationParams = errors.New("hubsupervisor: remediation parameters refused")
+	// ErrRemediationUnavailable marks a Remediate refusal: the incident has
+	// no enabled Tier 1 playbook or is no longer active.
+	ErrRemediationUnavailable = errors.New("hubsupervisor: incident is not remediable")
+	// ErrWatcherDisabled marks an operator-seam refusal while `[watcher]
+	// enabled = false`: the kill switch dispatches no WatchJob.
+	ErrWatcherDisabled = errors.New("hubsupervisor: the watcher is disabled")
+	// ErrIncidentResolved marks a suppress refusal: the incident is resolved.
+	ErrIncidentResolved = errors.New("hubsupervisor: incident is already resolved")
 )
+
+// taggedError keeps err's text and matches the sentinel tag under errors.Is.
+type taggedError struct {
+	err error
+	tag error
+}
+
+func (e taggedError) Error() string        { return e.err.Error() }
+func (e taggedError) Unwrap() error        { return e.err }
+func (e taggedError) Is(target error) bool { return target == e.tag }
+
+func tagged(tag, err error) error { return taggedError{err: err, tag: tag} }
 
 // AlertObservation is one push alert as the incident ledger records it.
 type AlertObservation struct {
@@ -902,6 +930,13 @@ func (c *WatcherCoordinator) episodeSince(ctx context.Context, inc hubstore.Inci
 	return err == nil && n > 0
 }
 
+// approvalsChanged publishes the approvals change of an incident card.
+func (c *WatcherCoordinator) approvalsChanged(hubRepoID string) {
+	if c.o.OnApprovalsChange != nil {
+		c.o.OnApprovalsChange(hubRepoID)
+	}
+}
+
 // withdrawPending withdraws inc's pending Tier 1 card and suppresses its
 // action, returning an awaiting incident to open.
 func (c *WatcherCoordinator) withdrawPending(ctx context.Context, inc hubstore.Incident, why string) {
@@ -912,8 +947,12 @@ func (c *WatcherCoordinator) withdrawPending(ctx context.Context, inc hubstore.I
 	now := c.now()
 	for _, a := range acts {
 		if a.ApprovalID != "" {
-			if err := c.o.Store.WithdrawApproval(ctx, a.ApprovalID, IncidentActor, why, now); err != nil && !errors.Is(err, hubstore.ErrApprovalNotPending) {
-				c.o.Log.Warn("watcher: withdrawing an incident card failed", "approval", a.ApprovalID, "err", err)
+			if err := c.o.Store.WithdrawApproval(ctx, a.ApprovalID, IncidentActor, why, now); err != nil {
+				if !errors.Is(err, hubstore.ErrApprovalNotPending) {
+					c.o.Log.Warn("watcher: withdrawing an incident card failed", "approval", a.ApprovalID, "err", err)
+				}
+			} else {
+				c.approvalsChanged(inc.HubRepoID)
 			}
 		}
 		a.Status, a.ErrorMessage, a.CompletedAt = actionSuppressed, why, &now
@@ -1128,7 +1167,7 @@ func changeCount(evidence string) int {
 // incident-remediate approval card (the default) or dispatches unattended.
 func (c *WatcherCoordinator) evaluateRemediation(ctx context.Context, inc hubstore.Incident, repo hubstore.Repo, playbook string, proposed map[string]any) {
 	pb, ok := c.o.Settings.Remediations[playbook]
-	if !ok || !pb.Enabled {
+	if !ok || !pb.Enabled || !c.o.Settings.Enabled {
 		return
 	}
 	err := c.gateRemediation(ctx, inc, repo, playbook, pb, proposed, IncidentActor)
@@ -1168,7 +1207,7 @@ func (c *WatcherCoordinator) gateRemediation(ctx context.Context, inc hubstore.I
 	if err != nil {
 		c.audit(ctx, inc.HubRepoID, actor, inc.IncidentID+":"+playbook, hubstore.AuditDenied, watcher.ScrubError(err))
 		c.event(ctx, inc, "comment", "Tier 1 "+playbook+" refused: parameters failed the allowlist", map[string]any{"error": watcher.ScrubError(err)})
-		return err
+		return tagged(ErrRemediationParams, err)
 	}
 	act := hubstore.IncidentAction{
 		ActionID: newWatchID(), IncidentID: inc.IncidentID, HubRepoID: inc.HubRepoID, Playbook: playbook, Plugin: pb.Plugin,
@@ -1193,7 +1232,17 @@ func (c *WatcherCoordinator) gateRemediation(ctx context.Context, inc hubstore.I
 		}
 	}
 	if pb.Unattended {
-		c.dispatchRemediation(ctx, inc, repo, pb, act)
+		err := c.dispatchRemediation(ctx, inc, repo, pb, act)
+		if errors.Is(err, ErrNoWatchRunner) {
+			if actor == IncidentActor {
+				c.failAction(ctx, inc, pb, act, "remediation not dispatched: "+err.Error())
+				return nil
+			}
+			// An admin's request that nothing can run is refused, not
+			// recorded: no action row (so no cooldown), no circuit, no
+			// escalation.
+			return err
+		}
 		return nil
 	}
 	c.requestApproval(ctx, inc, repo, pb, act)
@@ -1286,6 +1335,7 @@ func (c *WatcherCoordinator) requestApproval(ctx context.Context, inc hubstore.I
 			c.o.Log.Warn("watcher: opening an incident-remediate card failed", "incident", inc.IncidentID, "err", err)
 			return
 		}
+		c.approvalsChanged(inc.HubRepoID)
 	}
 	if existing, err := c.o.Store.GetIncidentActionByApproval(ctx, card.ApprovalID); err == nil {
 		act = existing
@@ -1311,18 +1361,31 @@ func (c *WatcherCoordinator) requestApproval(ctx context.Context, inc hubstore.I
 	c.notify(ctx, ev)
 }
 
+// remediationTags are the runner tags a Tier 1 job of pb must match.
+func (c *WatcherCoordinator) remediationTags(pb WatchRemediation) []string {
+	if len(pb.RunnerTags) > 0 {
+		return pb.RunnerTags
+	}
+	return c.o.Settings.Providers[pb.Provider].RunnerTags
+}
+
+// runnerFor reports whether a connected runner could take a job of playbook pb
+// for repo now: it matches, is not held and has a free slot, exactly what
+// Dispatch requires.
+func (c *WatcherCoordinator) runnerFor(repo hubstore.Repo, pb WatchRemediation) bool {
+	return c.o.Dispatcher != nil && c.o.Dispatcher.AvailableRunners(repo.RepoName, pb.Plugin, c.remediationTags(pb)) > 0
+}
+
 // dispatchRemediation sends the Tier 1 job; a send failure fails the action.
-func (c *WatcherCoordinator) dispatchRemediation(ctx context.Context, inc hubstore.Incident, repo hubstore.Repo, pb WatchRemediation, act hubstore.IncidentAction) {
+// A missing dispatcher or matching runner records nothing and returns an
+// error wrapping ErrNoWatchRunner for the caller to settle.
+func (c *WatcherCoordinator) dispatchRemediation(ctx context.Context, inc hubstore.Incident, repo hubstore.Repo, pb WatchRemediation, act hubstore.IncidentAction) error {
 	prov := c.o.Settings.Providers[pb.Provider]
 	var params map[string]any
 	_ = json.Unmarshal([]byte(act.ParamsJSON), &params)
-	tags := pb.RunnerTags
-	if len(tags) == 0 {
-		tags = prov.RunnerTags
-	}
+	tags := c.remediationTags(pb)
 	if c.o.Dispatcher == nil {
-		c.failAction(ctx, inc, pb, act, "no watch dispatcher is configured")
-		return
+		return fmt.Errorf("watcher: no watch dispatcher is configured: %w", ErrNoWatchRunner)
 	}
 	ref, err := c.o.Dispatcher.Dispatch(ctx, WatchRequest{
 		HubRepoID: inc.HubRepoID, RepoName: repo.RepoName, IncidentID: inc.IncidentID, Kind: watcher.JobKindRemediate,
@@ -1334,9 +1397,12 @@ func (c *WatcherCoordinator) dispatchRemediation(ctx context.Context, inc hubsto
 			Silence: c.silenceSpec(repo.RepoName, inc.Service, inc.CheckName),
 		},
 	})
+	if errors.Is(err, ErrNoWatchRunner) {
+		return fmt.Errorf("watcher: remediation not dispatched: %w", err)
+	}
 	if err != nil {
 		c.failAction(ctx, inc, pb, act, "remediation not dispatched: "+err.Error())
-		return
+		return nil
 	}
 	deadline := ref.DeadlineAt
 	act.Status, act.JobID, act.RunnerClientID, act.DeadlineAt = actionDispatched, ref.JobID, ref.ClientID, &deadline
@@ -1350,6 +1416,7 @@ func (c *WatcherCoordinator) dispatchRemediation(ctx context.Context, inc hubsto
 	}
 	c.audit(ctx, inc.HubRepoID, cmp.Or(act.Actor, IncidentActor), inc.IncidentID+":"+act.Playbook, hubstore.AuditOK, "dispatched job "+ref.JobID)
 	c.o.Metrics.RecordRemediation(ctx, inc.HubRepoID, act.Playbook, actionDispatched)
+	return nil
 }
 
 // failAction records a failed Tier 1 action, trips the circuit and escalates.
@@ -1463,6 +1530,15 @@ func (c *WatcherCoordinator) applyDecision(ctx context.Context, a hubstore.Appro
 		map[string]any{"approval_id": a.ApprovalID, "status": a.Status, "decided_by": a.DecidedBy})
 	pb, pbOK := c.o.Settings.Remediations[act.Playbook]
 	act.Actor = cmp.Or(a.DecidedBy, act.Actor)
+	if a.Status == hubstore.ApprovalApproved && !c.o.Settings.Enabled {
+		// The kill switch is off: an approval dispatches nothing.
+		why := "Tier 1 " + act.Playbook + " approved but the watcher is disabled"
+		act.Status, act.CompletedAt, act.ErrorMessage = actionFailed, &now, "watcher disabled"
+		_ = c.o.Store.UpsertIncidentAction(ctx, act)
+		c.audit(ctx, inc.HubRepoID, act.Actor, inc.IncidentID+":"+act.Playbook, hubstore.AuditDenied, why)
+		c.escalate(ctx, inc, why)
+		return
+	}
 	if a.Status == hubstore.ApprovalApproved && (!pbOK || !pb.Enabled) {
 		// The playbook was removed or disabled after the card opened: fail
 		// closed, no job.
@@ -1487,7 +1563,12 @@ func (c *WatcherCoordinator) applyDecision(ctx context.Context, a hubstore.Appro
 	}
 	act.Status = actionApproved
 	_ = c.o.Store.UpsertIncidentAction(ctx, act)
-	c.dispatchRemediation(ctx, inc, c.repoOf(ctx, inc.HubRepoID), pb, act)
+	if err := c.dispatchRemediation(ctx, inc, c.repoOf(ctx, inc.HubRepoID), pb, act); err != nil {
+		// The decided card cannot be retried: record the failure, audit it
+		// and escalate so a human takes over.
+		c.audit(ctx, inc.HubRepoID, act.Actor, inc.IncidentID+":"+act.Playbook, hubstore.AuditFailed, err.Error())
+		c.failAction(ctx, inc, pb, act, err.Error())
+	}
 }
 
 // escalate moves inc to Tier 2: one deduplicated bead (filed or updated) with
@@ -1832,11 +1913,14 @@ func (c *WatcherCoordinator) SuppressIncident(ctx context.Context, incidentID, a
 	if err != nil {
 		return inc, err
 	}
+	if inc.Status == incidentResolved {
+		return inc, tagged(ErrIncidentResolved, fmt.Errorf("watcher: incident %s is resolved", incidentID))
+	}
 	c.withdrawPending(ctx, inc, "incident suppressed")
 	if inc, err = c.o.Store.GetIncident(ctx, incidentID); err != nil {
 		return inc, err
 	}
-	inc.Status, inc.SuppressedBy, inc.UpdatedAt = incidentSuppressed, watcher.TruncateUTF8(cmp.Or(actor, "operator")+optNote(note), 256), c.now()
+	inc.Status, inc.SuppressedBy, inc.UpdatedAt = incidentSuppressed, watcher.TruncateUTF8(watcher.ScrubSummary(cmp.Or(actor, "operator")+optNote(note)), 256), c.now()
 	if err := c.o.Store.UpdateIncident(ctx, inc); err != nil {
 		return inc, err
 	}
@@ -1858,26 +1942,37 @@ func optNote(note string) string {
 func (c *WatcherCoordinator) Remediate(ctx context.Context, incidentID, actor string, params map[string]any) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.o.Settings.Enabled {
+		return ErrWatcherDisabled
+	}
 	inc, err := c.o.Store.GetIncident(ctx, incidentID)
 	if err != nil {
 		return err
 	}
 	chk, ok := c.o.Settings.Checks[inc.CheckName]
 	if !ok || chk.Remediation == "" {
-		return fmt.Errorf("watcher: incident %s has no Tier 1 playbook", incidentID)
+		return tagged(ErrRemediationUnavailable, fmt.Errorf("watcher: incident %s has no Tier 1 playbook", incidentID))
 	}
 	pb, ok := c.o.Settings.Remediations[chk.Remediation]
 	if !ok || !pb.Enabled {
-		return fmt.Errorf("watcher: playbook %q is not enabled", chk.Remediation)
+		return tagged(ErrRemediationUnavailable, fmt.Errorf("watcher: playbook %q is not enabled", chk.Remediation))
 	}
 	if !active(inc) {
-		return fmt.Errorf("watcher: incident %s is %s", incidentID, inc.Status)
+		return tagged(ErrRemediationUnavailable, fmt.Errorf("watcher: incident %s is %s", incidentID, inc.Status))
 	}
 	if _, err := pb.AllowedParams.Validate(params); err != nil {
 		c.audit(ctx, inc.HubRepoID, actor, inc.IncidentID+":"+chk.Remediation, hubstore.AuditDenied, watcher.ScrubError(err))
-		return err
+		return tagged(ErrRemediationParams, err)
 	}
 	pb.Unattended = true
+	// Refuse before anything is withdrawn or recorded when no runner can take
+	// the job (a held or full runner cannot): it must not set a cooldown, trip
+	// the circuit or touch the pending card. A runner lost between this check
+	// and the dispatch leaves the card withdrawn and the incident open, which
+	// a repeat request settles.
+	if repo := c.repoOf(ctx, inc.HubRepoID); !c.runnerFor(repo, pb) {
+		return fmt.Errorf("watcher: no connected runner matches playbook %q: %w", chk.Remediation, ErrNoWatchRunner)
+	}
 	if inc.Status == incidentAwaitingApproval {
 		// A held request leaves the pending card in place: only a request the
 		// gate would let through replaces it.
@@ -1891,6 +1986,16 @@ func (c *WatcherCoordinator) Remediate(ctx context.Context, incidentID, actor st
 	return c.gateRemediation(ctx, inc, c.repoOf(ctx, inc.HubRepoID), chk.Remediation, pb, params, actor)
 }
 
+// CheckRepo returns the hub repository of the configured check name, for the
+// run-check route's repository scope check.
+func (c *WatcherCoordinator) CheckRepo(ctx context.Context, name string) (string, bool) {
+	chk, ok := c.o.Settings.Checks[name]
+	if !ok || !chk.Enabled {
+		return "", false
+	}
+	return c.repoOf(ctx, chk.Repo).HubRepoID, true
+}
+
 // RunCheck dispatches check name now, whatever its schedule (the run-check
 // route). It returns ErrCheckInFlight while the check's previous job runs and
 // an error wrapping ErrNoWatchRunner when no dispatcher or matching runner
@@ -1898,6 +2003,9 @@ func (c *WatcherCoordinator) Remediate(ctx context.Context, incidentID, actor st
 func (c *WatcherCoordinator) RunCheck(ctx context.Context, name string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.o.Settings.Enabled {
+		return ErrWatcherDisabled
+	}
 	chk, ok := c.o.Settings.Checks[name]
 	if !ok || !chk.Enabled {
 		return fmt.Errorf("watcher: unknown or disabled check %q", name)
