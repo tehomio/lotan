@@ -443,7 +443,10 @@ through. Its layers resolve in this order (`internal/lifecycleconfig`): core
 scope, or the checkout in `tehomio/lotan`), then
 `~/.lotan/overlay/lifecycle.toml`, then optional committed
 `.agents/lifecycle.toml`, then `~/.lotan/overlay/repos/<key>/lifecycle.toml`,
-then the bead's `gate:*` and `handoff:*` labels. `deploy_adapter` is local-only
+then the bead's `gate:*` and `handoff:*` labels. A `renovate-fix` bead is never
+claimed under a merge: with no `gate:*` label the scheduler claims it as
+`gate:ready-pr`, and one labelled `gate:merged-pr` is refused at claim (local
+and hub-lease runs alike). `deploy_adapter` is local-only
 in user lifecycle layers (`"deploy"`, or the legacy alias
 `".agents/overlay/deploy"` with a warning; resolves to `<RepoLayerDir>/deploy`,
 which must be a directory; warned and ignored if committed). The two user files
@@ -1158,6 +1161,22 @@ A green major PR, or one that hits a guardrail, whose hub approval card exists
 raises no escalation wake: the card is the one place the operator sees it. Only
 when no card could be ensured (no approvals surface, or the hub refused) does the
 flow fall back to the `renovate-major-approval` or `renovate-guardrail` wake.
+Failing Renovate PRs file `no-spec` + `renovate-fix` + `gate:ready-pr` beads so
+workers stop at green checks and never merge; the Renovate flow handles merging
+under its own rules, and supervisor bead creation automatically adds
+`gate:ready-pr` (and refuses `gate:merged-pr`) on any `renovate-fix` bead. Major
+updates only auto-merge under `auto_merge_majors = true` when the repository
+does not deploy on merge, every changed file is a recognised library-dependency
+manifest/lockfile (or toolchain version / `.github/workflows/*` file), and no
+stateful/live component token matches; anything else (container images, compose,
+Helm, Kubernetes/GitOps, Terraform, migrations, unknown or unreadable files)
+always requires a human `renovate-merge` approval card. On both the hub and
+local/hub-connected watches, Renovate merges (automatic and approved
+`renovate-merge` cards) are also held whenever `release_hold`, `deploy_hold`, an
+active deploy soak, or any non-terminal post-merge release run (`rolling_out`,
+`soaking`, `updating_fleet`, `rolling_back`, `needs_human`, `fixing`,
+`retrying`) affecting the repository is active, failing closed when that state
+cannot be read.
 
 ### Supervisor chores
 

@@ -556,6 +556,21 @@ func optionalString(key string, layers []layer) Point[*string] {
 	return out
 }
 
+// GateLabel returns the terminal-gate token if label is in the exact
+// "gate:<token>" form that labelChoices and resolveChoice accept (exact
+// lowercase "gate:" prefix, no surrounding whitespace, and a known
+// terminal_gate token).
+func GateLabel(label string) (string, bool) {
+	token, ok := strings.CutPrefix(label, "gate:")
+	if !ok {
+		return "", false
+	}
+	if _, valid := gateRank[token]; !valid {
+		return "", false
+	}
+	return token, true
+}
+
 func labelChoices(labels []string) (map[string]string, error) {
 	out := make(map[string]string)
 	for _, label := range labels {
