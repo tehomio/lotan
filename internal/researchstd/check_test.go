@@ -50,9 +50,24 @@ func keys(fs []researchstd.Finding) []key {
 	return out
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan standards` cross-suite integrity and staleness subcommand family
 func TestEmbeddedCatalogLoads(t *testing.T) {
-	if _, err := researchstd.Load(); err != nil {
+	cat, err := researchstd.Load()
+	if err != nil {
 		t.Fatalf("Load: %v", err)
+	}
+	wantDomains := []string{researchstd.DomainSkill, researchstd.DomainPersona, researchstd.DomainContext, researchstd.DomainSpec}
+	if !slices.Equal(researchstd.Domains, wantDomains) {
+		t.Fatalf("Domains = %v, want %v", researchstd.Domains, wantDomains)
+	}
+	for _, id := range []string{"iso:29148", "ietf:rfc8174", "mavin:ears", "adzic:sbe", "evans:ddd", "fowler:sdd", "openspec:spec"} {
+		src, ok := cat.Source(id)
+		if !ok || src.Status != researchstd.StatusActive || !slices.Contains(src.Domains, researchstd.DomainSpec) {
+			t.Errorf("spec source %q = %+v (ok=%v), want active source in spec domain", id, src, ok)
+		}
+	}
+	if src, ok := cat.Source("chroma:context-rot"); !ok || !slices.Contains(src.Domains, researchstd.DomainSpec) {
+		t.Errorf("chroma:context-rot = %+v (ok=%v), want spec domain included", src, ok)
 	}
 }
 

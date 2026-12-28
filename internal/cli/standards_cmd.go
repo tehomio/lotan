@@ -1,5 +1,5 @@
 // The offline `standards` command family: status and check over the shared
-// research registry and the three embedded domain manifests.
+// research registry and the four embedded domain manifests.
 //
 // The blank line below keeps this header out of package-doc position:
 // main.go owns this package's doc comment.
@@ -17,6 +17,7 @@ import (
 	"github.com/tehomio/lotan/internal/personastd"
 	"github.com/tehomio/lotan/internal/researchstd"
 	"github.com/tehomio/lotan/internal/skillstd"
+	"github.com/tehomio/lotan/internal/specstd"
 )
 
 const (
@@ -57,7 +58,7 @@ func runStandardsSubcommand(argv []string, opts options, stdout, stderr io.Write
 	return exitUsage
 }
 
-// builtinSuites describes the three embedded domain manifests to
+// builtinSuites describes the four embedded domain manifests to
 // researchstd.Check.
 func builtinSuites() ([]researchstd.DomainSuite, error) {
 	sk, err := skillstd.Builtin()
@@ -69,6 +70,10 @@ func builtinSuites() ([]researchstd.DomainSuite, error) {
 		return nil, err
 	}
 	cx, err := contextstd.Builtin()
+	if err != nil {
+		return nil, err
+	}
+	sp, err := specstd.Builtin()
 	if err != nil {
 		return nil, err
 	}
@@ -91,6 +96,7 @@ func builtinSuites() ([]researchstd.DomainSuite, error) {
 			return r.ID, r.Sources, !r.Suppressed
 		}),
 		cx.Suite(),
+		sp.Suite(),
 	}, nil
 }
 
@@ -187,9 +193,9 @@ func standardsStatusText(d standardsStatusDoc) string {
 		if s.Stale {
 			flag = " STALE"
 		}
-		fmt.Fprintf(&b, "  %-26s %-10s reviewed %s (%d days)  skill=%d persona=%d context=%d%s\n",
+		fmt.Fprintf(&b, "  %-26s %-10s reviewed %s (%d days)  skill=%d persona=%d context=%d spec=%d%s\n",
 			s.ID, s.Status, s.ReviewedAt, s.AgeDays,
-			s.CitingRules[researchstd.DomainSkill], s.CitingRules[researchstd.DomainPersona], s.CitingRules[researchstd.DomainContext], flag)
+			s.CitingRules[researchstd.DomainSkill], s.CitingRules[researchstd.DomainPersona], s.CitingRules[researchstd.DomainContext], s.CitingRules[researchstd.DomainSpec], flag)
 	}
 	return b.String()
 }
@@ -266,7 +272,7 @@ func standardsUsage(w io.Writer) {
        %[1]s standards check [--json]
 
 Report the review freshness and per-domain citation counts of the research
-sources behind the skill, persona and context standards (status), and verify
+sources behind the skill, persona, context and spec standards (status), and verify
 that every rule cites an active source and no active source is orphaned (check).
 Both read only the catalog and manifests compiled into the binary.
 --json is accepted before the subcommand (%[1]s --json standards ...) and after

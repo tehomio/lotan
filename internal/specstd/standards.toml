@@ -1,0 +1,258 @@
+# Built-in Shachar OpenSpec specification standards, compiled into the binary.
+# A repository overlay (.agents/spec-standards.toml) may tighten limits,
+# promote or suppress unlocked warnings, and customize waiver_categories; see
+# load.go. Rules cite source IDs from internal/researchstd/sources.toml; the
+# loader hydrates the cited sources from that registry.
+
+schema_version = 1
+standards_version = "2026.12"
+
+waiver_categories = [
+  "external-repo:",
+  "ci-workflow:",
+  "infra-or-deploy:",
+  "non-runtime-doc:",
+  "meta-or-migration:",
+]
+
+[limits]
+# Path depth relative to openspec/specs/: <domain>/<capability>/spec.md (2)
+# through <domain>/<sub1>/<sub2>/<capability>/spec.md (4).
+min_path_depth = 2
+max_path_depth = 4
+max_spec_lines = 500
+max_requirements_per_spec = 30
+max_requirement_chars = 500
+max_readme_bytes = 24576
+max_file_bytes = 1048576
+
+# ---- machine rules, locked errors ----
+
+[[rules]]
+id = "sections-required"
+category = "structure"
+mode = "machine"
+severity = "error"
+locked = true
+summary = "Every canonical spec file has a non-empty ## Purpose section and a ## Requirements section (ignoring fenced code blocks)."
+rationale = "A specification without stated purpose and normative requirements cannot serve as a verifiable contract."
+sources = ["openspec:spec", "iso:29148"]
+check = "sections-required"
+
+[[rules]]
+id = "requirement-title-unique"
+category = "structure"
+mode = "machine"
+severity = "error"
+locked = true
+summary = "No canonical spec file defines duplicate normalized ### Requirement: <Title> headings."
+rationale = "Duplicate requirement titles create ambiguous traceability targets and silently mask uncovered requirements."
+sources = ["openspec:spec", "iso:29148"]
+check = "requirement-title-unique"
+
+[[rules]]
+id = "scenario-required"
+category = "structure"
+mode = "machine"
+severity = "error"
+locked = true
+summary = "Every ### Requirement: has at least one #### Scenario: block."
+rationale = "Concrete behavioral scenarios turn requirement statements into testable, falsifiable oracles."
+sources = ["openspec:spec", "adzic:sbe"]
+check = "scenario-required"
+
+[[rules]]
+id = "links-valid"
+category = "structure"
+mode = "machine"
+severity = "error"
+locked = true
+summary = "Every relative Markdown link in a spec resolves to an existing file inside the repository root."
+rationale = "Broken specification links sever cross-references and hide referenced contracts."
+sources = ["openspec:spec", "fowler:sdd"]
+check = "links-valid"
+
+[[rules]]
+id = "path-leak"
+category = "hygiene"
+mode = "machine"
+severity = "error"
+locked = true
+summary = "Committed specs contain no machine-local absolute paths (/home/..., /Users/..., C:\\...)."
+rationale = "Machine-local paths are non-portable and leak workstation details into shared specifications."
+sources = ["iso:29148"]
+check = "path-leak"
+
+[[rules]]
+id = "secret-leak"
+category = "hygiene"
+mode = "machine"
+severity = "error"
+locked = true
+summary = "Committed specs contain no PEM private-key headers or token-shaped static credentials."
+rationale = "Specifications describe behavioral contracts and must never embed credentials or private keys."
+sources = ["iso:29148"]
+check = "secret-leak"
+
+[[rules]]
+id = "path-kebab-case"
+category = "taxonomy"
+mode = "machine"
+severity = "error"
+locked = true
+summary = "Every directory segment under openspec/specs/ is lowercase kebab-case."
+rationale = "Uniform kebab-case paths keep spec references canonical and portable across filesystems and tooling."
+sources = ["openspec:spec", "evans:ddd"]
+check = "path-kebab-case"
+
+# ---- machine rules, advisory (warning) ----
+
+[[rules]]
+id = "rfc2119-keyword"
+category = "clarity"
+mode = "machine"
+severity = "warning"
+locked = false
+summary = "Each requirement statement includes an uppercase RFC 2119 / RFC 8174 normative keyword (SHALL, MUST, SHOULD, or MAY)."
+rationale = "Uppercase BCP 14 keywords distinguish binding obligations from informative commentary."
+sources = ["ietf:rfc8174", "iso:29148"]
+check = "rfc2119-keyword"
+
+[[rules]]
+id = "scenario-markers-bold"
+category = "clarity"
+mode = "machine"
+severity = "warning"
+locked = false
+summary = "Scenario step bullets use bold markers (- **GIVEN**, - **WHEN**, - **THEN**, - **AND**)."
+rationale = "Consistent bold BDD step markers make scenarios scannable for both humans and automated parsers."
+sources = ["openspec:spec", "adzic:sbe"]
+check = "scenario-markers-bold"
+
+[[rules]]
+id = "requirement-length"
+category = "clarity"
+mode = "machine"
+severity = "warning"
+locked = false
+summary = "Each requirement statement body (excluding scenarios) stays within max_requirement_chars."
+rationale = "Oversized requirement prose usually hides multiple compound obligations that should be split."
+sources = ["mavin:ears", "iso:29148"]
+check = "requirement-length"
+
+[[rules]]
+id = "spec-monolith-size"
+category = "taxonomy"
+mode = "machine"
+severity = "warning"
+locked = false
+summary = "Each spec file stays within max_spec_lines and max_requirements_per_spec."
+rationale = "Monolithic specs mix unrelated subdomains and degrade LLM recall through context rot."
+sources = ["evans:ddd", "chroma:context-rot"]
+check = "spec-monolith-size"
+
+[[rules]]
+id = "taxonomy-depth"
+category = "taxonomy"
+mode = "machine"
+severity = "warning"
+locked = false
+summary = "Spec paths under openspec/specs/ have directory depth within [min_path_depth, max_path_depth]."
+rationale = "Bounded hierarchy depth avoids both flat dumping grounds and over-nested directory trees."
+sources = ["evans:ddd", "openspec:spec"]
+check = "taxonomy-depth"
+
+[[rules]]
+id = "taxonomy-leaf-only"
+category = "taxonomy"
+mode = "machine"
+severity = "warning"
+locked = false
+summary = "A directory holding spec.md contains no descendant spec.md files."
+rationale = "Leaf-only placement keeps ownership unambiguous when a domain splits into subdomains."
+sources = ["evans:ddd", "openspec:spec"]
+check = "taxonomy-leaf-only"
+
+[[rules]]
+id = "readme-bloat"
+category = "taxonomy"
+mode = "machine"
+severity = "warning"
+locked = false
+summary = "Domain README.md files under openspec/specs/ stay within max_readme_bytes and avoid append-only Later delta: logs."
+rationale = "A domain README is a concise index; historical delta prose belongs in openspec/changes/archive/."
+sources = ["chroma:context-rot", "fowler:sdd"]
+check = "readme-bloat"
+
+[[rules]]
+id = "waiver-category"
+category = "traceability"
+mode = "machine"
+severity = "warning"
+locked = false
+summary = "Each audited spec waiver reason begins with one of the configured waiver_categories tokens."
+rationale = "Categorized waivers make non-testable exclusions explicit, auditable, and easy to review."
+sources = ["fowler:sdd", "iso:29148"]
+check = "waiver-category"
+
+# ---- rubric criteria ----
+
+[[rules]]
+id = "ears-clarity"
+category = "clarity"
+mode = "rubric"
+severity = "warning"
+locked = false
+summary = "Requirements follow clear EARS trigger-response or ubiquitous patterns without ambiguous conditionals."
+rationale = "Structured requirement syntax removes passive voice, hidden preconditions, and fuzzy triggers."
+sources = ["mavin:ears", "iso:29148"]
+
+[[rules]]
+id = "requirement-atomicity"
+category = "clarity"
+mode = "rubric"
+severity = "warning"
+locked = false
+summary = "Each requirement expresses a single cohesive obligation rather than bundling unrelated behaviors."
+rationale = "Atomic requirements trace cleanly to focused tests and isolate specification drift."
+sources = ["iso:29148", "mavin:ears"]
+
+[[rules]]
+id = "contract-not-implementation"
+category = "clarity"
+mode = "rubric"
+severity = "warning"
+locked = false
+summary = "Specifications state observable contracts and exclude internal types, host IPs, ports, sizing, or secret paths."
+rationale = "Implementation-free requirements stay stable across refactors and remain verifiable at public boundaries."
+sources = ["iso:29148", "evans:ddd"]
+
+[[rules]]
+id = "scenario-completeness"
+category = "clarity"
+mode = "rubric"
+severity = "warning"
+locked = false
+summary = "Scenarios cover both happy paths and critical failure, refusal, or boundary conditions."
+rationale = "Testing only the nominal path leaves error contracts and edge cases unspecified."
+sources = ["adzic:sbe", "iso:29148"]
+
+[[rules]]
+id = "domain-cohesion"
+category = "taxonomy"
+mode = "rubric"
+severity = "warning"
+locked = false
+summary = "Requirements grouped in one spec belong to a single cohesive bounded-context capability."
+rationale = "Cohesive capability specs minimize cross-cutting churn and give agents a focused unit to load."
+sources = ["evans:ddd", "chroma:context-rot"]
+
+[[rules]]
+id = "truthful-test-binding"
+category = "traceability"
+mode = "rubric"
+severity = "warning"
+locked = false
+summary = "Bound tests genuinely exercise the referenced requirement's observable contract rather than asserting trivial proxies."
+rationale = "Spec-anchored development only prevents drift when linked tests actually fail if the contract breaks."
+sources = ["fowler:sdd", "adzic:sbe"]

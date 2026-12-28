@@ -12,7 +12,7 @@ func TestStandardsCheckCleanOnBuiltinManifests(t *testing.T) {
 		t.Fatalf("text: code=%d out=%q err=%q", code, out, errs)
 	}
 	code, doc := bothJSON(t, 2, "standards", "check")
-	if code != exitOK || doc["schema"] != standardsCheckSchema || doc["valid"] != true || len(doc["domains"].([]any)) != 3 {
+	if code != exitOK || doc["schema"] != standardsCheckSchema || doc["valid"] != true || len(doc["domains"].([]any)) != 4 {
 		t.Fatalf("json: code=%d doc=%v", code, doc)
 	}
 }
@@ -38,13 +38,13 @@ func TestStandardsStatusReportsStaleness(t *testing.T) {
 		}
 	}
 	counts := first["citing_rules"].(map[string]any)
-	for _, k := range []string{"skill", "persona", "context"} {
+	for _, k := range []string{"skill", "persona", "context", "spec"} {
 		if _, ok := counts[k]; !ok || first["id"] == "" || first["reviewed_at"] == "" || first["status"] == "" || first["stale"] != true {
 			t.Fatalf("source row incomplete: %v", first)
 		}
 	}
 	// Staleness is advisory: it never changes the exit code.
-	if code, out, _ := runCapture(t, "standards", "status"); code != exitOK || !strings.Contains(out, "STALE") {
+	if code, out, _ := runCapture(t, "standards", "status"); code != exitOK || !strings.Contains(out, "STALE") || !strings.Contains(out, "spec=") {
 		t.Fatalf("text: code=%d out=%q", code, out)
 	}
 	if code, out, _ := runCapture(t, "standards", "check"); code != exitOK || !strings.Contains(out, "stale-source") {
