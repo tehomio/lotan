@@ -278,7 +278,7 @@ func (s *Scheduler) requestHandoff(p *throttlePass, t HandoffTarget) error {
 		return nil
 	}
 	text, reason, detail := handoffAsk(t, pct, level, run.BeadID, p.orders.GraceSeconds)
-	if err := s.Mux.WriteChars(*run.PaneID, text); err != nil {
+	if err := s.deliverPaneMessage(run, *run.PaneID, steerKindHandoff, text); err != nil {
 		p.report.Errors = append(p.report.Errors, run.RunID+": could not request handoff: "+err.Error())
 		return nil
 	}

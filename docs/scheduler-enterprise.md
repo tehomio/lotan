@@ -2148,7 +2148,9 @@ The Hub `HubService.PaneDigest` gRPC RPC, and `GET /api/v1/clients/{clientId}/pa
 over HTTP, ask a conductor for the screen state of its panes. The conductor reads each
 pane's screen from its local multiplexer (`herdr-core`, `tmux` or `zellij`; `headless`
 returns none), hashes it locally to a lowercase SHA-256 hex digest, and discards the
-raw text. Each entry carries the pane id, the digest and a `pending_question` flag, so
+raw text. A run driven by an ACP worker whose `worker-heartbeat.json` matches the run's
+spawn token is digested from the heartbeat's `state_digest` instead, with no screen read. A
+lost run, or one holding no pane, has an empty digest. Each entry carries the pane id, the digest and a `pending_question` flag, so
 raw screen text never crosses the Hub. Both routes require the bearer token. A conductor
 that predates the RPC answers `unsupported`, which maps to gRPC `Unimplemented` and
 HTTP `501`; the unblock flow then degrades for that client without failing the tick.

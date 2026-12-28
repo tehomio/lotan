@@ -240,6 +240,24 @@ as `LOTAN_AGY_FAMILY`.
   (`internal/cli/vault_cmd.go`) calls `RequestVaultProbe` with
   `$LOTAN_HUB_LEASE` and the run directory. It refuses every other `vault`
   subcommand because seeding stays supervisor- and server-only.
+- **Scheduler to ACP worker.** A `lotan worker` that drives its harness over
+  ACP (`internal/worker/acp_runner.go`) shows a stream in its pane, not the
+  agent's input line, so the scheduler does not type into it. While the run
+  directory holds a `worker-acp.json` marker (schema `lotan.worker.acp/v1`)
+  for the run's spawn token and a live pid, `deliverPaneMessage`
+  (`internal/scheduler/deliver.go`) writes each scheduler message, the stale
+  brief, the sync and rebase notices, review-loop feedback and the usage
+  handoff request, as an atomic 0600 `steer-<id>.json` (schema
+  `lotan.worker.steer/v1`, `kind` `brief`, `refresh`, `review` or
+  `handoff`). The worker polls the run directory, claims each file by rename
+  to `.acked` (`ClaimSteerFilesN`, at most 32 per pass) and steers its text
+  into the session. Every other run is typed into with `Mux.WriteChars`. The
+  worker also keeps `worker-heartbeat.json` (schema
+  `lotan.worker.heartbeat/v1`) current. The hub's `PaneDigest`
+  (`internal/hubclient/actions.go`) hashes that heartbeat's `state_digest`
+  when it matches the run's spawn token, with no screen read (a headless
+  pane has no screen), and otherwise hashes the pane screen read through the
+  multiplexer. A lost run, or one holding no pane, has an empty digest.
 - **Fleet version target.** `RegisterResponse`, the `Connect` stream and the
   `SupervisorConnect` stream can carry a `FleetTarget`: a release version
   only, plus direction (up or rollback), a per-host-group generation, an
@@ -2145,6 +2163,12 @@ unavailable instead of running the agent unsandboxed.
 
 ### Warn and continue
 
+- **Scheduler pane messages.** A message that cannot reach a run, because
+  its pane went away or its steer file could not be written (a
+  scheduler-family error), becomes a report error and never fails the tick;
+  review feedback is retried next tick. A failed steer write never falls back
+  to typing, since keystrokes would land in the ACP worker's stream pane and
+  not reach the agent.
 - **Hub connection.** `internal/hubclient` costs one warning per outage and
   reconnects with capped exponential backoff. Mirror write errors warn once and
   continue. It never blocks ticks and never changes their exit code.
