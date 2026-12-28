@@ -1,7 +1,6 @@
 package scheduler
 
 import (
-	"errors"
 	"syscall"
 
 	"github.com/tehomio/lotan/internal/errs"
@@ -17,14 +16,14 @@ const (
 	steerKindHandoff = "handoff"
 )
 
-// acpPIDAlive reports whether pid names a live process. A variable so tests
-// can stand in for the process table.
+// acpPIDAlive reports whether pid names a live process of this user (the
+// worker runs as the scheduler's user, so EPERM means a reused pid). A
+// variable so tests can stand in for the process table.
 var acpPIDAlive = func(pid int) bool {
 	if pid <= 1 {
 		return false
 	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	return syscall.Kill(pid, 0) == nil
 }
 
 // deliverPaneMessage sends one scheduler message to run's worker.
@@ -45,7 +44,7 @@ func (s *Scheduler) deliverPaneMessage(run model.RunState, paneID, kind, text st
 		return s.Mux.WriteChars(paneID, text)
 	}
 	if _, err := worker.WriteSteerFile(runDir, kind, text); err != nil {
-		return errs.Wrap(errs.KindScheduler, err, "could not write a steer file for %s: %v", run.RunID, err)
+		return errs.Wrap(errs.KindScheduler, err, "could not write a steer file for %s", run.RunID)
 	}
 	return nil
 }

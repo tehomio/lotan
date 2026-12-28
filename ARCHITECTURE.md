@@ -255,8 +255,9 @@ as `LOTAN_AGY_FAMILY`.
   worker also keeps `worker-heartbeat.json` (schema
   `lotan.worker.heartbeat/v1`) current. The hub's `PaneDigest`
   (`internal/hubclient/actions.go`) hashes that heartbeat's `state_digest`
-  when it matches the run's spawn token, with no screen read and even with no
-  pane, and otherwise hashes the pane screen read through the multiplexer.
+  when it matches the run's spawn token, with no screen read (a headless
+  pane has no screen), and otherwise hashes the pane screen read through the
+  multiplexer. A lost run, or one holding no pane, has an empty digest.
 - **Fleet version target.** `RegisterResponse`, the `Connect` stream and the
   `SupervisorConnect` stream can carry a `FleetTarget`: a release version
   only, plus direction (up or rollback), a per-host-group generation, an

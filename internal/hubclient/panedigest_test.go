@@ -21,10 +21,11 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// TestPaneDigestPrefersTheACPHeartbeatOfTheRunsSpawn: a run whose ACP worker
-// heartbeat names its spawn reports the heartbeat's state digest without its
-// screen being read, pane or no pane; a heartbeat of another spawn falls back
-// to the screen.
+// TestPaneDigestPrefersTheACPHeartbeatOfTheRunsSpawn: a run holding a pane
+// whose ACP worker heartbeat names its spawn reports the heartbeat's state
+// digest without its screen being read; a heartbeat of another spawn falls
+// back to the screen; a run without a pane, or lost, has an empty digest
+// even with a matching heartbeat.
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestPaneDigestPrefersTheACPHeartbeatOfTheRunsSpawn(t *testing.T) {
 	f := newFixture(t)
@@ -34,6 +35,9 @@ func TestPaneDigestPrefersTheACPHeartbeatOfTheRunsSpawn(t *testing.T) {
 	f.record("run-3", events.RunSpawned, map[string]any{"pane_id": "t4", "spawn": "s-3"}, events.ActorScheduler)
 	f.record("run-4", events.RunClaimed, map[string]any{"bead": "t-4", "title": "t-4", "domain": "alpha"}, events.ActorScheduler)
 	f.record("run-4", events.RunSpawned, map[string]any{"pane_id": "", "spawn": "s-4"}, events.ActorScheduler)
+	f.record("run-5", events.RunClaimed, map[string]any{"bead": "t-5", "title": "t-5", "domain": "alpha"}, events.ActorScheduler)
+	f.record("run-5", events.RunSpawned, map[string]any{"pane_id": "t5", "spawn": "s-5"}, events.ActorScheduler)
+	f.record("run-5", events.RunLost, map[string]any{"reason": "pane no longer exists"}, events.ActorScheduler)
 
 	heartbeat := func(run, spawn string, seq uint64) string {
 		t.Helper()
@@ -45,7 +49,8 @@ func TestPaneDigestPrefersTheACPHeartbeatOfTheRunsSpawn(t *testing.T) {
 	}
 	run2 := heartbeat("run-2", "s-2", 7)
 	heartbeat("run-3", "s-old", 3) // a previous wrapper's heartbeat
-	run4 := heartbeat("run-4", "s-4", 1)
+	heartbeat("run-4", "s-4", 1)
+	heartbeat("run-5", "s-5", 2) // the final heartbeat a lost run left behind
 
 	screens := map[string]string{"t3": "screen of t3", "t4": "screen of t4"}
 	var mu sync.Mutex
@@ -66,7 +71,8 @@ func TestPaneDigestPrefersTheACPHeartbeatOfTheRunsSpawn(t *testing.T) {
 		{RunId: "run-1", PendingQuestion: true},
 		{RunId: "run-2", PaneId: "t3", Sha256: sha256Hex(run2)},
 		{RunId: "run-3", PaneId: "t4", Sha256: sha256Hex(screens["t4"])},
-		{RunId: "run-4", Sha256: sha256Hex(run4)},
+		{RunId: "run-4"},
+		{RunId: "run-5"},
 	}}
 	if !proto.Equal(res, want) {
 		t.Fatalf("PaneDigest = %v, want %v", res, want)

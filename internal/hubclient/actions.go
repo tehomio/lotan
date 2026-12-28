@@ -430,12 +430,13 @@ const paneReadTimeout = 2 * time.Second
 // runs in runIDs when it is non-empty): the pane it owns, a lowercase hex
 // SHA-256 progress digest and whether the run has a pending question.
 //
-// A run whose <RunDir>/worker-heartbeat.json is an ACP worker's heartbeat for
-// the run's spawn token, with a state digest, digests that state digest and
-// its screen is not read, pane or no pane (a headless ACP worker has none).
-// Otherwise the digest hashes the pane's screen; a run without a pane, or
-// whose screen is empty or unreadable, has an empty digest. Panes are read
-// concurrently, each bounded by paneReadTimeout.
+// A lost run, or one without a pane, has an empty digest; its entry still
+// reports a pending question. Otherwise a run whose
+// <RunDir>/worker-heartbeat.json is an ACP worker's heartbeat for the run's
+// spawn token, with a state digest, digests that state digest and its screen
+// is not read (a headless pane has no screen). Otherwise the digest hashes
+// the pane's screen; a screen that is empty or unreadable gives an empty
+// digest. Panes are read concurrently, each bounded by paneReadTimeout.
 func (a *Actions) PaneDigest(ctx context.Context, runIDs []string) (*hubpb.PaneDigestResponse, error) {
 	board, err := a.Store.LoadBoard()
 	if err != nil {
@@ -458,11 +459,14 @@ func (a *Actions) PaneDigest(ctx context.Context, runIDs []string) (*hubpb.PaneD
 		if run.PaneID != nil {
 			d.PaneId = *run.PaneID
 		}
+		if run.Lost || d.PaneId == "" {
+			continue
+		}
 		if digest, ok := a.heartbeatDigest(run); ok {
 			d.Sha256 = digest
 			continue
 		}
-		if d.PaneId == "" || a.ScreenReader == nil {
+		if a.ScreenReader == nil {
 			continue
 		}
 		wg.Go(func() { d.Sha256 = a.screenDigest(ctx, d.PaneId) })
