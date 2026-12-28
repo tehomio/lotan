@@ -184,7 +184,8 @@ noise_rewake_cooldown = "6h" # 1m..168h in whole minutes
 # [watcher.topology]         # storm_window (5m); [watcher.topology.services.<name>] depends_on = [...] (must be acyclic)
 # [watcher.quiet_hours]      # enabled (false), timezone (IANA, default UTC), start/end (HH:MM), bypass_severities, morning_digest
 # [watcher.providers.<name>] # plugin (http|promql|loki|alertmanager|k8s|external-http|ext:*; external-exec/mcp forbidden on hub),
-#                            # runner_tags, endpoint, secret_ref XOR secret_file XOR secret_env, tag_prefix, timeout, params
+#                            # runner_tags, endpoint, secret_ref (logical ref for target service credentials; XOR secret_file/secret_env,
+#                            # which are only allowed when plugin = "external-http" for plugin Bearer auth), tag_prefix, timeout, params
 # [watcher.checks.<name>]    # enabled, repo, service, plugin, provider, runner_tags, interval, timeout,
 #                            # failure_threshold, severity (sev1|sev2|sev3|info), runbook_ref, remediation, params
 # [watcher.remediations.<name>] # enabled, repo, plugin, provider, action, runner_tags, require_approval (default true),
