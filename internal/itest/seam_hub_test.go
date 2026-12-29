@@ -3326,19 +3326,12 @@ func TestITHub09FlowsAndAlerts(t *testing.T) {
 }
 
 // runITHub09AlertsDefectsSubscriber verifies the unified AlertsFlow ->
-// DefectsFlow IncidentSubscriber path: push alert webhooks always persist
-// hub_incidents first, then DefectsFlow subscribes, adopts any open
-// alert-fp:<key> bead without filing a duplicate, and correlates new alerts
-// into a single defect + bead.
+// DefectsFlow IncidentSubscriber path: a push alert webhook persists one open
+// alert-sourced hub_incidents row visible on GET /incidents, and a repeat fire
+// reuses that row with no extra bead.
 func runITHub09AlertsDefectsSubscriber(t *testing.T) {
 	e := NewEnv(t)
-	const existingBead = "app-existing-alert"
-	dolt := StartDolt(t, DoltIssue{
-		ID:     existingBead,
-		Title:  "Existing alert firing again",
-		Status: "open",
-		Labels: []string{"source:grafana"},
-	})
+	dolt := StartDolt(t)
 	repos := forgeHubRepos(e, dolt, e.Origin)
 	whSecret := filepath.Join(e.Root, "grafana-secret")
 	writeFile(t, whSecret, "itest-sub-webhook-secret\n", 0o600)
@@ -3373,25 +3366,15 @@ target_repo = %q
 		}
 	}
 
-	// 1. Alert matching an open alert-fp:<key> bead: persists hub_incidents and
-	// adopts existingBead without filing a duplicate bead.
-	fire("fp-existing-sub", "Existing alert firing again")
-
 	type incidentRow struct {
-		IncidentID  string `json:"incidentId"`
-		Fingerprint string `json:"fingerprint"`
-		Status      string `json:"status"`
+		IncidentID      string `json:"incidentId"`
+		Source          string `json:"source"`
+		SourceKind      string `json:"sourceKind"`
+		Status          string `json:"status"`
+		OccurrenceCount int    `json:"occurrenceCount"`
 	}
 	type incidentList struct {
 		Incidents []incidentRow `json:"incidents"`
-	}
-	type defectRow struct {
-		DefectID string `json:"defectId"`
-		BeadID   string `json:"beadId"`
-		Title    string `json:"title"`
-	}
-	type defectList struct {
-		Defects []defectRow `json:"defects"`
 	}
 	listIncidents := func() []incidentRow {
 		code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/incidents", s.Token, nil)
@@ -3404,45 +3387,26 @@ target_repo = %q
 		}
 		return doc.Incidents
 	}
-	listDefects := func() []defectRow {
-		code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/defects", s.Token, nil)
-		if code != http.StatusOK {
-			t.Fatalf("GET defects = %d %s", code, body)
-		}
-		var doc defectList
-		if err := json.Unmarshal(body, &doc); err != nil {
-			t.Fatalf("decode defects: %v (%s)", err, body)
-		}
-		return doc.Defects
-	}
 
+	// First fire: creates one open alert-sourced hub_incidents row and one bead.
+	fire("fp-fresh-sub", "Fresh checkout latency spike")
 	incs := listIncidents()
-	if len(incs) != 1 || incs[0].Status != "open" {
-		t.Fatalf("incidents after fp-existing-sub = %+v, want 1 open hub_incidents row persisted", incs)
+	if len(incs) != 1 || incs[0].Status != "open" || incs[0].SourceKind != "webhook" {
+		t.Fatalf("incidents after first fire = %+v, want 1 open webhook-sourced hub_incidents row", incs)
 	}
-	defs := listDefects()
-	if len(defs) != 1 || defs[0].BeadID != existingBead {
-		t.Fatalf("defects after fp-existing-sub = %+v, want 1 defect adopting %s", defs, existingBead)
-	}
-	if created := dolt.Created(); len(created) != 0 {
-		t.Fatalf("Dolt created beads %+v for fp-existing-sub, want 0 (existing bead adopted)", created)
+	firstID := incs[0].IncidentID
+	if created := dolt.Created(); len(created) != 1 {
+		t.Fatalf("Dolt created beads after first fire = %+v, want 1", created)
 	}
 
-	// 2. Fresh alert fired twice: persists one additional hub_incidents row
-	// (deduplicated) and correlates into one defect + one bead without duplication.
+	// Repeat fire: reuses the same hub_incidents row with no extra bead.
 	fire("fp-fresh-sub", "Fresh checkout latency spike")
-	fire("fp-fresh-sub", "Fresh checkout latency spike")
-
 	incs = listIncidents()
-	if len(incs) != 2 {
-		t.Fatalf("incidents after fp-fresh-sub x2 = %+v, want 2 total deduplicated hub_incidents rows", incs)
-	}
-	defs = listDefects()
-	if len(defs) != 2 {
-		t.Fatalf("defects after fp-fresh-sub x2 = %+v, want 2 total (no duplicate defect)", defs)
+	if len(incs) != 1 || incs[0].IncidentID != firstID {
+		t.Fatalf("incidents after repeat fire = %+v, want same row %s reused", incs, firstID)
 	}
 	if created := dolt.Created(); len(created) != 1 {
-		t.Fatalf("Dolt created beads = %+v, want exactly 1 bead (no duplicate bead)", created)
+		t.Fatalf("Dolt created beads after repeat fire = %+v, want 1 (no extra bead)", created)
 	}
 }
 

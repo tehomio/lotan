@@ -32,10 +32,12 @@ import (
 
 // The seam server's environment (internal/itest/seamserver).
 const (
-	seamEnvVersion  = "LOTAN_SEAM_VERSION"
-	seamEnvClock    = "LOTAN_SEAM_CLOCK_OFFSET_FILE"
-	seamEnvInterval = "LOTAN_SEAM_RELEASE_CONTROL_INTERVAL"
-	seamEnvJWKS     = "LOTAN_SEAM_OIDC_JWKS_URL"
+	seamEnvVersion           = "LOTAN_SEAM_VERSION"
+	seamEnvClock             = "LOTAN_SEAM_CLOCK_OFFSET_FILE"
+	seamEnvInterval          = "LOTAN_SEAM_RELEASE_CONTROL_INTERVAL"
+	seamEnvJWKS              = "LOTAN_SEAM_OIDC_JWKS_URL"
+	seamEnvWatcherTick       = "LOTAN_SEAM_WATCHER_TICK"
+	seamEnvNotifierAllowAddr = "LOTAN_SEAM_NOTIFIER_ALLOW_ADDR"
 )
 
 // seamOIDC is a loopback JWKS serving one RSA key, and tokens signed by it.
@@ -100,10 +102,11 @@ func (o *seamOIDC) sign(t testing.TB, extra map[string]any) string {
 	return signing + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
-// seedLiveRun stores hubRepoName and a live release run without a control
-// document in the hub store StartServer will open, so every release
-// controller pass fails reading it and the host logs it ("flow=release-run").
-func seedLiveRun(ctx context.Context, t testing.TB, e *Env) hubstore.ReleaseRun {
+// seedLiveRun stores hubRepoName, a live release run without a control
+// document in the hub store StartServer will open (so every release controller
+// pass fails reading it and the host logs "flow=release-run"), and one open
+// incident so both servers can exercise notifier delivery on resolve.
+func seedLiveRun(ctx context.Context, t testing.TB, e *Env) (hubstore.ReleaseRun, hubstore.Incident) {
 	t.Helper()
 	dir := filepath.Join(e.Root, "hub")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -121,15 +124,25 @@ func seedLiveRun(ctx context.Context, t testing.TB, e *Env) hubstore.ReleaseRun 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return run
+	now := time.Now().UTC()
+	up, err := st.UpsertIncident(ctx, hubstore.Incident{
+		HubRepoID: hubRepoName, Fingerprint: "seam-seeded-fp", Source: "watcher", SourceKind: "probe",
+		Service: "seam", Severity: "sev1", Status: "open", Title: "seam seeded incident",
+		FirstSeenAt: now, LastSeenAt: now, UpdatedAt: now, EvidenceJSON: "{}",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run, up.Incident
 }
 
 // TestHarnessReleaseServerHasNoSeamSwitch is the no-switch proof of hubcmd's
 // test seams (lotan-cxpa7.16): a lotan-server built exactly as the release
 // builds it, started with every seam variable set, ignores them all (reported version,
-// release controller cadence and clock, claim route key source), while the
-// seam server, under the same environment and configuration, obeys each one
-// (so the comparison is not vacuous). It is harness coverage, not a scenario.
+// release controller cadence and clock, claim route key source, watcher tick
+// interval and notifier loopback allow-addr), while the seam server, under the
+// same environment and configuration, obeys each one (so the comparison is not
+// vacuous). It is harness coverage, not a scenario.
 func TestHarnessReleaseServerHasNoSeamSwitch(t *testing.T) {
 	t.Parallel()
 	ctx := harnessContext(t)
@@ -139,28 +152,82 @@ func TestHarnessReleaseServerHasNoSeamSwitch(t *testing.T) {
 	const offset = 48 * time.Hour
 	keyPath, pub := writeForgeKey(t, t.TempDir())
 	gh := newFakeGitHub(t, pub, nil)
-	world := func() (*Env, string, hubstore.ReleaseRun) {
+	type seamWorld struct {
+		env        *Env
+		cfg        string
+		run        hubstore.ReleaseRun
+		inc        hubstore.Incident
+		notifyHits *atomic.Int64
+	}
+	world := func() seamWorld {
 		e := NewEnv(t)
 		e.InstallShim("gh", &GhState{}) // poisoned: the hub never runs gh
+		var hits atomic.Int64
+		notifySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		t.Cleanup(notifySrv.Close)
+		notifyURLFile := filepath.Join(e.Root, "notify.url")
+		writeFile(t, notifyURLFile, notifySrv.URL+"/hook\n", 0o600)
+
 		clockFile := filepath.Join(e.Root, "seam-clock")
 		writeFile(t, clockFile, offset.String(), 0o600)
 		e.Setenv(seamEnvVersion, seamVersion)
 		e.Setenv(seamEnvClock, clockFile)
 		e.Setenv(seamEnvInterval, "50ms")
 		e.Setenv(seamEnvJWKS, oidc.URL)
+		e.Setenv(seamEnvWatcherTick, "50ms")
+		e.Setenv(seamEnvNotifierAllowAddr, notifySrv.Listener.Addr().String())
 		// GitHub's JWKS, which the release binary must keep using, stays
 		// unreachable: the suite never touches the network.
 		e.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
 		cfg := filepath.Join(e.Root, "supervisor.toml")
-		writeFile(t, cfg, fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\napi_url = %q\n\n[release_pipeline]\nenabled = true\n\n[repos.%q.release_control]\nenabled = true\n",
-			forgeAppID, forgeInstallationID, keyPath, gh.URL, hubRepoName), 0o600)
-		return e, cfg, seedLiveRun(ctx, t, e)
+		writeFile(t, cfg, fmt.Sprintf(`[forge]
+app_id = %d
+installation_id = %d
+private_key_file = %q
+api_url = %q
+
+[release_pipeline]
+enabled = true
+
+[repos.%q.release_control]
+enabled = true
+
+[watcher]
+enabled = true
+default_check_interval = "50ms"
+
+[watcher.self_monitor]
+enabled = true
+runner_offline_after = "100ms"
+
+[watcher.checks.seam_chk]
+enabled = true
+repo = %q
+service = "seam"
+plugin = "http"
+interval = "50ms"
+[watcher.checks.seam_chk.params]
+url = "http://127.0.0.1:1/health"
+
+[notifiers.seam_hook]
+enabled = true
+plugin = "webhook"
+webhook_url_file = %q
+events = ["incident_opened", "incident_resolved"]
+min_severity = "sev3"
+`, forgeAppID, forgeInstallationID, keyPath, gh.URL, hubRepoName, hubRepoName, notifyURLFile), 0o600)
+		run, inc := seedLiveRun(ctx, t, e)
+		return seamWorld{env: e, cfg: cfg, run: run, inc: inc, notifyHits: &hits}
 	}
 
-	relEnv, relCfg, relRun := world()
-	seamEnv, seamCfg, seamRun := world()
-	rel := relEnv.startServerBinary(bins.ReleaseServer, "--supervisor-config", relCfg)
-	seam := seamEnv.StartSeamServer("--supervisor-config", seamCfg)
+	relW := world()
+	seamW := world()
+	rel := relW.env.startServerBinary(bins.ReleaseServer, "--supervisor-config", relW.cfg)
+	seam := seamW.env.StartSeamServer("--supervisor-config", seamW.cfg)
+	relRun, seamRun := relW.run, seamW.run
 
 	version := func(s *Server) string {
 		code, body := s.Get(t, "/api/v1/hub", true)
@@ -225,6 +292,37 @@ func TestHarnessReleaseServerHasNoSeamSwitch(t *testing.T) {
 	}
 	if oidc.hits.Load() == 0 {
 		t.Error("seam server never fetched the seam JWKS")
+	}
+
+	// The watcher tick cadence: the seam server ticks every 50ms and opens the
+	// self_monitor runner-offline incident after 100ms; the release binary
+	// stays on DefaultWatcherTick (15s) and has not opened one.
+	hasSelfMonitor := func(s *Server) bool {
+		code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/incidents", s.Token, nil)
+		return code == http.StatusOK && strings.Contains(string(body), `"source":"self_monitor"`)
+	}
+	WaitFor(t, raceScale(5*time.Second), "watcher self_monitor incident on the seam server", func() bool {
+		return hasSelfMonitor(seam)
+	})
+	if hasSelfMonitor(rel) {
+		t.Error("release lotan-server ran watcher ticks on the seam interval and opened a self_monitor incident")
+	}
+
+	// The notifier allow-addr: resolving the seeded incident triggers an
+	// incident_resolved webhook; the seam server delivers it to the allowed
+	// loopback server while the release binary SSRF-blocks loopback (0 hits).
+	resolveSeeded := func(s *Server, incID string) {
+		if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/incidents/"+incID+"/resolve", s.Token, map[string]any{"note": "no-switch proof"}); code != http.StatusOK {
+			t.Fatalf("resolve %s = %d %s", incID, code, body)
+		}
+	}
+	resolveSeeded(rel, relW.inc.IncidentID)
+	resolveSeeded(seam, seamW.inc.IncidentID)
+	WaitFor(t, raceScale(5*time.Second), "notifier loopback delivery on the seam server", func() bool {
+		return seamW.notifyHits.Load() > 0
+	})
+	if n := relW.notifyHits.Load(); n != 0 {
+		t.Errorf("release lotan-server delivered %d webhook(s) to loopback with %s set, want 0", n, seamEnvNotifierAllowAddr)
 	}
 }
 

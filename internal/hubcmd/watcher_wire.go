@@ -2,7 +2,6 @@ package hubcmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -108,23 +107,17 @@ func notifierHTTPClient(allowAddr string) *http.Client {
 	if allowAddr == "" {
 		return nil
 	}
+	c := watcher.NewSSRFGuardedHTTPClient(10 * time.Second)
+	tr := c.Transport.(*http.Transport)
+	ssrfDial := tr.DialContext
 	baseDialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-	ssrfDial := watcher.SSRFGuardDialContext(nil, baseDialer)
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.Proxy = nil
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if addr == allowAddr {
 			return baseDialer.DialContext(ctx, network, addr)
 		}
 		return ssrfDial(ctx, network, addr)
 	}
-	return &http.Client{
-		Timeout:   10 * time.Second,
-		Transport: tr,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return errors.New("watcher: redirects are disabled on SSRF-guarded client")
-		},
-	}
+	return c
 }
 
 func (c SupervisorConfig) notifierHub(store hubstore.Store, metrics *telemetry.IncidentRecorder, allowAddr string, log *slog.Logger) (*hubsupervisor.NotifierHub, error) {

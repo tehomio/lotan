@@ -173,6 +173,7 @@ func TestITHub25WatcherRunnerPatrolRemediationAndMetrics(t *testing.T) {
 		approvalExecs atomic.Int32
 		optinExecs    atomic.Int32
 		circuitExecs  atomic.Int32
+		rejectExecs   atomic.Int32
 	)
 	rootFail.Store(true)
 	silencedFail.Store(true)
@@ -251,6 +252,12 @@ func TestITHub25WatcherRunnerPatrolRemediationAndMetrics(t *testing.T) {
 			} else {
 				_, _ = w.Write([]byte(`[{"message":"rejectable failure"}]`))
 			}
+		case "/reject/api/v1/command":
+			rejectExecs.Add(1)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":4,"status":"queued"}`))
+		case "/manual/health":
+			_, _ = w.Write([]byte(`[]`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -266,6 +273,10 @@ func TestITHub25WatcherRunnerPatrolRemediationAndMetrics(t *testing.T) {
 	writeFile(t, discordURLFile, discordSrv.URL+"/webhook\n", 0o600)
 	ssrfURLFile := filepath.Join(e.Root, "ssrf.url")
 	writeFile(t, ssrfURLFile, ssrfSrv.URL+"/blocked\n", 0o600)
+
+	quietNow := time.Now().UTC()
+	quietStart := quietNow.Add(-1 * time.Hour).Format("15:04")
+	quietEnd := quietNow.Add(2 * time.Hour).Format("15:04")
 
 	supCfg := filepath.Join(e.Root, "supervisor.toml")
 	writeFile(t, supCfg, fmt.Sprintf(`
@@ -302,8 +313,8 @@ depends_on = ["postgres"]
 [watcher.quiet_hours]
 enabled = true
 timezone = "UTC"
-start = "00:00"
-end = "23:59"
+start = %[20]q
+end = %[21]q
 bypass_severities = ["sev1"]
 morning_digest = true
 
@@ -449,6 +460,20 @@ url = %[12]q
 expect_status = 200
 expect_empty_array = true
 
+[watcher.checks.manual_check]
+enabled = true
+repo = %[3]q
+service = "manual_svc"
+plugin = "http"
+runner_tags = ["homelab"]
+interval = "1h"
+failure_threshold = 1
+severity = "sev3"
+[watcher.checks.manual_check.params]
+url = %[22]q
+expect_status = 200
+expect_empty_array = true
+
 [watcher.remediations.child_noop]
 enabled = true
 repo = %[3]q
@@ -551,7 +576,9 @@ repeat_interval = "1h"
 		targetSrv.URL+"/optin",
 		targetSrv.URL+"/circuit",
 		targetSrv.URL+"/reject",
-		discordURLFile, ssrfURLFile), 0o600)
+		discordURLFile, ssrfURLFile,
+		quietStart, quietEnd,
+		targetSrv.URL+"/manual/health"), 0o600)
 
 	// ---- 3. Start seamserver + watcher runner ----
 	e.Setenv("LOTAN_SEAM_WATCHER_TICK", "100ms")
@@ -683,8 +710,7 @@ repeat_interval = "1h"
 
 	// Verify ChangeProvider correlated Flux Kustomization into evidence.recent_changes.
 	WaitFor(t, hubWait, "ChangeProvider recent_changes correlated onto root_db", func() bool {
-		det, raw := getDetail(s, rootInc.IncidentID)
-		_ = det
+		_, raw := getDetail(s, rootInc.IncidentID)
 		return strings.Contains(raw, "main@sha1:deadbeef") && strings.Contains(raw, "change_correlated")
 	})
 
@@ -773,7 +799,7 @@ repeat_interval = "1h"
 	rejectFail.Store(true)
 	WaitFor(t, hubWait, "circuit_check trips circuit breaker and files Tier 2 bead", func() bool {
 		in, ok := findInc(s, func(i incidentView) bool { return i.CheckName == "circuit_check" })
-		return ok && in.CircuitOpenUntil != "" && in.BeadID != "" && circuitExecs.Load() >= 1
+		return ok && in.CircuitOpenUntil != "" && in.BeadID != "" && circuitExecs.Load() == 1
 	})
 	var rejectInc incidentView
 	WaitFor(t, hubWait, "reject_check opens incident-remediate approval card", func() bool {
@@ -789,6 +815,9 @@ repeat_interval = "1h"
 		in, ok := findInc(s, func(i incidentView) bool { return i.IncidentID == rejectInc.IncidentID })
 		return ok && in.BeadID != ""
 	})
+	if rejectExecs.Load() != 0 {
+		t.Fatalf("reject_play executed %d times on reject path; want 0", rejectExecs.Load())
+	}
 
 	// ---- 11. Operator routes (resolve, suppress, run-check) + admin remediate route + postmortem bead on resolved sev1 ----
 	sev1Fail.Store(false)
@@ -802,10 +831,32 @@ repeat_interval = "1h"
 	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/incidents/"+quietInc.IncidentID+"/suppress", operatorToken, map[string]any{"note": "ack"}); code != http.StatusOK {
 		t.Fatalf("POST suppress quiet_check = %d %s, want 200", code, body)
 	}
-	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/watcher/run-check", operatorToken, map[string]any{"check": "root_db"}); code != http.StatusAccepted && code != http.StatusOK && code != http.StatusConflict {
-		t.Fatalf("POST watcher/run-check = %d %s, want 200/202/409", code, body)
+	manualCheckRuns := func() int {
+		code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/watcher/checks?check=manual_check", s.Token, nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET watcher/checks?check=manual_check = %d %s", code, body)
+		}
+		var doc struct {
+			Checks []struct {
+				CheckRunID string `json:"checkRunId"`
+			} `json:"checks"`
+		}
+		if err := json.Unmarshal(body, &doc); err != nil {
+			t.Fatalf("decode watcher/checks: %v (%s)", err, body)
+		}
+		return len(doc.Checks)
 	}
-	// Admin manual remediate route on circuit-open incident returns 409 (held by circuit breaker).
+	WaitFor(t, hubWait, "manual_check initial run completed before on-demand trigger", func() bool {
+		return manualCheckRuns() >= 1
+	})
+	runsBefore := manualCheckRuns()
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/watcher/run-check", operatorToken, map[string]any{"check": "manual_check"}); code != http.StatusAccepted {
+		t.Fatalf("POST watcher/run-check = %d %s, want 202", code, body)
+	}
+	WaitFor(t, hubWait, "on-demand manual_check run recorded in GET /watcher/checks", func() bool {
+		return manualCheckRuns() > runsBefore
+	})
+	// Operator POST remediate returns 403; admin POST remediate on suppressed incident returns 409.
 	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/incidents/"+rejectInc.IncidentID+"/remediate", operatorToken, map[string]any{}); code != http.StatusForbidden {
 		t.Fatalf("operator POST remediate = %d %s, want 403", code, body)
 	}

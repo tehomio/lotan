@@ -136,10 +136,6 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 			"openspec/specs/lotan/testing/spec.md#Closed-loop QA, defect ingest, and rollback integration journeys",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Durable incident ledger (migration v15) and subscriber-based DefectsFlow integration",
-			// The drain-deploy-authorization change's hub_deploy_auth
-			// requirements have no canonical heading until it is archived,
-			// so itaudit cannot resolve a ref to them yet; the persistent
-			// hub store requirement above carries the new table meanwhile.
 		},
 		MaxDuration: 2 * time.Minute,
 	})
@@ -945,7 +941,7 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 		}
 	}
 	up1, err := stores[0].UpsertIncident(ctx, hubstore.Incident{
-		HubRepoID: incRepo, Fingerprint: "fp-inc-root", Source: "watcher", SourceKind: "check",
+		HubRepoID: incRepo, Fingerprint: "fp-inc-root", Source: "watcher", SourceKind: "probe",
 		Service: "postgres", CheckName: "pg_health", Severity: "sev1", Status: "open",
 		Title: "postgres down", Summary: "connection refused", FirstSeenAt: fresh, LastSeenAt: fresh, UpdatedAt: fresh, EvidenceJSON: "{}",
 	})
@@ -954,7 +950,7 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	}
 	// Same (hub_repo_id, fingerprint) on the other connection folds into the existing row.
 	up1Again, err := stores[1].UpsertIncident(ctx, hubstore.Incident{
-		HubRepoID: incRepo, Fingerprint: "fp-inc-root", Source: "watcher", SourceKind: "check",
+		HubRepoID: incRepo, Fingerprint: "fp-inc-root", Source: "watcher", SourceKind: "probe",
 		Service: "postgres", CheckName: "pg_health", Severity: "sev1", Status: "open",
 		Title: "postgres down", Summary: "still refused", FirstSeenAt: now, LastSeenAt: now, UpdatedAt: now, EvidenceJSON: "{}",
 	})
@@ -963,7 +959,7 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	}
 	// Same fingerprint in another repo creates a distinct row.
 	upOther, err := stores[1].UpsertIncident(ctx, hubstore.Incident{
-		HubRepoID: incOther, Fingerprint: "fp-inc-root", Source: "watcher", SourceKind: "check",
+		HubRepoID: incOther, Fingerprint: "fp-inc-root", Source: "watcher", SourceKind: "probe",
 		Service: "postgres", CheckName: "pg_health", Severity: "sev1", Status: "open",
 		Title: "other postgres down", FirstSeenAt: fresh, LastSeenAt: fresh, UpdatedAt: fresh, EvidenceJSON: "{}",
 	})
@@ -972,7 +968,7 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	}
 	// Child incident linked to root across connections.
 	upChild, err := stores[0].UpsertIncident(ctx, hubstore.Incident{
-		HubRepoID: incRepo, Fingerprint: "fp-inc-child", Source: "watcher", SourceKind: "check",
+		HubRepoID: incRepo, Fingerprint: "fp-inc-child", Source: "watcher", SourceKind: "probe",
 		Service: "prowlarr", CheckName: "arr_health", Severity: "sev2", Status: "open",
 		Title: "prowlarr down", FirstSeenAt: fresh, LastSeenAt: fresh, UpdatedAt: fresh, EvidenceJSON: "{}",
 	})
@@ -987,7 +983,7 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	}
 	// Aged resolved incident, aged check (plus fresh check so latest is kept), aged sent notification.
 	upOld, err := stores[0].UpsertIncident(ctx, hubstore.Incident{
-		HubRepoID: incRepo, Fingerprint: "fp-inc-old", Source: "watcher", SourceKind: "check",
+		HubRepoID: incRepo, Fingerprint: "fp-inc-old", Source: "watcher", SourceKind: "probe",
 		Service: "cache", CheckName: "cache_health", Severity: "sev3", Status: "open",
 		Title: "cache slow", FirstSeenAt: old, LastSeenAt: old, UpdatedAt: old, EvidenceJSON: "{}",
 	})
