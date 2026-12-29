@@ -962,6 +962,32 @@ func TestProviderRefusedAndWaiverLifecycle(t *testing.T) {
 	}
 	write(t, recPath, string(origRec))
 
+	// Planted waiver targeting a non-refused trial -> ErrRefused.
+	t.Run("waiver on non-refused trial refused by Score", func(t *testing.T) {
+		okRecBytes, err := os.ReadFile(filepath.Join(res.Dir, "records", okTrial+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var okRec Record
+		if err := json.Unmarshal(okRecBytes, &okRec); err != nil {
+			t.Fatal(err)
+		}
+		planted := wres.Waivers[0]
+		planted.Trial = okTrial
+		planted.Case = okRec.Case
+		planted.CaseDigest = okRec.CaseDigest
+		b, err := json.Marshal(planted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plantedPath := filepath.Join(res.Dir, "waivers", okTrial+".json")
+		write(t, plantedPath, string(b))
+		t.Cleanup(func() { _ = os.Remove(plantedPath) })
+		if _, err := Score(res.Dir); !errors.Is(err, ErrRefused) {
+			t.Fatalf("Score with waiver on non-refused trial = %v, want ErrRefused", err)
+		}
+	})
+
 	// Waive by --case across multiple repeats.
 	res2 := prepare(t, PrepareOptions{Skill: standalone(t, filepath.Join(t.TempDir(), "demo2"), evals), Repeats: 2})
 	if _, err := Run(context.Background(), res2.Dir, RunOptions{ApproveModelRun: true, Runner: r}); err != nil {

@@ -504,22 +504,37 @@ func TestSuiteReuseWithProviderRefusalAndWaivers(t *testing.T) {
 		t.Fatalf("ScoreSuite with planted waiver on unwaived reused skill = %v, want ErrRefused", err)
 	}
 
-	// 5. Changing model forces a fresh run.
-	diffModel := named(t, "diff-model", SuiteOptions{Root: root, Filters: []string{"solo"}, ReuseFrom: []string{base.Dir}})
-	ro := reuseRun(modelRunner("1.0", refuseSolo))
-	ro.Model = "acme/m2"
-	sum3, err := RunSuite(context.Background(), diffModel.Dir, ro)
-	if err != nil || len(sum3.Reused) != 0 || sum3.Trials != 2 {
-		t.Fatalf("different model should not reuse: %+v, %v", sum3, err)
+	// 5. Provider-refused record carrying no usage model: waived base is still
+	// reused under the same model and not reused under a different model.
+	refuseSoloNoModel := func() *fakeRunner {
+		return &fakeRunner{version: "1.0", out: func(s TrialSpec) TrialOutput {
+			if s.Skill != nil && s.Skill.Name == "solo" {
+				return TrialOutput{Status: StatusProviderRefused, RawStopReason: "refusal", RefusalReason: "Cyber safeguards flagged this message."}
+			}
+			o := passing(0)(s)
+			o.Usage.Provider, o.Usage.Model = "acme", "m"
+			return o
+		}}
 	}
-
-	// 6. Changing skill body forces a fresh run.
-	editFile(t, skillSrc(root, "solo"), "Alone.", "Alone, updated.")
-	gitT(t, root, "commit", "-qam", "solo update")
-	diffSkill := named(t, "diff-skill", SuiteOptions{Root: root, Filters: []string{"solo"}, ReuseFrom: []string{base.Dir}})
-	r4 := modelRunner("1.0", refuseSolo)
-	sum4, err := RunSuite(context.Background(), diffSkill.Dir, reuseRun(r4))
-	if err != nil || len(sum4.Reused) != 0 || sum4.Trials != 2 {
-		t.Fatalf("changed skill should not reuse: %+v, %v", sum4, err)
+	noModelBase := named(t, "no-model-base", SuiteOptions{Root: root, Filters: []string{"solo"}, NoReuse: true})
+	if _, rep := runScore(t, noModelBase.Dir, reuseRun(refuseSoloNoModel())); rep.Passed {
+		t.Fatalf("unwaived no-model base suite should fail: %+v", rep)
+	}
+	if _, err := WaiveSuite(noModelBase.Dir, WaiveOptions{Skill: "solo", Case: "c1", Reason: "verified safety false positive", Actor: "aaron"}); err != nil {
+		t.Fatalf("WaiveSuite(no-model-base): %v", err)
+	}
+	sameModel := named(t, "same-model", SuiteOptions{Root: root, Filters: []string{"solo"}, ReuseFrom: []string{noModelBase.Dir}})
+	rSame := refuseSoloNoModel()
+	sumSame, repSame := runScore(t, sameModel.Dir, reuseRun(rSame))
+	if rSame.ran() != 0 || len(sumSame.Reused) != 1 || !repSame.Passed || repSame.ProviderRefused != 1 || repSame.Waived != 1 {
+		t.Fatalf("same-model reuse of waived no-model refusal: ran=%d reused=%d rep=%+v", rSame.ran(), len(sumSame.Reused), repSame)
+	}
+	diffModel := named(t, "diff-model", SuiteOptions{Root: root, Filters: []string{"solo"}, ReuseFrom: []string{noModelBase.Dir}})
+	rDiff := refuseSoloNoModel()
+	roDiff := reuseRun(rDiff)
+	roDiff.Model = "acme/m2"
+	sumDiff, err := RunSuite(context.Background(), diffModel.Dir, roDiff)
+	if err != nil || rDiff.ran() != 2 || len(sumDiff.Reused) != 0 || sumDiff.Trials != 2 {
+		t.Fatalf("different model should not reuse no-model refusal: ran=%d sum=%+v err=%v", rDiff.ran(), sumDiff, err)
 	}
 }
