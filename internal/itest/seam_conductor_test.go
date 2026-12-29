@@ -2548,6 +2548,7 @@ func TestITCond11PolicyAndTracker(t *testing.T) {
 	t.Run("policy", func(t *testing.T) {
 		e := NewEnv(t)
 		condSpecCheck(t, ctx, e)
+		condSpecStandardsSuite(t, ctx, e)
 	})
 	t.Run("tracker", func(t *testing.T) {
 		runITCond11TrackerIdentityDurabilityGate(t, ctx)
@@ -2575,6 +2576,77 @@ const (
 	condAuthRef     = "openspec/specs/app/auth/spec.md#"
 	condSpecPolicy  = "[spec_tests]\nenabled = true\nspec_glob = \"openspec/specs/app/*/spec.md\"\ntest_globs = [\"tests/**/*\"]\ncoverage_mode = \"diff\"\nwaiver_file = \".agents/spec-waivers.toml\"\n"
 )
+
+// condSpecStandardsSuite drives the spec suite beyond `spec check` in a clean
+// temp git repository of its own under e: `lotan spec audit`, the standalone
+// checker exported by `lotan spec export-checker --init-config` and verified by
+// `--check`, and that exported script run with python3.
+func condSpecStandardsSuite(t *testing.T, ctx context.Context, e *Env) {
+	t.Helper()
+	repo := filepath.Join(e.Root, "spec-suite")
+	e.run(e.Root, "git", "init", "--quiet", "-b", "main", repo)
+	writeFile(t, filepath.Join(repo, "openspec", "specs", "app", "auth", "spec.md"),
+		"# auth\n\n## Purpose\n\nTokens.\n\n## Requirements\n\n### Requirement: Token rotation\n\nTokens MUST rotate.\n\n"+
+			"#### Scenario: Rotation\n- **WHEN** a token ages\n- **THEN** it rotates\n", 0o644)
+	e.run(repo, "git", "add", "-A")
+	e.run(repo, "git", "commit", "--quiet", "-m", "chore: spec")
+	run := func(want int, name string, args ...string) Result {
+		t.Helper()
+		res := e.Run(ctx, repo, name, args...)
+		if res.Code != want {
+			t.Fatalf("%s %s = %d, want %d\n%s%s", name, strings.Join(args, " "), res.Code, want, res.Stdout, res.Stderr)
+		}
+		return res
+	}
+	decode := func(res Result, schema string, into any) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(res.Stdout), into); err != nil {
+			t.Fatalf("decode %s from %q: %v", schema, res.Stdout, err)
+		}
+	}
+
+	var audit struct {
+		Schema string `json:"schema"`
+		Errors int    `json:"errors"`
+	}
+	decode(run(0, bins.Lotan, "--json", "spec", "audit", "."), "lotan.spec.audit/v1", &audit)
+	if audit.Schema != "lotan.spec.audit/v1" || audit.Errors != 0 {
+		t.Errorf("spec audit = %+v, want lotan.spec.audit/v1 with 0 errors", audit)
+	}
+
+	type exportDoc struct {
+		Schema     string `json:"schema"`
+		Mode       string `json:"mode"`
+		Status     string `json:"status"`
+		ConfigPath string `json:"config_path"`
+	}
+	var doc exportDoc
+	decode(run(1, bins.Lotan, "--json", "spec", "export-checker", "--check"), "export-checker", &doc)
+	if doc.Schema != "lotan.spec.export-checker/v1" || doc.Mode != "check" || doc.Status != "missing" {
+		t.Errorf("export-checker --check before export = %+v, want status missing", doc)
+	}
+	doc = exportDoc{}
+	decode(run(0, bins.Lotan, "--json", "spec", "export-checker", "--init-config"), "export-checker", &doc)
+	if doc.Mode != "export" || doc.Status != "written" || doc.ConfigPath != "openspec/spec-check.toml" {
+		t.Errorf("export-checker --init-config = %+v, want a written script and openspec/spec-check.toml", doc)
+	}
+	for _, rel := range []string{"scripts/spec_check.py", "openspec/spec-check.toml"} {
+		if _, err := os.Stat(filepath.Join(repo, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("export-checker --init-config left no %s: %v", rel, err)
+		}
+	}
+	doc = exportDoc{}
+	decode(run(0, bins.Lotan, "--json", "spec", "export-checker", "--check"), "export-checker", &doc)
+	if doc.Mode != "check" || doc.Status != "ok" {
+		t.Errorf("export-checker --check after export = %+v, want status ok", doc)
+	}
+
+	var standalone condSpecCheckDoc
+	decode(run(0, "python3", "scripts/spec_check.py", "--json"), "lotan.spec.check/v1", &standalone)
+	if standalone.Schema != "lotan.spec.check/v1" || len(standalone.Findings) != 0 || standalone.ExitCode != 0 {
+		t.Errorf("python3 scripts/spec_check.py --json = %+v, want a clean lotan.spec.check/v1", standalone)
+	}
+}
 
 // condSpecCheck drives `lotan spec check` and the lifecycle policy in a repository
 // of its own under e.
