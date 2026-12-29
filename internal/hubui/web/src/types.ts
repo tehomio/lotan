@@ -1958,3 +1958,168 @@ export interface ReleaseRunActionResult {
   run: ReleaseRunView;
   warnings?: string[];
 }
+
+// The incident ledger, patrol checks and watcher runners
+// (GET /api/v1/repos/{id}/incidents[/{incidentId}], .../watcher/checks,
+// GET /api/v1/watcher/runners; hubserver incidents.go).
+
+export type IncidentSeverity = "sev1" | "sev2" | "sev3" | "info";
+
+export type IncidentStatus =
+  | "open"
+  | "triaging"
+  | "awaiting_approval"
+  | "remediating"
+  | "resolved"
+  | "suppressed"
+  | "escalated";
+
+export type IncidentSourceKind = "probe" | "webhook" | "poll" | "manual" | "self";
+
+export interface IncidentView {
+  incidentId: string;
+  hubRepoId: string;
+  fingerprint: string;
+  /** The root incident of this one's blast radius; absent on a root. */
+  parentIncidentId?: string;
+  source: string;
+  sourceKind: IncidentSourceKind | (string & {});
+  service: string;
+  checkName: string;
+  severity: IncidentSeverity | (string & {});
+  status: IncidentStatus | (string & {});
+  title: string;
+  summary: string;
+  diagnosis?: string;
+  runbookRef?: string;
+  /** The deduplicated Tier 2 bead, once escalated. */
+  beadId?: string;
+  /** The preventative engineering bead a postmortem filed. */
+  postmortemBeadId?: string;
+  /** The pending incident-remediate card, while awaiting approval. */
+  approvalId?: string;
+  occurrenceCount: number;
+  resolvedCount: number;
+  remediationAttempts: number;
+  circuitOpenUntil?: string;
+  /** The maintenance silence (or person) that suppressed it. */
+  suppressedBy?: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  resolvedAt?: string;
+  updatedAt: string;
+  /** Scrubbed evidence (recent_changes among it); only on the detail view. */
+  evidence?: unknown;
+}
+
+export interface IncidentList {
+  hubRepoId: string;
+  incidents: IncidentView[];
+}
+
+/** GET .../incidents filters; empty fields are omitted. */
+export interface IncidentFilter {
+  status?: IncidentStatus | "";
+  active?: boolean;
+  service?: string;
+  sourceKind?: string;
+  parent?: string;
+  roots?: boolean;
+  limit?: number;
+}
+
+export interface IncidentEventView {
+  eventId: string;
+  kind: string;
+  actor: string;
+  summary: string;
+  detail: unknown;
+  occurredAt: string;
+}
+
+export interface IncidentActionView {
+  actionId: string;
+  playbook: string;
+  plugin: string;
+  targetRef: string;
+  tier: number;
+  status: string;
+  approvalId?: string;
+  jobId?: string;
+  runnerClientId?: string;
+  preCheckOk?: boolean;
+  postVerifyOk?: boolean;
+  actor: string;
+  error?: string;
+  params: unknown;
+  result: unknown;
+  startedAt: string;
+  deadlineAt?: string;
+  completedAt?: string;
+}
+
+/** GET .../incidents/{incidentId}: the incident, its timeline and its blast-radius children. */
+export interface IncidentDetail {
+  incident: IncidentView;
+  events: IncidentEventView[];
+  actions: IncidentActionView[];
+  children: IncidentView[];
+}
+
+/** One change correlated with a root incident (evidence.recent_changes). */
+export interface IncidentRecentChange {
+  source: string;
+  kind: string;
+  name: string;
+  namespace?: string;
+  revision?: string;
+  summary: string;
+  timestamp: string;
+}
+
+export type IncidentCheckStatus = "ok" | "degraded" | "failing" | "suppressed" | "error" | "timeout";
+
+export interface IncidentCheckView {
+  checkRunId: string;
+  checkName: string;
+  plugin: string;
+  runnerClientId?: string;
+  status: IncidentCheckStatus | (string & {});
+  severity?: IncidentSeverity | (string & {});
+  consecutiveFailures: number;
+  suppressedBy?: string;
+  incidentId?: string;
+  durationMs: number;
+  summary: string;
+  evidence: unknown;
+  checkedAt: string;
+}
+
+export interface IncidentCheckList {
+  hubRepoId: string;
+  checks: IncidentCheckView[];
+}
+
+/** The 202 reply of POST .../watcher/run-check. */
+export interface RunCheckResult {
+  hubRepoId: string;
+  check: string;
+  status: string;
+}
+
+export interface WatcherRunnerView {
+  clientId: string;
+  mode: string;
+  repoName: string;
+  host: string;
+  plugins: string[];
+  tags: string[];
+  maxConcurrent: number;
+  activeJobs: number;
+  holdReason?: string;
+  connectedAt: string;
+}
+
+export interface WatcherRunnerList {
+  runners: WatcherRunnerView[];
+}
