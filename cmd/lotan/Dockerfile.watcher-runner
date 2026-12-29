@@ -2,6 +2,8 @@
 #
 # Multi-stage static Go build (CGO_ENABLED=0) producing a distroless non-root image
 # (65532:65532, read-only root filesystem compatible, zero shell, CA certificates included).
+# Pre-creates /var/lib/lotan owned by 65532:65532 so fresh named volumes inherit non-root
+# ownership in standalone SQLite mode.
 #
 # Builds cleanly from a fresh git checkout with no host pre-step: the builder stages
 # compile the Lotan harness telemetry bundles (node:24-bookworm-slim), generate the
@@ -50,10 +52,12 @@ COPY --from=harness-builder /src/.lotan/harness/pi/extensions/lotan/index.js .lo
 COPY --from=harness-builder /src/.lotan/harness/gemini/plugins/lotan/index.cjs .lotan/harness/gemini/plugins/lotan/index.cjs
 
 RUN go generate ./internal/hubpb ./internal/payload \
-  && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/lotan ./cmd/lotan
+  && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/lotan ./cmd/lotan \
+  && install -d -m 0755 -o 65532 -g 65532 /out/var/lib/lotan
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=builder --chmod=0755 /out/lotan /lotan
+COPY --from=builder --chown=65532:65532 /out/var/lib/lotan /var/lib/lotan
 USER 65532:65532
 ENTRYPOINT ["/lotan"]
 CMD ["watcher", "runner", "--hub", "lotan-server:7420", "--token-file", "/var/run/lotan/worker-token", "--config", "/etc/lotan/watcher.toml"]
