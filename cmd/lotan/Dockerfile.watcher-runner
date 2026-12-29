@@ -1,0 +1,36 @@
+# lotan-watcher-runner: lightweight, distroless watcher runner and standalone watcher image.
+#
+# Multi-stage static Go build (CGO_ENABLED=0) producing a distroless non-root image
+# (65532:65532, read-only root filesystem compatible, zero shell, CA certificates included).
+#
+# Build from the repository root:
+#   docker build -f cmd/lotan/Dockerfile.watcher-runner -t lotan-watcher-runner:local .
+#
+# Run as a hub-connected gRPC runner:
+#   docker run --rm --read-only --cap-drop=ALL \
+#     -v /path/to/watcher.toml:/etc/lotan/watcher.toml:ro \
+#     -v /path/to/worker-token:/var/run/lotan/worker-token:ro \
+#     lotan-watcher-runner:local \
+#     watcher runner --hub lotan-server:7420 --token-file /var/run/lotan/worker-token --config /etc/lotan/watcher.toml
+#
+# Run in no-server standalone SQLite mode:
+#   docker run --rm --read-only --cap-drop=ALL \
+#     -v /path/to/watcher.toml:/etc/lotan/watcher.toml:ro \
+#     -v lotan-watcher-data:/var/lib/lotan \
+#     lotan-watcher-runner:local \
+#     watcher run --config /etc/lotan/watcher.toml --db /var/lib/lotan/watcher.sqlite
+
+FROM golang:1.26-alpine AS builder
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/lotan ./cmd/lotan
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=builder --chmod=0755 /out/lotan /lotan
+USER 65532:65532
+ENTRYPOINT ["/lotan"]
+CMD ["watcher", "runner", "--hub", "lotan-server:7420", "--token-file", "/var/run/lotan/worker-token", "--config", "/etc/lotan/watcher.toml"]
