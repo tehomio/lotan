@@ -285,7 +285,13 @@ as `LOTAN_AGY_FAMILY`.
   `hubclient.Actions.PaneDigest` (`internal/hubclient/actions.go`) hashes that
   heartbeat's `state_digest` for a live run holding a pane when the spawn
   token matches, skipping `ScreenReader`. Otherwise it hashes the multiplexer
-  screen. A lost run, or one holding no pane, has an empty digest.
+  screen. A lost run, or one holding no pane, has an empty digest. The
+  scheduler also reads a spawn-matching `worker-heartbeat.json` for off-screen
+  activity (`internal/scheduler/paneactivity.go`), stall confirmation
+  (`internal/scheduler/stalls.go`), and provider rate-limit holds
+  (`internal/scheduler/providerhold.go`). For those runs it skips
+  `Mux.DumpScreen` and `budget.ClassifyScreen`, falling back to screen
+  sampling only without a matching heartbeat.
 - **Fleet version target.** `RegisterResponse`, the `Connect` stream and the
   `SupervisorConnect` stream can carry a `FleetTarget`: a release version
   only, plus direction (up or rollback), a per-host-group generation, an
