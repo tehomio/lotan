@@ -335,7 +335,7 @@ func fileDigest(path string, limit int64) (string, error) {
 }
 
 // writeRunManifest writes a run unit's run.json after its trials and
-// judgments.
+// judgments. For a single-skill plan, suite is nil and u.name is empty.
 func writeRunManifest(u *runUnit, suiteDir string, suite *SuitePlan, id RunIdentity, completed string) error {
 	files, err := evidenceFiles(u.dir)
 	if err != nil {
@@ -349,9 +349,63 @@ func writeRunManifest(u *runUnit, suiteDir string, suite *SuitePlan, id RunIdent
 	if err != nil {
 		return err
 	}
-	m := RunManifest{Schema: RunManifestSchema, Skill: u.name, Identity: id, Files: files, PlanSHA256: planSum,
-		MappingSHA256: mapSum, Suite: filepath.Base(suiteDir), SuiteCommit: suite.Commit, CompletedAt: completed}
+	skill := u.name
+	if skill == "" {
+		skill = u.plan.Skill
+	}
+	var suiteName, suiteCommit string
+	if suite != nil {
+		suiteName = filepath.Base(suiteDir)
+		suiteCommit = suite.Commit
+	}
+	m := RunManifest{Schema: RunManifestSchema, Skill: skill, Identity: id, Files: files, PlanSHA256: planSum,
+		MappingSHA256: mapSum, Suite: suiteName, SuiteCommit: suiteCommit, CompletedAt: completed}
 	return writePrivateJSON(filepath.Join(u.dir, runManifestFile), m)
+}
+
+// readRunManifest reads <planDir>/run.json and verifies its schema, skill name,
+// and frozen plan_sha256. Returns fs.ErrNotExist when run.json is absent.
+func readRunManifest(planDir string, plan *Plan) (*RunManifest, error) {
+	var m RunManifest
+	err := readJSON(filepath.Join(planDir, runManifestFile), maxManifestBytes, &m)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, refusef("run manifest: %v", err)
+	}
+	if m.Schema != RunManifestSchema {
+		return nil, refusef("run manifest: not a %s manifest", RunManifestSchema)
+	}
+	if m.Skill != plan.Skill {
+		return nil, refusef("run manifest: skill %q does not match plan %q", m.Skill, plan.Skill)
+	}
+	planSum, err := planDigest(planDir)
+	if err != nil {
+		return nil, err
+	}
+	if planSum != m.PlanSHA256 {
+		return nil, refusef("run manifest: plan.json does not match run manifest")
+	}
+	return &m, nil
+}
+
+// verifyRecordAgainstManifest verifies that records/<trialID>.json matches the
+// digest pinned in m.Files and returns that SHA-256 digest.
+func verifyRecordAgainstManifest(planDir string, m *RunManifest, trialID string) (string, error) {
+	rel := "records/" + trialID + ".json"
+	want, ok := m.Files[rel]
+	if !ok || want == "" {
+		return "", refusef("record %s: missing from run manifest", trialID)
+	}
+	got, err := fileDigest(filepath.Join(planDir, "records", trialID+".json"), maxRecordBytes)
+	if err != nil {
+		return "", err
+	}
+	if got != want {
+		return "", refusef("record %s: digest does not match run manifest", trialID)
+	}
+	return got, nil
 }
 
 // verifyEvidence reads a child plan's run.json and checks it still matches

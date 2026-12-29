@@ -2,6 +2,7 @@ package skilleval
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"math"
@@ -533,5 +534,87 @@ func TestSuiteProviderRefusedAndWaive(t *testing.T) {
 		if s.Name == "solo" && len(s.FailingCases) != 0 {
 			t.Fatalf("solo failing cases after waive = %v, want empty", s.FailingCases)
 		}
+	}
+}
+
+func TestSuiteWaiveAndScoreRefuseTamperedRecord(t *testing.T) {
+	root := corpusRoot(t)
+	suite := prepareSuite(t, SuiteOptions{Root: root, Filters: []string{"solo"}, NoReuse: true})
+	r := modelRunner("1.0", func(s TrialSpec) TrialOutput {
+		return okOutput("WRONG", 1, s.Skill != nil)
+	})
+	if _, err := RunSuite(context.Background(), suite.Dir, RunOptions{ApproveModelRun: true, Runner: r, Model: "acme/m", RunnerVersion: "v1.0.0", Credentials: "none"}); err != nil {
+		t.Fatalf("RunSuite: %v", err)
+	}
+	rep, err := ScoreSuite(suite.Dir)
+	if err != nil {
+		t.Fatalf("ScoreSuite: %v", err)
+	}
+	if rep.Passed {
+		t.Fatalf("expected failing suite before tamper")
+	}
+
+	// Edit a failing record after run to impersonate a provider refusal.
+	childDir := filepath.Join(suite.Dir, "skills", "solo")
+	var targetTrial string
+	for _, tr := range rep.Results[0].Score.Results {
+		if tr.Arm == ArmWithSkill {
+			targetTrial = tr.Trial
+			break
+		}
+	}
+	recPath := filepath.Join(childDir, "records", targetTrial+".json")
+	recBytes, err := os.ReadFile(recPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec Record
+	if err := json.Unmarshal(recBytes, &rec); err != nil {
+		t.Fatal(err)
+	}
+	rec.Status = StatusProviderRefused
+	rec.RawStopReason = "refusal"
+	rec.RefusalReason = "forged refusal"
+	edited, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, recPath, string(edited))
+
+	// WaiveSuite must refuse both --case and --trial and write no waiver.
+	if _, err := WaiveSuite(suite.Dir, WaiveOptions{Skill: "solo", Case: "c1", Reason: "x", Actor: "op"}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("WaiveSuite(--case) on tampered record = %v, want ErrRefused", err)
+	}
+	if _, err := WaiveSuite(suite.Dir, WaiveOptions{Skill: "solo", Trial: targetTrial, Reason: "x", Actor: "op"}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("WaiveSuite(--trial) on tampered record = %v, want ErrRefused", err)
+	}
+	if _, err := os.Lstat(filepath.Join(childDir, "waivers")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("waivers/ should not exist after refused WaiveSuite, err=%v", err)
+	}
+
+	// Even with a forged waiver matching the edited record, ScoreSuite must refuse.
+	editedSum, err := fileDigest(recPath, maxRecordBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged := Waiver{
+		Schema:        WaiverSchema,
+		Trial:         rec.Trial,
+		Case:          rec.Case,
+		CaseDigest:    rec.CaseDigest,
+		RecordSHA256:  editedSum,
+		Status:        StatusProviderRefused,
+		RefusalReason: rec.RefusalReason,
+		Reason:        "forged",
+		Actor:         "op",
+		WaivedAt:      "2026-12-29T00:00:00Z",
+	}
+	forgedJSON, err := json.Marshal(forged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(childDir, "waivers", targetTrial+".json"), string(forgedJSON))
+	if _, err := ScoreSuite(suite.Dir); !errors.Is(err, ErrRefused) {
+		t.Fatalf("ScoreSuite with tampered record + forged waiver = %v, want ErrRefused", err)
 	}
 }

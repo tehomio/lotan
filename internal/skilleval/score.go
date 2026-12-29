@@ -192,12 +192,22 @@ func Score(planDir string) (ScoreReport, error) {
 	return rep, nil
 }
 
-// gradeBlind grades every trial from plan.json, records, judgments and
-// waivers only.
+// gradeBlind grades every trial from plan.json, records, judgments, run.json
+// and waivers only.
 func gradeBlind(planDir string, plan *Plan) ([]TrialResult, error) {
 	waivers, err := loadWaivers(planDir, plan)
 	if err != nil {
 		return nil, err
+	}
+	manifest, err := readRunManifest(planDir, plan)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		manifest = nil
+	}
+	if manifest == nil && len(waivers) > 0 {
+		return nil, refusef("waivers require a valid run manifest")
 	}
 	out := make([]TrialResult, 0, len(plan.Trials))
 	for _, t := range plan.Trials {
@@ -210,6 +220,9 @@ func gradeBlind(planDir string, plan *Plan) ([]TrialResult, error) {
 			if hasWaiver {
 				return nil, refusef("waiver %s: record is missing", t.ID)
 			}
+			if manifest != nil && manifest.Files["records/"+t.ID+".json"] != "" {
+				return nil, refusef("record %s: missing from disk but present in run manifest", t.ID)
+			}
 			r.Status = StatusMissing
 			out = append(out, r)
 			continue
@@ -218,14 +231,17 @@ func gradeBlind(planDir string, plan *Plan) ([]TrialResult, error) {
 		case rec.Trial != t.ID || rec.Case != c.ID || rec.CaseDigest != plan.CaseDigests[c.ID]:
 			return nil, refusef("record %s does not match the frozen case %s", t.ID, c.ID)
 		}
+		var recSum string
+		if manifest != nil {
+			recSum, err = verifyRecordAgainstManifest(planDir, manifest, t.ID)
+			if err != nil {
+				return nil, err
+			}
+		}
 		r.record, r.SkillRead = &rec, rec.SkillRead
 		if hasWaiver {
 			if rec.Status != StatusProviderRefused {
 				return nil, refusef("waiver %s: trial status is %q, not %q", t.ID, rec.Status, StatusProviderRefused)
-			}
-			recSum, err := fileDigest(filepath.Join(planDir, "records", t.ID+".json"), maxRecordBytes)
-			if err != nil {
-				return nil, err
 			}
 			if recSum != w.RecordSHA256 {
 				return nil, refusef("waiver %s: record digest does not match waiver", t.ID)

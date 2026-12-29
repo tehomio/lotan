@@ -1031,3 +1031,129 @@ func TestProviderRefusedAndWaiverLifecycle(t *testing.T) {
 		}
 	}
 }
+
+func TestWaiveAndScoreRefuseTamperedRecordOrMissingManifest(t *testing.T) {
+	evals := `{"schema_version":1,"skill":"demo","evals":[
+	  {"id":"f1","mode":"loaded","prompt":"Do work.","expect":{"outcome":{"contains":["DONE"]}}}
+	]}`
+	res := prepare(t, PrepareOptions{Skill: standalone(t, filepath.Join(t.TempDir(), "demo"), evals)})
+	r := &funcRunner{fn: func(s TrialSpec) TrialOutput {
+		return okOutput("WRONG", 1, s.Skill != nil)
+	}}
+	if _, err := Run(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: r}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	rep, err := Score(res.Dir)
+	if err != nil {
+		t.Fatalf("Score: %v", err)
+	}
+	var targetTrial string
+	for _, tr := range rep.Results {
+		if tr.Arm == ArmWithSkill {
+			targetTrial = tr.Trial
+			break
+		}
+	}
+	recPath := filepath.Join(res.Dir, "records", targetTrial+".json")
+	recBytes, err := os.ReadFile(recPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec Record
+	if err := json.Unmarshal(recBytes, &rec); err != nil {
+		t.Fatal(err)
+	}
+	rec.Status = StatusProviderRefused
+	rec.RawStopReason = "refusal"
+	rec.RefusalReason = "forged"
+	edited, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, recPath, string(edited))
+
+	if _, err := Waive(res.Dir, WaiveOptions{Trial: targetTrial, Reason: "x", Actor: "op"}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Waive(--trial) on tampered record = %v, want ErrRefused", err)
+	}
+	if _, err := Waive(res.Dir, WaiveOptions{Case: "f1", Reason: "x", Actor: "op"}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Waive(--case) on tampered record = %v, want ErrRefused", err)
+	}
+
+	editedSum, err := fileDigest(recPath, maxRecordBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged, err := json.Marshal(Waiver{
+		Schema:        WaiverSchema,
+		Trial:         rec.Trial,
+		Case:          rec.Case,
+		CaseDigest:    rec.CaseDigest,
+		RecordSHA256:  editedSum,
+		Status:        StatusProviderRefused,
+		RefusalReason: rec.RefusalReason,
+		Reason:        "forged",
+		Actor:         "op",
+		WaivedAt:      "2026-12-29T00:00:00Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(res.Dir, "waivers", targetTrial+".json"), string(forged))
+	if _, err := Score(res.Dir); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Score with tampered record + forged waiver = %v, want ErrRefused", err)
+	}
+
+	// Deleting run.json must not bypass manifest checks for Waive or Score with waivers.
+	if err := os.Remove(filepath.Join(res.Dir, runManifestFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Score(res.Dir); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Score with waiver and missing run.json = %v, want ErrRefused", err)
+	}
+	if err := os.RemoveAll(filepath.Join(res.Dir, "waivers")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Waive(res.Dir, WaiveOptions{Trial: targetTrial, Reason: "x", Actor: "op"}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Waive with missing run.json = %v, want ErrRefused", err)
+	}
+}
+
+func TestWaiveRejectsControlCharacters(t *testing.T) {
+	evals := `{"schema_version":1,"skill":"demo","evals":[
+	  {"id":"secret","mode":"loaded","prompt":"Refuse.","expect":{"outcome":{"contains":["DONE"]}}}
+	]}`
+	res := prepare(t, PrepareOptions{Skill: standalone(t, filepath.Join(t.TempDir(), "demo"), evals)})
+	r := &funcRunner{fn: func(s TrialSpec) TrialOutput {
+		if s.Skill != nil {
+			return TrialOutput{Status: StatusProviderRefused, RawStopReason: "refusal", RefusalReason: "blocked"}
+		}
+		return okOutput("DONE", 1, false)
+	}}
+	if _, err := Run(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: r}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	rep, err := Score(res.Dir)
+	if err != nil {
+		t.Fatalf("Score: %v", err)
+	}
+	var refusedTrial string
+	for _, tr := range rep.Results {
+		if tr.Status == StatusProviderRefused {
+			refusedTrial = tr.Trial
+			break
+		}
+	}
+	for name, opts := range map[string]WaiveOptions{
+		"reason-newline": {Trial: refusedTrial, Reason: "line1\nline2", Actor: "aaron"},
+		"reason-esc":     {Trial: refusedTrial, Reason: "bad\x1b[31mred", Actor: "aaron"},
+		"actor-newline":  {Trial: refusedTrial, Reason: "valid", Actor: "aaron\nfake"},
+		"actor-esc":      {Trial: refusedTrial, Reason: "valid", Actor: "aaron\x1b[0m"},
+	} {
+		if _, err := Waive(res.Dir, opts); !errors.Is(err, ErrRefused) {
+			t.Errorf("Waive(%s) = %v, want ErrRefused", name, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(res.Dir, "waivers")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("waivers/ created on control-char refusal: %v", err)
+	}
+}

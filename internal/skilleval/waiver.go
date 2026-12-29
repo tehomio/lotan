@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/tehomio/lotan/internal/evalcore"
 )
@@ -96,13 +97,21 @@ func Waive(planDir string, opts WaiveOptions) (WaiveResult, error) {
 	if err != nil {
 		return WaiveResult{}, err
 	}
+	manifest, err := readRunManifest(planDir, plan)
+	if errors.Is(err, fs.ErrNotExist) {
+		return WaiveResult{}, refusef("run manifest missing; run the plan before waiving")
+	}
+	if err != nil {
+		return WaiveResult{}, err
+	}
 	existing, err := loadWaivers(planDir, plan)
 	if err != nil {
 		return WaiveResult{}, err
 	}
 	type target struct {
-		trial Trial
-		rec   Record
+		trial  Trial
+		rec    Record
+		recSum string
 	}
 	var selected []target
 	if opts.Trial != "" {
@@ -116,14 +125,14 @@ func Waive(planDir string, opts WaiveOptions) (WaiveResult, error) {
 		if matched == nil {
 			return WaiveResult{}, refusef("unknown trial %q", opts.Trial)
 		}
-		rec, err := readVerifiedRecord(planDir, plan, *matched)
+		rec, recSum, err := readVerifiedRecord(planDir, plan, manifest, *matched)
 		if err != nil {
 			return WaiveResult{}, err
 		}
 		if rec.Status != StatusProviderRefused {
 			return WaiveResult{}, refusef("trial %s has status %q; only %s trials may be waived", matched.ID, rec.Status, StatusProviderRefused)
 		}
-		selected = append(selected, target{trial: *matched, rec: rec})
+		selected = append(selected, target{trial: *matched, rec: rec, recSum: recSum})
 	} else {
 		if _, ok := plan.caseByID(opts.Case); !ok {
 			return WaiveResult{}, refusef("unknown case %q", opts.Case)
@@ -132,18 +141,18 @@ func Waive(planDir string, opts WaiveOptions) (WaiveResult, error) {
 			if t.Case != opts.Case {
 				continue
 			}
-			rec, err := readRecord(planDir, t.ID)
+			rec, recSum, err := readVerifiedRecord(planDir, plan, manifest, t)
 			if errors.Is(err, fs.ErrNotExist) {
+				if manifest.Files["records/"+t.ID+".json"] != "" {
+					return WaiveResult{}, refusef("record %s: missing from disk but present in run manifest", t.ID)
+				}
 				continue
 			}
 			if err != nil {
-				return WaiveResult{}, refusef("record %s: %v", t.ID, err)
-			}
-			if rec.Trial != t.ID || rec.Case != t.Case || rec.CaseDigest != plan.CaseDigests[t.Case] {
-				return WaiveResult{}, refusef("record %s does not match the frozen case %s", t.ID, t.Case)
+				return WaiveResult{}, err
 			}
 			if rec.Status == StatusProviderRefused {
-				selected = append(selected, target{trial: t, rec: rec})
+				selected = append(selected, target{trial: t, rec: rec, recSum: recSum})
 			}
 		}
 		if len(selected) == 0 {
@@ -166,16 +175,12 @@ func Waive(planDir string, opts WaiveOptions) (WaiveResult, error) {
 	}
 	written := make([]Waiver, 0, len(selected))
 	for _, s := range selected {
-		recSum, err := fileDigest(filepath.Join(planDir, "records", s.trial.ID+".json"), maxRecordBytes)
-		if err != nil {
-			return WaiveResult{}, err
-		}
 		w := Waiver{
 			Schema:        WaiverSchema,
 			Trial:         s.trial.ID,
 			Case:          s.trial.Case,
 			CaseDigest:    plan.CaseDigests[s.trial.Case],
-			RecordSHA256:  recSum,
+			RecordSHA256:  s.recSum,
 			Status:        StatusProviderRefused,
 			RefusalReason: s.rec.RefusalReason,
 			Reason:        reason,
@@ -264,12 +269,18 @@ func validateWaiveOptions(opts WaiveOptions) (reason, actor string, err error) {
 	if (opts.Trial == "") == (opts.Case == "") {
 		return "", "", refusef("pass exactly one of --trial or --case")
 	}
+	if hasControlChar(opts.Reason) {
+		return "", "", refusef("--reason must not contain control characters")
+	}
 	reason = strings.TrimSpace(opts.Reason)
 	if reason == "" {
 		return "", "", refusef("--reason is required")
 	}
 	if len(reason) > maxWaiverReasonBytes {
 		return "", "", refusef("--reason exceeds %d bytes", maxWaiverReasonBytes)
+	}
+	if hasControlChar(opts.Actor) {
+		return "", "", refusef("--by actor must not contain control characters")
 	}
 	actor = strings.TrimSpace(opts.Actor)
 	if actor == "" {
@@ -281,15 +292,26 @@ func validateWaiveOptions(opts WaiveOptions) (reason, actor string, err error) {
 	return reason, actor, nil
 }
 
-func readVerifiedRecord(planDir string, plan *Plan, t Trial) (Record, error) {
+func hasControlChar(s string) bool {
+	return strings.IndexFunc(s, unicode.IsControl) >= 0
+}
+
+func readVerifiedRecord(planDir string, plan *Plan, manifest *RunManifest, t Trial) (Record, string, error) {
 	rec, err := readRecord(planDir, t.ID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Record{}, "", fmt.Errorf("%w: record %s: %w", ErrRefused, t.ID, err)
+	}
 	if err != nil {
-		return Record{}, refusef("record %s: %v", t.ID, err)
+		return Record{}, "", refusef("record %s: %v", t.ID, err)
 	}
 	if rec.Trial != t.ID || rec.Case != t.Case || rec.CaseDigest != plan.CaseDigests[t.Case] {
-		return Record{}, refusef("record %s does not match the frozen case %s", t.ID, t.Case)
+		return Record{}, "", refusef("record %s does not match the frozen case %s", t.ID, t.Case)
 	}
-	return rec, nil
+	recSum, err := verifyRecordAgainstManifest(planDir, manifest, t.ID)
+	if err != nil {
+		return Record{}, "", err
+	}
+	return rec, recSum, nil
 }
 
 // loadWaivers reads and validates every waiver file under <planDir>/waivers/.
@@ -345,10 +367,10 @@ func loadWaivers(planDir string, plan *Plan) (map[string]Waiver, error) {
 		if w.RecordSHA256 == "" {
 			return nil, refusef("waiver %s: missing record_sha256", id)
 		}
-		if strings.TrimSpace(w.Reason) == "" || len(w.Reason) > maxWaiverReasonBytes {
+		if strings.TrimSpace(w.Reason) == "" || len(w.Reason) > maxWaiverReasonBytes || hasControlChar(w.Reason) {
 			return nil, refusef("waiver %s: invalid reason", id)
 		}
-		if strings.TrimSpace(w.Actor) == "" || len(w.Actor) > maxWaiverActorBytes {
+		if strings.TrimSpace(w.Actor) == "" || len(w.Actor) > maxWaiverActorBytes || hasControlChar(w.Actor) {
 			return nil, refusef("waiver %s: invalid actor", id)
 		}
 		if _, err := time.Parse(time.RFC3339Nano, w.WaivedAt); err != nil {

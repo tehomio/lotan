@@ -155,6 +155,14 @@ func Run(ctx context.Context, planDir string, opts RunOptions) (RunSummary, erro
 	err = execute(ctx, units, opts, b)
 	sum := u.sum
 	sum.CostUSD, sum.BudgetExceeded, sum.BudgetReason = b.spent, b.exceeded, b.reason
+	if opts.JudgeOnly {
+		return sum, err
+	}
+	id := runIdentity(ctx, opts)
+	completed := time.Now().UTC().Format(time.RFC3339Nano)
+	if werr := writeRunManifest(u, "", nil, id, completed); werr != nil {
+		err = errors.Join(err, fmt.Errorf("skill eval run: %w", werr))
+	}
 	return sum, err
 }
 
