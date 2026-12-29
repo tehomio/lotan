@@ -84,6 +84,7 @@ against a real model, blinded and in isolated scratch directories:
 ```sh
 lotan skill eval prepare --all                    # or --filter <glob> (repeatable), --affected <git-ref>
 lotan skill eval run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 25
+lotan skill eval waive --plan <dir> (--trial <id> | --case <id> [--skill <name>]) --reason <text> [--by <name>] [--json]
 lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score/v1
 ```
 
@@ -180,6 +181,31 @@ delete or re-score records to get around it. Instead:
    and run again.
 4. Record each run, with its invalid count and reasons, in the bead or PR
    notes next to the passing report.
+
+**Provider-refused trials.** When a trial's final assistant message ends with a
+provider safety refusal (`rawStopReason: "refusal"` or `stopReason: "refusal"`),
+`run` classifies it as `provider-refused` (distinct from `invalid`) without
+retrying or judging it, and `score` reports `provider_refused` separately from
+`invalid`. An unwaived `provider-refused` trial fails `score` (exit `1`) and is
+never reused. Never re-run it at cost or reword the eval case to dodge the
+safety filter. Instead, ask a human operator outside a worker pane (`$LOTAN_RUN`
+unset) to inspect and record a tamper-checked waiver:
+
+```sh
+lotan skill eval waive --plan <dir> (--trial <id> | --case <id> [--skill <name>]) --reason <text> [--by <name>] [--json]
+```
+
+`waive` defaults `--by` to the current OS user, writes `waivers/<trial>.json`
+(`lotan.skill.eval.waiver/v1`) pinned to the frozen case digest and record
+SHA-256, and emits `lotan.skill.eval.waive/v1` with `--json`. It exits `2` when
+`$LOTAN_RUN` is set, when targeting a non-`provider-refused` trial, on a
+duplicate waiver, missing/invalid reason, reused suite skill, or tampered
+plan/record/waiver. Verified waived trials are excluded from pass-rate
+denominators, accepted by `score` (exit `0` with `0` invalid, `0` missing, `0`
+unwaived `provider-refused`, non-waived `with_skill` pass rate `1.0` or at least
+one waived trial with no failing case, and non-`reject` verdict), and reusable
+under identical reuse key and run identity (`waivers/` copied alongside
+evidence with `waivers_sha256` verified by `score`).
 
 **Case fixtures.** A trial starts in an empty work directory with only the
 case's `fixtures` copied in, and a skill's sibling files (such as a router's
