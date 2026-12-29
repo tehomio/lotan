@@ -338,7 +338,6 @@ command_name = "ApplicationIndexerSync"
 }
 
 func TestWatcherConfigValidationExit2(t *testing.T) {
-	t.Parallel()
 	dir := t.TempDir()
 
 	cases := []struct {
@@ -361,20 +360,75 @@ func TestWatcherConfigValidationExit2(t *testing.T) {
 			name: "conflicting_secret_sources",
 			toml: "[secrets.s]\nsecret_file = \"/tmp/a\"\nsecret_env = \"ENV_A\"\n",
 		},
+		{
+			name: "unregistered_check_plugin",
+			toml: "[watcher.checks.c]\nplugin = \"nosuchplugin\"\n",
+		},
+		{
+			name: "unregistered_remediation_plugin",
+			toml: "[watcher.remediations.r]\nplugin = \"nosuchplugin\"\naction = \"restart\"\n",
+		},
+		{
+			name: "undefined_check_remediation",
+			toml: "[watcher.checks.c]\nplugin = \"http\"\nremediation = \"nosuchrem\"\n",
+		},
+		{
+			name: "undefined_check_provider",
+			toml: "[watcher.checks.c]\nprovider = \"nosuchprov\"\n",
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := filepath.Join(dir, tc.name+".toml")
+			dbPath := filepath.Join(dir, tc.name+".db")
 			if err := os.WriteFile(p, []byte(tc.toml), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			var stdout, stderr bytes.Buffer
-			code := runWatcherSubcommand([]string{"run", "--config", p, "--once"}, options{}, &stdout, &stderr)
+			code := run([]string{"watcher", "run", "--config", p, "--db", dbPath, "--once"}, &stdout, &stderr)
 			if code != exitUsage {
 				t.Fatalf("%s: expected exit %d, got %d (stderr=%s)", tc.name, exitUsage, code, stderr.String())
 			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Fatalf("%s: expected db %q not to be created on config validation failure (stat err=%v)", tc.name, dbPath, err)
+			}
 		})
+	}
+}
+
+func TestWatcherRunnerBadHubSchemeExit2(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "runner.toml")
+	if err := os.WriteFile(cfgPath, []byte("[runner]\nrepo = \"owner/repo\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokPath := filepath.Join(dir, "tok")
+	if err := os.WriteFile(tokPath, []byte("worker-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"watcher", "runner", "--hub", "ftp://127.0.0.1:9", "--token-file", tokPath, "--config", cfgPath}, &stdout, &stderr)
+	if code != exitUsage {
+		t.Fatalf("expected exit %d for unsupported hub scheme, got %d (stderr=%s)", exitUsage, code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "unsupported hub scheme") {
+		t.Fatalf("expected stderr to mention unsupported hub scheme, got %q", stderr.String())
+	}
+}
+
+func TestWatcherChecksLimitValidationExit2(t *testing.T) {
+	dir := t.TempDir()
+	for _, lim := range []string{"-5", "0", "501"} {
+		dbPath := filepath.Join(dir, "checks-"+lim+".db")
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"watcher", "checks", "--local", dbPath, "--limit", lim}, &stdout, &stderr)
+		if code != exitUsage {
+			t.Fatalf("--limit %s: expected exit %d, got %d (stderr=%s)", lim, exitUsage, code, stderr.String())
+		}
+		if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+			t.Fatalf("--limit %s: expected db %q not to be created on invalid flag", lim, dbPath)
+		}
 	}
 }
 

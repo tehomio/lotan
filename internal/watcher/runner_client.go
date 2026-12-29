@@ -83,15 +83,21 @@ type RunnerClientOptions struct {
 // mode = "watcher-runner", maintains heartbeats and automatic reconnects, and
 // executes dispatched WatchJobs using local plugins and SecretResolver.
 type RunnerClient struct {
-	opts RunnerClientOptions
-	log  *slog.Logger
-	caps *hubpb.WatchRunnerCapabilities
+	opts   RunnerClientOptions
+	log    *slog.Logger
+	caps   *hubpb.WatchRunnerCapabilities
+	target string
+	useTLS bool
 }
 
 // NewRunnerClient validates opts and constructs a RunnerClient.
 func NewRunnerClient(opts RunnerClientOptions) (*RunnerClient, error) {
 	if strings.TrimSpace(opts.Address) == "" {
 		return nil, errors.New("watcher: runner hub address is required")
+	}
+	target, useTLS, err := parseRunnerHubAddress(opts.Address)
+	if err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(opts.RepoName) == "" {
 		return nil, errors.New("watcher: runner repo_name is required")
@@ -151,9 +157,11 @@ func NewRunnerClient(opts RunnerClientOptions) (*RunnerClient, error) {
 	}
 
 	return &RunnerClient{
-		opts: opts,
-		log:  log,
-		caps: caps,
+		opts:   opts,
+		log:    log,
+		caps:   caps,
+		target: target,
+		useTLS: useTLS,
 	}, nil
 }
 
@@ -172,10 +180,7 @@ func (r *RunnerClient) Capabilities() *hubpb.WatchRunnerCapabilities {
 // is canceled, automatically reconnecting with exponential backoff across hub
 // restarts or transient network errors.
 func (r *RunnerClient) Run(ctx context.Context) error {
-	target, useTLS, err := parseRunnerHubAddress(r.opts.Address)
-	if err != nil {
-		return err
-	}
+	target, useTLS := r.target, r.useTLS
 	creds := insecure.NewCredentials()
 	if useTLS {
 		creds = credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})

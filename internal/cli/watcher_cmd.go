@@ -576,6 +576,57 @@ func loadWatcherConfig(path string) (*loadedWatcherConfig, error) {
 				AllowedParams:          rem.AllowedParams,
 			}
 		}
+
+		for name, chk := range sc.Checks {
+			if chk.Provider != "" {
+				if _, ok := sc.Providers[chk.Provider]; !ok {
+					return nil, fmt.Errorf("watcher.checks.%s: undefined provider %q", name, chk.Provider)
+				}
+			}
+			if chk.Remediation != "" {
+				if _, ok := sc.Remediations[chk.Remediation]; !ok {
+					return nil, fmt.Errorf("watcher.checks.%s: undefined remediation %q", name, chk.Remediation)
+				}
+			}
+			pluginName := chk.Plugin
+			if chk.Provider != "" {
+				if pluginName == "" {
+					pluginName = sc.Providers[chk.Provider].Plugin
+				}
+				if _, exists := reg.Probe(chk.Provider); exists {
+					pluginName = chk.Provider
+				}
+			}
+			if pluginName == "" {
+				return nil, fmt.Errorf("watcher.checks.%s: plugin or provider is required", name)
+			}
+			if _, ok := reg.Probe(pluginName); !ok {
+				return nil, fmt.Errorf("watcher.checks.%s: probe plugin %q is not registered", name, pluginName)
+			}
+		}
+
+		for name, rem := range sc.Remediations {
+			if rem.Provider != "" {
+				if _, ok := sc.Providers[rem.Provider]; !ok {
+					return nil, fmt.Errorf("watcher.remediations.%s: undefined provider %q", name, rem.Provider)
+				}
+			}
+			pluginName := rem.Plugin
+			if rem.Provider != "" {
+				if pluginName == "" {
+					pluginName = sc.Providers[rem.Provider].Plugin
+				}
+				if _, exists := reg.Remediation(rem.Provider); exists {
+					pluginName = rem.Provider
+				}
+			}
+			if pluginName == "" {
+				return nil, fmt.Errorf("watcher.remediations.%s: plugin or provider is required", name)
+			}
+			if _, ok := reg.Remediation(pluginName); !ok {
+				return nil, fmt.Errorf("watcher.remediations.%s: remediation plugin %q is not registered", name, pluginName)
+			}
+		}
 	}
 
 	for name, n := range raw.Notifiers {
@@ -1460,6 +1511,9 @@ func runWatcherChecks(argv []string, opts options, stdout, stderr io.Writer) int
 	}
 	if fs.NArg() != 0 {
 		return refuseUsage(stderr, "watcher checks takes no positional arguments", watcherUsage)
+	}
+	if *limit < 1 || *limit > watcherMaxLimit {
+		return refuseUsage(stderr, fmt.Sprintf("--limit must be 1..%d", watcherMaxLimit), watcherUsage)
 	}
 	t, code := resolveWatcherTarget(cf, opts, true, stdout, stderr)
 	if code != exitOK {
