@@ -36,32 +36,63 @@ lotan watcher reject  <action-or-incident-id> --local ./watcher.sqlite --note "i
 
 ## Quick Start: Docker Compose
 
-The vendored compose bundle [`deploy/docker-compose.watcher.yml`](../deploy/docker-compose.watcher.yml) runs distroless, non-root (`65532:65532`), read-only containers built from [`cmd/lotan/Dockerfile.watcher-runner`](../cmd/lotan/Dockerfile.watcher-runner).
+The vendored compose bundle [`deploy/docker-compose.watcher.yml`](../deploy/docker-compose.watcher.yml) runs distroless, non-root (`65532:65532`), read-only containers built directly from a clean git checkout with no host `mise run go:generate` pre-step:
 
-`Dockerfile.watcher-runner` is a self-contained multi-stage build: it compiles the Lotan harness telemetry bundles, generates the hub protobuf code (`buf`) and embedded `payload.tar.gz` archive (`go generate ./internal/hubpb ./internal/payload`), and builds a static `lotan` binary inside the container. It builds directly from a fresh git checkout with no host `mise run go:generate` pre-step.
+- `watcher-standalone` and `watcher-runner` build [`cmd/lotan/Dockerfile.watcher-runner`](../cmd/lotan/Dockerfile.watcher-runner) as `lotan-watcher-runner:local` (override via `LOTAN_WATCHER_IMAGE`).
+- `lotan-server` builds [`cmd/lotan-server/Dockerfile.local`](../cmd/lotan-server/Dockerfile.local) as `lotan-server:local` (override via `LOTAN_SERVER_IMAGE`, for example to point at a prebuilt registry image). It embeds the hub UI, harness telemetry bundles, hub protobufs, and `payload.tar.gz`, and pre-creates `/var/lib/lotan-server` owned by `65532:65532` so Docker seeds the `lotan-server-data` named volume with non-root ownership.
 
-To build the image explicitly from the repository root (or pass `--build` to `docker compose ... up -d` after pulling changes):
+To build the images explicitly from the repository root (or pass `--build` to `docker compose ... up -d` after pulling changes):
 
 ```sh
 docker build -f cmd/lotan/Dockerfile.watcher-runner -t lotan-watcher-runner:local .
+docker build -f cmd/lotan-server/Dockerfile.local -t lotan-server:local .
 ```
 
 ### Standalone Profile
 
 ```sh
-docker compose -f deploy/docker-compose.watcher.yml --profile standalone up -d
+docker compose -f deploy/docker-compose.watcher.yml --profile standalone up -d --build
 ```
 
 ### Hub + Runner Profile
 
 `lotan-server` and `watcher-runner` intentionally use separate configs:
-- `lotan-server` mounts [`deploy/supervisor.watcher.example.toml`](../deploy/supervisor.watcher.example.toml) (override via `HUB_SUPERVISOR_CONFIG`) with `[flows.alerts]`, `[watcher]`, and `[notifiers.*]`. Runner-only tables (`[runner]`, `[secrets]`, `[mcp_servers]`) and runner-only plugins (`external-exec`, `external-mcp`) are rejected by `lotan-server` with exit `2`.
+- `lotan-server` mounts [`deploy/supervisor.watcher.example.toml`](../deploy/supervisor.watcher.example.toml) (override via `HUB_SUPERVISOR_CONFIG`) with `[flows.alerts]`, `[watcher]`, and `[notifiers.*]`. Runner-only tables (`[runner]`, `[secrets]`, `[mcp_servers]`) and runner-only plugins (`external-exec`, `external-mcp`) are rejected by `lotan-server` with exit `2`. State (`hub.sqlite`, `server.token`, and `workspaces/`) is stored on the `lotan-server-data` volume mounted at `/var/lib/lotan-server`.
 - `watcher-runner` mounts [`deploy/watcher.example.toml`](../deploy/watcher.example.toml) (override via `WATCHER_CONFIG_FILE`) with `[runner]`, `[secrets.*]`, `[mcp_servers.*]`, and any `external-exec` / `external-mcp` providers.
 
-Mint a repo-scoped `RoleWorker` token on `lotan-server`, place it in `./secrets/worker-token`, and start both services:
+1. Start `lotan-server` and wait for `/healthz` to return `ok`:
+
+```sh
+mkdir -p deploy/secrets
+docker compose -f deploy/docker-compose.watcher.yml --profile hub up -d --build lotan-server
+curl -sf http://127.0.0.1:7420/healthz
+```
+
+2. Mint a repo-scoped `RoleWorker` token against the hub SQLite store (`lotan-server token mint` prints the raw bearer token once on stdout; `--repos` accepts a comma-separated `owner/repo` list or `*`):
+
+```sh
+docker compose -f deploy/docker-compose.watcher.yml --profile hub exec -T lotan-server \
+  /lotan-server token mint \
+  --name watcher-runner-lan \
+  --repos org/homelab \
+  --role worker \
+  --db-dsn /var/lib/lotan-server/hub.sqlite > deploy/secrets/worker-token
+chmod 0640 deploy/secrets/worker-token
+```
+
+Ensure `deploy/secrets/worker-token` (or the path set in `WATCHER_RUNNER_TOKEN_FILE`) is readable by UID `65532` (for example `chown 65532:65532 deploy/secrets/worker-token && chmod 0600 deploy/secrets/worker-token`).
+
+3. Start the full `hub` profile (bringing up `watcher-runner` alongside `lotan-server`):
 
 ```sh
 docker compose -f deploy/docker-compose.watcher.yml --profile hub up -d
+```
+
+To run a prebuilt hub image instead of building locally, set `LOTAN_SERVER_IMAGE` (and optionally `LOTAN_WATCHER_IMAGE`):
+
+```sh
+LOTAN_SERVER_IMAGE=registry.infra.internal.tehom.io/lotan-server:1.2.3 \
+  docker compose -f deploy/docker-compose.watcher.yml --profile hub up -d --no-build
 ```
 
 ## Runner-Local `external-mcp` Plugins

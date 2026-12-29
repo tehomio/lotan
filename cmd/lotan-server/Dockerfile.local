@@ -1,0 +1,59 @@
+# lotan-server:local: self-contained multi-stage build of the Lotan hub server
+# directly from a clean git checkout (no host `mise run go:generate` pre-step).
+#
+# Used by `deploy/docker-compose.watcher.yml` (`--profile hub`). Production
+# release images are built from checksum-verified release binaries by
+# `cmd/lotan-server/Dockerfile` and `.config/mise/scripts/lotan-server-image.sh`.
+#
+# Build from the repository root:
+#   docker build -f cmd/lotan-server/Dockerfile.local -t lotan-server:local .
+#
+# Runtime contract: distroless git base (cgr.dev/chainguard/git), non-root
+# 65532:65532, read-only root filesystem, dropped capabilities, and a writable
+# /var/lib/lotan-server directory pre-owned by 65532:65532 so Docker seeds
+# named volume ownership on first mount.
+
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS harness-builder
+WORKDIR /src/.lotan/harness/lotan
+
+COPY .lotan/harness/lotan/package.json .lotan/harness/lotan/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+
+COPY .lotan/harness/lotan/ ./
+RUN node build.mjs
+
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS hubui-builder
+WORKDIR /src/internal/hubui/web
+
+COPY internal/hubui/web/package.json internal/hubui/web/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+
+COPY internal/hubui/web/ ./
+RUN npm run --silent build
+
+FROM bufbuild/buf:1.76.0@sha256:d81ef436d89faaffda2f5241ebccc9e4a5a9c3aed626a2dab1a54086b01487ed AS buf
+
+FROM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS builder
+WORKDIR /src
+
+COPY --from=buf /usr/local/bin/buf /usr/local/bin/buf
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+COPY --from=harness-builder /src/.lotan/harness/pi/extensions/lotan/index.js .lotan/harness/pi/extensions/lotan/index.js
+COPY --from=harness-builder /src/.lotan/harness/gemini/plugins/lotan/index.cjs .lotan/harness/gemini/plugins/lotan/index.cjs
+COPY --from=hubui-builder /src/internal/hubui/dist internal/hubui/dist
+
+RUN go generate ./internal/hubpb ./internal/payload \
+  && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/lotan-server ./cmd/lotan-server \
+  && mkdir -p /out/var/lib/lotan-server
+
+FROM cgr.dev/chainguard/git:latest@sha256:8f3c3031be06e02f57e04d285a8215e3c42f3716f295e8d1e30317b00532700b
+COPY --from=builder --chmod=0755 /out/lotan-server /lotan-server
+COPY --from=builder --chown=65532:65532 /out/var/lib/lotan-server /var/lib/lotan-server
+USER 65532:65532
+EXPOSE 7420
+ENTRYPOINT ["/lotan-server"]
+CMD ["serve"]
