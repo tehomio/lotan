@@ -13,6 +13,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/sandbox"
 )
 
 // waitFor receives one value from ch or fails the test after a bounded wait.
@@ -185,4 +186,136 @@ func TestRunOneshotDrivesOneACPTurn(t *testing.T) {
 	if code := waitFor(t, done, "Run to return"); code != 1 {
 		t.Fatalf("oneshot Run = %d, want 1 for a turn that ended in error", code)
 	}
+}
+
+// Under a sandbox wrapper that exports LOTAN_AGY_GEMINI_DIR and
+// LOTAN_AGY_APP_DATA_DIR (macOS sandbox-exec), an agy ACP pane appends
+// --gemini-dir and --app-data-dir to the launched agy acp argv without
+// duplicating flags already present, while non-agy panes keep their argv
+// untouched.
+func TestRunAgySandboxDirFlags(t *testing.T) {
+	overrides := map[string]string{
+		sandbox.AgyGeminiDirEnv:  "/staged/agy-gemini",
+		sandbox.AgyAppDataDirEnv: "/run/agy-data",
+	}
+
+	t.Run("appends flags from seatbelt env overrides", func(t *testing.T) {
+		fake := newFakeACPSession(0)
+		launches := make(chan ACPLaunch, 1)
+		done := make(chan int, 1)
+		go func() {
+			done <- Run(Options{
+				RunID:       "r-sbx-agy",
+				JournalFile: journalPath(t),
+				Clock:       frozen,
+				Harness:     config.WorkerHarnessAgy,
+				Argv:        []string{"agy", "acp", "--model", "gemini-x", "/build r1"},
+				sandboxWrapper: &fakeSandboxWrapper{
+					name:         sandbox.BackendSandboxExec,
+					prefix:       []string{"sandbox-exec", "-f", "/tmp/fake.sb"},
+					envOverrides: overrides,
+				},
+				NewACPSession: func(_ context.Context, l ACPLaunch) (ACPSession, error) {
+					launches <- l
+					return fake, nil
+				},
+				stdout: &bytes.Buffer{},
+				stderr: &bytes.Buffer{},
+			})
+		}()
+
+		launch := waitFor(t, launches, "the ACP launch")
+		wantArgv := []string{
+			"sandbox-exec", "-f", "/tmp/fake.sb",
+			"agy", "acp", "--process-per-session",
+			"--gemini-dir", "/staged/agy-gemini",
+			"--app-data-dir", "/run/agy-data",
+		}
+		if !slices.Equal(launch.Argv, wantArgv) {
+			t.Errorf("launch argv = %q, want %q", launch.Argv, wantArgv)
+		}
+		for k, v := range overrides {
+			if !slices.Contains(launch.Env, k+"="+v) {
+				t.Errorf("launch env missing %s=%s", k, v)
+			}
+		}
+		_ = waitFor(t, fake.promptedCh, "initial prompt")
+		fake.events <- ACPEvent{Kind: ACPEventAgentStart}
+		fake.events <- ACPEvent{Kind: ACPEventAgentEnd}
+		if code := waitFor(t, done, "Run to return"); code != 0 {
+			t.Fatalf("Run = %d, want 0", code)
+		}
+	})
+
+	t.Run("does not duplicate flags already present", func(t *testing.T) {
+		fake := newFakeACPSession(0)
+		launches := make(chan ACPLaunch, 1)
+		done := make(chan int, 1)
+		go func() {
+			done <- Run(Options{
+				RunID:       "r-sbx-agy-dedup",
+				JournalFile: journalPath(t),
+				Clock:       frozen,
+				Harness:     config.WorkerHarnessAgy,
+				Argv: []string{
+					"agy", "acp",
+					"--gemini-dir", "/explicit/gemini",
+					"--app-data-dir=/explicit/data",
+					"/build r1",
+				},
+				sandboxWrapper: &fakeSandboxWrapper{
+					name:         sandbox.BackendSandboxExec,
+					prefix:       []string{"sandbox-exec", "-f", "/tmp/fake.sb"},
+					envOverrides: overrides,
+				},
+				NewACPSession: func(_ context.Context, l ACPLaunch) (ACPSession, error) {
+					launches <- l
+					return fake, nil
+				},
+				stdout: &bytes.Buffer{},
+				stderr: &bytes.Buffer{},
+			})
+		}()
+
+		launch := waitFor(t, launches, "the ACP launch")
+		wantArgv := []string{
+			"sandbox-exec", "-f", "/tmp/fake.sb",
+			"agy", "acp",
+			"--gemini-dir", "/explicit/gemini",
+			"--app-data-dir=/explicit/data",
+			"--process-per-session",
+		}
+		if !slices.Equal(launch.Argv, wantArgv) {
+			t.Errorf("launch argv = %q, want %q", launch.Argv, wantArgv)
+		}
+		_ = waitFor(t, fake.promptedCh, "initial prompt")
+		fake.events <- ACPEvent{Kind: ACPEventAgentStart}
+		fake.events <- ACPEvent{Kind: ACPEventAgentEnd}
+		if code := waitFor(t, done, "Run to return"); code != 0 {
+			t.Fatalf("Run = %d, want 0", code)
+		}
+	})
+
+	t.Run("does not mutate non-agy argv", func(t *testing.T) {
+		var out bytes.Buffer
+		code := Run(Options{
+			RunID:       "r-sbx-non-agy",
+			JournalFile: journalPath(t),
+			Clock:       frozen,
+			Harness:     config.WorkerHarnessPi,
+			Argv:        []string{"sh", "-c", `printf '%s\n' "$@"`, "_", "alpha", "beta"},
+			sandboxWrapper: &fakeSandboxWrapper{
+				name:         sandbox.BackendSandboxExec,
+				envOverrides: overrides,
+			},
+			stdout: &out,
+			stderr: &bytes.Buffer{},
+		})
+		if code != 0 {
+			t.Fatalf("Run = %d, want 0", code)
+		}
+		if got := strings.TrimSpace(out.String()); got != "alpha\nbeta" {
+			t.Errorf("non-agy child args = %q, want %q", got, "alpha\nbeta")
+		}
+	})
 }

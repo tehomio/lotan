@@ -8,9 +8,16 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/harness"
+	"github.com/tehomio/lotan/internal/sandbox"
+)
+
+const (
+	agyGeminiDirFlag  = "--gemini-dir"
+	agyAppDataDirFlag = "--app-data-dir"
 )
 
 // ACPLaunch is what an ACPSessionFactory starts: the full subprocess argv
@@ -45,6 +52,40 @@ func acpChildArgv(opts Options, argv []string) ([]string, harness.AgyACPLaunchSp
 		return nil, harness.AgyACPLaunchSpec{}, err
 	}
 	return spec.SubprocessArgv, spec, nil
+}
+
+// appendAgySandboxDirFlags appends --gemini-dir and --app-data-dir to an agy
+// acp launch argv when the sandbox WrapResult exports sandbox.AgyGeminiDirEnv
+// or sandbox.AgyAppDataDirEnv and the flag is not already present on argv.
+// Callers invoke this only for the agy ACP path so non-agy argvs are never
+// mutated.
+func appendAgySandboxDirFlags(argv []string, envOverrides map[string]string) []string {
+	if len(envOverrides) == 0 {
+		return argv
+	}
+	geminiDir := envOverrides[sandbox.AgyGeminiDirEnv]
+	appDataDir := envOverrides[sandbox.AgyAppDataDirEnv]
+	if geminiDir == "" && appDataDir == "" {
+		return argv
+	}
+	out := slices.Clone(argv)
+	if geminiDir != "" && !hasArgvFlag(out, agyGeminiDirFlag) {
+		out = append(out, agyGeminiDirFlag, geminiDir)
+	}
+	if appDataDir != "" && !hasArgvFlag(out, agyAppDataDirFlag) {
+		out = append(out, agyAppDataDirFlag, appDataDir)
+	}
+	return out
+}
+
+func hasArgvFlag(argv []string, flag string) bool {
+	prefix := flag + "="
+	for _, arg := range argv {
+		if arg == flag || strings.HasPrefix(arg, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // runACPPane drives one ACP agent through RunACPWithRetry and returns its
