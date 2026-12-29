@@ -427,3 +427,114 @@ func TestSuiteNoReuseRunsEverything(t *testing.T) {
 		t.Errorf("--no-reuse staged reused/ evidence")
 	}
 }
+
+func TestSuiteReuseWithProviderRefusalAndWaivers(t *testing.T) {
+	root := gitCorpus(t)
+	refuseSolo := func(s TrialSpec) TrialOutput {
+		if s.Skill != nil && s.Skill.Name == "solo" {
+			return TrialOutput{Status: StatusProviderRefused, RawStopReason: "refusal", RefusalReason: "Cyber safeguards flagged this message."}
+		}
+		return passing(0)(s)
+	}
+
+	// 1. Unwaived provider-refused skill is never reused.
+	base := named(t, "base", SuiteOptions{Root: root, Filters: []string{"solo", "maker"}, NoReuse: true})
+	if _, rep := runScore(t, base.Dir, reuseRun(modelRunner("1.0", refuseSolo))); rep.Passed {
+		t.Fatalf("unwaived base suite should fail: %+v", rep)
+	}
+	unwaivedNext := named(t, "unwaived-next", SuiteOptions{Root: root, Filters: []string{"solo", "maker"}, ReuseFrom: []string{base.Dir}})
+	r1 := modelRunner("1.0", refuseSolo)
+	_, _ = runScore(t, unwaivedNext.Dir, reuseRun(r1))
+	if got := r1.ranSkills(); !slices.Equal(got, []string{"solo"}) {
+		t.Fatalf("unwaived solo should rerun, ran %v", got)
+	}
+
+	// 2. Waive solo in base; next suite stages waivers_sha256, reuses solo with 0 trials run, and preserves waived count.
+	wres, err := WaiveSuite(base.Dir, WaiveOptions{Skill: "solo", Case: "c1", Reason: "verified safety false positive", Actor: "aaron"})
+	if err != nil || len(wres.Waivers) != 1 {
+		t.Fatalf("WaiveSuite: %+v, %v", wres, err)
+	}
+	waivedNext := named(t, "waived-next", SuiteOptions{Root: root, Filters: []string{"solo", "maker"}, ReuseFrom: []string{base.Dir}})
+	var soloEntry SuiteSkillEntry
+	for _, e := range waivedNext.Skills {
+		if e.Name == "solo" {
+			soloEntry = e
+		}
+	}
+	if soloEntry.ReuseCandidate == nil || soloEntry.ReuseCandidate.WaiversSHA256 == "" {
+		t.Fatalf("solo reuse candidate missing waivers_sha256: %+v", soloEntry.ReuseCandidate)
+	}
+	r2 := modelRunner("1.0", refuseSolo)
+	sum2, rep2 := runScore(t, waivedNext.Dir, reuseRun(r2))
+	if r2.ran() != 0 || len(sum2.Reused) != 2 || !rep2.Passed || rep2.ProviderRefused != 1 || rep2.Waived != 1 {
+		t.Fatalf("reused waived suite: ran=%d reused=%d rep=%+v", r2.ran(), len(sum2.Reused), rep2)
+	}
+
+	// 3. WaiveSuite refuses a reused skill.
+	if _, err := WaiveSuite(waivedNext.Dir, WaiveOptions{Skill: "solo", Case: "c1", Reason: "rewaive", Actor: "aaron"}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("WaiveSuite on reused skill = %v, want ErrRefused", err)
+	}
+
+	// 4. Tampering with reused/solo/waivers/ (edit, delete) or planting waivers on unwaived reused/maker/ -> ErrRefused.
+	reusedWaiver := filepath.Join(waivedNext.Dir, "reused", "solo", "waivers", wres.Waivers[0].Trial+".json")
+	orig, err := os.ReadFile(reusedWaiver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, reusedWaiver, strings.Replace(string(orig), "verified", "tampered", 1))
+	if _, err := ScoreSuite(waivedNext.Dir); !errors.Is(err, ErrRefused) {
+		t.Fatalf("ScoreSuite with edited reused waiver = %v, want ErrRefused", err)
+	}
+	if err := os.Remove(reusedWaiver); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ScoreSuite(waivedNext.Dir); !errors.Is(err, ErrRefused) {
+		t.Fatalf("ScoreSuite with deleted reused waiver = %v, want ErrRefused", err)
+	}
+	write(t, reusedWaiver, string(orig))
+	if repCheck, err := ScoreSuite(waivedNext.Dir); err != nil || !repCheck.Passed {
+		t.Fatalf("ScoreSuite after restoring waiver = %+v, %v", repCheck, err)
+	}
+	plantedDir := filepath.Join(waivedNext.Dir, "reused", "maker", "waivers")
+	if err := os.MkdirAll(plantedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(plantedDir, wres.Waivers[0].Trial+".json"), string(orig))
+	if _, err := ScoreSuite(waivedNext.Dir); !errors.Is(err, ErrRefused) {
+		t.Fatalf("ScoreSuite with planted waiver on unwaived reused skill = %v, want ErrRefused", err)
+	}
+
+	// 5. Provider-refused record carrying no usage model: waived base is still
+	// reused under the same model and not reused under a different model.
+	refuseSoloNoModel := func() *fakeRunner {
+		return &fakeRunner{version: "1.0", out: func(s TrialSpec) TrialOutput {
+			if s.Skill != nil && s.Skill.Name == "solo" {
+				return TrialOutput{Status: StatusProviderRefused, RawStopReason: "refusal", RefusalReason: "Cyber safeguards flagged this message."}
+			}
+			o := passing(0)(s)
+			o.Usage.Provider, o.Usage.Model = "acme", "m"
+			return o
+		}}
+	}
+	noModelBase := named(t, "no-model-base", SuiteOptions{Root: root, Filters: []string{"solo"}, NoReuse: true})
+	if _, rep := runScore(t, noModelBase.Dir, reuseRun(refuseSoloNoModel())); rep.Passed {
+		t.Fatalf("unwaived no-model base suite should fail: %+v", rep)
+	}
+	if _, err := WaiveSuite(noModelBase.Dir, WaiveOptions{Skill: "solo", Case: "c1", Reason: "verified safety false positive", Actor: "aaron"}); err != nil {
+		t.Fatalf("WaiveSuite(no-model-base): %v", err)
+	}
+	sameModel := named(t, "same-model", SuiteOptions{Root: root, Filters: []string{"solo"}, ReuseFrom: []string{noModelBase.Dir}})
+	rSame := refuseSoloNoModel()
+	sumSame, repSame := runScore(t, sameModel.Dir, reuseRun(rSame))
+	if rSame.ran() != 0 || len(sumSame.Reused) != 1 || !repSame.Passed || repSame.ProviderRefused != 1 || repSame.Waived != 1 {
+		t.Fatalf("same-model reuse of waived no-model refusal: ran=%d reused=%d rep=%+v", rSame.ran(), len(sumSame.Reused), repSame)
+	}
+	diffModel := named(t, "diff-model", SuiteOptions{Root: root, Filters: []string{"solo"}, ReuseFrom: []string{noModelBase.Dir}})
+	rDiff := refuseSoloNoModel()
+	roDiff := reuseRun(rDiff)
+	roDiff.Model = "acme/m2"
+	sumDiff, err := RunSuite(context.Background(), diffModel.Dir, roDiff)
+	if err != nil || rDiff.ran() != 2 || len(sumDiff.Reused) != 0 || sumDiff.Trials != 2 {
+		t.Fatalf("different model should not reuse no-model refusal: ran=%d sum=%+v err=%v", rDiff.ran(), sumDiff, err)
+	}
+}

@@ -32,6 +32,8 @@ const (
 	JudgmentSchema  = "lotan.skill.eval.judgment/v1"
 	ScoreSchema     = "lotan.skill.eval.score/v1"
 	CalibrateSchema = "lotan.skill.eval.calibrate/v1"
+	WaiverSchema    = "lotan.skill.eval.waiver/v1"
+	WaiveSchema     = "lotan.skill.eval.waive/v1"
 )
 
 // Plan kinds.
@@ -50,11 +52,12 @@ const (
 	ArmNew          = "new"
 )
 
-// Trial statuses. Anything but StatusOK is invalid and never retried.
+// Trial statuses. Anything other than StatusOK is not graded and never retried.
 const (
-	StatusOK      = evalcore.StatusOK
-	StatusInvalid = evalcore.StatusInvalid
-	StatusTimeout = evalcore.StatusTimeout
+	StatusOK              = evalcore.StatusOK
+	StatusInvalid         = evalcore.StatusInvalid
+	StatusTimeout         = evalcore.StatusTimeout
+	StatusProviderRefused = evalcore.StatusProviderRefused
 )
 
 // Verdicts, in precedence order.

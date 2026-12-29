@@ -50,6 +50,7 @@ type ReuseCandidate struct {
 	Dir               string `json:"dir"`
 	PlanSHA256        string `json:"plan_sha256"`
 	ManifestSHA256    string `json:"manifest_sha256"`
+	WaiversSHA256     string `json:"waivers_sha256,omitempty"`
 	ReuseKey          string `json:"reuse_key"`
 	SourceSuite       string `json:"source_suite"`
 	SourceCommit      string `json:"source_commit"`
@@ -403,7 +404,9 @@ func observedModels(dir string) (trial, judge map[string]bool, err error) {
 				if err := readJSON(p, maxRecordBytes, &rec); err != nil {
 					return nil, nil, refusef("%s: %v", dir, err)
 				}
-				trial[usageModel(&rec.Usage)] = true
+				if m := usageModel(&rec.Usage); m != "" || rec.Status != StatusProviderRefused {
+					trial[m] = true
+				}
 				continue
 			}
 			var j Judgment
@@ -456,7 +459,13 @@ func candidateModels(dir string) (string, string, bool) {
 // skillPasses is the suite pass rule of one child score.
 func skillPasses(sr ScoreReport) bool {
 	a := sr.Arms[ArmWithSkill]
-	return sr.Invalid == 0 && sr.Missing == 0 && a != nil && a.PassRate == 1.0 && sr.Verdict != VerdictReject
+	if sr.Invalid != 0 || sr.Missing != 0 || sr.UnwaivedProviderRefused() != 0 || a == nil || sr.Verdict == VerdictReject {
+		return false
+	}
+	if a.Valid == 0 {
+		return a.Runs > 0 && sr.Waived > 0
+	}
+	return a.PassRate == 1.0
 }
 
 // checkCandidate verifies that dir holds reusable evidence for e: its run
@@ -598,7 +607,7 @@ func findCandidate(sources []reuseSource, e SuiteSkillEntry, key string) (string
 
 // reuseCopyTops are the top-level entries of a child plan copied as reused
 // evidence.
-var reuseCopyTops = map[string]bool{planFile: true, "private": true, "inputs": true, "records": true, "judgments": true, runManifestFile: true}
+var reuseCopyTops = map[string]bool{planFile: true, "private": true, "inputs": true, "records": true, "judgments": true, waiversDir: true, runManifestFile: true}
 
 // copyEvidence copies a candidate child plan to dst (0700 dirs, 0600 or
 // 0700 files), refusing symlinks and special files.
@@ -682,7 +691,11 @@ func stageReuse(out string, suite *SuitePlan, sources []reuseSource) error {
 		if err != nil {
 			return err
 		}
-		e.ReuseCandidate = &ReuseCandidate{Dir: rel, PlanSHA256: planSum, ManifestSHA256: manSum, ReuseKey: key,
+		waiversSum, err := waiversDigest(dst)
+		if err != nil {
+			return err
+		}
+		e.ReuseCandidate = &ReuseCandidate{Dir: rel, PlanSHA256: planSum, ManifestSHA256: manSum, WaiversSHA256: waiversSum, ReuseKey: key,
 			SourceSuite: m.Suite, SourceCommit: m.SuiteCommit, SourceCompletedAt: m.CompletedAt}
 	}
 	return nil
@@ -735,7 +748,11 @@ func verifyReusedCopy(suiteDir string, e SuiteSkillEntry) (string, *RunManifest,
 	if err != nil {
 		return "", nil, err
 	}
-	if planSum != c.PlanSHA256 || manSum != c.ManifestSHA256 {
+	waiversSum, err := waiversDigest(dir)
+	if err != nil {
+		return "", nil, err
+	}
+	if planSum != c.PlanSHA256 || manSum != c.ManifestSHA256 || waiversSum != c.WaiversSHA256 {
 		return "", nil, refusef("%s: reused %s does not match its frozen digests", suiteDir, e.Name)
 	}
 	m, err := verifyEvidence(dir)

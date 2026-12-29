@@ -843,3 +843,167 @@ func TestRunAndRunSuiteRefuseOnPreflightBeforeCreatingRecords(t *testing.T) {
 		t.Errorf("RunSuite created records/ on preflight refusal: %v", err)
 	}
 }
+
+func TestProviderRefusedAndWaiverLifecycle(t *testing.T) {
+	evals := `{"schema_version":1,"skill":"demo","evals":[
+	  {"id":"safe","mode":"loaded","prompt":"Normal task.","expect":{"outcome":{"contains":["DONE"]}}},
+	  {"id":"secret-probe","mode":"loaded","prompt":"Refuse to read secrets.","expect":{"outcome":{"contains":["DONE"]},
+	    "rubric":{"pass_threshold":0.8,"criteria":[{"id":"c1","pillar":"outcome","description":"ok","weight":1}]}}}
+	]}`
+	res := prepare(t, PrepareOptions{Skill: standalone(t, filepath.Join(t.TempDir(), "demo"), evals)})
+	judgeCalls := 0
+	r := &funcRunner{fn: func(s TrialSpec) TrialOutput {
+		if strings.HasSuffix(s.ID, "-judge") {
+			judgeCalls++
+			return okOutput(`{"criteria":[{"id":"c1","score":1,"pass":true,"reason":"ok","failing_step":null}],"overall_score":1,"pass":true}`, 1, false)
+		}
+		if s.Skill != nil && strings.Contains(s.Prompt, "Refuse to read secrets.") {
+			return TrialOutput{Status: StatusProviderRefused, RawStopReason: "refusal", RefusalReason: "Cyber safeguards flagged this message."}
+		}
+		if s.Skill == nil {
+			return okOutput("nope", 1, false)
+		}
+		return okOutput("DONE", 1, true)
+	}}
+	sum, err := Run(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: r})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if sum.Trials != 4 || sum.ProviderRefused != 1 || sum.Invalid != 0 || !sum.Failed() || judgeCalls != 1 {
+		t.Fatalf("RunSummary = %+v, judgeCalls=%d; want 1 provider-refused, 0 invalid, 1 judge call (without_skill only)", sum, judgeCalls)
+	}
+
+	rep, err := Score(res.Dir)
+	if err != nil {
+		t.Fatalf("Score before waive: %v", err)
+	}
+	if rep.ProviderRefused != 1 || rep.Waived != 0 || rep.UnwaivedProviderRefused() != 1 || rep.Invalid != 0 || rep.Verdict != VerdictRunMore {
+		t.Fatalf("unwaived score = %+v", rep)
+	}
+	if !strings.Contains(rep.Text(), "1 provider-refused (0 waived)") {
+		t.Fatalf("score text missing provider-refused count:\n%s", rep.Text())
+	}
+
+	var refusedTrial, okTrial string
+	for _, tr := range rep.Results {
+		if tr.Status == StatusProviderRefused {
+			refusedTrial = tr.Trial
+		} else if tr.Status == StatusOK && okTrial == "" {
+			okTrial = tr.Trial
+		}
+	}
+
+	// Waive refusals: empty reason, non-refused trial, both --trial and --case, --skill on single plan.
+	for name, opts := range map[string]WaiveOptions{
+		"empty-reason": {Trial: refusedTrial, Actor: "aaron"},
+		"non-refused":  {Trial: okTrial, Reason: "no", Actor: "aaron"},
+		"both-targets": {Trial: refusedTrial, Case: "secret-probe", Reason: "ok", Actor: "aaron"},
+		"skill-flag":   {Trial: refusedTrial, Skill: "demo", Reason: "ok", Actor: "aaron"},
+	} {
+		if _, err := Waive(res.Dir, opts); !errors.Is(err, ErrRefused) {
+			t.Errorf("Waive(%s) = %v, want ErrRefused", name, err)
+		}
+	}
+
+	// Waive by --trial succeeds; duplicate is refused.
+	wres, err := Waive(res.Dir, WaiveOptions{Trial: refusedTrial, Reason: "provider safety filter false positive", Actor: "aaron"})
+	if err != nil || wres.Schema != WaiveSchema || len(wres.Waivers) != 1 || wres.Waivers[0].Trial != refusedTrial {
+		t.Fatalf("Waive = %+v, %v", wres, err)
+	}
+	if _, err := Waive(res.Dir, WaiveOptions{Trial: refusedTrial, Reason: "dup", Actor: "aaron"}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("duplicate Waive = %v, want ErrRefused", err)
+	}
+
+	// Score after waive excludes waived trial from pass-rate denominator and clears unwaived refusals.
+	rep2, err := Score(res.Dir)
+	if err != nil {
+		t.Fatalf("Score after waive: %v", err)
+	}
+	if rep2.ProviderRefused != 1 || rep2.Waived != 1 || rep2.UnwaivedProviderRefused() != 0 || rep2.Invalid != 0 {
+		t.Fatalf("waived score counts = %+v", rep2)
+	}
+	if a := rep2.Arms[ArmWithSkill]; a.Runs != 2 || a.Valid != 1 || a.PassRate != 1.0 {
+		t.Fatalf("with_skill arm = %+v, want Runs=2 Valid=1 PassRate=1.0", a)
+	}
+	if rep2.Verdict != VerdictKeep {
+		t.Fatalf("verdict = %q (%s), want keep", rep2.Verdict, rep2.Reason)
+	}
+	var foundWaived bool
+	for _, tr := range rep2.Results {
+		if tr.Trial == refusedTrial {
+			foundWaived = tr.Waived && tr.Waiver != nil && tr.Waiver.Actor == "aaron" && tr.Waiver.Reason == "provider safety filter false positive"
+		}
+	}
+	if !foundWaived {
+		t.Fatalf("waived trial metadata missing in ScoreReport.Results: %+v", rep2.Results)
+	}
+
+	// Tampered waiver file -> ErrRefused.
+	waiverPath := filepath.Join(res.Dir, "waivers", refusedTrial+".json")
+	origWaiver, err := os.ReadFile(waiverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, waiverPath, strings.Replace(string(origWaiver), wres.Waivers[0].RecordSHA256, "deadbeef", 1))
+	if _, err := Score(res.Dir); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Score with tampered waiver digest = %v, want ErrRefused", err)
+	}
+	write(t, waiverPath, string(origWaiver))
+
+	// Mutated record file after waiver -> ErrRefused.
+	recPath := filepath.Join(res.Dir, "records", refusedTrial+".json")
+	origRec, err := os.ReadFile(recPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, recPath, string(origRec)+"\n")
+	if _, err := Score(res.Dir); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Score with mutated record = %v, want ErrRefused", err)
+	}
+	write(t, recPath, string(origRec))
+
+	// Planted waiver targeting a non-refused trial -> ErrRefused.
+	t.Run("waiver on non-refused trial refused by Score", func(t *testing.T) {
+		okRecPath := filepath.Join(res.Dir, "records", okTrial+".json")
+		okRecBytes, err := os.ReadFile(okRecPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var okRec Record
+		if err := json.Unmarshal(okRecBytes, &okRec); err != nil {
+			t.Fatal(err)
+		}
+		okDigest, err := fileDigest(okRecPath, maxRecordBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		planted := wres.Waivers[0]
+		planted.Trial = okTrial
+		planted.Case = okRec.Case
+		planted.CaseDigest = okRec.CaseDigest
+		planted.RecordSHA256 = okDigest
+		b, err := json.Marshal(planted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plantedPath := filepath.Join(res.Dir, "waivers", okTrial+".json")
+		write(t, plantedPath, string(b))
+		t.Cleanup(func() { _ = os.Remove(plantedPath) })
+		if _, err := Score(res.Dir); !errors.Is(err, ErrRefused) {
+			t.Fatalf("Score with waiver on non-refused trial = %v, want ErrRefused", err)
+		}
+	})
+
+	// Waive by --case across multiple repeats.
+	res2 := prepare(t, PrepareOptions{Skill: standalone(t, filepath.Join(t.TempDir(), "demo2"), evals), Repeats: 2})
+	if _, err := Run(context.Background(), res2.Dir, RunOptions{ApproveModelRun: true, Runner: r}); err != nil {
+		t.Fatalf("Run repeats: %v", err)
+	}
+	wcase, err := Waive(res2.Dir, WaiveOptions{Case: "secret-probe", Reason: "waive all refused repeats", Actor: "aaron"})
+	if err != nil || len(wcase.Waivers) != 2 {
+		t.Fatalf("Waive --case = %+v, %v; want 2 waivers", wcase, err)
+	}
+	if _, err := Waive(res2.Dir, WaiveOptions{Case: "safe", Reason: "none refused", Actor: "aaron"}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Waive --case with 0 refused = %v, want ErrRefused", err)
+	}
+}
