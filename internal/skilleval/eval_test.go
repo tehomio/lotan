@@ -964,7 +964,8 @@ func TestProviderRefusedAndWaiverLifecycle(t *testing.T) {
 
 	// Planted waiver targeting a non-refused trial -> ErrRefused.
 	t.Run("waiver on non-refused trial refused by Score", func(t *testing.T) {
-		okRecBytes, err := os.ReadFile(filepath.Join(res.Dir, "records", okTrial+".json"))
+		okRecPath := filepath.Join(res.Dir, "records", okTrial+".json")
+		okRecBytes, err := os.ReadFile(okRecPath)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -972,10 +973,15 @@ func TestProviderRefusedAndWaiverLifecycle(t *testing.T) {
 		if err := json.Unmarshal(okRecBytes, &okRec); err != nil {
 			t.Fatal(err)
 		}
+		okDigest, err := fileDigest(okRecPath, maxRecordBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
 		planted := wres.Waivers[0]
 		planted.Trial = okTrial
 		planted.Case = okRec.Case
 		planted.CaseDigest = okRec.CaseDigest
+		planted.RecordSHA256 = okDigest
 		b, err := json.Marshal(planted)
 		if err != nil {
 			t.Fatal(err)
