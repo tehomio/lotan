@@ -687,6 +687,11 @@ jobs:
               ok=1
               break
             fi
+            exited=$(docker compose -f deploy/docker-compose.watcher.yml --profile hub ps --status exited --services || true)
+            if grep -qx lotan-server <<< "$exited"; then
+              echo "::error::hub compose lotan-server exited before /healthz returned ok"
+              break
+            fi
             sleep 1
           done
           if [ "$ok" != 1 ]; then
