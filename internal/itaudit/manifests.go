@@ -831,6 +831,7 @@ var repoManifest = Manifest{
 		"spec":       "it:IT-COND-09",
 		"standards":  coverOffline,
 		"status":     "it:IT-THR-02",
+		"subagent":   "unit-only:in-pane subagent broker and stdio MCP server; internal/subagent and internal/cli subagent_cmd_test.go",
 		"supervisor": "it:IT-SUP-01",
 		"tick":       "it:IT-COND-01",
 		"tiers":      "it:IT-THR-02",

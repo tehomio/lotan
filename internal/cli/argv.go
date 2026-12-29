@@ -229,6 +229,9 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  tiers       resolve a persona's tier binding from the layered ladder, offline (tiers resolve [--agy] <persona>)\n"); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "  subagent    run an in-pane persona subagent or stdio MCP broker (subagent run|mcp)\n"); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "  init        install the agent assets and formulas this binary carries\n"); err != nil {
 		return
 	}
