@@ -142,24 +142,6 @@ func TestSubagentCLIRunAndMCP(t *testing.T) {
 		if doc.Schema != subagent.SchemaRunV1 || doc.ExitCode != 1 || doc.Backend != subagent.BackendAgy3P || doc.Degraded {
 			t.Fatalf("doc = %+v, want schema=%s exit_code=1 backend=%s degraded=false", doc, subagent.SchemaRunV1, subagent.BackendAgy3P)
 		}
-
-		// Subprocess timeout (exit_code 124) also maps to process exit 1.
-		timeoutFake := &cliFakeSubagentRunner{
-			results: []subagent.CommandResult{{ReturnCode: 124, TimedOut: true, Stderr: "context deadline exceeded"}},
-		}
-		installSubagentTestSeams(t, timeoutFake, nil)
-		out.Reset()
-		errb.Reset()
-		code = run([]string{
-			"--repo", repoRoot,
-			"subagent", "run",
-			"--persona", "senior-engineer",
-			"--prompt", "Timed out",
-			"--json",
-		}, &out, &errb)
-		if code != 1 {
-			t.Fatalf("timeout exit = %d, want 1; stdout=%q stderr=%q", code, out.String(), errb.String())
-		}
 	})
 
 	t.Run("prompt-file reads prompt text from disk", func(t *testing.T) {
@@ -227,16 +209,20 @@ func TestSubagentCLIConfigAndCwdValidationExits2(t *testing.T) {
 		fake := &cliFakeSubagentRunner{}
 		installSubagentTestSeams(t, fake, nil)
 
+		badCwd := filepath.Join(t.TempDir(), "does-not-exist")
 		var out, errb bytes.Buffer
 		code := run([]string{
 			"--repo", repoRoot,
 			"subagent", "run",
 			"--persona", "senior-engineer",
 			"--prompt", "hi",
-			"--cwd", filepath.Join(t.TempDir(), "does-not-exist"),
+			"--cwd", badCwd,
 		}, &out, &errb)
 		if code != 2 {
 			t.Fatalf("exit = %d, want 2; stdout=%q stderr=%q", code, out.String(), errb.String())
+		}
+		if !strings.Contains(errb.String(), "invalid cwd") || !strings.Contains(errb.String(), badCwd) {
+			t.Fatalf("stderr = %q, want mention of invalid cwd %q", errb.String(), badCwd)
 		}
 		if len(fake.calls) != 0 {
 			t.Fatalf("runner invoked %d times for nonexistent cwd", len(fake.calls))

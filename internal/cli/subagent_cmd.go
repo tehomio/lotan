@@ -153,7 +153,11 @@ func runSubagentRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	if asJSON {
 		emitTo(stdout, stderr, res, "", true)
 	} else if res.Output != "" {
-		_, _ = fmt.Fprintln(stdout, res.Output)
+		out := stdout
+		if res.ExitCode != 0 {
+			out = stderr
+		}
+		_, _ = fmt.Fprintln(out, res.Output)
 	}
 	if res.ExitCode != 0 {
 		return exitSubagentFailed
