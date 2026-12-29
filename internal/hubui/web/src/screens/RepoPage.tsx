@@ -6,7 +6,8 @@
 // and promotion rings). A hub-managed repository's one GET /release-train feeds the panel,
 // the Dependencies tab and its badge; a worker-mode client's one GET /drains
 // (the hub's shared drains) feeds the Closed & drains tab and its badge. The
-// read-only Defects tab loads its own data only while open.
+// read-only Defects tab and the Incidents tab (patrol checks, incidents and
+// their operator actions) load their own data only while open.
 import { Bot, ExternalLink, Network, TriangleAlert, User } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api";
@@ -23,6 +24,7 @@ import { Benchmarks } from "./Benchmarks";
 import { ClosedDrains } from "./ClosedDrains";
 import { Defects } from "./Defects";
 import { Dependencies, Pill, PRRow, safePRUrl, type Tone } from "./Dependencies";
+import { Incidents } from "./Incidents";
 import { Questions } from "./Questions";
 import { Releases } from "./Releases";
 import { Security } from "./Security";
@@ -46,6 +48,7 @@ export const REPO_TABS = [
   ["benchmarks", "Benchmarks"],
   ["dependencies", "Dependencies"],
   ["defects", "Defects"],
+  ["incidents", "Incidents"],
   ["releases", "Releases"],
   ["velocity", "Velocity"],
   ["security", "Security"],
@@ -1018,6 +1021,7 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
         />
       )}
       {tab === "defects" && <Defects hubRepoId={hubRepoId} />}
+      {tab === "incidents" && <Incidents hubRepoId={hubRepoId} repoName={client.repoName ?? ""} />}
       {tab === "releases" && <Releases key={hubRepoId} hubRepoId={hubRepoId} train={rt.train} />}
       {tab === "velocity" && <Velocity hubRepoId={hubRepoId} />}
       {tab === "security" && <Security hubRepoId={hubRepoId} />}

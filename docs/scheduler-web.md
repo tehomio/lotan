@@ -2228,7 +2228,11 @@ action disabled.
   `release-control-approve` card shows the plan, run and digest it binds, what
   changed since the last approval, and the release contents; a
   `release-promote` card shows the plan and the exact head SHA and RC tag it
-  promotes. Release contents list the planned items with their coupling (an
+  promotes; an `incident-remediate` card shows the service, severity, Tier 1
+  playbook with its action and plugin, attempt, incident, correlated change
+  count, runbook and the allowlisted parameters it runs with, says that
+  approving needs the admin role and a recent sign-in and that rejecting
+  escalates to Tier 2, and links to the repository's Incidents tab. Release contents list the planned items with their coupling (an
   undeclared one in red), companion pull requests, operator steps, host
   settings, the soak length and the database rollback proof; above them, in
   text before the Approve button, every operator target is named (as a
@@ -2293,7 +2297,7 @@ action disabled.
   **Return to supervisor** (both behind a confirmation dialog) updated live on
   `release-train` SSE events, and held PRs with `Update branch` and admin `Merge` override), a **Release
   PRs** panel below it for tracked Release Please PRs (`GET /api/v1/release-prs`
-  + `release-prs` SSE, hidden when none are tracked), and ten tabs:
+  + `release-prs` SSE, hidden when none are tracked), and eleven tabs:
   - *Active work*: runs needing attention first, each with a severity pill and,
     on a live standalone client, Clear exhausted; a run with a worker pane can
     be attached or killed (after a confirmation). Then the runs in progress,
@@ -2348,6 +2352,35 @@ action disabled.
     no resume, retro or rollback controls (`lotan defect`, `lotan rollback`).
     A standalone loop, a hub without `[flows.defects]` (`501`), an empty
     repository and a failed load (with Retry) each show their own state.
+  - *Incidents* (`/repos/{client}/incidents`): the incident watcher of the hub
+    repository. A **runner-offline** alert banner while a self-monitor
+    `sev1` (`source_kind = "self"`, runner offline) is active, with the runner
+    tags and the checks it starves. The **check health** strip: the newest
+    run of each patrol check with its status, failure streak, a
+    *Maintenance* badge and the silence that suppressed it, *No recent
+    result* while a check-stale self-monitor incident is active, the last
+    result, duration, plugin and runner, the number of connected watcher
+    runners of the repository, and **Run check** (`202`; the result arrives
+    as a check run). The **incident list**, filterable by status (active by
+    default), source kind and service: each root incident with its linked
+    blast-radius children nested under it, severity and status, occurrence
+    count, Tier 2 and postmortem beads and, while a Tier 1 card waits, a link
+    to Pending approvals, with **Resolve** and **Suppress** behind a
+    confirmation that records an optional note. **Timeline** opens a drawer
+    with the summary and diagnosis, the Tier 2 and postmortem beads and the
+    runbook, the correlated recent changes (`evidence.recent_changes`), the
+    blast-radius children (each opens in place; a child opens its root), the
+    event and Tier 1 action timeline (pre-check and post-verify results,
+    errors) and the incident's facts. It reads `GET .../incidents`,
+    `.../incidents/{incidentId}`, `.../watcher/checks` and
+    `GET /api/v1/watcher/runners`, re-fetched on the repository's `incidents`
+    events and on a reconnect. Resolve, Suppress and Run check are operator
+    actions on the hub: a `403` refusal shows its reason and turns them off on
+    the tab, while every read stays available; any other refusal (`409
+    check-in-flight`, `503 no-runner`) shows inline. Tier 1 remediation is
+    decided on its `incident-remediate` card, never here. A standalone loop, a
+    hub without the incident API (`404`), a quiet repository and a failed
+    load (with Retry) each show their own state.
   - *Releases* (`/repos/{client}/releases`): the agentic release pipeline of
     the hub repository. A banner when the release train is frozen (release
     hold, with its reason). Under release control the **release run** panel
@@ -2427,7 +2460,7 @@ output is committed**.
   Playwright with `@axe-core/playwright` in Chromium against WCAG 2.2 AA. The
   tests run `vite preview` on `dist/` and mock every hub REST and SSE call
   (`e2e/fixtures.ts`), so no `lotan-server` runs. Each spec (`shell`,
-  `overview-repos`, `supervisors`, `ops-screens`, `releases`, `velocity`) runs at desktop (1440 px) and
+  `overview-repos`, `supervisors`, `ops-screens`, `releases`, `velocity`, `incidents`) runs at desktop (1440 px) and
   mobile (390 px) widths in dark and light themes, and fails on a console or
   page error. Screenshots land in `internal/hubui/web/test-results/screenshots`
   and the HTML report in `playwright-report/`; both are gitignored.

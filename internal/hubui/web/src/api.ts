@@ -30,6 +30,11 @@ import type {
   HubInfo,
   HubRepoList,
   HubTokenList,
+  IncidentCheckList,
+  IncidentDetail,
+  IncidentFilter,
+  IncidentList,
+  IncidentView,
   KillPaneResult,
   LeaseInfo,
   LeaseList,
@@ -60,6 +65,7 @@ import type {
   ReleaseSoakVerdict,
   ReleaseTrainHoldsRequest,
   ReleaseTrainView,
+  RunCheckResult,
   SecurityFinding,
   SecurityFindingFilter,
   SecurityFindingsResponse,
@@ -74,6 +80,7 @@ import type {
   Terminal,
   TerminalList,
   TokenRole,
+  WatcherRunnerList,
 } from "./types";
 
 export class ApiError extends Error {
@@ -575,6 +582,40 @@ export const api = {
     const q = params.toString();
     return get<SecurityRotationsResponse>(`${hubRepo(hubRepoId)}/security/rotations${q ? `?${q}` : ""}`, signal);
   },
+  /** A repository's incidents, most recently seen first (?status=&active=&service=&sourceKind=&parent=&roots=&limit=). */
+  incidents: (hubRepoId: string, f: IncidentFilter = {}, signal?: AbortSignal) =>
+    get<IncidentList>(
+      `${hubRepo(hubRepoId)}/incidents${query({
+        status: f.status ?? "",
+        active: f.active ? "true" : "",
+        service: f.service ?? "",
+        sourceKind: f.sourceKind ?? "",
+        parent: f.parent ?? "",
+        roots: f.roots ? "true" : "",
+        limit: f.limit ? String(f.limit) : "",
+      })}`,
+      signal,
+    ),
+  /** One incident with its evidence, event and action timeline and blast-radius children (404 incident-not-found). */
+  incident: (hubRepoId: string, incidentId: string, signal?: AbortSignal) =>
+    get<IncidentDetail>(`${hubRepo(hubRepoId)}/incidents/${encodeURIComponent(incidentId)}`, signal),
+  /** Operator: resolves an incident (resolving a resolved one is a no-op). */
+  resolveIncident: (hubRepoId: string, incidentId: string, note = "") =>
+    call<IncidentView>("POST", `${hubRepo(hubRepoId)}/incidents/${encodeURIComponent(incidentId)}/resolve`, withOptional({}, { note })),
+  /** Operator: suppresses an incident (409 incident-resolved once resolved). */
+  suppressIncident: (hubRepoId: string, incidentId: string, note = "") =>
+    call<IncidentView>("POST", `${hubRepo(hubRepoId)}/incidents/${encodeURIComponent(incidentId)}/suppress`, withOptional({}, { note })),
+  /** The newest run of each patrol check (the health strip), or with check one check's recent runs. */
+  watcherChecks: (hubRepoId: string, check = "", signal?: AbortSignal) =>
+    get<IncidentCheckList>(`${hubRepo(hubRepoId)}/watcher/checks${query({ check })}`, signal),
+  /**
+   * Operator: dispatches a check now, whatever its schedule (202; 409
+   * check-in-flight, 503 no-runner, 404 check-not-found).
+   */
+  runWatcherCheck: (hubRepoId: string, check: string) =>
+    call<RunCheckResult>("POST", `${hubRepo(hubRepoId)}/watcher/run-check`, { check }),
+  /** The connected watcher runners whose repository the session covers. */
+  watcherRunners: (signal?: AbortSignal) => get<WatcherRunnerList>("/api/v1/watcher/runners", signal),
 };
 
 /** The server-sent-event URL following one managed supervisor. */
