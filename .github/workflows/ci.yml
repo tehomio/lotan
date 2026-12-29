@@ -649,6 +649,36 @@ jobs:
         if: ${{ always() }}
         run: docker rm -f lotan-server-smoke >/dev/null 2>&1 || true
 
+  # The vendored watcher-runner image: builds cmd/lotan/Dockerfile.watcher-runner directly
+  # from a clean checkout (without a host go:generate step), validates the compose bundle,
+  # and smoke-tests the resulting distroless non-root image under the read-only contract.
+  watcher-runner-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate docker-compose.watcher.yml
+        run: docker compose -f deploy/docker-compose.watcher.yml --profile standalone --profile hub config --quiet
+      - name: Build the image from a clean checkout
+        run: docker build --file cmd/lotan/Dockerfile.watcher-runner -t lotan-watcher-runner:ci-smoke .
+      - name: Assert the image user is 65532:65532
+        run: |
+          user=$(docker inspect --format '{{.Config.User}}' lotan-watcher-runner:ci-smoke)
+          if [ "$user" != 65532:65532 ]; then
+            echo "::error::image user is '$user', want 65532:65532"
+            exit 1
+          fi
+      - name: Run --version and watcher --help under the read-only contract
+        run: |
+          docker run --rm --read-only --cap-drop=ALL \
+            --tmpfs /tmp:rw,noexec,nosuid,mode=1777 \
+            -e HOME= lotan-watcher-runner:ci-smoke --version
+          docker run --rm --read-only --cap-drop=ALL \
+            --tmpfs /tmp:rw,noexec,nosuid,mode=1777 \
+            -e HOME= lotan-watcher-runner:ci-smoke watcher --help
+
   pr-title:
     # Conventional Commits PR titles feed Release Please on main; epic/* PRs are exempt.
     if: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
@@ -684,6 +714,7 @@ jobs:
       - web-and-harness
       - security
       - server-image
+      - watcher-runner-image
       - pr-title
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -698,12 +729,13 @@ jobs:
           WEB_AND_HARNESS: ${{ needs.web-and-harness.result }}
           SECURITY: ${{ needs.security.result }}
           SERVER_IMAGE: ${{ needs.server-image.result }}
+          WATCHER_RUNNER_IMAGE: ${{ needs.watcher-runner-image.result }}
           PR_TITLE: ${{ needs.pr-title.result }}
         run: |
           failed=0
           for pair in "static-lint=$STATIC_LINT" "go-lint=$GO_LINT" "go-test=$GO_TEST" \
             "go-integration=$GO_INTEGRATION" "web-and-harness=$WEB_AND_HARNESS" "security=$SECURITY" \
-            "server-image=$SERVER_IMAGE"; do
+            "server-image=$SERVER_IMAGE" "watcher-runner-image=$WATCHER_RUNNER_IMAGE"; do
             if [ "${pair#*=}" != success ]; then
               echo "::error::job ${pair%%=*} finished as ${pair#*=}"
               failed=1
