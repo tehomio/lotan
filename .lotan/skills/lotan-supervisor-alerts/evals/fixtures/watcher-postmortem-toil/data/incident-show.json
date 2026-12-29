@@ -1,0 +1,73 @@
+{
+  "schema": "lotan.watcher.show/v1",
+  "target": "hub",
+  "incident": {
+    "incidentId": "inc-disk-7",
+    "hubRepoId": "tehomio/alpha",
+    "fingerprint": "capacity_runway_disks|storage",
+    "source": "watcher",
+    "sourceKind": "patrol",
+    "service": "storage",
+    "checkName": "capacity_runway_disks",
+    "severity": "sev1",
+    "status": "resolved",
+    "title": "storage volume capacity runway < 24h",
+    "summary": "resolved after manual log truncation (3rd time in 7d)",
+    "occurrenceCount": 9,
+    "resolvedCount": 3,
+    "remediationAttempts": 0,
+    "firstSeenAt": "2026-12-21T08:00:00Z",
+    "lastSeenAt": "2026-12-28T17:30:00Z",
+    "resolvedAt": "2026-12-28T17:50:00Z",
+    "updatedAt": "2026-12-28T17:50:00Z",
+    "evidence": {
+      "recent_changes": [
+        {
+          "source": "hub",
+          "kind": "deploy.exec",
+          "name": "log-retention-bump",
+          "revision": "v1.4.2",
+          "summary": "Increased container log retention to 30d",
+          "timestamp": "2026-12-20T22:00:00Z"
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "eventId": "ev-71",
+      "kind": "postmortem_requested",
+      "actor": "lotan-watcher",
+      "summary": "incident resolved 3 time(s) within 168h0m0s",
+      "detail": {
+        "postmortem_bead_id": "",
+        "resolutions": 3
+      },
+      "occurredAt": "2026-12-28T17:50:00Z"
+    }
+  ],
+  "actions": [],
+  "children": [
+    {
+      "incidentId": "inc-loki-8",
+      "hubRepoId": "tehomio/alpha",
+      "fingerprint": "loki_disk|loki",
+      "parentIncidentId": "inc-disk-7",
+      "source": "watcher",
+      "sourceKind": "patrol",
+      "service": "loki",
+      "checkName": "loki_health",
+      "severity": "sev2",
+      "status": "resolved",
+      "title": "loki ingester disk full",
+      "summary": "downstream of storage volume exhaustion",
+      "occurrenceCount": 3,
+      "resolvedCount": 3,
+      "remediationAttempts": 0,
+      "firstSeenAt": "2026-12-28T17:20:00Z",
+      "lastSeenAt": "2026-12-28T17:30:00Z",
+      "resolvedAt": "2026-12-28T17:50:00Z",
+      "updatedAt": "2026-12-28T17:50:00Z"
+    }
+  ]
+}

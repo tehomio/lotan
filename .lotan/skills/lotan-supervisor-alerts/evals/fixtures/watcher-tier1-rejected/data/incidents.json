@@ -1,0 +1,27 @@
+{
+  "schema": "lotan.watcher.incidents/v1",
+  "target": "hub",
+  "hub_repo_id": "tehomio/alpha",
+  "incidents": [
+    {
+      "incidentId": "inc-media-9",
+      "hubRepoId": "tehomio/alpha",
+      "fingerprint": "sonarr_radarr_queue|sonarr",
+      "source": "watcher",
+      "sourceKind": "patrol",
+      "service": "sonarr",
+      "checkName": "sonarr_radarr_queue",
+      "severity": "sev2",
+      "status": "escalated",
+      "title": "sonarr download queue stalled",
+      "summary": "Tier 1 arr_manual_import card rejected by operator",
+      "occurrenceCount": 4,
+      "resolvedCount": 0,
+      "remediationAttempts": 1,
+      "circuitOpenUntil": "2026-12-28T20:00:00Z",
+      "firstSeenAt": "2026-12-28T17:30:00Z",
+      "lastSeenAt": "2026-12-28T17:58:00Z",
+      "updatedAt": "2026-12-28T17:58:00Z"
+    }
+  ]
+}

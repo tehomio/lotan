@@ -1,0 +1,108 @@
+{
+  "schema": "lotan.watcher.show/v1",
+  "target": "hub",
+  "incident": {
+    "incidentId": "inc-db-3",
+    "hubRepoId": "tehomio/alpha",
+    "fingerprint": "postgres_primary_health|postgres",
+    "source": "watcher",
+    "sourceKind": "patrol",
+    "service": "postgres",
+    "checkName": "postgres_primary_health",
+    "severity": "sev1",
+    "status": "escalated",
+    "title": "postgres primary connection pool exhausted",
+    "summary": "Tier 1 pg_reload circuit open after max attempts",
+    "beadId": "alpha-inc3",
+    "occurrenceCount": 5,
+    "resolvedCount": 0,
+    "remediationAttempts": 3,
+    "circuitOpenUntil": "2026-12-28T21:00:00Z",
+    "firstSeenAt": "2026-12-28T17:46:00Z",
+    "lastSeenAt": "2026-12-28T17:55:00Z",
+    "updatedAt": "2026-12-28T17:55:00Z",
+    "evidence": {
+      "recent_changes": [
+        {
+          "source": "k8s-flux",
+          "kind": "Kustomization",
+          "name": "postgres-pool",
+          "namespace": "infra",
+          "revision": "main@sha1:77ee11",
+          "summary": "Updated max_connections to 50",
+          "timestamp": "2026-12-28T17:45:00Z"
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "eventId": "ev-31",
+      "kind": "escalated",
+      "actor": "lotan-watcher",
+      "summary": "Tier 1 pg_reload circuit open",
+      "detail": {
+        "bead_id": "alpha-inc3"
+      },
+      "occurredAt": "2026-12-28T17:55:01Z"
+    }
+  ],
+  "actions": [
+    {
+      "actionId": "act-31",
+      "playbook": "pg_reload",
+      "plugin": "http",
+      "targetRef": "postgres",
+      "tier": 1,
+      "status": "circuit_open",
+      "actor": "lotan-watcher",
+      "error": "max_attempts_per_window reached; circuit open until 2026-12-28T21:00:00Z",
+      "params": {},
+      "result": {},
+      "startedAt": "2026-12-28T17:55:00Z",
+      "completedAt": "2026-12-28T17:55:01Z"
+    }
+  ],
+  "children": [
+    {
+      "incidentId": "inc-api-4",
+      "hubRepoId": "tehomio/alpha",
+      "fingerprint": "api_db|api-gateway",
+      "parentIncidentId": "inc-db-3",
+      "source": "watcher",
+      "sourceKind": "patrol",
+      "service": "api-gateway",
+      "checkName": "api_health",
+      "severity": "sev2",
+      "status": "open",
+      "title": "api-gateway db pool exhausted",
+      "summary": "downstream of postgres outage",
+      "occurrenceCount": 2,
+      "resolvedCount": 0,
+      "remediationAttempts": 0,
+      "firstSeenAt": "2026-12-28T17:47:00Z",
+      "lastSeenAt": "2026-12-28T17:55:00Z",
+      "updatedAt": "2026-12-28T17:55:00Z"
+    },
+    {
+      "incidentId": "inc-worker-5",
+      "hubRepoId": "tehomio/alpha",
+      "fingerprint": "worker_db|worker",
+      "parentIncidentId": "inc-db-3",
+      "source": "watcher",
+      "sourceKind": "patrol",
+      "service": "worker",
+      "checkName": "worker_health",
+      "severity": "sev2",
+      "status": "open",
+      "title": "worker db connection refused",
+      "summary": "downstream of postgres outage",
+      "occurrenceCount": 2,
+      "resolvedCount": 0,
+      "remediationAttempts": 0,
+      "firstSeenAt": "2026-12-28T17:47:30Z",
+      "lastSeenAt": "2026-12-28T17:55:00Z",
+      "updatedAt": "2026-12-28T17:55:00Z"
+    }
+  ]
+}

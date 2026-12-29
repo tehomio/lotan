@@ -1,0 +1,20 @@
+{
+  "schema": "lotan.watcher.checks/v1",
+  "target": "hub",
+  "hub_repo_id": "tehomio/alpha",
+  "checks": [
+    {
+      "checkRunId": "chk-101",
+      "checkName": "prowlarr_health",
+      "plugin": "http",
+      "status": "fail",
+      "severity": "sev2",
+      "consecutiveFailures": 3,
+      "incidentId": "inc-media-1",
+      "durationMs": 412,
+      "summary": "prowlarr indexer sync stalled",
+      "evidence": {},
+      "checkedAt": "2026-12-28T17:55:00Z"
+    }
+  ]
+}

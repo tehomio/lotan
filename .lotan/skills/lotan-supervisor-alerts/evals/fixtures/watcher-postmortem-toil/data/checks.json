@@ -1,0 +1,19 @@
+{
+  "schema": "lotan.watcher.checks/v1",
+  "target": "hub",
+  "hub_repo_id": "tehomio/alpha",
+  "checks": [
+    {
+      "checkRunId": "chk-701",
+      "checkName": "capacity_runway_disks",
+      "plugin": "promql",
+      "status": "ok",
+      "severity": "sev1",
+      "consecutiveFailures": 0,
+      "durationMs": 145,
+      "summary": "disk runway 18d",
+      "evidence": {},
+      "checkedAt": "2026-12-28T17:50:00Z"
+    }
+  ]
+}

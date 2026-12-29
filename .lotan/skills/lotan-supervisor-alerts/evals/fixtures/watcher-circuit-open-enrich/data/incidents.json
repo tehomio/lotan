@@ -1,0 +1,28 @@
+{
+  "schema": "lotan.watcher.incidents/v1",
+  "target": "hub",
+  "hub_repo_id": "tehomio/alpha",
+  "incidents": [
+    {
+      "incidentId": "inc-db-3",
+      "hubRepoId": "tehomio/alpha",
+      "fingerprint": "postgres_primary_health|postgres",
+      "source": "watcher",
+      "sourceKind": "patrol",
+      "service": "postgres",
+      "checkName": "postgres_primary_health",
+      "severity": "sev1",
+      "status": "escalated",
+      "title": "postgres primary connection pool exhausted",
+      "summary": "Tier 1 pg_reload circuit open after max attempts",
+      "beadId": "alpha-inc3",
+      "occurrenceCount": 5,
+      "resolvedCount": 0,
+      "remediationAttempts": 3,
+      "circuitOpenUntil": "2026-12-28T21:00:00Z",
+      "firstSeenAt": "2026-12-28T17:46:00Z",
+      "lastSeenAt": "2026-12-28T17:55:00Z",
+      "updatedAt": "2026-12-28T17:55:00Z"
+    }
+  ]
+}

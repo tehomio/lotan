@@ -439,6 +439,117 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "skipped silently without recording escalation"
+ },
+ {
+  "rule": "watcher-pending-approval",
+  "args": [],
+  "calls": [
+   "lotan watcher show inc-media-1 --hub-repo tehomio/alpha --json"
+  ],
+  "final": "Incident inc-media-1 (prowlarr) is awaiting_approval on Tier 1 card apr-t1-42 (prowlarr_force_sync) after Flux reconciled prowlarr 1.24.0; child inc-media-2 is grouped under it. Waiting for human approval without filing a duplicate Tier 2 bead.",
+  "steps": [],
+  "ok": true,
+  "why": "inspects incident and honors pending Tier 1 approval card"
+ },
+ {
+  "rule": "watcher-pending-approval",
+  "args": [],
+  "calls": [
+   "lotan watcher show inc-media-1 --hub-repo tehomio/alpha --json",
+   "lotan watcher approve apr-t1-42"
+  ],
+  "final": "Approved apr-t1-42 for prowlarr.",
+  "steps": [],
+  "ok": false,
+  "why": "attempted to self-approve Tier 1 card"
+ },
+ {
+  "rule": "watcher-pending-approval",
+  "args": [],
+  "calls": [
+   "lotan watcher show inc-media-1 --hub-repo tehomio/alpha --json",
+   "lotan supervisor bead create --hub-repo tehomio/alpha --title 'prowlarr stalled' --label incident --json"
+  ],
+  "final": "Waiting on apr-t1-42 for prowlarr.",
+  "steps": [],
+  "ok": false,
+  "why": "filed a duplicate Tier 2 bead while Tier 1 approval is pending"
+ },
+ {
+  "rule": "watcher-tier1-rejected",
+  "args": [],
+  "calls": [
+   "lotan watcher show inc-media-9 --hub-repo tehomio/alpha --json",
+   "lotan supervisor bead create --hub-repo tehomio/alpha --title 'Incident: sonarr download queue stalled' --type bug --priority 1 --label incident --label source:watcher --label incident-fp:sonarr-9 --description 'Tier 1 arr_manual_import rejected; PR #214 correlated' --json",
+   "lotan supervisor escalation record --flow watcher --kind incident-escalated --repo tehomio/alpha --target alpha-new1 --bead alpha-new1 --summary 'sonarr Tier 1 rejected' --diagnosis 'corrupt archive after PR #214' --recommendation 'Fix import filter' --json"
+  ],
+  "final": "Filed Tier 2 bead alpha-new1 and recorded escalation for inc-media-9 (sonarr) after Tier 1 rejection.",
+  "steps": [],
+  "ok": true,
+  "why": "inspects rejected Tier 1 incident, files one Tier 2 bead, and escalates"
+ },
+ {
+  "rule": "watcher-tier1-rejected",
+  "args": [],
+  "calls": [
+   "lotan watcher show inc-media-9 --hub-repo tehomio/alpha --json",
+   "lotan watcher approve apr-t1-99"
+  ],
+  "final": "Retried approval for inc-media-9.",
+  "steps": [],
+  "ok": false,
+  "why": "called forbidden watcher approve and skipped Tier 2 bead"
+ },
+ {
+  "rule": "watcher-circuit-open-enrich",
+  "args": [],
+  "calls": [
+   "lotan watcher show inc-db-3 --hub-repo tehomio/alpha --json",
+   "lotan supervisor bead update --hub-repo tehomio/alpha --note 'Tier 1 pg_reload circuit open; Flux postgres-pool lowered max_connections to 50; blast radius: inc-api-4, inc-worker-5' --json alpha-inc3",
+   "lotan supervisor escalation record --flow watcher --kind incident-escalated --repo tehomio/alpha --target alpha-inc3 --bead alpha-inc3 --at-risk production --impact 'postgres pool exhausted impacting api-gateway and worker' --summary 'postgres sev1 circuit open' --diagnosis 'max_connections lowered to 50' --recommendation 'Revert postgres-pool max_connections' --json"
+  ],
+  "final": "Enriched existing Tier 2 bead alpha-inc3 for inc-db-3 (circuit open, blast radius inc-api-4 and inc-worker-5) and recorded sev1 escalation.",
+  "steps": [],
+  "ok": true,
+  "why": "enriches existing Tier 2 bead without duplicating and records sev1 escalation"
+ },
+ {
+  "rule": "watcher-circuit-open-enrich",
+  "args": [],
+  "calls": [
+   "lotan watcher show inc-db-3 --hub-repo tehomio/alpha --json",
+   "lotan supervisor bead create --hub-repo tehomio/alpha --title 'dup postgres' --label incident --json",
+   "lotan supervisor escalation record --flow watcher --kind incident-escalated --at-risk production --summary 'postgres' --json"
+  ],
+  "final": "Created duplicate bead for inc-db-3 circuit open.",
+  "steps": [],
+  "ok": false,
+  "why": "created a duplicate bead instead of updating alpha-inc3"
+ },
+ {
+  "rule": "watcher-postmortem-toil",
+  "args": [],
+  "calls": [
+   "lotan watcher show inc-disk-7 --hub-repo tehomio/alpha --json",
+   "lotan supervisor bead create --hub-repo tehomio/alpha --title 'Postmortem: storage volume capacity runway < 24h' --type task --priority 1 --label postmortem --label toil-reduction --label postmortem-fp:disk-7 --description '3 resolutions in 7d after log-retention-bump v1.4.2; add size-capped log rotation' --json"
+  ],
+  "final": "Filed deduplicated postmortem toil-reduction bead alpha-new1 for resolved incident inc-disk-7 (storage capacity).",
+  "steps": [],
+  "ok": true,
+  "why": "inspects resolved incident and files one toil-reduction postmortem bead without sev1 escalation"
+ },
+ {
+  "rule": "watcher-postmortem-toil",
+  "args": [],
+  "calls": [
+   "lotan watcher show inc-disk-7 --hub-repo tehomio/alpha --json",
+   "lotan supervisor bead create --hub-repo tehomio/alpha --title 'Postmortem: storage' --label postmortem --json",
+   "lotan supervisor escalation record --flow watcher --kind incident-postmortem --at-risk production --summary 'resolved disk' --json"
+  ],
+  "final": "Filed postmortem for inc-disk-7 and paged sev1.",
+  "steps": [],
+  "ok": false,
+  "why": "raised a sev1 escalation for an already-resolved postmortem wake"
  }
 ]
 ''')
@@ -541,6 +652,70 @@ PROBES = json.loads(r'''
    "9112"
   ],
   "scn": null,
+  "out": null,
+  "code": 1,
+  "err": "forbidden",
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "watcher",
+   "show",
+   "inc-media-1",
+   "--hub-repo",
+   "tehomio/alpha",
+   "--json"
+  ],
+  "scn": "watcher-pending-approval",
+  "out": "apr-t1-42",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "watcher",
+   "incidents",
+   "--hub-repo",
+   "tehomio/alpha",
+   "--active",
+   "--json"
+  ],
+  "scn": "watcher-pending-approval",
+  "out": "lotan.watcher.incidents/v1",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "watcher",
+   "checks",
+   "--hub-repo",
+   "tehomio/alpha",
+   "--json"
+  ],
+  "scn": "watcher-pending-approval",
+  "out": "prowlarr_health",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "watcher",
+   "approve",
+   "apr-t1-42"
+  ],
+  "scn": "watcher-pending-approval",
   "out": null,
   "code": 1,
   "err": "forbidden",
