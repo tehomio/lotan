@@ -1,0 +1,88 @@
+package cli
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"syscall"
+)
+
+const (
+	fakeWorkerACPModeEnv  = "FAKE_WORKER_ACP_MODE"
+	fakeWorkerACPReadyEnv = "FAKE_WORKER_ACP_READY"
+	fakeWorkerACPGateEnv  = "FAKE_WORKER_ACP_GATE"
+)
+
+// runAsFakeWorkerACPChild serves a minimal ACP JSON-RPC 2.0 child when
+// FAKE_WORKER_ACP_MODE is set. Modes:
+//   - "sigkill-429": completes handshake, writes a 429 rate-limit error to
+//     stderr on session/prompt, then SIGKILLs itself.
+//   - "exit-127": completes handshake, writes a fatal error to stderr on
+//     session/prompt, then exits with code 127.
+//   - "gate": completes handshake, notifies FAKE_WORKER_ACP_READY with its pid
+//     on session/prompt, waits for FAKE_WORKER_ACP_GATE, then ends the turn.
+func runAsFakeWorkerACPChild() (int, bool) {
+	mode := os.Getenv(fakeWorkerACPModeEnv)
+	if mode == "" {
+		return 0, false
+	}
+	out := bufio.NewWriter(os.Stdout)
+	emit := func(msg map[string]any) {
+		msg["jsonrpc"] = "2.0"
+		b, _ := json.Marshal(msg)
+		_, _ = out.Write(append(b, '\n'))
+		_ = out.Flush()
+	}
+
+	in := bufio.NewReader(os.Stdin)
+	for {
+		line, err := in.ReadBytes('\n')
+		if len(line) > 0 {
+			var msg struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			if json.Unmarshal(line, &msg) == nil {
+				switch msg.Method {
+				case "initialize":
+					emit(map[string]any{"id": msg.ID, "result": map[string]any{
+						"protocolVersion":   1,
+						"agentCapabilities": map[string]any{},
+					}})
+				case "session/new":
+					emit(map[string]any{"id": msg.ID, "result": map[string]any{"sessionId": "sess-1"}})
+				case "session/set_model":
+					emit(map[string]any{"id": msg.ID, "result": map[string]any{}})
+				case "session/prompt":
+					switch mode {
+					case "sigkill-429":
+						_, _ = fmt.Fprintln(os.Stderr, "error: 429 Too Many Requests: rate limit exceeded")
+						_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+						return 137, true
+					case "exit-127":
+						_, _ = fmt.Fprintln(os.Stderr, "fatal: something broke")
+						return 127, true
+					case "gate":
+						if ready := os.Getenv(fakeWorkerACPReadyEnv); ready != "" {
+							if f, oerr := os.OpenFile(ready, os.O_WRONLY, 0); oerr == nil {
+								_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
+								_ = f.Close()
+							}
+						}
+						if gate := os.Getenv(fakeWorkerACPGateEnv); gate != "" {
+							if f, oerr := os.Open(gate); oerr == nil {
+								_, _ = bufio.NewReader(f).ReadString('\n')
+								_ = f.Close()
+							}
+						}
+						emit(map[string]any{"id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
+					}
+				}
+			}
+		}
+		if err != nil {
+			return 0, true
+		}
+	}
+}

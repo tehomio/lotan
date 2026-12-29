@@ -1,35 +1,23 @@
 package supervisorrun
 
 import (
-	"bufio"
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
-	"time"
 
+	"github.com/tehomio/lotan/internal/agyacp"
 	"github.com/tehomio/lotan/internal/config"
 )
 
 const (
 	defaultAgyEventBuffer = 256
 	agySubagentToolName   = "invoke_subagent"
-	agySubagentKind       = "subagent"
-	// acpProtocolVersion is the ACP protocol version the driver speaks.
-	acpProtocolVersion = 1
-	// acpMethodNotFound is the JSON-RPC error code for an unsupported server
-	// request.
-	acpMethodNotFound = -32601
 )
 
 // AgyACPConfig configures an AgyACPDriver.
@@ -61,9 +49,7 @@ type AgyACPConfig struct {
 	MCPServers []config.SupervisorMCPServer
 	// PassEnv, when set, launches the child with Start's env exactly as
 	// given: no Hub/Vault credential is removed and no supervisor runtime
-	// variable is added. A lotan worker pane sets it, because its wrapper has
-	// already built the agent's environment (the same one a non-ACP agent
-	// gets) and the child is a worker, not the supervisor.
+	// variable is added.
 	PassEnv bool
 }
 
@@ -83,64 +69,28 @@ func AgyACPConfigFromRuntime(rt config.SupervisorRuntime, home, dir, systemPromp
 	}
 }
 
-// AgyACPDriver is the HarnessDriver for `agy acp`: Agent Client Protocol
-// JSON-RPC 2.0, one LF-delimited message per line on the child's stdin and
-// stdout.
-//
-// Start runs initialize, session/new and (with a Model) session/set_model.
-// Prompt and Steer never block on the turn: the first starts a session/prompt
-// and later ones queue, each dispatched the moment the previous turn's
-// response arrives, so the runner sees one continuous turn. Abort sends
-// session/cancel and drops the queue. Permission requests from agy are
-// answered cancelled at once (fail closed) and other server requests are
-// refused, so the headless child never waits on an answer. When the child
-// exits without Close, in-flight requests fail with ErrNotRunning and
-// EventProcessExit is emitted; Start may then launch a fresh child.
+// AgyACPDriver is the HarnessDriver for `agy acp`, adapting *agyacp.Client
+// with supervisor runtime environment preparation, MCP server secret
+// resolution, and DriverEvent translation.
 type AgyACPDriver struct {
-	cfg   AgyACPConfig
-	pump  *eventPump
-	runs  sync.WaitGroup // run goroutines
-	turns sync.WaitGroup // awaitTurn goroutines
-	write sync.Mutex     // serializes stdin messages
+	cfg      AgyACPConfig
+	pump     *eventPump
+	forwards sync.WaitGroup
 
-	mu         sync.Mutex
-	closed     bool
-	proc       *acpProc
-	nextID     int64
-	lastStderr *stderrRing
-	sessionID  string
-	turnActive bool
-	aborting   bool
-	turnSeq    uint64   // identifies the in-flight session/prompt
-	turnQueue  []string // prompts waiting for the active turn to end
-	turnText   strings.Builder
-	idle       chan struct{} // closed when the active turn ends
-	tools      map[string]string
-	subagents  map[string]bool
-}
-
-type acpProc struct {
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	stderr  *stderrRing
-	pending map[int64]chan acpResult // nil once the process is finalized
-	exited  chan struct{}
-	// mcpServers is the resolved session/new mcpServers list.
-	mcpServers []any
-	// starting: the handshake runs (its failure is Start's error, not an
-	// event); closing: Close stops the child.
-	starting bool
-	closing  bool
-}
-
-type acpResult struct {
-	data json.RawMessage
-	err  error
+	mu            sync.Mutex
+	closed        bool
+	starting      bool
+	pendingClient *agyacp.Client
+	client        *agyacp.Client
+	lastClient    *agyacp.Client
 }
 
 // NewAgyACPDriver returns an unstarted driver.
 func NewAgyACPDriver(cfg AgyACPConfig) *AgyACPDriver {
-	return &AgyACPDriver{cfg: cfg, pump: newEventPump(cmp.Or(max(cfg.EventBuffer, 0), defaultAgyEventBuffer))}
+	return &AgyACPDriver{
+		cfg:  cfg,
+		pump: newEventPump(cmp.Or(max(cfg.EventBuffer, 0), defaultAgyEventBuffer)),
+	}
 }
 
 var _ HarnessDriver = (*AgyACPDriver)(nil)
@@ -152,19 +102,23 @@ func (d *AgyACPDriver) Events() <-chan DriverEvent { return d.pump.out }
 // in flight, for the recycle gate.
 func (d *AgyACPDriver) ActiveTurn() bool {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.turnActive
+	c := d.client
+	d.mu.Unlock()
+	if c == nil {
+		return false
+	}
+	return c.ActiveTurn()
 }
 
 // Stderr is the scrubbed tail of the most recent child's stderr.
 func (d *AgyACPDriver) Stderr() string {
 	d.mu.Lock()
-	r := d.lastStderr
+	c := d.lastClient
 	d.mu.Unlock()
-	if r == nil {
+	if c == nil {
 		return ""
 	}
-	return r.tail(harnessStderrRingBytes)
+	return c.Stderr()
 }
 
 // Start implements HarnessDriver: it launches the child and completes the
@@ -174,42 +128,24 @@ func (d *AgyACPDriver) Start(ctx context.Context, env []string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	p, err := d.launch(env)
-	if err != nil {
-		return err
-	}
-	err = d.handshake(ctx, p)
 	d.mu.Lock()
-	if err == nil && p.pending == nil {
-		err = ErrNotRunning // it exited after answering the handshake
-	}
-	if err != nil {
-		p.closing = true // a failed start is reported here, not as an event
-	}
-	p.starting = false
-	d.mu.Unlock()
-	if err != nil {
-		d.write.Lock()
-		_ = p.stdin.Close()
-		d.write.Unlock()
-		if pid := p.cmd.Process.Pid; pid > 0 {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-		}
-		<-p.exited
-		return fmt.Errorf("supervisor harness handshake: %w", err)
-	}
-	return nil
-}
-
-func (d *AgyACPDriver) launch(env []string) (*acpProc, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.closed {
-		return nil, ErrDriverClosed
+		d.mu.Unlock()
+		return ErrDriverClosed
 	}
-	if d.proc != nil {
-		return nil, ErrAlreadyRunning
+	if d.starting || (d.client != nil && d.client.PID() > 0) {
+		d.mu.Unlock()
+		return ErrAlreadyRunning
 	}
+	old := d.client
+	d.client = nil
+	d.starting = true
+	d.mu.Unlock()
+
+	if old != nil {
+		_ = old.Close(ctx)
+	}
+
 	argv := append([]string(nil), d.cfg.Command...)
 	if len(argv) == 0 {
 		argv = append(argv, config.DefaultSupervisorCommandFor(config.SupervisorHarnessAgy)...)
@@ -221,419 +157,127 @@ func (d *AgyACPDriver) launch(env []string) (*acpProc, error) {
 	mcpServers, mcpSecrets := acpMCPServers(d.cfg.MCPServers, env)
 	secrets = append(secrets, mcpSecrets...)
 
-	// Not CommandContext: the child outlives ctx and is stopped by Close.
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Env = childEnv
-	cmd.Dir = d.cfg.Dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.WaitDelay = harnessWaitDelay
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, fmt.Errorf("supervisor harness stdin: %w", err)
-	}
-	pr, pw := io.Pipe()
-	cmd.Stdout = pw
-	ring := &stderrRing{max: harnessStderrRingBytes, secrets: secrets}
-	cmd.Stderr = ring
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		return nil, fmt.Errorf("start supervisor harness %q: %w", argv[0], err)
-	}
-	p := &acpProc{
-		cmd: cmd, stdin: stdin, stderr: ring, pending: map[int64]chan acpResult{}, exited: make(chan struct{}), starting: true,
-		mcpServers: mcpServers,
-	}
-	d.proc = p
-	d.lastStderr = ring
-	d.resetTurnLocked()
-	d.sessionID = ""
-	d.pump.start()
-	d.runs.Add(1)
-	go d.run(p, pr, pw)
-	return p, nil
-}
+	c := agyacp.New(agyacp.Config{
+		Argv:               argv,
+		Dir:                d.cfg.Dir,
+		Env:                childEnv,
+		Model:              d.cfg.Model,
+		SystemPromptAppend: d.cfg.SystemPromptAppend,
+		MCPServers:         mcpServers,
+		ClientName:         "lotan-supervisor",
+		ClientVersion:      "1",
+		ProcessGroup:       true,
+		StderrSecrets:      secrets,
+		EventBuffer:        d.cfg.EventBuffer,
+		WaitDelay:          harnessWaitDelay,
+	})
 
-func (d *AgyACPDriver) handshake(ctx context.Context, p *acpProc) error {
-	if _, err := d.call(ctx, p, "initialize", map[string]any{
-		"protocolVersion":    acpProtocolVersion,
-		"clientCapabilities": map[string]any{},
-		"clientInfo":         map[string]any{"name": "lotan-supervisor", "version": "1"},
-	}); err != nil {
-		return err
-	}
-	return d.openSession(ctx, p)
-}
-
-// openSession creates a session (applying the model) and makes it current.
-func (d *AgyACPDriver) openSession(ctx context.Context, p *acpProc) error {
-	cwd := d.cfg.Dir
-	if cwd == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			return fmt.Errorf("session cwd: %w", err)
-		}
-		cwd = wd
-	}
-	params := map[string]any{"cwd": cwd, "mcpServers": p.mcpServers}
-	if d.cfg.SystemPromptAppend != "" {
-		params["_meta"] = map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]any{"append": d.cfg.SystemPromptAppend}}}
-	}
-	data, err := d.call(ctx, p, "session/new", params)
-	if err != nil {
-		return err
-	}
-	var res struct {
-		SessionID string `json:"sessionId"`
-	}
-	if err := json.Unmarshal(data, &res); err != nil || res.SessionID == "" {
-		return errors.New("agy acp: session/new returned no sessionId")
-	}
-	if d.cfg.Model != "" {
-		if _, err := d.call(ctx, p, "session/set_model", map[string]any{"sessionId": res.SessionID, "modelId": d.cfg.Model}); err != nil {
-			return err
-		}
-	}
 	d.mu.Lock()
-	if d.proc == p {
-		d.sessionID = res.SessionID
+	if d.closed {
+		d.starting = false
+		d.mu.Unlock()
+		_ = c.Close(context.Background())
+		return ErrDriverClosed
 	}
+	d.pendingClient = c
+	d.mu.Unlock()
+
+	if err := c.Start(ctx); err != nil {
+		_ = c.Close(context.Background())
+		d.mu.Lock()
+		if d.pendingClient == c {
+			d.pendingClient = nil
+		}
+		d.lastClient = c
+		d.starting = false
+		closed := d.closed
+		d.mu.Unlock()
+		if closed {
+			return ErrDriverClosed
+		}
+		return fmt.Errorf("supervisor harness handshake: %w", mapACPError(err))
+	}
+
+	d.mu.Lock()
+	if d.pendingClient == c {
+		d.pendingClient = nil
+	}
+	if d.closed {
+		d.starting = false
+		d.mu.Unlock()
+		_ = c.Close(context.Background())
+		return ErrDriverClosed
+	}
+	d.client = c
+	d.lastClient = c
+	d.starting = false
+	d.pump.start()
+	d.forwards.Add(1)
+	go d.forward(c)
 	d.mu.Unlock()
 	return nil
 }
 
-// run reads the child's stdout until it ends, reaps the child and settles
-// everything waiting on it.
-func (d *AgyACPDriver) run(p *acpProc, pr *io.PipeReader, pw *io.PipeWriter) {
-	defer d.runs.Done()
-	read := make(chan struct{})
-	go func() {
-		defer close(read)
-		d.readLoop(p, pr)
-	}()
-	waitErr := p.cmd.Wait()
-	_ = pw.Close()
-	<-read
-
-	exitMsg := "supervisor harness exited"
-	if waitErr != nil {
-		exitMsg += ": " + waitErr.Error()
-	}
-	if tail := p.stderr.tail(harnessExitStderrTailBytes); tail != "" {
-		exitMsg += "; stderr: " + tail
-	}
-	exitErr := fmt.Errorf("%w (%s)", ErrNotRunning, exitMsg)
-
-	d.mu.Lock()
-	if d.proc == p {
-		d.proc = nil
-		d.sessionID = ""
-		d.resetTurnLocked()
-	}
-	pending := p.pending
-	p.pending = nil
-	quiet := p.closing || p.starting
-	d.mu.Unlock()
-	for _, ch := range pending {
-		ch <- acpResult{err: exitErr}
-	}
-	close(p.exited)
-	if !quiet {
-		d.pump.emit(DriverEvent{Kind: EventProcessExit, Timestamp: time.Now(), Err: exitMsg})
+func (d *AgyACPDriver) forward(c *agyacp.Client) {
+	defer d.forwards.Done()
+	for ev := range c.Events() {
+		d.pump.emit(d.mapEvent(ev))
 	}
 }
 
-// resetTurnLocked drops every turn and tool record, releasing Abort waiters.
-func (d *AgyACPDriver) resetTurnLocked() {
-	d.turnSeq++
-	d.turnActive = false
-	d.aborting = false
-	d.turnQueue = nil
-	d.turnText.Reset()
-	if d.idle != nil {
-		close(d.idle)
-		d.idle = nil
+func (d *AgyACPDriver) mapEvent(ev agyacp.Event) DriverEvent {
+	out := DriverEvent{
+		Kind:       DriverEventKind(ev.Kind),
+		Timestamp:  ev.Timestamp,
+		Text:       ev.Text,
+		ToolName:   ev.ToolName,
+		SubagentID: ev.SubagentID,
+		Err:        ev.Err,
 	}
-	d.tools = map[string]string{}
-	d.subagents = map[string]bool{}
-}
-
-// readLoop splits stdout on LF only (JSON strings may hold U+2028/U+2029)
-// and dispatches each message.
-func (d *AgyACPDriver) readLoop(p *acpProc, r io.Reader) {
-	br := bufio.NewReaderSize(r, 64<<10)
-	for {
-		line, err := br.ReadBytes('\n')
-		line = bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
-		if len(bytes.TrimSpace(line)) > 0 {
-			d.dispatch(p, line)
+	switch ev.Kind {
+	case agyacp.EventContextStats:
+		out.Context = &ContextMeter{
+			EstimatedTokens:  ev.ContextUsedTokens,
+			TrimHighTokens:   d.cfg.TrimHighTokens,
+			TrimTargetTokens: d.cfg.TrimTargetTokens,
 		}
-		if err != nil {
-			// Drain so a late writer never blocks on a reader that left.
-			_, _ = io.Copy(io.Discard, r)
-			return
+	case agyacp.EventSubagentState:
+		out.SubagentInfo = &SubagentRecord{
+			ID:        ev.SubagentID,
+			Kind:      cmp.Or(ev.ToolName, agySubagentToolName),
+			Status:    ev.SubagentStatus,
+			StartedAt: ev.Timestamp,
 		}
 	}
+	return out
 }
 
-type acpMessage struct {
-	ID     json.RawMessage `json:"id"`
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params"`
-	Result json.RawMessage `json:"result"`
-	Error  *struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-	} `json:"error"`
-}
-
-func (d *AgyACPDriver) dispatch(p *acpProc, line []byte) {
-	var msg acpMessage
-	if err := json.Unmarshal(line, &msg); err != nil {
-		return // stdout is protocol-only; an unparseable line is skipped
-	}
-	hasID := len(msg.ID) > 0 && string(msg.ID) != "null"
-	switch {
-	case msg.Method != "" && hasID:
-		d.answerServerRequest(p, msg)
-	case msg.Method == "session/update":
-		d.sessionUpdate(msg.Params)
-	case msg.Method == "" && hasID:
-		d.settle(p, msg)
-	}
-}
-
-// answerServerRequest replies off the reader goroutine, so a child that is
-// itself blocked writing stdout can never deadlock the reply.
-func (d *AgyACPDriver) answerServerRequest(p *acpProc, msg acpMessage) {
-	reply := map[string]any{"jsonrpc": "2.0", "id": msg.ID}
-	if msg.Method == "session/request_permission" {
-		reply["result"] = map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}
-	} else {
-		reply["error"] = map[string]any{"code": acpMethodNotFound, "message": "method not supported by lotan supervisor: " + msg.Method}
-	}
-	go func() { _ = d.send(p, reply) }()
-}
-
-func (d *AgyACPDriver) settle(p *acpProc, msg acpMessage) {
-	var id int64
-	if json.Unmarshal(msg.ID, &id) != nil {
-		return
-	}
-	d.mu.Lock()
-	ch, ok := p.pending[id]
-	delete(p.pending, id)
-	d.mu.Unlock()
-	if !ok {
-		return
-	}
-	if msg.Error != nil {
-		m := cmp.Or(msg.Error.Message, "request failed")
-		ch <- acpResult{err: fmt.Errorf("agy acp: %s (code %d)", m, msg.Error.Code)}
-		return
-	}
-	ch <- acpResult{data: msg.Result}
-}
-
-type acpUpdate struct {
-	SessionID string `json:"sessionId"`
-	Update    struct {
-		SessionUpdate string                     `json:"sessionUpdate"`
-		Content       json.RawMessage            `json:"content"`
-		ToolCallID    string                     `json:"toolCallId"`
-		Title         string                     `json:"title"`
-		Kind          string                     `json:"kind"`
-		Status        string                     `json:"status"`
-		Meta          map[string]json.RawMessage `json:"_meta"`
-		Used          *int                       `json:"used"`
-	} `json:"update"`
-}
-
-func (d *AgyACPDriver) sessionUpdate(raw json.RawMessage) {
-	var u acpUpdate
-	if json.Unmarshal(raw, &u) != nil {
-		return
-	}
-	up := u.Update
-	now := time.Now()
+func (d *AgyACPDriver) activeClient() (*agyacp.Client, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if u.SessionID != "" && u.SessionID != d.sessionID {
-		return // a closed session's late update
-	}
-	switch up.SessionUpdate {
-	case "agent_message_chunk":
-		var c struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}
-		if json.Unmarshal(up.Content, &c) == nil && c.Type == "text" && c.Text != "" {
-			d.turnText.WriteString(c.Text)
-			d.pump.emit(DriverEvent{Kind: EventTextDelta, Timestamp: now, Text: c.Text})
-		}
-	case "tool_call":
-		name := acpToolName(up.Meta, up.Title, up.Kind)
-		d.tools[up.ToolCallID] = name
-		d.pump.emit(DriverEvent{Kind: EventToolStart, Timestamp: now, ToolName: name})
-		if name == agySubagentToolName || up.Kind == agySubagentKind {
-			d.subagents[up.ToolCallID] = true
-			d.pump.emit(agySubagentEvent(up.ToolCallID, "running", now))
-		}
-		d.toolStatusLocked(up.ToolCallID, up.Status, up.Content, now)
-	case "tool_call_update":
-		d.toolStatusLocked(up.ToolCallID, up.Status, up.Content, now)
-	case "usage_update":
-		if up.Used != nil && *up.Used >= 0 {
-			d.pump.emit(DriverEvent{Kind: EventContextStats, Timestamp: now, Context: &ContextMeter{
-				EstimatedTokens:  *up.Used,
-				TrimHighTokens:   d.cfg.TrimHighTokens,
-				TrimTargetTokens: d.cfg.TrimTargetTokens,
-			}})
-		}
-	}
-}
-
-// toolStatusLocked ends a started tool call on a terminal status.
-func (d *AgyACPDriver) toolStatusLocked(id, status string, content json.RawMessage, now time.Time) {
-	name, ok := d.tools[id]
-	if !ok {
-		return
-	}
-	ev := DriverEvent{Kind: EventToolEnd, Timestamp: now, ToolName: name}
-	sub := "completed"
-	switch status {
-	case "completed":
-	case "failed", "cancelled":
-		ev.Err = cmp.Or(acpContentText(content), "tool "+status)
-		sub = "failed"
-	default:
-		return
-	}
-	delete(d.tools, id)
-	d.pump.emit(ev)
-	if d.subagents[id] {
-		delete(d.subagents, id)
-		d.pump.emit(agySubagentEvent(id, sub, now))
-	}
-}
-
-// acpToolName names a tool call: a toolName in _meta (top level or one
-// vendor object down), else the title, else the kind, else "tool".
-func acpToolName(meta map[string]json.RawMessage, title, kind string) string {
-	var name string
-	if raw, ok := meta["toolName"]; ok && json.Unmarshal(raw, &name) == nil && name != "" {
-		return name
-	}
-	for _, raw := range meta {
-		var vendor struct {
-			ToolName string `json:"toolName"`
-		}
-		if json.Unmarshal(raw, &vendor) == nil && vendor.ToolName != "" {
-			return vendor.ToolName
-		}
-	}
-	return cmp.Or(title, kind, "tool")
-}
-
-// acpContentText joins the text of ACP tool-call content blocks.
-func acpContentText(raw json.RawMessage) string {
-	var blocks []struct {
-		Type    string `json:"type"`
-		Content struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-	}
-	if json.Unmarshal(raw, &blocks) != nil {
-		return ""
-	}
-	var b strings.Builder
-	for _, bl := range blocks {
-		if bl.Type == "content" && bl.Content.Type == "text" {
-			b.WriteString(bl.Content.Text)
-		}
-	}
-	return b.String()
-}
-
-func agySubagentEvent(id, status string, now time.Time) DriverEvent {
-	return DriverEvent{
-		Kind:         EventSubagentState,
-		Timestamp:    now,
-		ToolName:     agySubagentToolName,
-		SubagentID:   id,
-		SubagentInfo: &SubagentRecord{ID: id, Kind: agySubagentToolName, Status: status, StartedAt: now},
-	}
-}
-
-// send writes one JSON-RPC message to p's stdin.
-func (d *AgyACPDriver) send(p *acpProc, msg map[string]any) error {
-	b, err := json.Marshal(msg)
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
-	d.write.Lock()
-	defer d.write.Unlock()
-	_, err = p.stdin.Write(b)
-	return err
-}
-
-// registerLocked reserves a request id on p; d.mu must be held.
-func (d *AgyACPDriver) registerLocked(p *acpProc) (int64, chan acpResult, error) {
 	if d.closed {
-		return 0, nil, ErrDriverClosed
+		return nil, ErrDriverClosed
 	}
-	if p == nil || d.proc != p || p.pending == nil {
-		return 0, nil, ErrNotRunning
+	if d.client == nil {
+		return nil, ErrNotRunning
 	}
-	d.nextID++
-	ch := make(chan acpResult, 1)
-	p.pending[d.nextID] = ch
-	return d.nextID, ch, nil
+	return d.client, nil
 }
 
-// request writes a registered request; a failed write is ErrNotRunning (or
-// the exit that already settled it).
-func (d *AgyACPDriver) request(p *acpProc, id int64, ch chan acpResult, method string, params any) error {
-	err := d.send(p, map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+func mapACPError(err error) error {
 	if err == nil {
 		return nil
 	}
-	d.forget(p, id)
-	select {
-	case res := <-ch:
-		return res.err
+	switch {
+	case errors.Is(err, agyacp.ErrNotRunning):
+		return fmt.Errorf("%w: %v", ErrNotRunning, err)
+	case errors.Is(err, agyacp.ErrAlreadyRunning):
+		return fmt.Errorf("%w: %v", ErrAlreadyRunning, err)
+	case errors.Is(err, agyacp.ErrClosed):
+		return fmt.Errorf("%w: %v", ErrDriverClosed, err)
 	default:
+		return err
 	}
-	return fmt.Errorf("%w: write %s: %v", ErrNotRunning, method, err)
-}
-
-// call sends a request to p and waits for its response.
-func (d *AgyACPDriver) call(ctx context.Context, p *acpProc, method string, params any) (json.RawMessage, error) {
-	d.mu.Lock()
-	id, ch, err := d.registerLocked(p)
-	d.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	if err := d.request(p, id, ch, method, params); err != nil {
-		return nil, err
-	}
-	select {
-	case res := <-ch:
-		return res.data, res.err
-	case <-ctx.Done():
-		d.forget(p, id)
-		return nil, ctx.Err()
-	}
-}
-
-func (d *AgyACPDriver) forget(p *acpProc, id int64) {
-	d.mu.Lock()
-	if p.pending != nil {
-		delete(p.pending, id)
-	}
-	d.mu.Unlock()
 }
 
 // Prompt implements HarnessDriver. It returns once the prompt is sent or
@@ -642,201 +286,46 @@ func (d *AgyACPDriver) Prompt(ctx context.Context, text string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	d.mu.Lock()
-	if d.closed {
-		d.mu.Unlock()
-		return ErrDriverClosed
-	}
-	p := d.proc
-	if p == nil || d.sessionID == "" {
-		d.mu.Unlock()
-		return ErrNotRunning
-	}
-	if d.turnActive {
-		d.turnQueue = append(d.turnQueue, text)
-		d.mu.Unlock()
-		return nil
-	}
-	d.turnActive = true
-	d.aborting = false
-	d.turnText.Reset()
-	d.idle = make(chan struct{})
-	d.pump.emit(DriverEvent{Kind: EventAgentStart, Timestamp: time.Now()})
-	return d.dispatchTurnLocked(p, text)
-}
-
-// dispatchTurnLocked sends text as the active turn's session/prompt and
-// awaits its response in the background. d.mu must be held; it is released.
-func (d *AgyACPDriver) dispatchTurnLocked(p *acpProc, text string) error {
-	d.turnSeq++
-	seq, sid := d.turnSeq, d.sessionID
-	id, ch, err := d.registerLocked(p)
+	c, err := d.activeClient()
 	if err != nil {
-		d.mu.Unlock()
 		return err
 	}
-	// Added under d.mu, which Close takes to set closed before turns.Wait.
-	d.turns.Add(1)
-	d.mu.Unlock()
-	go d.awaitTurn(p, seq, ch)
-	// On a failed write the request stays pending: the dying child's exit
-	// settles it.
-	if err := d.send(p, map[string]any{"jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": map[string]any{
-		"sessionId": sid,
-		"prompt":    []any{map[string]any{"type": "text", "text": text}},
-	}}); err != nil {
-		return fmt.Errorf("%w: write session/prompt: %v", ErrNotRunning, err)
-	}
-	// An Abort that began before this prompt reached stdin may have sent its
-	// session/cancel first; cancel again so this turn does not run uncancelled.
-	d.mu.Lock()
-	recancel := d.aborting && d.proc == p && d.turnSeq == seq
-	d.mu.Unlock()
-	if recancel {
-		_ = d.send(p, map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]any{"sessionId": sid}})
-	}
-	return nil
-}
-
-// awaitTurn ends the turn seq when its session/prompt response arrives,
-// dispatching the next queued prompt at once when there is one.
-func (d *AgyACPDriver) awaitTurn(p *acpProc, seq uint64, ch chan acpResult) {
-	defer d.turns.Done()
-	res := <-ch
-	now := time.Now()
-	d.mu.Lock()
-	if d.proc != p || d.turnSeq != seq {
-		d.mu.Unlock() // the child exited or the session was replaced
-		return
-	}
-	ev := DriverEvent{Kind: EventMessageEnd, Timestamp: now, Text: d.turnText.String()}
-	if res.err != nil {
-		ev.Err = res.err.Error()
-	} else {
-		var r struct {
-			StopReason string `json:"stopReason"`
-		}
-		_ = json.Unmarshal(res.data, &r)
-		switch r.StopReason {
-		case "", "end_turn", "cancelled":
-		default:
-			ev.Err = "agy turn stopped: " + r.StopReason
-		}
-	}
-	d.pump.emit(ev)
-	d.turnText.Reset()
-	if len(d.turnQueue) == 0 || d.sessionID == "" || d.aborting {
-		// The turn ends. Abort dropped the queue it saw, so anything queued
-		// since then starts a fresh turn rather than being lost.
-		d.turnActive = false
-		d.aborting = false
-		if d.idle != nil {
-			close(d.idle)
-			d.idle = nil
-		}
-		d.pump.emit(DriverEvent{Kind: EventAgentEnd, Timestamp: now})
-		if len(d.turnQueue) == 0 || d.sessionID == "" {
-			d.turnQueue = nil
-			d.mu.Unlock()
-			return
-		}
-		d.turnActive = true
-		d.idle = make(chan struct{})
-		d.pump.emit(DriverEvent{Kind: EventAgentStart, Timestamp: now})
-	}
-	next := d.turnQueue[0]
-	d.turnQueue = d.turnQueue[1:]
-	_ = d.dispatchTurnLocked(p, next) // a failed write surfaces as the exit
+	return mapACPError(c.Prompt(ctx, text))
 }
 
 // Steer implements HarnessDriver. ACP has no mid-turn input, so steering
 // text queues as the immediate follow-up of the active turn (or starts one),
 // leaving in-flight tool calls and subagents undisturbed.
 func (d *AgyACPDriver) Steer(ctx context.Context, text string) error {
-	return d.Prompt(ctx, text)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c, err := d.activeClient()
+	if err != nil {
+		return err
+	}
+	return mapACPError(c.Steer(ctx, text))
 }
 
 // Abort implements HarnessDriver: it drops queued prompts, sends
 // session/cancel and waits until the turn ends.
 func (d *AgyACPDriver) Abort(ctx context.Context) error {
-	d.mu.Lock()
-	if d.closed {
-		d.mu.Unlock()
-		return ErrDriverClosed
+	c, err := d.activeClient()
+	if err != nil {
+		return err
 	}
-	p := d.proc
-	if p == nil {
-		d.mu.Unlock()
-		return ErrNotRunning
-	}
-	d.turnQueue = nil
-	if !d.turnActive {
-		d.aborting = false
-		d.mu.Unlock()
-		return nil
-	}
-	d.aborting = true
-	idle, sid := d.idle, d.sessionID
-	d.mu.Unlock()
-	if err := d.send(p, map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]any{"sessionId": sid}}); err != nil {
-		return fmt.Errorf("%w: write session/cancel: %v", ErrNotRunning, err)
-	}
-	select {
-	case <-idle:
-		// run() also releases idle when the child exits, before p.exited.
-		d.mu.Lock()
-		gone := d.proc != p
-		d.mu.Unlock()
-		if gone {
-			return ErrNotRunning
-		}
-		return nil
-	case <-p.exited:
-		return ErrNotRunning
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return mapACPError(c.Abort(ctx))
 }
 
 // NewSession implements HarnessDriver: it closes the current session
 // (best effort), opens a fresh one with the model applied and prompts it
 // with bootstrapPrompt. A turn still active is cancelled and ended.
 func (d *AgyACPDriver) NewSession(ctx context.Context, bootstrapPrompt string) error {
-	d.mu.Lock()
-	if d.closed {
-		d.mu.Unlock()
-		return ErrDriverClosed
-	}
-	p := d.proc
-	if p == nil {
-		d.mu.Unlock()
-		return ErrNotRunning
-	}
-	old, wasActive := d.sessionID, d.turnActive
-	d.sessionID = ""
-	d.resetTurnLocked()
-	if wasActive {
-		d.pump.emit(DriverEvent{Kind: EventAgentEnd, Timestamp: time.Now()})
-	}
-	d.mu.Unlock()
-	if old != "" {
-		if wasActive {
-			_ = d.send(p, map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]any{"sessionId": old}})
-		}
-		// The server may already have dropped the session: only a dead
-		// child or ctx stops the switch.
-		if _, err := d.call(ctx, p, "session/close", map[string]any{"sessionId": old}); err != nil &&
-			(errors.Is(err, ErrNotRunning) || errors.Is(err, ErrDriverClosed) || ctx.Err() != nil) {
-			return err
-		}
-	}
-	if err := d.openSession(ctx, p); err != nil {
+	c, err := d.activeClient()
+	if err != nil {
 		return err
 	}
-	if bootstrapPrompt == "" {
-		return nil
-	}
-	return d.Prompt(ctx, bootstrapPrompt)
+	return mapACPError(c.NewSession(ctx, bootstrapPrompt))
 }
 
 // TrimContext implements HarnessDriver. agy has no on-demand trim; the runner
@@ -856,35 +345,28 @@ func (d *AgyACPDriver) Close(ctx context.Context) error {
 	}
 	d.closed = true
 	d.pump.halt()
-	p := d.proc
-	if p != nil {
-		p.closing = true
-	}
+	c := d.client
+	d.client = nil
+	pending := d.pendingClient
+	d.pendingClient = nil
 	d.mu.Unlock()
 
 	var err error
-	if p != nil {
-		d.write.Lock()
-		_ = p.stdin.Close()
-		d.write.Unlock()
-		select {
-		case <-p.exited:
-		case <-ctx.Done():
-			if pid := p.cmd.Process.Pid; pid > 0 {
-				_ = syscall.Kill(-pid, syscall.SIGKILL)
-			}
-			<-p.exited
-			err = fmt.Errorf("supervisor harness killed after graceful shutdown timed out: %w", ctx.Err())
+	if c != nil {
+		err = c.Close(ctx)
+	}
+	if pending != nil && pending != c {
+		if perr := pending.Close(ctx); err == nil {
+			err = perr
 		}
 	}
-	d.runs.Wait()
-	d.turns.Wait()
+	d.forwards.Wait()
 	d.pump.finish()
 	return err
 }
 
-// eventPump queues events between a driver's reader and Events(), so the
-// reader never blocks on a consumer that has stopped draining.
+// eventPump queues events between the forwarder and Events(), so the
+// forwarder never blocks on a consumer that has stopped draining.
 type eventPump struct {
 	out   chan DriverEvent
 	done  chan struct{} // closed by halt

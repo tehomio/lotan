@@ -24,8 +24,8 @@ const (
 // ACPEventKind classifies an event emitted by an ACPSession.
 type ACPEventKind string
 
-// Harness-neutral ACP session event kinds matching the future internal/agyacp
-// client and internal/supervisorrun's ACP protocol shape.
+// Harness-neutral ACP session event kinds matching internal/agyacp.Client
+// and internal/supervisorrun's ACP protocol shape.
 const (
 	ACPEventAgentStart    ACPEventKind = "agent_start"
 	ACPEventAgentEnd      ACPEventKind = "agent_end"
@@ -52,8 +52,8 @@ type ACPEvent struct {
 }
 
 // ACPSession is the harness-agnostic session interface driven by RunACP.
-// The future internal/agyacp.Client (or a thin adapter over it) satisfies this
-// contract without coupling internal/worker to internal/supervisorrun.
+// internal/agyacp.Client (via a thin adapter) satisfies this contract without
+// coupling internal/worker to internal/supervisorrun.
 type ACPSession interface {
 	Start(ctx context.Context) error
 	Prompt(ctx context.Context, text string) error
@@ -669,7 +669,7 @@ func closeWithGrace(sess ACPSession, grace time.Duration) error {
 }
 
 func nonZeroExitCode(code, fallback int) int {
-	if code != 0 {
+	if code > 0 {
 		return code
 	}
 	return fallback

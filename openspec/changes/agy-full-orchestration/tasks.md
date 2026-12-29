@@ -26,7 +26,7 @@
     - Updates `personaaudit` `agyMutating` to forbid both canonical (`write_file`, `edit_file`) and legacy (`write_to_file`, `replace_file_content`) mutating tools on review personas; re-renders `.agents/agy-agents/agy-*.md`; updates `IT-ISO-07` in `internal/itest/seam_isolation_test.go` (`// itaudit:drift-reviewed=agy-full-orchestration`).
     - `mise run go:adapters:check`, `mise run go:personas:lint`, `mise run go:context:lint`, `mise run go:test`, and `mise run go:lint` pass.
 
-- [ ] **T3: Extract shared `internal/agyacp` JSON-RPC 2.0 ACP client from `internal/supervisorrun/agy_acp.go`**
+- [x] **T3: Extract shared `internal/agyacp` JSON-RPC 2.0 ACP client from `internal/supervisorrun/agy_acp.go`**
   - **Owner:** `senior-engineer`
   - **Depends on:** none
   - **Files:** `internal/agyacp/client.go`, `internal/agyacp/stderr.go`, `internal/agyacp/client_test.go`, `internal/supervisorrun/agy_acp.go`, `internal/supervisorrun/agy_acp_test.go`, `internal/supervisorrun/harness_env.go`

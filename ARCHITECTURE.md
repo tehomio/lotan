@@ -24,7 +24,7 @@ The operator uses both. The system depends on these external systems:
 |---|---|---|
 | `bd` and Dolt | Bead tracker and work queue | `internal/beads` (the `bd` CLI), `internal/doltbeads` (SQL) |
 | Git and GitHub | Worktrees, branches, pull requests, CI state, releases | `internal/worktrees`, `internal/forge`, `internal/github`, `internal/update`; on the hub, `internal/hubforge` (REST) and git over HTTPS |
-| Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes, the LLM harness `lotan supervisor run` drives (Agy by default, or Pi), and in-pane subagent backends (`agy`, `pi`) | `internal/harness`, `internal/subagent`; for the supervisor, `internal/supervisorrun` |
+| Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes, the LLM harness `lotan supervisor run` drives (Agy by default, or Pi), and in-pane subagent backends (`agy`, `pi`) | `internal/harness`, `internal/agyacp` (shared `agy acp` client), `internal/subagent`; for the supervisor, `internal/supervisorrun` |
 | zellij, herdr, herdr-core, tmux | Terminal multiplexers that host panes | `internal/multiplexer` and its adapters |
 | OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink for the CLI and for `lotan-server` (`service.name=lotan-server`) | `internal/telemetry`, `internal/journalotel`, `internal/audit` |
 | HashiCorp Vault | Optional per-lease worker tokens, server-mediated diagnostics and mechanical seeding, deploy pre-flight, and credential rotation | `internal/hubvault`, `internal/hubdeploy`, `internal/hubrotate` |
@@ -259,8 +259,8 @@ as `LOTAN_AGY_FAMILY`.
   terminal. The wrapper still builds the environment, sandbox and limits
   prefix, and `internal/worker/acp_pane.go` passes the result to
   `RunACPWithRetry` (`internal/worker/acp_runner.go`, `retry.go`). Its
-  session factory (`internal/cli/worker_acp.go`) adapts
-  `supervisorrun.AgyACPDriver` with `PassEnv`, so the agent gets the
+  session factory (`internal/cli/worker_acp.go`) adapts `*agyacp.Client`
+  directly (`internal/agyacp`) with `ProcessGroup: true` and passes the
   wrapper's environment unchanged. `lotan worker --oneshot --harness agy`
   runs one ACP session with no run journal, run directory, sandbox or limits.
   On an agy fleet the `main-sync` pane launches through it
@@ -533,8 +533,9 @@ as `LOTAN_AGY_FAMILY`.
   unix socket for terminal list, start, attach, and kill.
 - **Supervisor to its LLM harness.** `lotan supervisor run` spawns the
   harness that `[supervisor.runtime] harness` names and drives it over stdio
-  (`internal/supervisorrun`). `agy`, the default, runs `agy acp` and speaks
-  ACP (JSON-RPC 2.0). Its `session/new` call appends a system prompt that
+  (`internal/supervisorrun`). `agy`, the default, runs `agy acp` over
+  `internal/agyacp` (`AgyACPDriver`) and speaks ACP (JSON-RPC 2.0). Its
+  `session/new` call appends a system prompt that
   names the `lotan-supervisor.md` skill file to follow and passes the
   `[supervisor.runtime] mcp_servers` list as `mcpServers`, so the harness
   reaches those MCP servers directly. `pi` is opt-in and runs
@@ -1221,6 +1222,7 @@ answer "where does X live?".
 | `internal/multiplexer` | The backend-neutral pane contract; a leaf package |
 | `internal/zellij`, `internal/herdr`, `internal/herdrcore`, `internal/tmux`, `internal/headless` | One multiplexer adapter each; `headless` runs detached subprocesses |
 | `internal/harness`, `internal/sandbox` | Harness command templating and environment, including a consumer's rendered skills and adapter directories, per harness (`pi`, `claude`, `codex`, `agy`, `generic`); provider- and requirement-based harness selection (`Select`); OS sandbox wrappers for agents |
+| `internal/agyacp` | Shared Agent Client Protocol (ACP) JSON-RPC 2.0 stdio client (`Client`) for `agy acp`, used by `internal/cli/worker_acp.go` and `internal/supervisorrun.AgyACPDriver`: session lifecycle, queued steering, fail-closed permission cancellation, optional process-group teardown, and secret-scrubbed stderr capture (`StderrRing`) |
 | `internal/subagent` | In-pane subagent broker (`Run`) and stdio MCP server (`ServeMCP`, tool `lotan_run_subagent`): 4-layer tier and overlay resolution, read-only review enforcement, process-group subprocess isolation, and `[antigravity] claude_review_order` cross-family failover |
 | `internal/assetroots` | The read-only resolution of a repository's core, rendered, formula, tracker, OpenSpec, and user-layer roots, and the worker environment that names them |
 
@@ -1263,7 +1265,7 @@ answer "where does X live?".
 | `internal/defects` | Pure-Go escaped-defect core: the `lotan.defect.{event,origin,evidence,retro}/v1` schemas, redacting webhook normalization for ten vendor sources, fingerprints, deterministic circuit breakers (repro gate, repo caps, soak collapse, storm, recurrence, failed rollback), sanitized evidence, and Tier-2 guardrail eligibility; `DefectsFlow` in `internal/supervisorflows` consumes it |
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, chores, unblock, deploy, defects, devops, self_release, security) that run without an LLM wake. `Classify`, `IsOwnerDecisionKind`, `Subject`, `Cause` and `Worse` (`severity.go`) derive an escalation's severity, owner-decision status, subject, cause and worsening from wake facts, and a flow reports a cause it saw disappear through `Env.ClearCause` (`FlowReport.Cleared`). `ChoresFlow` raises one `chore-overdue` wake per overdue `human-chore` bead, whose due date `lotan supervisor bead create --due` stamps in `metadata.due_at`. `DevOpsFlow` detects CI, test, cache, and flake regressions and SLO breaches over a `DevOpsStore`, and caps its open `devops-velocity` beads per repository. `DefectsFlow` persists through the `hubstore` defect tables and `hub_flow_state`, attributes each deployed defect to its originating epic through the `DefectsOrigins` port (`lotan.defect.origin/v1`: the soak's deploy bead, a deploy bead whose approval attestation names the commit, or the deployed merge commit's subject, each confirmed in the tracker and walked to an epic, else `legacy-unattributed`), files forward-fix beads with a non-blocking `caused-by` edge to that origin, and applies the `internal/defects` breakers before any drain. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head. It never merges a `RenovateTarget`'s owner-held PRs (`ReleaseOwnerHeld`, `ReleaseOwnerPRs`, plus Release Please PRs) and merges nothing when `ReleaseOwnerHoldAll` is set. `UnblockFlow` raises an actionable `park-resolved` wake for a parked bead whose recorded prerequisites have all resolved, or an escalate `parked-needs-human` wake (`ParkedNeedsHumanWake`) when `ParkAwaitsOwner` holds; it never unparks the bead itself. With `auto_admit_blockers` it drains an eligible open upstream blocker, but holds back one carrying a consent label (`no-auto`, matched as a label token), one whose labels its source could not read, and one a person removed from the drain after the flow saw it in the drain (each drain entry it adds or sees is remembered in its supervisor counters); each held blocker raises one escalate `blocker-held` wake, and only a person drains it. `ParseReleasePRApprovalDetails` and `ReleasePRApprovalID` define the pinned payload and deterministic card ID for `release-pr-merge` approvals. `SecurityFlow`, enabled locally by `[supervisor.security]` and on the hub by `[flows.security]`, polls GitHub Dependabot and Secret Scanning alerts into a `SecurityStore`, triages CVEs at or above `min_severity` against fix PRs (fast-tracking none blocked by a `SecurityTarget`'s release train or admin release owner, failing closed when either record is unreadable), contains secret leaks, runs scheduled rotations and files the opt-in AppSec audit bead. Its `SecurityApprovals` (`security-cve-merge`, `security-rotate` cards) and `SecurityRotator` seams are nil in the local supervisor and backed by `HubSecurityAdapter` on the hub; with `poll_github = false` the hub runs it webhook-only, without a forge |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
-| `internal/supervisorrun` | The supervisor runtime: harness driver (`agy`, `pi`), `runtime-state.json` (`Store`, `EscalationStore`), and `HubBridge` (`SupervisorConnect` wakes, `FleetTarget` handoff, and cached `RuntimeState.ReleaseRuns` rollout-outage escalation) |
+| `internal/supervisorrun` | The supervisor runtime: harness drivers (`AgyACPDriver` over `internal/agyacp`, plus `pi`), `runtime-state.json` (`Store`, `EscalationStore`), and `HubBridge` (`SupervisorConnect` wakes, `FleetTarget` handoff, and cached `RuntimeState.ReleaseRuns` rollout-outage escalation) |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard (including the needs-you escalations — sev1 alerts and owner-only decisions — shown apart from the supervisor digest, the per-repository and supervisor Release PRs panels and `release-pr-merge` approval cards, refreshed by `release-prs` and `approvals` SSE events, the per-repository Velocity screen over the DevOps read routes, refreshed by `devops` SSE events, the read-only per-repository Security tab over the security read routes, refreshed by `security` SSE events, and the overview and per-repository deploy authorization panel, refreshed by `deploy-auth` SSE events) |
 
@@ -1428,6 +1430,11 @@ unavailable instead of running the agent unsandboxed.
   provider whose family the layered `agy-tiers.toml` does not define, and any
   positive `[usage.api_budget]` cap while `agy` is listed, because the
   Antigravity subscription cannot be metered against a hard budget.
+- **ACP server requests.** `agyacp.Client` (`internal/agyacp`) cancels every
+  `session/request_permission` request from `agy acp` and returns JSON-RPC
+  method-not-found (`-32601`) for other server requests. `StderrRing` scrubs
+  configured secret literals and `internal/redact` patterns, and drops any
+  truncated leading line so a split secret never survives rotation.
 - **In-pane subagent failover.** `subagent.Run` (`internal/subagent`) fails
   closed (`ErrUsage`) on invalid requests, unknown personas, or unreadable tier
   ladders without spawning a subprocess. For cross-family Claude reviews, it
