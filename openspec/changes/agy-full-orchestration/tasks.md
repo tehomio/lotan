@@ -14,7 +14,7 @@
     - Behavioral tests in `skill_test.go`, `expected_test.go`, and `gemini_test.go` cover core skills, workflows (`lotan-build`), hidden skills, `lotan verify`, and `retireObsolete` cleanup of stale marker-bearing wrappers; bound with `@spec-ref:`.
     - `docs/scheduler-payload.md` updated; `mise run go:test` and `mise run go:lint` pass.
 
-- [x] **T2: Fix `addAgy` canonical tool names, read-only enforcement, MCP grants, `Step protocol` template, `OrchestratorFloorForAgy`, and `personaaudit` boundaries**
+- [ ] **T2: Fix `addAgy` canonical tool names, read-only enforcement, MCP grants, `Step protocol` template, `OrchestratorFloorForAgy`, and `personaaudit` boundaries**
   - **Owner:** `mid-engineer`
   - **Depends on:** none
   - **Files:** `internal/adapters/render.go`, `internal/adapters/user_agents.go`, `internal/adapters/render_test.go`, `internal/adapters/user_agents_test.go`, `internal/adapters/orchestrator_floor.go`, `internal/adapters/orchestrator_floor_test.go`, `.lotan/adapters/templates/agy-persona.md.tmpl`, `internal/personaaudit/boundaries.go`, `internal/personaaudit/audit_test.go`, `.agents/agy-agents/agy-*.md`, `internal/itest/seam_isolation_test.go`
@@ -26,7 +26,7 @@
     - Updates `personaaudit` `agyMutating` to forbid both canonical (`write_file`, `edit_file`) and legacy (`write_to_file`, `replace_file_content`) mutating tools on review personas; re-renders `.agents/agy-agents/agy-*.md`; updates `IT-ISO-07` in `internal/itest/seam_isolation_test.go` (`// itaudit:drift-reviewed=agy-full-orchestration`).
     - `mise run go:adapters:check`, `mise run go:personas:lint`, `mise run go:context:lint`, `mise run go:test`, and `mise run go:lint` pass.
 
-- [x] **T3: Extract shared `internal/agyacp` JSON-RPC 2.0 ACP client from `internal/supervisorrun/agy_acp.go`**
+- [ ] **T3: Extract shared `internal/agyacp` JSON-RPC 2.0 ACP client from `internal/supervisorrun/agy_acp.go`**
   - **Owner:** `senior-engineer`
   - **Depends on:** none
   - **Files:** `internal/agyacp/client.go`, `internal/agyacp/stderr.go`, `internal/agyacp/client_test.go`, `internal/supervisorrun/agy_acp.go`, `internal/supervisorrun/agy_acp_test.go`, `internal/supervisorrun/harness_env.go`
@@ -138,7 +138,7 @@
     - Adds `agy` sandbox confinement leg to `IT-LIVE-03` (`seam_sandbox_live_test.go`).
     - `mise run go:test:it`, `mise run go:it:audit` (total Tier-1 count = 48 < 50), and `mise run go:lint` pass.
 
-- [x] **T13: Update `ARCHITECTURE.md`, `openspec/specs/lotan/README.md`, and scheduler reference docs; verify full spec-test traceability**
+- [ ] **T13: Update `ARCHITECTURE.md`, `openspec/specs/lotan/README.md`, and scheduler reference docs; verify full spec-test traceability**
   - **Owner:** `junior-engineer`
   - **Depends on:** T12
   - **Files:** `ARCHITECTURE.md`, `openspec/specs/lotan/README.md`, `docs/scheduler-enterprise.md`, `docs/scheduler-usage-throttle.md`, `.agents/docs/reference/scheduler-cli.md`
