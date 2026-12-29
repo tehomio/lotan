@@ -559,7 +559,11 @@ as `LOTAN_AGY_FAMILY`.
   `agy --no-server --output-format json` (prompt on stdin) or
   `pi -p --no-session` (prompt after `--`) in an isolated process group. It
   kills the process group after exit or timeout (`DefaultTimeout`, 10 minutes,
-  or `$LOTAN_SPAWN_BUDGET_SECONDS`).
+  or `$LOTAN_SPAWN_BUDGET_SECONDS`). `lotan worker` exports
+  `LOTAN_SUBAGENT_CONFIG` with host-resolved `[antigravity] claude_review_order`
+  and `[usage] stale_after_seconds` as JSON. `lotan subagent` prefers it when
+  `LOTAN_RUN` is set, `LOTAN_REPO` matches the repository, and neither
+  `--config` nor `LOTAN_CONFIG` is set.
 
 ### Trust boundaries
 
@@ -869,9 +873,10 @@ as `LOTAN_AGY_FAMILY`.
   except its `config.toml`, and the `skills`, `workflows`, `personas`, and
   `scripts` directories of `~/.lotan/overlay`. User configuration files, tokens,
   and other repositories' layers stay masked: no `config.toml` crosses into the
-  sandbox. `LOTAN_TRACKER_IDENTITY`, which `lotan worker` sets in every pane,
-  carries only the non-secret tracker shape, host, and port, never other
-  `config.toml` entries or secrets. It mounts
+  sandbox. `lotan worker` sets `LOTAN_TRACKER_IDENTITY` and
+  `LOTAN_SUBAGENT_CONFIG` in every pane. They carry only non-secret tracker
+  identity and subagent broker settings, never secrets or other `config.toml`
+  entries. The sandbox mounts
   `<StateDir>/hub-state` (`Spec.HubStateDir`) read-only after all writable binds
   in bubblewrap and write-denied in Seatbelt. The host writes `deploy-auth.json`
   (`lotan.hub.deploy-auth-mirror/v1`) there by atomic rename, so sandboxed
@@ -1448,7 +1453,11 @@ unavailable instead of running the agent unsandboxed.
   truncated leading line so a split secret never survives rotation.
 - **In-pane subagent failover.** `subagent.Run` (`internal/subagent`) fails
   closed (`ErrUsage`) on invalid requests, unknown personas, or unreadable tier
-  ladders without spawning a subprocess. For cross-family Claude reviews, it
+  ladders without spawning a subprocess. A malformed `LOTAN_SUBAGENT_CONFIG`
+  fails closed (`ErrUsage`, exit 2) in `subagent.ParseConfigEnv` without echoing
+  the value. Inside a worker sandbox (without `--config` or `LOTAN_CONFIG`),
+  `lotan subagent` treats an unreadable `~/.lotan` layer as absent
+  (`Request.TolerateUnreadableHome`). For cross-family Claude reviews, it
   walks `[antigravity] claude_review_order` (`agy-3p`, `pi-anthropic`). It
   skips a backend with no binding, no binary, or a halted quota snapshot
   (`throttle.AgyLimits` or Anthropic rotation at 95%). It fails over only on
