@@ -1,0 +1,113 @@
+# Example Incident Response Watcher configuration.
+#
+# Copy to watcher.toml and adjust endpoints, secret paths, checks, and notifiers.
+# Works with both:
+#   - Standalone mode: lotan watcher run --config watcher.toml --db ./watcher.sqlite
+#   - Runner mode:     lotan watcher runner --hub lotan-server:7420 --token-file ./worker-token --config watcher.toml
+
+[runner]
+repo = "org/homelab"
+tags = ["lan", "media"]
+max_concurrent = 4
+
+# Logical secret_ref mappings resolved locally on the runner or standalone process
+# (symlink-friendly for Kubernetes VSO / Docker secret rotation; never sent to lotan-server).
+[secrets.app_api_key]
+secret_file = "/var/run/lotan-secrets/app-api-key"
+
+[secrets.alertmanager_token]
+secret_file = "/var/run/lotan-secrets/alertmanager-token"
+
+[watcher]
+enabled = true
+repo = "org/homelab"
+default_check_interval = "5m"
+job_timeout = "45s"
+silence_provider = "alertmanager"
+
+[watcher.topology]
+storm_window = "5m"
+
+[watcher.topology.services.app_api]
+depends_on = ["postgres"]
+
+[watcher.quiet_hours]
+enabled = true
+timezone = "UTC"
+start = "23:00"
+end = "07:00"
+bypass_severities = ["sev1"]
+morning_digest = true
+
+[watcher.providers.alertmanager]
+plugin = "alertmanager"
+endpoint = "http://alertmanager:9093/api/v2/silences"
+secret_ref = "alertmanager_token"
+tag_prefix = "[maint:"
+
+[watcher.providers.prometheus]
+plugin = "promql"
+endpoint = "http://prometheus:9090"
+
+[watcher.checks.app_health]
+enabled = true
+service = "app_api"
+plugin = "http"
+interval = "3m"
+failure_threshold = 2
+severity = "sev2"
+runbook_ref = "docs/runbooks/app-health.md"
+remediation = "app_resync"
+
+[watcher.checks.app_health.params]
+url = "http://app-api:8080/healthz"
+auth_header = "X-Api-Key"
+secret_ref = "app_api_key"
+expect_status = 200
+
+[watcher.checks.disk_runway]
+enabled = true
+service = "storage"
+plugin = "promql"
+provider = "prometheus"
+interval = "30m"
+failure_threshold = 2
+severity = "sev3"
+
+[watcher.checks.disk_runway.params]
+query = "count(predict_linear(node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay\"}[24h], 7*86400) < 0) or vector(0)"
+operator = "gt"
+threshold = 0.0
+
+# Tier 1 remediation playbooks default to require_approval = true.
+# In standalone mode, pending approvals are stored in hub_incident_actions and decided via:
+#   lotan watcher approve <action-or-incident-id> --local ./watcher.sqlite --config watcher.toml
+[watcher.remediations.app_resync]
+enabled = true
+plugin = "http"
+action = "arr_command"
+require_approval = true
+cooldown = "30m"
+backoff_multiplier = 2
+max_attempts_per_window = 2
+attempt_window = "6h"
+circuit_breaker_duration = "12h"
+timeout = "30s"
+
+[watcher.remediations.app_resync.fixed_params]
+base_url = "http://app-api:8080"
+api_version = "v1"
+command_name = "ApplicationIndexerSync"
+force_sync = true
+secret_ref = "app_api_key"
+post_verify_path = "/api/v1/health"
+post_verify_delay = "10s"
+
+[notifiers.ops_webhook]
+enabled = false
+plugin = "webhook"
+webhook_url_file = "/var/run/lotan-notifiers/webhook-url"
+events = ["incident_opened", "incident_escalated", "incident_resolved", "approval_pending", "digest"]
+min_severity = "sev3"
+repeat_interval = "4h"
+timeout = "10s"

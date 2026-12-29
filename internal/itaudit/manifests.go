@@ -844,6 +844,7 @@ var repoManifest = Manifest{
 		"up":         "it:IT-ISO-03",
 		"update":     "unit-only:payload update; internal/cli update_cmd_test.go",
 		"verify":     "unit-only:installation verification; internal/cli verify_cmd_test.go",
+		"watcher":    "unit-only:watcher-cli-pending-it",
 		"worker":     "it:IT-COND-01,IT-TRUST-04",
 		"vault":      "it:IT-HUB-19",
 		"worktrees":  "unit-only:worktree maintenance; internal/cli worktrees_cmd_test.go",
