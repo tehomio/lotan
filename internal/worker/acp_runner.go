@@ -213,7 +213,53 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 		})
 	}
 
-	if err := sess.Start(ctx); err != nil {
+	signalsCh := opts.Signals
+	// handshake runs op (Start or the initial Prompt) under a context a
+	// termination signal cancels, so a wedged handshake cannot outlive
+	// SIGTERM/SIGINT: the session is closed with grace (killing its process
+	// group) and the signal is returned (0 when op finished first).
+	handshake := func(op func(context.Context) error) (syscall.Signal, error) {
+		if signalsCh == nil {
+			return 0, op(ctx)
+		}
+		hctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- op(hctx) }()
+		for {
+			select {
+			case err := <-done:
+				return 0, err
+			case sig, ok := <-signalsCh:
+				if !ok {
+					signalsCh = nil
+					return 0, <-done
+				}
+				cancel()
+				_ = closeWithGrace(sess, abortGrace)
+				grace := time.NewTimer(abortGrace)
+				defer grace.Stop()
+				select {
+				case err := <-done:
+					if err != nil && !errors.Is(err, context.Canceled) {
+						diagf("worker: acp handshake interrupted by %v: %s", sig, scrubber.scrub(err.Error()))
+					}
+				case <-grace.C:
+				}
+				return toSyscallSignal(sig), nil
+			}
+		}
+	}
+	signalled := func(sig syscall.Signal) (int, error) {
+		emitACP("signal", "failed", audit.OutcomeFailed, "acp.exit", "signal", "", map[string]any{"signal": int(sig)}, clock().Sub(startedAt).Seconds())
+		return -int(sig), nil
+	}
+
+	sig, err := handshake(sess.Start)
+	if sig != 0 {
+		return signalled(sig)
+	}
+	if err != nil {
 		_ = closeWithGrace(sess, abortGrace)
 		emitACP("start", "failed", audit.OutcomeFailed, "acp.start", "spawn_failed", scrubber.scrub(err.Error()), nil, 0)
 		return exitCouldNotStart, fmt.Errorf("start acp session: %w", err)
@@ -244,7 +290,11 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 	}
 
 	if opts.InitialPrompt != "" {
-		if err := sess.Prompt(ctx, opts.InitialPrompt); err != nil {
+		sig, err := handshake(func(c context.Context) error { return sess.Prompt(c, opts.InitialPrompt) })
+		if sig != 0 {
+			return signalled(sig)
+		}
+		if err != nil {
 			_ = closeWithGrace(sess, abortGrace)
 			return nonZeroExitCode(sess.ExitCode(), 1), fmt.Errorf("send initial prompt: %w", err)
 		}
@@ -399,7 +449,6 @@ func RunACP(ctx context.Context, sess ACPSession, opts ACPRunOptions) (int, erro
 	}
 
 	eventsCh := sess.Events()
-	signalsCh := opts.Signals
 
 	for {
 		select {

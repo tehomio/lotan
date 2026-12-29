@@ -480,6 +480,13 @@ func workerHarnessEnv(cfg config.Config, harnessName string, roots assetroots.Ro
 		break
 	}
 	if ladder, err := tiers.LoadLayered(roots.TierLoadOptions()); err == nil {
+		if harnessName == config.WorkerHarnessAgy && harness.AgyFamily(lc.Provider) == "" {
+			// No agy provider journalled: the agy pane runs on the
+			// ladder's default family, so LOTAN_AGY_FAMILY is still set.
+			if family := ladder.AgyDefaultFamily(); family != "" {
+				lc.Provider = "agy-" + family
+			}
+		}
 		if lc.Provider == "" {
 			lc.Provider = ladder.DefaultProvider()
 		}

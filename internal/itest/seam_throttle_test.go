@@ -1591,21 +1591,14 @@ provider_weights = { agy-gemini = 1, agy-claude = 1 }
 	if !ok || condStr(spawnedC1, "provider") != "agy-claude" {
 		t.Fatalf("agy-c1 run.spawned provider = %q, want agy-claude (events=%v)", condStr(spawnedC1, "provider"), condNames(w.journal(t, "agy-c1")))
 	}
-	startedC1, _ := condFind(w.journal(t, "agy-c1"), "worker.started")
-	c1PID := int(startedC1.Data["pid"].(float64))
 	c1Spawn := condStr(spawnedC1, "spawn")
 	c1RunDir := filepath.Join(w.StateDir, "runs", "agy-c1")
-	// Seed worker-acp.json in the run directory so the scheduler delivers the
-	// forced handoff through steer-*.json.
-	if err := worker.WriteACPMarker(c1RunDir, worker.ACPMarker{
-		PID:       c1PID,
-		Spawn:     c1Spawn,
-		Harness:   "agy",
-		Model:     "itest-claude-capable",
-		StartedAt: time.Now().UTC().Format(time.RFC3339),
-	}); err != nil {
-		t.Fatalf("WriteACPMarker agy-c1: %v", err)
-	}
+	// The live agy-c1 ACP worker marks its session in worker-acp.json, so the
+	// scheduler delivers the forced handoff through steer-*.json.
+	WaitFor(t, condTickTimeout, "agy-c1 worker-acp.json from the live worker", func() bool {
+		m, err := worker.ReadACPMarker(c1RunDir)
+		return err == nil && m.Spawn == c1Spawn && m.Harness == "agy" && m.Model == "itest-claude-capable"
+	})
 
 	// 2. 95% 3p-5h forced handoff via steer-*.json while agy-gemini stays open:
 	// push 3p-5h to 95% used (remaining 0.05) and keep gemini-5h at 10% used

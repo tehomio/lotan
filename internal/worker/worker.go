@@ -604,9 +604,21 @@ func Run(opts Options) int {
 		// worker-heartbeat.json, worker-stream.jsonl, steer-*.json) and
 		// stops it on a terminating signal. There is no child pid here to
 		// read limits back for, so worker.limits is not journalled.
-		exitCode := runACPPane(opts, acpSpec, launch, applyEnvDelta(env, wrapped.EnvOverrides, wrapped.EnvUnset),
+		exitCode, acpErr := runACPPane(opts, acpSpec, launch, applyEnvDelta(env, wrapped.EnvOverrides, wrapped.EnvUnset),
 			childOut, errw, term.notify)
 		cleanup()
+		if exitCode == exitCouldNotStart && acpErr != nil {
+			// The agent never started: worker.failed carries why, as the
+			// exec branch's start failure does.
+			appendEvent(errw, opts.RunID, opts.JournalFile, events.WorkerFailed, map[string]any{
+				"error": fmt.Sprintf("could not start %s acp: %v", opts.Harness, acpErr),
+				"spawn": opts.SpawnToken,
+			}, clock)
+			if opts.Linger {
+				term.wait()
+			}
+			return exitCouldNotStart
+		}
 		foldUsage(errw, opts, clock)
 		appendLateEvent(errw, opts.RunID, opts.JournalFile, events.WorkerFinished, map[string]any{
 			"exit_code": exitCode,

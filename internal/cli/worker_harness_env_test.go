@@ -85,3 +85,34 @@ func TestWorkerHarnessEnvFollowsARevivedProvider(t *testing.T) {
 		t.Errorf("agy env after revive = %v, want LOTAN_AGY_FAMILY=claude", got)
 	}
 }
+
+// TestWorkerHarnessEnvAgyDefaultsToTheLadderFamily: an agy pane with no agy
+// provider journalled (a oneshot, or before run.spawned lands) exports the
+// agy ladder's default family.
+func TestWorkerHarnessEnvAgyDefaultsToTheLadderFamily(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	adapterDir := filepath.Join(home, ".lotan", "user-assets", ".lotan", "adapters")
+	if err := os.MkdirAll(adapterDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"tiers.toml":     "default_provider = \"anthropic\"\n[tiers.cheap.anthropic]\nmodel = \"m\"\neffort = \"low\"\n",
+		"agy-tiers.toml": "default_family = \"claude\"\n[tiers.cheap.claude]\nmodel = \"cl\"\neffort = \"low\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(adapterDir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.DefaultConfig(t.TempDir())
+	roots, err := assetroots.Load(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := workerHarnessEnv(cfg, config.WorkerHarnessAgy, roots, nil); got["LOTAN_AGY_FAMILY"] != "claude" {
+		t.Errorf("agy env with no provider = %v, want LOTAN_AGY_FAMILY=claude", got)
+	}
+}

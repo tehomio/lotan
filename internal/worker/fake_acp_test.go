@@ -11,6 +11,7 @@ type fakeACPSession struct {
 	pid          int
 	exitCode     int
 	startErr     error
+	startBlock   bool // Start blocks until its ctx is cancelled (a wedged handshake)
 	abortBlock   bool
 	onSteer      func(text string)
 	steers       []string
@@ -35,9 +36,9 @@ func newFakeACPSession(pid int) *fakeACPSession {
 	}
 }
 
-func (f *fakeACPSession) Start(_ context.Context) error {
+func (f *fakeACPSession) Start(ctx context.Context) error {
 	f.mu.Lock()
-	err := f.startErr
+	err, block := f.startErr, f.startBlock
 	f.mu.Unlock()
 	if err != nil {
 		return err
@@ -45,6 +46,10 @@ func (f *fakeACPSession) Start(_ context.Context) error {
 	select {
 	case f.startedCh <- struct{}{}:
 	default:
+	}
+	if block {
+		<-ctx.Done()
+		return ctx.Err()
 	}
 	return nil
 }

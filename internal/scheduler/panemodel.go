@@ -219,7 +219,8 @@ func (s *Scheduler) buildPaneModelOn(workflow, runID, pinned string) (paneModel,
 		if err != nil {
 			return paneModel{}, err
 		}
-		return paneModel{Harness: sel, paneRoute: paneRoute{Provider: events.ProviderAnthropic, CrossFamily: s.crossFamily(events.ProviderAnthropic, nil)}}, nil
+		provider := s.noModelProvider(sel, nil)
+		return paneModel{Harness: sel, paneRoute: paneRoute{Provider: provider, CrossFamily: s.crossFamily(provider, nil)}}, nil
 	}
 	b, err := s.orchestratorBinding(role, usesModel, allowed)
 	if err != nil {
@@ -270,10 +271,20 @@ func (s *Scheduler) buildPaneModelOn(workflow, runID, pinned string) (paneModel,
 		return paneModel{}, err
 	}
 	if sel != role.harness {
+		// The selected harness's own profile command decides which
+		// placeholders the pane fills, and its binding decides which
+		// cross-family reviewers are routable.
 		role = s.paneRoleOn(workflow, sel)
+		usesModel = usesPlaceholder(role.command, modelPlaceholder)
 		usesEffort = usesPlaceholder(role.command, effortPlaceholder)
+		if !usesModel && !usesEffort {
+			return paneModel{Harness: sel, paneRoute: route, drift: drift}, nil
+		}
 		if b, err = s.orchestratorBinding(role, usesModel, allowed); err != nil {
 			return paneModel{}, err
+		}
+		if !route.AgyFallback && !s.Config.Usage.APIMode() {
+			route.CrossFamily = s.crossFamily(route.Provider, b.reviewRoutable(pm.Persona, usesEffort))
 		}
 	}
 	// The floor below checks the provider-merged entries, so the model and
@@ -336,7 +347,8 @@ func (s *Scheduler) apiPaneChooseRoute(
 ) (paneRoute, *providerDrift, error) {
 	switch {
 	case !usesModel:
-		return paneRoute{Provider: events.ProviderAnthropic, CrossFamily: s.crossFamily(events.ProviderAnthropic, reviewable)}, nil, nil
+		provider := s.noModelProvider(b.role.harness, b.agy)
+		return paneRoute{Provider: provider, CrossFamily: s.crossFamily(provider, reviewable)}, nil, nil
 	case s.Config.Usage.APIMode():
 		return paneRoute{Provider: apiPaneProvider(s.openAuthKeys(), b.routable(persona, usesEffort)), CrossFamily: false}, nil, nil
 	case workflow == events.WorkflowResearch && s.agyFallbackOn():
@@ -358,6 +370,31 @@ func (s *Scheduler) apiPaneChooseRoute(
 		return paneRoute{}, drift, &paneDeferral{drift: *drift}
 	}
 	return paneRoute{Provider: choice.Provider, CrossFamily: s.crossFamily(choice.Provider, reviewable)}, drift, nil
+}
+
+// noModelProvider is the provider a pane whose command uses no {model}
+// runs on, chosen by no throttle decision: on the agy harness the first agy
+// provider among the open [usage] auth_keys, else the agy ladder's default
+// family (agy, or the loaded tier ladder when nil; agy-gemini when neither
+// names one); on every other harness anthropic.
+func (s *Scheduler) noModelProvider(harnessName string, agy *tiers.Ladder) string {
+	if harnessName != config.WorkerHarnessAgy {
+		return events.ProviderAnthropic
+	}
+	for _, k := range s.openAuthKeys() {
+		if harness.AgyFamily(k) != "" {
+			return k
+		}
+	}
+	if agy == nil {
+		if ladder, err := tiers.LoadLayered(s.assetRoots().TierLoadOptions()); err == nil {
+			agy = ladder
+		}
+	}
+	if family := agy.AgyDefaultFamily(); family != "" {
+		return "agy-" + family
+	}
+	return events.ProviderAgyGemini
 }
 
 // routable is the routable(p) test shared by both billing modes: the
@@ -394,7 +431,9 @@ func (b paneBinding) reviewRoutable(persona string, needEffort bool) func(string
 		return routable
 	}
 	reviewers := reviewerProviders(b.raw)
-	return func(p string) bool { return reviewers[p] && routable(p) }
+	// Pi's reviewerBindings never name an agy provider: an agy reviewer
+	// routes through agy-tiers.toml, so routable alone decides it.
+	return func(p string) bool { return (reviewers[p] || harness.AgyFamily(p) != "") && routable(p) }
 }
 
 // reviewerProviders is the set of providers some reviewer persona in
@@ -623,10 +662,17 @@ func (b paneBinding) servable(provider string) bool {
 }
 
 // agyBinding is persona's agy-tiers.toml binding for family; false when no
-// agy ladder was loaded.
+// agy ladder was loaded. A Research pane's own persona takes the
+// [research.<family>] entry when one is configured, then its persona/tier
+// binding.
 func (b paneBinding) agyBinding(family, persona string) (tiers.Binding, bool) {
 	if b.agy == nil {
 		return tiers.Binding{}, false
+	}
+	if b.role.source == personaSourceResearch && persona == b.role.persona {
+		if bind, ok := b.agy.AgyResearchBinding(family); ok {
+			return bind, true
+		}
 	}
 	return b.agy.AgyBinding(persona, family)
 }

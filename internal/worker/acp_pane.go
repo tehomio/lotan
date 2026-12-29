@@ -48,14 +48,15 @@ func acpChildArgv(opts Options, argv []string) ([]string, harness.AgyACPLaunchSp
 }
 
 // runACPPane drives one ACP agent through RunACPWithRetry and returns its
-// exit code (-int(sig) when a terminating signal stopped it). The run
+// exit code (-int(sig) when a terminating signal stopped it) and the error
+// that ended it. The run
 // directory is the journal's (empty for a oneshot), so worker-acp.json,
 // worker-heartbeat.json, worker-stream.jsonl and steer-*.json live beside
 // journal.jsonl, where the scheduler's steering and stall checks read them.
 func runACPPane(
 	opts Options, spec harness.AgyACPLaunchSpec, launch, env []string, out, diagnostics io.Writer,
 	signals <-chan os.Signal,
-) int {
+) (int, error) {
 	runDir := ""
 	if opts.JournalFile != "" {
 		runDir = filepath.Dir(filepath.Clean(opts.JournalFile))
@@ -69,7 +70,7 @@ func runACPPane(
 		}
 		return opts.NewACPSession(ctx, ACPLaunch{Argv: slices.Clone(launch), Env: env, Model: spec.Model})
 	}
-	code, _ := RunACPWithRetry(context.Background(), factory, ACPRunOptions{
+	return RunACPWithRetry(context.Background(), factory, ACPRunOptions{
 		RunDir:        runDir,
 		SpawnToken:    opts.SpawnToken,
 		Harness:       opts.Harness,
@@ -80,7 +81,6 @@ func runACPPane(
 		Signals:       signals,
 		Retry:         opts.acpRetry,
 	})
-	return code
 }
 
 // runOneshot is Run for Options.Oneshot: one ACP session with no journal,
@@ -105,5 +105,6 @@ func runOneshot(opts Options) int {
 	})
 	term := installTerminating()
 	defer term.release()
-	return runACPPane(opts, spec, spec.SubprocessArgv, env, childOut, errw, term.notify)
+	code, _ := runACPPane(opts, spec, spec.SubprocessArgv, env, childOut, errw, term.notify)
+	return code
 }

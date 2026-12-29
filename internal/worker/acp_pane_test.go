@@ -3,6 +3,7 @@ package worker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -119,6 +120,32 @@ func TestRunAgyHarnessRefusesNonACPArgv(t *testing.T) {
 		t.Fatalf("Run = %d (factory called %v), want %d and no session", code, called, exitCouldNotStart)
 	}
 	recordNamed(t, readJournal(t, journalFile), events.WorkerFailed)
+}
+
+// An ACP session that cannot start journals worker.failed carrying why, as
+// an exec start failure does, and exits 127.
+func TestRunAgyHarnessJournalsAStartFailure(t *testing.T) {
+	journalFile := journalPath(t)
+	fake := newFakeACPSession(0)
+	fake.startErr = errors.New("handshake refused")
+	code := Run(Options{
+		RunID:         "r1",
+		JournalFile:   journalFile,
+		Clock:         frozen,
+		Harness:       config.WorkerHarnessAgy,
+		Argv:          []string{"agy", "acp", "/build r1"},
+		NewACPSession: func(context.Context, ACPLaunch) (ACPSession, error) { return fake, nil },
+		acpRetry:      &RetryPolicy{MaxAttempts: 1},
+		stdout:        &bytes.Buffer{},
+		stderr:        &bytes.Buffer{},
+	})
+	if code != exitCouldNotStart {
+		t.Fatalf("Run = %d, want %d", code, exitCouldNotStart)
+	}
+	failed := recordNamed(t, readJournal(t, journalFile), events.WorkerFailed)
+	if msg, _ := failed.Data["error"].(string); !strings.Contains(msg, "handshake refused") {
+		t.Errorf("worker.failed error = %q, want the start error", msg)
+	}
 }
 
 // A oneshot (main-sync) runs one ACP session with no journal and no run

@@ -488,6 +488,32 @@ func TestRunACPProcessExitSignalAndCancel(t *testing.T) {
 		}
 	})
 
+	// A wedged handshake still yields to SIGTERM: Start's context is
+	// cancelled, the session is closed and the signal is the exit.
+	t.Run("signal_during_wedged_start", func(t *testing.T) {
+		sess := newFakeACPSession(4004)
+		sess.startBlock = true
+		sigCh := make(chan os.Signal, 1)
+		done := make(chan int, 1)
+		go func() {
+			code, _ := RunACP(context.Background(), sess, ACPRunOptions{
+				RunDir: t.TempDir(), Harness: "agy", Signals: sigCh, AbortGrace: time.Second,
+			})
+			done <- code
+		}()
+
+		<-sess.startedCh
+		sigCh <- syscall.SIGTERM
+		if code := <-done; code != -int(syscall.SIGTERM) {
+			t.Fatalf("exit code = %d, want %d", code, -int(syscall.SIGTERM))
+		}
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		if sess.closeCount != 1 {
+			t.Fatalf("close count = %d, want 1", sess.closeCount)
+		}
+	})
+
 	t.Run("context_cancel_uses_bounded_grace", func(t *testing.T) {
 		runDir := t.TempDir()
 		sess := newFakeACPSession(4003)
