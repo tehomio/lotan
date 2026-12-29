@@ -754,8 +754,11 @@ func wrapSandbox(opts Options, argv, env []string) (sandbox.WrapResult, sandbox.
 			spec.WorktreeDir = wd
 		}
 	}
-	if spec.StateRunDir == "" {
+	if spec.StateRunDir == "" && opts.JournalFile != "" {
 		spec.StateRunDir = filepath.Dir(filepath.Clean(opts.JournalFile))
+	}
+	if spec.Harness == config.WorkerHarnessAgy && spec.AgyAppDataDir == "" && spec.StateRunDir != "" && filepath.IsAbs(spec.StateRunDir) {
+		spec.AgyAppDataDir = filepath.Join(spec.StateRunDir, "agy-data")
 	}
 	if spec.SchedulerRunDir == "" && opts.StateDir != "" {
 		spec.SchedulerRunDir = filepath.Join(opts.StateDir, "runs", config.SchedulerRunID)

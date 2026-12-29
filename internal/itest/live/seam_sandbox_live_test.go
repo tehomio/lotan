@@ -17,7 +17,9 @@ package itestlive_test
 // EACCES under Seatbelt).
 
 import (
+	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -79,6 +81,9 @@ const probeTarget = "http://lotan-itest-live.invalid/probe"
 func runAgent(args []string) int {
 	if len(args) > 0 && args[0] == "netprobe" {
 		return runNetProbe(args[1:])
+	}
+	if len(args) > 0 && args[0] == "agyprobe" {
+		return runAgyProbe(args[1:])
 	}
 	if len(args) == 0 || args[0] != "probe" {
 		fmt.Fprintln(os.Stderr, "itest live agent: usage: probe --out <file> --home <dir> --git-dir <dir> --upstream <host:port> | netprobe ...")
@@ -326,6 +331,7 @@ func sandboxBackend(t *testing.T) string {
 // while the agent re-reads it) are seen whole and the last one wins, and the
 // agent's create, overwrite, rename, remove and chmod there all fail with
 // EROFS (bwrap) or EPERM/EACCES (Seatbelt). The run journals worker.sandbox.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
 func TestITLiveSandboxConfinesTheCompiledWorker(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=pr-506
@@ -357,6 +363,7 @@ func TestITLiveSandboxConfinesTheCompiledWorker(t *testing.T) {
 	// the eval-trial-sandbox and proxy-only legs need only the OS sandbox backend.
 	t.Run("network isolated", func(t *testing.T) { liveIsolatedNetwork(ctx, t) })
 	t.Run("eval-trial-sandbox", func(t *testing.T) { liveEvalTrialSandbox(ctx, t) })
+	t.Run("agy confinement", func(t *testing.T) { liveAgySandboxConfinement(ctx, t) })
 	backend := sandboxBackend(t)
 
 	// The upstream proxy answers every proxied request itself, so the probe
@@ -943,5 +950,223 @@ func probeEvalSandbox(t *testing.T, backend string) {
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		missing(t, "%s cannot confine eval trials here: %v: %s", backend, err, strings.TrimSpace(string(out)))
+	}
+}
+
+// agyProbeReport is what the in-sandbox agy ACP probe observed.
+type agyProbeReport struct {
+	ConversationsReadable bool   `json:"conversations_readable"`
+	MCPOAuthReadable      bool   `json:"mcp_oauth_readable"`
+	MCPConfigReadable     bool   `json:"mcp_config_readable"`
+	OAuthToken            string `json:"oauth_token"`
+	OAuthTokenWritable    bool   `json:"oauth_token_writable"`
+	PluginReadable        bool   `json:"plugin_readable"`
+	PluginWritable        bool   `json:"plugin_writable"`
+	AppDataWritable       bool   `json:"app_data_writable"`
+	PiAuth                string `json:"pi_auth"`
+	PiAuthWritable        bool   `json:"pi_auth_writable"`
+}
+
+// runAgyProbe speaks minimal ACP JSON-RPC 2.0 on stdin/stdout (initialize,
+// session/new, session/set_model, session/prompt, session/close) inside a real
+// `lotan worker --harness agy` OS sandbox, probing ~/.gemini confinement when
+// the initial prompt arrives and writing agyProbeReport atomically to --out.
+func runAgyProbe(args []string) int {
+	fs := flag.NewFlagSet("agyprobe", flag.ContinueOnError)
+	out := fs.String("out", "", "report file")
+	home := fs.String("home", "", "the HOME the worker was given")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	readable := func(p string) bool { _, err := os.ReadFile(p); return err == nil }
+	writable := func(p string) bool {
+		f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+		if err != nil {
+			return false
+		}
+		_ = f.Close()
+		return true
+	}
+
+	probe := func() error {
+		hostGemini := filepath.Join(*home, ".gemini")
+		stagedGemini := cmp.Or(os.Getenv("LOTAN_AGY_GEMINI_DIR"), hostGemini)
+		stagedAppData := cmp.Or(os.Getenv("LOTAN_AGY_APP_DATA_DIR"), filepath.Join(stagedGemini, "antigravity-cli"))
+		oauthPath := filepath.Join(stagedAppData, "antigravity-oauth-token-unified")
+		pluginPath := filepath.Join(stagedGemini, "config", "plugins", "lotan", "SKILL.md")
+		piAuthPath := filepath.Join(*home, ".pi", "agent", "auth.json")
+
+		r := agyProbeReport{
+			ConversationsReadable: readable(filepath.Join(hostGemini, "antigravity-cli", "conversations", "chat.json")),
+			MCPOAuthReadable:      readable(filepath.Join(hostGemini, "antigravity-cli", "mcp_oauth_tokens.json")),
+			MCPConfigReadable:     readable(filepath.Join(hostGemini, "config", "mcp_config.json")),
+			OAuthTokenWritable:    writable(oauthPath),
+			PluginReadable:        readable(pluginPath),
+			PluginWritable:        writable(pluginPath),
+			AppDataWritable:       writable(filepath.Join(stagedAppData, "runtime-state.txt")),
+			PiAuthWritable:        writable(piAuthPath),
+		}
+		if b, err := os.ReadFile(oauthPath); err == nil {
+			r.OAuthToken = string(b)
+		}
+		if b, err := os.ReadFile(piAuthPath); err == nil {
+			r.PiAuth = string(b)
+		}
+		b, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(*out+".tmp", b, 0o600); err != nil {
+			return err
+		}
+		return os.Rename(*out+".tmp", *out)
+	}
+
+	in := bufio.NewScanner(os.Stdin)
+	in.Buffer(make([]byte, 0, 64<<10), 4<<20)
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetEscapeHTML(false)
+	emit := func(v any) { _ = enc.Encode(v) }
+
+	for in.Scan() {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				SessionID string `json:"sessionId"`
+			} `json:"params"`
+		}
+		if json.Unmarshal(in.Bytes(), &req) != nil || req.Method == "" {
+			continue
+		}
+		if len(req.ID) == 0 || string(req.ID) == "null" {
+			continue
+		}
+		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+		switch req.Method {
+		case "initialize":
+			resp["result"] = map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{}, "agentInfo": map[string]any{"name": "agy", "version": "live-probe"}}
+		case "session/new":
+			resp["result"] = map[string]any{"sessionId": "live-agy-1"}
+		case "session/set_model", "session/close":
+			resp["result"] = map[string]any{}
+		case "session/prompt":
+			if err := probe(); err != nil {
+				fmt.Fprintln(os.Stderr, "itest live agyprobe:", err)
+				return 1
+			}
+			emit(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"sessionId": req.Params.SessionID,
+					"update": map[string]any{
+						"sessionUpdate": "agent_message_chunk",
+						"content":       map[string]any{"type": "text", "text": "agy-probe-done"},
+					},
+				},
+			})
+			resp["result"] = map[string]any{"stopReason": "end_turn"}
+		default:
+			resp["error"] = map[string]any{"code": -32601, "message": "method not found: " + req.Method}
+		}
+		emit(resp)
+	}
+	return 0
+}
+
+// liveAgySandboxConfinement is the agy confinement leg of IT-LIVE-03: real
+// `lotan worker --harness agy` under the host OS sandbox (bwrap on Linux,
+// sandbox-exec on macOS) proves host ~/.gemini/antigravity-cli/{conversations,
+// mcp_oauth_tokens.json} and ~/.gemini/config/mcp_config.json are unreadable,
+// staged OAuth token, plugins/lotan and ~/.pi/agent/auth.json are read-only,
+// per-run AgyAppDataDir is writable, and zero secret copies land in StateRunDir.
+func liveAgySandboxConfinement(ctx context.Context, t *testing.T) {
+	backend := sandboxBackend(t)
+	probeEvalSandbox(t, backend)
+
+	e := NewEnv(t)
+	e.UseContext(ctx)
+	e.InitRepo()
+
+	for path, body := range map[string]string{
+		".gemini/antigravity-cli/antigravity-oauth-token-unified": "agy-oauth-secret\n",
+		".gemini/antigravity-cli/installation_id":                 "inst-123\n",
+		".gemini/antigravity-cli/conversations/chat.json":         "host-chat-secret\n",
+		".gemini/antigravity-cli/mcp_oauth_tokens.json":           "host-mcp-oauth-secret\n",
+		".gemini/config/plugins/lotan/SKILL.md":                   "lotan-plugin\n",
+		".gemini/config/mcp_config.json":                          "host-mcp-config-secret\n",
+		".pi/agent/auth.json":                                     "pi-auth-secret\n",
+	} {
+		writeFile(t, filepath.Join(e.Home, path), body, 0o600)
+	}
+
+	report := filepath.Join(e.Repo, "agy-probe.json")
+	agyBin := filepath.Join(e.Repo, ".agy-probe-bin", "agy")
+	script := fmt.Sprintf("#!/bin/sh\nexec %q %q agyprobe --out %q --home %q\n", bins.Agent, agentArg, report, e.Home)
+	writeFile(t, agyBin, script, 0o755)
+
+	writeFile(t, filepath.Join(e.Home, ".lotan", "config.toml"), fmt.Sprintf(`[worker]
+harnesses = ["agy"]
+command = [%q, "acp", "--process-per-session"]
+
+[worker.sandbox]
+backend = %q
+network = "full"
+
+[antigravity]
+claude_review_order = ["agy", "pi"]
+`, agyBin, backend), 0o600)
+	if err := os.Chmod(filepath.Join(e.Home, ".lotan"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	prepareRunsDir(t, e)
+
+	const run = "agy-live-1"
+	res := e.Run(ctx, e.Repo, bins.Lotan, "worker", "--harness", "agy", "--run", run, "--",
+		agyBin, "acp", "--process-per-session", "probe-agy-confinement")
+	if res.Code != 0 {
+		t.Fatalf("lotan worker --harness agy under %s: exit %d\nstdout: %s\nstderr: %s\njournal:\n%s",
+			backend, res.Code, res.Stdout, res.Stderr, runJournal(t, e, run))
+	}
+
+	b, err := os.ReadFile(report)
+	if err != nil {
+		t.Fatalf("agy probe wrote no report (%v)\nstdout: %s\nstderr: %s", err, res.Stdout, res.Stderr)
+	}
+	var got agyProbeReport
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("decode agy probe report %s: %v", b, err)
+	}
+	want := agyProbeReport{
+		OAuthToken:      "agy-oauth-secret\n",
+		PluginReadable:  true,
+		AppDataWritable: true,
+		PiAuth:          "pi-auth-secret\n",
+	}
+	if got != want {
+		t.Errorf("inside %s agy sandbox observed\n  %+v\nwant\n  %+v", backend, got, want)
+	}
+
+	// Host credentials must remain untouched and never copied into StateRunDir.
+	if b, _ := os.ReadFile(filepath.Join(e.Home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified")); string(b) != "agy-oauth-secret\n" {
+		t.Errorf("host oauth token = %q after run, want untouched", b)
+	}
+	stateDir := liveStateDir(t, e)
+	if leaked, err := os.ReadFile(filepath.Join(stateDir, "runs", run, "agy-data", "antigravity-oauth-token-unified")); err == nil && len(leaked) > 0 {
+		t.Errorf("oauth token bytes leaked into StateRunDir/agy-data: %q", leaked)
+	}
+
+	j := runJournal(t, e, run)
+	var sandboxed bool
+	for _, line := range strings.Split(string(j), "\n") {
+		var ev events.Event
+		if json.Unmarshal([]byte(line), &ev) != nil || ev.Event != events.WorkerSandbox {
+			continue
+		}
+		sandboxed = ev.Data["backend"] == backend && ev.Data["active"] == true
+	}
+	if !sandboxed {
+		t.Errorf("run %s journals no active worker.sandbox event for %s:\n%s", run, backend, j)
 	}
 }
