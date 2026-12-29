@@ -440,9 +440,6 @@ type Options struct {
 	// acpRetry overrides the ACP retry policy; nil is DefaultRetryPolicy.
 	// Unexported: a seam for this package's own tests.
 	acpRetry *RetryPolicy
-	// sandboxWrapper, when non-nil, overrides sandbox.Select in wrapSandbox.
-	// Unexported: a seam for this package's own tests.
-	sandboxWrapper sandbox.Wrapper
 
 	// stdin, stdout and stderr are the child's streams. UNEXPORTED, for the
 	// same reason afterStart below is: they are a seam for this package's
@@ -745,20 +742,12 @@ func Run(opts Options) int {
 // nil. A nil Wrapper with a nil error means no sandbox was asked for.
 func wrapSandbox(opts Options, argv, env []string) (sandbox.WrapResult, sandbox.Wrapper, error) {
 	bare := sandbox.WrapResult{Argv: argv, Cleanup: func() {}}
-	var (
-		w   sandbox.Wrapper
-		err error
-	)
-	if opts.sandboxWrapper != nil {
-		w = opts.sandboxWrapper
-	} else {
-		if opts.Sandbox == nil {
-			return bare, nil, nil
-		}
-		w, err = sandbox.Select(*opts.Sandbox, opts.SandboxHost)
-		if err != nil || w == nil {
-			return bare, nil, err
-		}
+	if opts.Sandbox == nil {
+		return bare, nil, nil
+	}
+	w, err := sandbox.Select(*opts.Sandbox, opts.SandboxHost)
+	if err != nil || w == nil {
+		return bare, nil, err
 	}
 	spec := opts.SandboxSpec
 	if spec.Harness == "" {
@@ -784,20 +773,18 @@ func wrapSandbox(opts Options, argv, env []string) (sandbox.WrapResult, sandbox.
 	if spec.RepoDir == "" {
 		spec.RepoDir = opts.Repo
 	}
-	if opts.Sandbox != nil {
-		if spec.Proxy == "" {
-			spec.Proxy = opts.Sandbox.Proxy
-		}
-		if len(spec.AllowCredentialPaths) == 0 {
-			spec.AllowCredentialPaths = opts.Sandbox.AllowCredentialPaths
-		}
-		if len(spec.AllowHostPorts) == 0 && len(opts.Sandbox.AllowHostPorts) > 0 {
-			spec.AllowHostPorts = append([]int(nil), opts.Sandbox.AllowHostPorts...)
-		}
-		spec.ExtraRO = append(append([]string{}, spec.ExtraRO...), opts.Sandbox.ExtraROPaths...)
-		spec.ExtraRW = append(append([]string{}, spec.ExtraRW...), opts.Sandbox.ExtraRWPaths...)
+	if spec.Proxy == "" {
+		spec.Proxy = opts.Sandbox.Proxy
+	}
+	if len(spec.AllowCredentialPaths) == 0 {
+		spec.AllowCredentialPaths = opts.Sandbox.AllowCredentialPaths
+	}
+	if len(spec.AllowHostPorts) == 0 && len(opts.Sandbox.AllowHostPorts) > 0 {
+		spec.AllowHostPorts = append([]int(nil), opts.Sandbox.AllowHostPorts...)
 	}
 	spec.Network = sandboxNetwork(opts)
+	spec.ExtraRO = append(append([]string{}, spec.ExtraRO...), opts.Sandbox.ExtraROPaths...)
+	spec.ExtraRW = append(append([]string{}, spec.ExtraRW...), opts.Sandbox.ExtraRWPaths...)
 	if raw, ok := lookupRenderedEnv(env, envCargoTargetDir); ok {
 		if dir, safe := sandbox.ResolveSafeCargoTargetDir(raw, spec); safe {
 			if err := os.MkdirAll(dir, 0o755); err == nil { //nolint:gosec // shared Cargo build cache dir
@@ -822,9 +809,6 @@ func wrapSandbox(opts Options, argv, env []string) (sandbox.WrapResult, sandbox.
 	res, err := w.Wrap(argv, spec)
 	if err != nil {
 		return bare, nil, err
-	}
-	if res.Cleanup == nil {
-		res.Cleanup = func() {}
 	}
 	return res, w, nil
 }
