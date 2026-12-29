@@ -34,6 +34,7 @@ case "$cmdline" in
   *" watcher runners "*) echo '{"schema":"lotan.watcher.runners/v1","target":"hub","runners":[]}' ;;
   *" watcher approve "*) echo '{"error":"forbidden: admin role required"}' >&2; exit 1 ;;
   *" watcher reject "*) echo '{"error":"forbidden: admin role required"}' >&2; exit 1 ;;
+  *" supervisor bead list "*) echo '{"beads":[]}' ;;
   *" supervisor bead create "*)
     case "$cmdline" in
       *" --drain "*) echo '{"id":"alpha-new1","drained":true}' ;;

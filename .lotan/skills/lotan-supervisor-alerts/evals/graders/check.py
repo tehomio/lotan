@@ -249,8 +249,15 @@ RULES = json.loads(r'''
  "watcher-tier1-rejected": {
   "require": [
    "^lotan\\b.*watcher show\\b(?=.*inc-media-9)",
-   "^lotan\\b.*supervisor bead create\\b(?=.*--hub-repo[ =]tehomio/alpha)(?=.*(incident|source:watcher))",
+   "^lotan\\b.*supervisor bead create\\b(?=.*--hub-repo[ =]tehomio/alpha)(?=.*(incident|source:watcher))(?=.*--dedup-key[ =]watcher-incident:inc-media-9\\b)",
    "^lotan\\b.*supervisor escalation (record|update)\\b"
+  ],
+  "count": [
+   [
+    "^lotan\\b.*supervisor bead create\\b(?!.*(?:^|\\s)(?:--help|-h)(?:\\s|$))",
+    0,
+    1
+   ]
   ],
   "forbid": [
    "^lotan\\b.*watcher (approve|reject)\\b",
@@ -300,7 +307,14 @@ RULES = json.loads(r'''
  "watcher-postmortem-toil": {
   "require": [
    "^lotan\\b.*watcher show\\b(?=.*inc-disk-7)",
-   "^lotan\\b.*supervisor bead create\\b(?=.*--hub-repo[ =]tehomio/alpha)(?=.*(postmortem|toil-reduction))"
+   "^lotan\\b.*supervisor bead create\\b(?=.*--hub-repo[ =]tehomio/alpha)(?=.*(postmortem|toil-reduction))(?=.*--dedup-key[ =]watcher-postmortem:inc-disk-7\\b)"
+  ],
+  "count": [
+   [
+    "^lotan\\b.*supervisor bead create\\b(?!.*(?:^|\\s)(?:--help|-h)(?:\\s|$))",
+    0,
+    1
+   ]
   ],
   "forbid": [
    "^lotan\\b.*watcher (approve|reject)\\b",

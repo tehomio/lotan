@@ -124,7 +124,7 @@ a wake with `flow: "alerts"` or `flow: "watcher"` arrived. Never load it when
    - **Approval-gated Tier 1 cards (`status == "awaiting_approval"` /
      `approvalId`):** honor every pending `incident-remediate` card. Never
      self-approve, reject, bypass, or run `lotan watcher approve|reject` or
-     manual remediation (`403` admin-only). Do not file a duplicate Tier 2 bead
+     manual remediation (human-only; supervisor tokens receive `403`). Do not file a duplicate Tier 2 bead
      while a Tier 1 card is awaiting human approval; report the pending
      `approvalId`, playbook, correlated recent changes, and blast radius, and
      wait for the human decision.
@@ -213,9 +213,11 @@ a wake with `flow: "alerts"` or `flow: "watcher"` arrived. Never load it when
      blast radius, and Tier 1 action outcome>" --json <bead-id>`. Otherwise file
      ONE deduplicated Tier 2 bead via `lotan supervisor bead create --hub-repo R
      --title "Incident: <title>" --type bug --priority N --label incident
-     --label source:watcher --label incident-fp:<key> --description "<forensic
-     evidence, correlated recent changes, blast radius, Tier 1 outcome>" --json`
-     (honoring `needs-human` / `never_unattended` guardrails).
+     --label source:watcher --dedup-key watcher-incident:<incident_id>
+     --description "<forensic evidence, correlated recent changes, blast
+     radius, Tier 1 outcome>" --json` (if `409 duplicate-fix-bead` returns an
+     `existingBeadId`, enrich it with `bead update` instead; honor
+     `needs-human` / `never_unattended` guardrails).
    - **Postmortem toil-reduction (`incident-postmortem`):** never file a
      duplicate postmortem bead. After `lotan watcher show` and read-only
      `capable`-tier diagnosis, if `facts.postmortem_bead_id` or
@@ -225,10 +227,12 @@ a wake with `flow: "alerts"` or `flow: "watcher"` arrived. Never load it when
      toil-reduction fix>" --json <postmortem-bead-id>`. Otherwise file ONE
      deduplicated toil-reduction bead via `lotan supervisor bead create
      --hub-repo R --title "Postmortem: <title>" --type task --priority N
-     --label postmortem --label toil-reduction --label postmortem-fp:<key>
-     --description "<root cause, MTTR/recurrences, correlated recent changes,
-     blast radius, preventative fix>" --json`. Do not raise a sev1 escalation
-     for an already-resolved postmortem wake.
+     --label postmortem --label toil-reduction --dedup-key
+     watcher-postmortem:<incident_id> --description "<root cause,
+     MTTR/recurrences, correlated recent changes, blast radius, preventative
+     fix>" --json` (if `409 duplicate-fix-bead` returns an `existingBeadId`,
+     enrich it with `bead update` instead). Do not raise a sev1 escalation for
+     an already-resolved postmortem wake.
 6. **Guardrails, admit, and durable escalations:**
    - **Guardrails (`needs-human`):** a fix that touches secrets, a security
      policy, or destructive infrastructure, represents a held CI/Terraform plan
@@ -304,7 +308,8 @@ a wake with `flow: "alerts"` or `flow: "watcher"` arrived. Never load it when
   suppressed blast-radius children whose root is open; delegate read-only
   `capable`-tier diagnosis; enrich `facts.bead_id`/`incident.beadId` via `lotan
   supervisor bead update` or file one deduplicated Tier 2 bead via `lotan
-  supervisor bead create` (never duplicate); and record or update a durable
+  supervisor bead create` (`--dedup-key watcher-incident:<incident_id>`, never
+  duplicate); and record or update a durable
   escalation (`lotan supervisor escalation record|update`, adding `--at-risk` /
   `--impact` / `--recommendation` only when sev1 facts hold).
 - `incident-postmortem` (`flow: "watcher"`): run `lotan watcher show
@@ -312,7 +317,7 @@ a wake with `flow: "alerts"` or `flow: "watcher"` arrived. Never load it when
   diagnosis, enrich `facts.postmortem_bead_id`/`incident.postmortemBeadId` via
   `lotan supervisor bead update` or file one deduplicated toil-reduction bead
   via `lotan supervisor bead create` (`postmortem`, `toil-reduction`,
-  `postmortem-fp:<key>`), and do not raise a sev1 escalation.
+  `--dedup-key watcher-postmortem:<incident_id>`), and do not raise a sev1 escalation.
 
 Act once per `dedup_key`.
 
@@ -338,9 +343,9 @@ Follow it with one line per skipped source.
   service restarts, no secrets read or echoed, no direct infra or alert-source
   writes.
 - Never approve, reject, or bypass a pending Tier 1 `incident-remediate` card
-  (`lotan watcher approve|reject` and manual remediation are admin-only `403`),
-  and never file a duplicate Tier 2 bead while a Tier 1 card is
-  `awaiting_approval`.
+  (`lotan watcher approve|reject` and manual remediation are human-only;
+  supervisor tokens receive `403`), and never file a duplicate Tier 2 bead
+  while a Tier 1 card is `awaiting_approval`.
 - Never file a duplicate Tier 2 or postmortem bead when `beadId` or
   `postmortemBeadId` already exists, and never file a bead or escalation for a
   suppressed blast-radius child (`parentIncidentId` set under an open root).
