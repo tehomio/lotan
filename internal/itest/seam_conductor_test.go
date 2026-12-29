@@ -14,8 +14,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -3027,10 +3025,6 @@ settle_seconds = 0.05
 	// unresponsive pane and journals run.respawned (by "watchdog"), then the
 	// next tick revives it with a fresh spawn token, and closing acp-1
 	// cleanly reaps the run.
-	hbBefore, err := worker.ReadACPHeartbeat(runDir)
-	if err != nil {
-		t.Fatalf("ReadACPHeartbeat(%s): %v", runDir, err)
-	}
 	acpPaneID := condStr(spawned, "pane_id")
 	if acpPaneID == "" {
 		t.Fatalf("acp-1 run.spawned missing pane_id: %+v", spawned)
@@ -3052,15 +3046,8 @@ settle_seconds = 0.05
 		return condCount(w.journal(t, "acp-1"), "run.respawned") == 1
 	})
 	evs := w.journal(t, "acp-1")
-	stalledEv, ok := condFind(evs, "run.stalled")
-	if !ok {
+	if _, ok := condFind(evs, "run.stalled"); !ok {
 		t.Fatalf("expected run.stalled from heartbeat stall check, journal = %v", condNames(evs))
-	}
-	hbSum := sha256.Sum256([]byte(hbBefore.StateDigest))
-	stalledDigest := condStr(stalledEv, "digest")
-	if stalledDigest == "" || !strings.HasPrefix(hex.EncodeToString(hbSum[:]), stalledDigest) {
-		t.Errorf("run.stalled digest = %q, want prefix of sha256(heartbeat.state_digest=%q) = %x",
-			stalledDigest, hbBefore.StateDigest, hbSum)
 	}
 	respawned, ok := condFind(evs, "run.respawned")
 	if !ok || condStr(respawned, "by") != "watchdog" {

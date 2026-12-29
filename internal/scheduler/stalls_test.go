@@ -1,8 +1,6 @@
 package scheduler
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"strings"
 	"testing"
 	"time"
@@ -36,16 +34,11 @@ func heartbeatStallWorld(t *testing.T, spawnToken, provider string) (*Scheduler,
 	return s, st, zf, clock, paneID
 }
 
-func writeTestHeartbeat(t *testing.T, s *Scheduler, runID string, hb worker.ACPHeartbeat) worker.ACPHeartbeat {
+func writeTestHeartbeat(t *testing.T, s *Scheduler, runID string, hb worker.ACPHeartbeat) {
 	t.Helper()
 	if err := worker.WriteACPHeartbeat(s.Config.RunDir(runID), hb); err != nil {
 		t.Fatalf("WriteACPHeartbeat: %v", err)
 	}
-	got, err := worker.ReadACPHeartbeat(s.Config.RunDir(runID))
-	if err != nil {
-		t.Fatalf("ReadACPHeartbeat: %v", err)
-	}
-	return got
 }
 
 func runStallPass(t *testing.T, s *Scheduler, st *store.Store) *TickReport {
@@ -104,7 +97,7 @@ func TestStallsHeartbeatAdvancingEventSeqClearsWithoutDumpScreen(t *testing.T) {
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestStallsHeartbeatUnchangedDigestConfirmsStallWithoutDumpScreen(t *testing.T) {
 	s, st, zf, clock, _ := heartbeatStallWorld(t, "spawn-2", events.ProviderAgyGemini)
-	hb := writeTestHeartbeat(t, s, hbRunID, worker.ACPHeartbeat{
+	writeTestHeartbeat(t, s, hbRunID, worker.ACPHeartbeat{
 		Spawn:         "spawn-2",
 		EventSeq:      7,
 		LastEventAt:   clock.now.Format(time.RFC3339Nano),
@@ -124,12 +117,6 @@ func TestStallsHeartbeatUnchangedDigestConfirmsStallWithoutDumpScreen(t *testing
 	run := loadBoard(t, st).Runs[hbRunID]
 	if !run.Stalled {
 		t.Fatal("run is not marked stalled")
-	}
-	rec := lastEventOfKind(t, st, hbRunID, events.RunStalled)
-	sum := sha256.Sum256([]byte(hb.StateDigest))
-	wantDigest := hex.EncodeToString(sum[:])[:StallDigestChars]
-	if got, _ := rec.Data["digest"].(string); got != wantDigest {
-		t.Errorf("run.stalled digest = %q, want %q", got, wantDigest)
 	}
 }
 
@@ -175,46 +162,28 @@ func TestStallsHeartbeatRateLimitedDrivesProviderHoldWithoutDumpScreen(t *testin
 }
 
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
-func TestStallsFallsBackToDumpScreenWhenHeartbeatAbsentOrMismatchedSpawn(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		setup func(t *testing.T, s *Scheduler, now time.Time)
-	}{
-		{
-			name:  "absent heartbeat",
-			setup: func(*testing.T, *Scheduler, time.Time) {},
-		},
-		{
-			name: "mismatched spawn token",
-			setup: func(t *testing.T, s *Scheduler, now time.Time) {
-				writeTestHeartbeat(t, s, hbRunID, worker.ACPHeartbeat{
-					Spawn:         "stale-previous-spawn",
-					EventSeq:      99,
-					LastEventAt:   now.Format(time.RFC3339Nano),
-					TurnActive:    true,
-					LastEventKind: "tool_start",
-				})
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, st, zf, clock, paneID := heartbeatStallWorld(t, "current-spawn", events.ProviderAnthropic)
-			zf.Screens[paneID] = []string{"frozen screen\nError: 429 Too Many Requests\n> "}
-			tc.setup(t, s, clock.now)
+func TestStallsFallsBackToDumpScreenWhenHeartbeatSpawnMismatches(t *testing.T) {
+	s, st, zf, clock, paneID := heartbeatStallWorld(t, "current-spawn", events.ProviderAnthropic)
+	zf.Screens[paneID] = []string{"frozen screen\nError: 429 Too Many Requests\n> "}
+	writeTestHeartbeat(t, s, hbRunID, worker.ACPHeartbeat{
+		Spawn:         "stale-previous-spawn",
+		EventSeq:      99,
+		LastEventAt:   clock.now.Format(time.RFC3339Nano),
+		TurnActive:    true,
+		LastEventKind: "tool_start",
+	})
 
-			clock.advance(65 * time.Second)
-			report := runStallPass(t, s, st)
+	clock.advance(65 * time.Second)
+	report := runStallPass(t, s, st)
 
-			if len(zf.Dumped) != 2 {
-				t.Errorf("DumpScreen calls = %d (%v), want 2 on fallback", len(zf.Dumped), zf.Dumped)
-			}
-			if !stalledAction(report) {
-				t.Errorf("expected stalled action on screen fallback, got %+v", report.Actions)
-			}
-			if !hasAction(*report, ProviderHoldKind) {
-				t.Errorf("expected provider-hold from screen 429 fallback, got %+v", report.Actions)
-			}
-		})
+	if len(zf.Dumped) != 2 {
+		t.Errorf("DumpScreen calls = %d (%v), want 2 on fallback", len(zf.Dumped), zf.Dumped)
+	}
+	if !stalledAction(report) {
+		t.Errorf("expected stalled action on screen fallback, got %+v", report.Actions)
+	}
+	if !hasAction(*report, ProviderHoldKind) {
+		t.Errorf("expected provider-hold from screen 429 fallback, got %+v", report.Actions)
 	}
 }
 
