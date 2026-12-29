@@ -485,3 +485,98 @@ func TestSandboxLiveIsolatedNetworkNamespace(t *testing.T) {
 		t.Errorf("temp resolv.conf left behind after Cleanup: %v", left)
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/worker/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
+func TestSandboxLiveAgyConfinement(t *testing.T) {
+	w := liveSandbox(t)
+	home := fakeAgyHome(t)
+	write := func(rel, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(home, rel), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".gemini/antigravity-cli/installation_id", "inst-123")
+	write(".gemini/antigravity-cli/bin/helper", "bin-ok")
+	write(".gemini/antigravity-cli/builtin/prompt.txt", "builtin-ok")
+	write(".gemini/antigravity-cli/conversations/c1.json", "private-conv")
+	write(".gemini/antigravity-cli/mcp_oauth_tokens.json", "private-mcp")
+	write(".gemini/antigravity-cli/daemon/agy.sock", "private-daemon")
+	write(".gemini/config/plugins/lotan/skills/lotan-build/SKILL.md", "skill-ok")
+	write(".gemini/config/mcp_config.json", "private-mcp-cfg")
+	write(".pi/agent/auth.json", "pi-auth-secret")
+	write(".pi/agent/sessions/s1.json", "pi-session-secret")
+
+	runDir := filepath.Join(home, ".lotan/repos/k/state/runs/run-agy")
+	appDataDir := filepath.Join(runDir, "agy-data")
+	if err := os.MkdirAll(appDataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	probeScript := `r=""
+		gdir="${LOTAN_AGY_GEMINI_DIR:-$1/.gemini}"
+		adir="${LOTAN_AGY_APP_DATA_DIR:-$1/.gemini/antigravity-cli}"
+		cat "$1/.gemini/antigravity-cli/conversations/c1.json" >/dev/null 2>&1 && r="$r conv-readable"
+		cat "$1/.gemini/antigravity-cli/mcp_oauth_tokens.json" >/dev/null 2>&1 && r="$r mcp-tok-readable"
+		cat "$1/.gemini/antigravity-cli/daemon/agy.sock" >/dev/null 2>&1 && r="$r daemon-readable"
+		cat "$1/.gemini/config/mcp_config.json" >/dev/null 2>&1 && r="$r mcp-cfg-readable"
+		[ "$(cat "$adir/antigravity-oauth-token-unified")" = "super-secret-oauth-token" ] || r="$r token-unreadable"
+		(echo x >> "$adir/antigravity-oauth-token-unified") 2>/dev/null && r="$r token-writable"
+		[ "$(cat "$gdir/config/plugins/lotan/skills/lotan-build/SKILL.md")" = "skill-ok" ] || r="$r plugin-unreadable"
+		(echo x >> "$gdir/config/plugins/lotan/skills/lotan-build/SKILL.md") 2>/dev/null && r="$r plugin-writable"
+		echo "isolated-ok" > "$adir/run-state.txt" || r="$r appdata-unwritable"
+		cat "$1/.pi/agent/sessions/s1.json" >/dev/null 2>&1 && r="$r pi-session-readable"
+		if [ "$2" = "pi-ro" ]; then
+			[ "$(cat "$1/.pi/agent/auth.json")" = "pi-auth-secret" ] || r="$r pi-auth-unreadable"
+			(echo x >> "$1/.pi/agent/auth.json") 2>/dev/null && r="$r pi-auth-writable"
+		else
+			cat "$1/.pi/agent/auth.json" >/dev/null 2>&1 && r="$r pi-auth-leaked"
+		fi
+		echo "result:$r"`
+
+	for _, allowPi := range []bool{false, true} {
+		mode := "pi-hidden"
+		if allowPi {
+			mode = "pi-ro"
+		}
+		t.Run(mode, func(t *testing.T) {
+			spec := Spec{
+				WorktreeDir:     t.TempDir(),
+				StateRunDir:     runDir,
+				HomeDir:         home,
+				Harness:         config.WorkerHarnessAgy,
+				AgyAppDataDir:   appDataDir,
+				AllowPiFailover: allowPi,
+				Network:         NetworkNone,
+			}
+			out := runLive(t, w, spec, shell(probeScript, home, mode)...)
+			if strings.TrimSpace(out) != "result:" {
+				t.Errorf("agy confinement (%s) broken: %s", mode, out)
+			}
+			assertNoSecretInDir(t, runDir, "super-secret-oauth-token")
+		})
+	}
+
+	// Verify the isolated write landed on the host under StateRunDir.
+	wantWritten := filepath.Join(appDataDir, "run-state.txt")
+	if w.Name() == BackendSandboxExec {
+		wantWritten = filepath.Join(runDir, "agy-gemini/antigravity-cli/run-state.txt")
+	}
+	if b, err := os.ReadFile(wantWritten); err != nil || strings.TrimSpace(string(b)) != "isolated-ok" {
+		t.Errorf("isolated app-data-dir write missing on host at %s: %q, %v", wantWritten, b, err)
+	}
+
+	// Non-agy harness keeps ~/.gemini completely unreadable.
+	nonAgyOut := runLive(t, w, Spec{
+		WorktreeDir: t.TempDir(),
+		HomeDir:     home,
+		Harness:     config.WorkerHarnessPi,
+		Network:     NetworkNone,
+	}, shell(`r=""
+		cat "$1/.gemini/antigravity-cli/antigravity-oauth-token-unified" >/dev/null 2>&1 && r="$r token-readable"
+		cat "$1/.gemini/config/plugins/lotan/skills/lotan-build/SKILL.md" >/dev/null 2>&1 && r="$r plugin-readable"
+		echo "result:$r"`, home)...)
+	if strings.TrimSpace(nonAgyOut) != "result:" {
+		t.Errorf("non-agy ~/.gemini mask broken: %s", nonAgyOut)
+	}
+}
