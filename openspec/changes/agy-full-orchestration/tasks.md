@@ -14,7 +14,7 @@
     - Behavioral tests in `skill_test.go`, `expected_test.go`, and `gemini_test.go` cover core skills, workflows (`lotan-build`), hidden skills, `lotan verify`, and `retireObsolete` cleanup of stale marker-bearing wrappers; bound with `@spec-ref:`.
     - `docs/scheduler-payload.md` updated; `mise run go:test` and `mise run go:lint` pass.
 
-- [ ] **T2: Fix `addAgy` canonical tool names, read-only enforcement, MCP grants, `Step protocol` template, `OrchestratorFloorForAgy`, and `personaaudit` boundaries**
+- [x] **T2: Fix `addAgy` canonical tool names, read-only enforcement, MCP grants, `Step protocol` template, `OrchestratorFloorForAgy`, and `personaaudit` boundaries**
   - **Owner:** `mid-engineer`
   - **Depends on:** none
   - **Files:** `internal/adapters/render.go`, `internal/adapters/user_agents.go`, `internal/adapters/render_test.go`, `internal/adapters/user_agents_test.go`, `internal/adapters/orchestrator_floor.go`, `internal/adapters/orchestrator_floor_test.go`, `.lotan/adapters/templates/agy-persona.md.tmpl`, `internal/personaaudit/boundaries.go`, `internal/personaaudit/audit_test.go`, `.agents/agy-agents/agy-*.md`, `internal/itest/seam_isolation_test.go`

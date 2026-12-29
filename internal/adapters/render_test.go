@@ -86,7 +86,7 @@ func TestRenderNativeAgentsAndManifest(t *testing.T) {
 	}
 	got := renderMap(t, fixture(withTiers(t, tiersTOML, inputs)))
 	reviewer := got[".lotan/agy-agents/agy-alpha.md"]
-	if !strings.Contains(reviewer, "model: inherit\n") || !strings.Contains(reviewer, ".lotan/personas/alpha.md") || strings.Contains(reviewer, "private persona body") || strings.Contains(reviewer, "run_command") || strings.Contains(reviewer, "write_to_file") {
+	if !strings.Contains(reviewer, "model: inherit\n") || !strings.Contains(reviewer, "tools: [read_file]\n") || !strings.Contains(reviewer, ".lotan/personas/alpha.md") || strings.Contains(reviewer, "private persona body") || strings.Contains(reviewer, "run_command") || strings.Contains(reviewer, "write_file") || strings.Contains(reviewer, "edit_file") || strings.Contains(reviewer, "write_to_file") || strings.Contains(reviewer, "replace_file_content") || strings.Contains(reviewer, "list_dir") {
 		t.Fatalf("review wrapper is not a read-only inherit pointer: %s", reviewer)
 	}
 	if !strings.Contains(got[".lotan/agy-agents/agy-lotan-research.md"], ".lotan/skills/lotan-research.md") {
@@ -102,8 +102,8 @@ func TestRenderNativeAgentsAndManifest(t *testing.T) {
 	}
 	config = strings.Replace(config, "alpha = \"review\"", "alpha = \"author\"", 1)
 	author := renderMap(t, fixture(withTiers(t, tiersTOML, inputs)))[".lotan/agy-agents/agy-alpha.md"]
-	if !strings.Contains(author, "model: flash\n") || !strings.Contains(author, "run_command") || !strings.Contains(author, "write_to_file") {
-		t.Fatalf("author wrapper lacks tier alias or workspace tools: %s", author)
+	if !strings.Contains(author, "model: flash\n") || !strings.Contains(author, "tools: [read_file, run_command, write_file, edit_file]\n") {
+		t.Fatalf("author wrapper lacks tier alias or canonical workspace tools: %s", author)
 	}
 }
 
@@ -314,7 +314,7 @@ func TestRenderReviewShellAllowlist(t *testing.T) {
 		".lotan/adapters/agy-tiers.toml":     s("[named_agents]\ncheap = \"flash\"\n"),
 	})
 	got := renderMap(t, fixture(inputs))[".lotan/agy-agents/agy-alpha.md"]
-	if !strings.Contains(got, "tools: [read_file, list_dir, grep_search, find_by_name, run_command]\n") {
+	if !strings.Contains(got, "tools: [read_file, run_command]\n") {
 		t.Fatalf("review_shell reviewer should get run_command without mutating/spawn tools: %s", got)
 	}
 	for _, bad := range []struct {
@@ -408,5 +408,132 @@ func TestRenderConditionalMiroToolsGrant(t *testing.T) {
 	}
 	if body := alphaOf(t, got); strings.Contains(body, "tools:") {
 		t.Fatalf("RenderRepoLayered(home-local disable) emitted Miro tools:\n%s", body)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Canonical Agy persona tool names, read-only enforcement, MCP grants, and Step protocol
+func TestRenderAgyCanonicalToolsBoundariesAndProtocol(t *testing.T) {
+	cfg := `
+review_shell = ["qa-breaker"]
+
+[targets.pi]
+skills = ".agents/skills/{name}/SKILL.md"
+workflows = ".agents/skills/{name}/SKILL.md"
+personas = ".agents/agents/{name}.md"
+
+[targets.agy]
+personas = ".agents/agy-agents/agy-{name}.md"
+
+[descriptions]
+architect = "arch desc"
+architecture-diagrammer = "diagram desc"
+build-orchestrator = "orch desc"
+mid-engineer = "mid desc"
+qa-breaker = "qa desc"
+release-mechanic = "rel desc"
+review-senior-engineer = "rev desc"
+workflow-mechanic = "wf desc"
+
+[roles]
+architect = "author"
+architecture-diagrammer = "author"
+build-orchestrator = "author"
+mid-engineer = "author"
+qa-breaker = "review"
+release-mechanic = "author"
+review-senior-engineer = "review"
+workflow-mechanic = "author"
+
+[persona.pi.architect]
+excludeTools = "edit, bg_run_pi_attested"
+
+[persona.pi.architecture-diagrammer]
+tools = "read, bash, grep, find, ls, mcp:miro/canvas_search"
+excludeTools = "edit, write"
+
+[persona.pi.build-orchestrator]
+[persona.pi.mid-engineer]
+[persona.pi.qa-breaker]
+excludeTools = "edit, write, bg_run_pi_attested"
+[persona.pi.release-mechanic]
+[persona.pi.review-senior-engineer]
+excludeTools = "edit, write, bg_run_pi_attested"
+[persona.pi.workflow-mechanic]
+`
+	ladder := `
+default_provider = "p"
+
+[tiers.cheap.p]
+model = "m-cheap"
+effort = "low"
+
+[tiers.capable.p]
+model = "m-capable"
+effort = "high"
+
+[personas.architect]
+tier = "capable"
+[personas.architecture-diagrammer]
+tier = "capable"
+[personas.build-orchestrator]
+tier = "capable"
+[personas.mid-engineer]
+tier = "cheap"
+[personas.qa-breaker]
+tier = "capable"
+[personas.release-mechanic]
+tier = "cheap"
+[personas.review-senior-engineer]
+tier = "capable"
+[personas.workflow-mechanic]
+tier = "cheap"
+`
+	tmpl := "---\nname: \"agy-{{name}}\"\ndescription: {{description}}\nmodel: {{model}}\ntools: [{{tools}}]\n---\n\n" +
+		GeneratedMarker + "\n\nRead `{{source}}`{{source_fallback}} now and follow it exactly.{{context_brief}}{{tool_binding}}{{step_protocol}}\n"
+	inputs := map[string]*string{
+		ConfigPath:                           &cfg,
+		defaultTiersPath:                     &ladder,
+		templatesDir + "agy-persona.md.tmpl": &tmpl,
+		".lotan/adapters/agy-tiers.toml":     s("[named_agents]\ncheap = \"flash\"\n"),
+		".lotan/personas/alpha.md":           nil,
+	}
+	for _, p := range []string{"architect", "architecture-diagrammer", "build-orchestrator", "mid-engineer", "qa-breaker", "release-mechanic", "review-senior-engineer", "workflow-mechanic"} {
+		inputs[".lotan/personas/"+p+".md"] = s("body " + p)
+	}
+	got := renderMap(t, fixture(inputs))
+
+	wantTools := map[string]string{
+		"architect":               "tools: [read_file, run_command, write_file]\n",
+		"architecture-diagrammer": "tools: [read_file, run_command, call_mcp_tool, list_resources, read_resource]\n",
+		"build-orchestrator":      "tools: [read_file, run_command, write_file, edit_file, call_mcp_tool, list_resources, read_resource, invoke_subagent]\n",
+		"lotan-research":          "tools: [read_file, run_command, write_file, edit_file, call_mcp_tool, list_resources, read_resource, invoke_subagent]\n",
+		"mid-engineer":            "tools: [read_file, run_command, write_file, edit_file]\n",
+		"qa-breaker":              "tools: [read_file, run_command]\n",
+		"review-senior-engineer":  "tools: [read_file]\n",
+	}
+	legacy := []string{"list_dir", "grep_search", "find_by_name", "write_to_file", "replace_file_content"}
+	for name, want := range wantTools {
+		body := got[".agents/agy-agents/agy-"+name+".md"]
+		if !strings.Contains(body, want) {
+			t.Errorf("agy-%s tools mismatch; want %q in:\n%s", name, want, body)
+		}
+		for _, dead := range legacy {
+			if strings.Contains(body, dead) {
+				t.Errorf("agy-%s emitted legacy IDE tool %q:\n%s", name, dead, body)
+			}
+		}
+		if name == researchSkill {
+			for _, omit := range []string{"## Context brief", "## Tool binding", "## Step protocol"} {
+				if strings.Contains(body, omit) {
+					t.Errorf("agy-%s must omit %q:\n%s", name, omit, body)
+				}
+			}
+			continue
+		}
+		for _, section := range []string{"## Context brief", "## Tool binding", "lotan_run_subagent", "lotan subagent run", "## Step protocol", "LIVE CONFIRMATION", "NAVIGATION", "SPAWN BUDGET"} {
+			if !strings.Contains(body, section) {
+				t.Errorf("agy-%s missing %q:\n%s", name, section, body)
+			}
+		}
 	}
 }

@@ -274,17 +274,24 @@ func TestToolBoundaryCompliance(t *testing.T) {
 			f[".agents/agents/infra.md"] = renderedPi("infra", ".agents/overlay/personas/infra.md", "excludeTools: \"edit, write\"\n")
 			f[".lotan/agy-agents/agy-infra.md"] = renderedAgy("infra", ".agents/overlay/personas/infra.md", "read_file")
 		}, nil},
-		{"review persona granted mutating Agy tools", func(f map[string]string) {
+		{"review persona granted legacy mutating Agy tools", func(f map[string]string) {
 			f[".lotan/agy-agents/agy-reviewer.md"] = renderedAgy("reviewer", ".lotan/personas/reviewer.md", "read_file, run_command, replace_file_content")
+		}, []string{"error .lotan/agy-agents/agy-reviewer.md review-agy-mutating-tool"}},
+		{"review persona granted canonical mutating Agy tools", func(f map[string]string) {
+			f[".lotan/agy-agents/agy-reviewer.md"] = renderedAgy("reviewer", ".lotan/personas/reviewer.md", "read_file, write_file, edit_file")
 		}, []string{"error .lotan/agy-agents/agy-reviewer.md review-agy-mutating-tool"}},
 		{"review_shell persona allowed run_command on Agy", func(f map[string]string) {
 			f[".lotan/adapters/adapter.toml"] = "review_shell = [\"reviewer\"]\n\n" + adapterTOML
-			f[".lotan/agy-agents/agy-reviewer.md"] = renderedAgy("reviewer", ".lotan/personas/reviewer.md", "read_file, list_dir, grep_search, find_by_name, run_command")
+			f[".lotan/agy-agents/agy-reviewer.md"] = renderedAgy("reviewer", ".lotan/personas/reviewer.md", "read_file, run_command")
 		}, nil},
-		{"review_shell persona still rejected for write/replace/spawn on Agy", func(f map[string]string) {
+		{"review_shell persona still rejected for legacy write/spawn on Agy", func(f map[string]string) {
 			f[".lotan/adapters/adapter.toml"] = "review_shell = [\"reviewer\"]\n\n" + adapterTOML
 			f[".lotan/agy-agents/agy-reviewer.md"] = renderedAgy("reviewer", ".lotan/personas/reviewer.md", "read_file, run_command, write_to_file, invoke_subagent")
 		}, []string{"error .lotan/agy-agents/agy-reviewer.md review-agy-mutating-tool", "error .lotan/agy-agents/agy-reviewer.md subagent-spawn"}},
+		{"review_shell persona still rejected for canonical write_file/edit_file on Agy", func(f map[string]string) {
+			f[".lotan/adapters/adapter.toml"] = "review_shell = [\"reviewer\"]\n\n" + adapterTOML
+			f[".lotan/agy-agents/agy-reviewer.md"] = renderedAgy("reviewer", ".lotan/personas/reviewer.md", "read_file, run_command, write_file, edit_file")
+		}, []string{"error .lotan/agy-agents/agy-reviewer.md review-agy-mutating-tool"}},
 		{"non-orchestrator allowed to spawn in Pi", func(f map[string]string) {
 			f[".lotan/adapters/adapter.toml"] = strings.Replace(adapterTOML, "[persona.pi.dev]\n", "[persona.pi.dev]\ntools = \"read, subagent\"\n", 1)
 			f[".agents/agents/dev.md"] = renderedPi("dev", ".lotan/personas/dev.md", "tools: read, invoke_subagent\n")
