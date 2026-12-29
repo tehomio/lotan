@@ -15,8 +15,12 @@ The following capabilities are implemented on this branch and documented below:
   scheduler (each pane's harness follows its routed provider, see
   [Per-pane harness selection](#per-pane-harness-selection)).
 - `lotan worker --harness <name>` and `--oneshot`: an `agy` pane's wrapper
-  drives `agy acp` over ACP through the ACP worker loop, and `main-sync` on an
-  `agy`-first fleet runs through `lotan worker --oneshot`.
+  drives `agy acp` over ACP through the ACP worker loop, wires the
+  `lotan-subagent` stdio MCP server (`<lotan> subagent mcp`) and delegation
+  `systemPrompt.append` into `session/new`, and `main-sync` on an `agy`-first
+  fleet runs through `lotan worker --oneshot`.
+- In-pane subagent broker (`internal/subagent`) and `lotan subagent run|mcp`
+  (`lotan_run_subagent`), wired into `agy` worker `session/new` `mcpServers`.
 - Unified ACP worker execution loop (`internal/worker/acp_runner.go`), run-dir
   steering IPC (`steer-*.json`), heartbeat (`worker-heartbeat.json`), rolling
   stream log (`worker-stream.jsonl`), and error classification with bounded
@@ -35,8 +39,6 @@ The following capabilities are implemented on this branch and documented below:
 The following sibling capabilities are **pending** and not wired into
 production paths yet:
 
-- The in-pane subagent broker (`internal/subagent`) and `lotan subagent run|mcp`
-  (an `agy` worker's `session/new` carries no `lotan subagent mcp` server yet).
 - The shared `internal/agyacp` client: `lotan worker` drives `agy acp` through a
   thin adapter over the supervisor's `AgyACPDriver` until it is extracted.
 - `adapters.OrchestratorFloorForAgy`: the scheduler applies the same floor rule
@@ -127,9 +129,11 @@ provider) runs on `harnesses[0]`.
 `lotan worker --harness agy` runs the agent through the ACP worker loop
 instead of exec'ing it on the pane: the wrapper splits `agy acp ...` into the
 subprocess argv, the model (`session/set_model`) and the trailing prompt
-(`session/prompt`), wraps the subprocess in the sandbox and limits as before,
-and writes the run-directory files below. It exits when the turn ends with no
-steer pending, and journals `worker.finished` like any agent.
+(`session/prompt`), wires `lotan subagent mcp` (`lotan-subagent`) into
+`session/new` `mcpServers` alongside the delegation `systemPrompt.append`,
+wraps the subprocess in the sandbox and limits as before, and writes the
+run-directory files below. It exits when the turn ends with no steer pending,
+and journals `worker.finished` like any agent.
 
 `main-sync` always runs on `harnesses[0]`. On `agy` its pane runs
 `lotan worker --oneshot --harness agy -- agy acp ... <merge prompt>`: one ACP

@@ -261,7 +261,10 @@ as `LOTAN_AGY_FAMILY`.
   `RunACPWithRetry` (`internal/worker/acp_runner.go`, `retry.go`). Its
   session factory (`internal/cli/worker_acp.go`) adapts `*agyacp.Client`
   directly (`internal/agyacp`) with `ProcessGroup: true` and passes the
-  wrapper's environment unchanged. `lotan worker --oneshot --harness agy`
+  wrapper's environment unchanged. On `session/new`, it registers the
+  `lotan-subagent` stdio MCP server (`<lotan> subagent mcp`) in `mcpServers`
+  and appends delegation instructions in `systemPrompt.append`.
+  `lotan worker --oneshot --harness agy`
   runs one ACP session with no run journal, run directory, sandbox or limits.
   On an agy fleet the `main-sync` pane launches through it
   (`internal/scheduler/mainsync.go`). An ACP worker shows a stream in its
@@ -543,7 +546,9 @@ as `LOTAN_AGY_FAMILY`.
 - **Worker to in-pane subagent broker.** `lotan subagent mcp`
   (`internal/cli/subagent_cmd.go`) serves a stdio JSON-RPC 2.0 MCP server
   (`subagent.ServeMCP`) exposing one tool, `lotan_run_subagent`.
-  `lotan subagent run` calls `subagent.Run` directly and prints plain output or
+  `internal/worker/acp_pane.go` registers it as `lotan-subagent` on every `agy`
+  ACP worker's `session/new`. `lotan subagent run` calls `subagent.Run`
+  directly and prints plain output or
   a `lotan.subagent.run/v1` JSON document. The broker spawns
   `agy --no-server --output-format json` (prompt on stdin) or
   `pi -p --no-session` (prompt after `--`) in an isolated process group. It

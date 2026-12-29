@@ -17,8 +17,9 @@ import (
 )
 
 // newWorkerACPSession is the worker subcommand's worker.ACPSessionFactory.
-// The client receives the launch argv, env, and model as given so the agy
-// child runs in the exact environment the wrapper built for the agent.
+// The client receives the launch argv, env, model, MCP servers, and system
+// prompt append as given so the agy child runs in the exact environment the
+// wrapper built for the agent with `lotan subagent mcp` wired into session/new.
 var newWorkerACPSession worker.ACPSessionFactory = func(_ context.Context, launch worker.ACPLaunch) (worker.ACPSession, error) {
 	if len(launch.Argv) == 0 {
 		return nil, errors.New("acp launch has an empty argv")
@@ -27,12 +28,14 @@ var newWorkerACPSession worker.ACPSessionFactory = func(_ context.Context, launc
 		return nil, errors.New("acp launch has a nil env")
 	}
 	c := agyacp.New(agyacp.Config{
-		Argv:          launch.Argv,
-		Env:           launch.Env,
-		Model:         launch.Model,
-		ClientName:    "lotan-worker",
-		ClientVersion: "1",
-		ProcessGroup:  true,
+		Argv:               launch.Argv,
+		Env:                launch.Env,
+		Model:              launch.Model,
+		MCPServers:         launch.MCPServers,
+		SystemPromptAppend: launch.SystemPromptAppend,
+		ClientName:         "lotan-worker",
+		ClientVersion:      "1",
+		ProcessGroup:       true,
 	})
 	s := &agyWorkerSession{client: c, events: make(chan worker.ACPEvent, 64), done: make(chan struct{})}
 	go s.pump()
