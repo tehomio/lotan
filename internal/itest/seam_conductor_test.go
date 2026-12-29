@@ -2643,8 +2643,8 @@ func condSpecStandardsSuite(t *testing.T, ctx context.Context, e *Env) {
 
 	var standalone condSpecCheckDoc
 	decode(run(0, "python3", "scripts/spec_check.py", "--json"), "lotan.spec.check/v1", &standalone)
-	if standalone.Schema != "lotan.spec.check/v1" || len(standalone.Findings) != 0 || standalone.ExitCode != 0 {
-		t.Errorf("python3 scripts/spec_check.py --json = %+v, want a clean lotan.spec.check/v1", standalone)
+	if standalone.Schema != "lotan.spec.check/v1" || !standalone.Enabled || standalone.Skipped || len(standalone.Findings) != 0 || standalone.ExitCode != 0 {
+		t.Errorf("python3 scripts/spec_check.py --json = %+v, want a clean, enabled, non-skipped lotan.spec.check/v1", standalone)
 	}
 }
 

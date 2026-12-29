@@ -447,7 +447,8 @@ Spec-to-test enforcement runs in two modes that agree on the schema
   copy is missing or drifted from the embedded one.
 
 `.agents/spec-standards.toml` is the optional repository overlay for
-`lotan spec standards|lint|audit`: it may tighten limits, promote or suppress
+`lotan spec standards` and `lotan spec audit` (`lotan spec lint` does not load
+it): it may tighten limits, promote or suppress
 unlocked warnings and customize `waiver_categories`, never relax a locked rule.
 IT-COND-11 exercises `spec audit`, `export-checker --init-config`/`--check` and
 the exported `scripts/spec_check.py --json` end to end on a temp repository.
