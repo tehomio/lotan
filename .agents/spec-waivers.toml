@@ -127,11 +127,11 @@ reason = "ci-workflow: static checked-in data in .lotan/adapters/tiers.toml and 
 # ---- repro-or-container ---------------------------------------------------
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/payload/spec.md#A bare Go build is unsupported"
+spec_ref = "openspec/specs/lotan/payload/install-and-rendering/spec.md#A bare Go build is unsupported"
 reason = "repro-or-container: a property of a fresh checkout without the generated internal/payload/payload.tar.gz (go:embed); verifier: mise run go:generate is the supported build path in CI, and a fresh-checkout bare go build fails to compile on the missing archive"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/payload/spec.md#Generated artifacts are byte-identical per commit"
+spec_ref = "openspec/specs/lotan/payload/install-and-rendering/spec.md#Generated artifacts are byte-identical per commit"
 reason = "repro-or-container: verifier: mise run go:repro (nightly_tests.yml), a clean double build comparing the harness bundles, payload.tar.gz and the linux/amd64 and darwin/arm64 release binaries byte for byte"
 
 [[waiver]]
@@ -161,31 +161,31 @@ spec_ref = "openspec/specs/lotan/observability/spec.md#Workflow keys (R9)"
 reason = "skill-eval: formula content in .beads/formulas/*.formula.toml (its runtime fold is bound under the R2 position requirements); verifier: lotan skill eval of .lotan/workflows/lotan-build/evals (direct-lane, full-lane and terminal-* fixtures shim report_position) and formula review"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/payload/spec.md#Functional debranding and posture-aware core assets"
+spec_ref = "openspec/specs/lotan/payload/install-and-rendering/spec.md#Functional debranding and posture-aware core assets"
 reason = "skill-eval: core persona, skill, workflow and formula prose; verifier: mise run go:skills:lint, mise run go:personas:lint and lotan skill eval (.lotan/skills/lotan-deploy/evals, .lotan/workflows/lotan-build/evals)"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/payload/spec.md#Optional hidden Renovate watch supervisor skill"
+spec_ref = "openspec/specs/lotan/payload/bundled-suites/spec.md#Optional hidden Renovate watch supervisor skill"
 reason = "skill-eval: supervisor skill content and its load gate prose; verifier: mise run go:skills:lint, mise run go:context:lint and lotan skill eval (.lotan/skills/lotan-supervisor-renovate/evals, .lotan/skills/lotan-supervisor/evals)"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/payload/spec.md#Unattended research epic closeout without confirmation"
+spec_ref = "openspec/specs/lotan/payload/bundled-suites/spec.md#Unattended research epic closeout without confirmation"
 reason = "skill-eval: lotan-supervisor skill instructions; verifier: mise run go:skills:lint and lotan skill eval (.lotan/skills/lotan-supervisor/evals, .lotan/skills/lotan-supervisor-closeout/evals)"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/payload/spec.md#Unified plugin gate and slimmed `lotan-supervisor` core skill"
+spec_ref = "openspec/specs/lotan/payload/bundled-suites/spec.md#Unified plugin gate and slimmed `lotan-supervisor` core skill"
 reason = "skill-eval: lotan-supervisor skill body budget and plugin-gate instructions; verifier: mise run go:skills:lint, mise run go:context:lint and lotan skill eval (.lotan/skills/lotan-supervisor/evals)"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/payload/spec.md#Runtime-gated alert-watch loading and soft refresh in `lotan-supervisor`"
+spec_ref = "openspec/specs/lotan/payload/bundled-suites/spec.md#Runtime-gated alert-watch loading and soft refresh in `lotan-supervisor`"
 reason = "skill-eval: lotan-supervisor skill instructions; verifier: mise run go:skills:lint and lotan skill eval (.lotan/skills/lotan-supervisor/evals, .lotan/skills/lotan-supervisor-alerts/evals)"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/payload/spec.md#Hidden `lotan-supervisor-unblock` plugin skill and exception-handler posture"
+spec_ref = "openspec/specs/lotan/payload/bundled-suites/spec.md#Hidden `lotan-supervisor-unblock` plugin skill and exception-handler posture"
 reason = "skill-eval: plugin skill content; verifier: mise run go:adapters:check, mise run go:skills:lint, mise run go:context:lint and lotan skill eval (.lotan/skills/lotan-supervisor-unblock/evals)"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/payload/spec.md#Bundled thin-mode supervisor skills implement active LLM unblocker and judge parity"
+spec_ref = "openspec/specs/lotan/payload/bundled-suites/spec.md#Bundled thin-mode supervisor skills implement active LLM unblocker and judge parity"
 reason = "skill-eval: supervisor skill instructions; verifier: mise run go:skills:lint and lotan skill eval (.lotan/skills/lotan-supervisor/evals and .lotan/skills/lotan-supervisor-{unblock,deploy,closeout,alerts,vault}/evals)"
 
 [[waiver]]
@@ -197,17 +197,17 @@ spec_ref = "openspec/specs/lotan/testing/spec.md#Anti-over-mocking real-seam rul
 reason = "skill-eval: a review rule for the sdet, test-verifier and qa-breaker agents; verifier: mise run go:personas:lint and lotan skill eval (.lotan/skills/lotan-qa-verify/evals, .lotan/workflows/lotan-build/evals); a Go test over their prose would be a fake prose test"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/payload/spec.md#Epic acceptance runs required path-triggered `lotan-qa-verify` step"
+spec_ref = "openspec/specs/lotan/payload/bundled-suites/spec.md#Epic acceptance runs required path-triggered `lotan-qa-verify` step"
 reason = "skill-eval: lotan-epic-acceptance workflow and formula prose; verifier: lotan skill eval (.lotan/workflows/lotan-epic-acceptance/evals) and mise run go:skills:lint"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/payload/spec.md#Server-mediated Vault triage and deploy pre-flight skill guidance"
+spec_ref = "openspec/specs/lotan/payload/bundled-suites/spec.md#Server-mediated Vault triage and deploy pre-flight skill guidance"
 reason = "skill-eval: bundled supervisor and deploy skill prose; verifier: mise run go:skills:lint, mise run go:adapters:check, and lotan skill eval (.lotan/skills/lotan-supervisor-vault/evals, .lotan/skills/lotan-supervisor-deploy/evals)"
 
 # ---- meta-or-one-time-migration -------------------------------------------
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/configuration/spec.md#The committed policy stays loadable by the previous binary (R3)"
+spec_ref = "openspec/specs/lotan/configuration/core-and-layers/spec.md#The committed policy stays loadable by the previous binary (R3)"
 reason = "meta-or-one-time-migration: a one-time rollback-compatibility rule that .agents/lotan.toml documents [multiplexer] in comments only; a test would assert checked-in config (docs/testing.md forbids it); verifier: PR review of .agents/lotan.toml"
 
 [[waiver]]
@@ -223,13 +223,13 @@ spec_ref = "openspec/specs/lotan/harness/spec.md#Clean stock readiness and atten
 reason = "meta-or-one-time-migration: a release-readiness and attended machine-checkpoint policy; verifier: the attended operator rollout checklist and the live stock smoke in an isolated home"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/payload/spec.md#Bundled hidden lotan-supervisor-devops plugin skill and behavioral evals"
+spec_ref = "openspec/specs/lotan/payload/bundled-suites/spec.md#Bundled hidden lotan-supervisor-devops plugin skill and behavioral evals"
 reason = "skill-eval: plugin skill content; verifier: mise run go:adapters:check, mise run go:skills:lint, mise run go:context:lint and lotan skill eval (.lotan/skills/lotan-supervisor-devops/evals)"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/payload/spec.md#Read-only review-appsec persona and bundled security skills"
+spec_ref = "openspec/specs/lotan/payload/bundled-suites/spec.md#Read-only review-appsec persona and bundled security skills"
 reason = "skill-eval: persona and skill content (.lotan/personas/review-appsec.md and its adapter.toml review role, .lotan/skills/lotan-appsec-audit.md, hidden .lotan/skills/lotan-supervisor-security.md); verifier: mise run go:adapters:check, mise run go:personas:lint, mise run go:skills:lint and lotan skill eval (.lotan/skills/lotan-appsec-audit/evals, .lotan/skills/lotan-supervisor-security/evals); the review-role read-only rendering itself is bound by internal/adapters render tests"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/payload/spec.md#Conditional security-trigger AppSec review gate"
+spec_ref = "openspec/specs/lotan/payload/bundled-suites/spec.md#Conditional security-trigger AppSec review gate"
 reason = "skill-eval: formula and skill prose (review-gate in .beads/formulas/lotan-build.formula.toml, review-verify in .beads/formulas/lotan-build-direct.formula.toml, .lotan/skills/lotan-hygiene-review.md); verifier: lotan skill eval of the affected skills and workflows, mise run go:skills:lint and formula review; a Go test over formula prose would be a fake prose test"

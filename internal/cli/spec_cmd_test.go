@@ -43,7 +43,7 @@ func specArgs(prefix []string, rest ...string) []string {
 
 const specTestsEnabled = "[spec_tests]\nenabled = true\ntest_globs = [\"tests/**/*.py\"]\n"
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability
 func TestSpecCheckSkipsWhenDisabled(t *testing.T) {
 	_, base := specTestRepo(t, "")
 	code, out, errs := runCapture(t, specArgs(base, "spec", "check")...)
@@ -63,7 +63,7 @@ func TestSpecCheckSkipsWhenDisabled(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability
 func TestSpecCheckFlagsUncoveredRequirementThenPasses(t *testing.T) {
 	repo, base := specTestRepo(t, specTestsEnabled)
 	writeStatusTiersFile(t, repo, specTestSpecPath, specTestBaseSpec+specTestAddedReq)
@@ -90,7 +90,7 @@ func TestSpecCheckFlagsUncoveredRequirementThenPasses(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability
 func TestSpecCheckCLIOverridesWithoutLifecycleConfig(t *testing.T) {
 	repo, _ := homeGitRepo(t)
 	gitIn(t, repo, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -148,7 +148,7 @@ func TestSpecCheckCLIOverridesWithoutLifecycleConfig(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability
 func TestSpecCheckErrorsExitTwo(t *testing.T) {
 	_, base := specTestRepo(t, specTestsEnabled)
 	_, badBase := specTestRepo(t, "[spec_tests]\nenabled = true\ntest_globs = [\"tests/**/*.py\"]\ncoverage_mode = \"bogus\"\n")
@@ -180,7 +180,7 @@ func TestSpecCheckErrorsExitTwo(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
 func TestSpecStandardsCommand(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -226,7 +226,7 @@ func TestSpecStandardsCommand(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
 func TestSpecLintCommand(t *testing.T) {
 	dir := t.TempDir()
 	cleanSpec := filepath.Join(dir, "openspec", "specs", "domain", "cap", "spec.md")
@@ -263,7 +263,7 @@ func TestSpecLintCommand(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
 func TestSpecAuditCommand(t *testing.T) {
 	targetRepo := t.TempDir()
 	writeStatusTiersFile(t, targetRepo, "openspec/specs/domain/cap/spec.md",
@@ -306,7 +306,7 @@ func TestSpecAuditCommand(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
 func TestSpecExportCheckerCommand(t *testing.T) {
 	embedded, ok, err := payload.Entry(".lotan/scripts/spec_check.py")
 	if err != nil || !ok {
@@ -390,7 +390,7 @@ func TestSpecExportCheckerCommand(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
 func TestSpecExportCheckerRefusesDanglingSymlinkOut(t *testing.T) {
 	repo := t.TempDir()
 	outside := t.TempDir()
@@ -413,7 +413,7 @@ func TestSpecExportCheckerRefusesDanglingSymlinkOut(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
 func TestSpecExportCheckerRefusesDanglingSymlinkInitConfig(t *testing.T) {
 	repo := t.TempDir()
 	outside := t.TempDir()

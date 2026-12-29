@@ -93,7 +93,7 @@ func requireConfigError(t *testing.T, err error) {
 
 // ── identity ───────────────────────────────────────────────────────────
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Home-scoped configuration and default state
 func TestHomeLayoutSharesOneIdentityAcrossWorktreesRoutesAndSubdirectories(t *testing.T) {
 	primary := newCommittedRepo(t)
 	linked := filepath.Join(t.TempDir(), "linked")
@@ -158,7 +158,7 @@ func TestHomeLayoutPathShapeIsUnderTheCanonicalHome(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Home-scoped configuration and default state
 func TestHomeLayoutAnIndependentCloneGetsItsOwnRepoDir(t *testing.T) {
 	origin := newCommittedRepo(t)
 	parent1, parent2 := t.TempDir(), t.TempDir()
@@ -441,7 +441,7 @@ func (f layerFixture) put(t *testing.T, layer, body string) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Home-scoped configuration and default state
 func TestHomeConfigLayersApplyInPrecedenceOrder(t *testing.T) {
 	f := newLayerFixture(t)
 	steps := []struct {
@@ -482,7 +482,7 @@ func TestHomeConfigLayersApplyInPrecedenceOrder(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Home-scoped configuration and default state
 func TestHomeConfigDefaultStateDirIsTheLayoutsAndKeysAnchorAtTheRepoRoot(t *testing.T) {
 	f := newLayerFixture(t)
 	layout := mustLayout(t, f.repo)
@@ -513,7 +513,7 @@ func TestHomeConfigDefaultStateDirIsTheLayoutsAndKeysAnchorAtTheRepoRoot(t *test
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Private home root is `~/.lotan/`
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Private home root is `~/.lotan/`
 func TestHomeConfigLoadCreatesNothingAndUsesNoLegacyPath(t *testing.T) {
 	repo := newCommittedRepo(t)
 	home := os.Getenv("HOME")
@@ -545,7 +545,7 @@ func TestHomeConfigMissingHomeLayerIsNormalOnlyOnENOENT(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worker-client config load permission tolerance
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Worker-client config load permission tolerance
 func TestHomeConfigTolerateUnreadableHomeTreatsPermissionDeniedAsAbsent(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a 0000 file")
@@ -578,7 +578,7 @@ func TestHomeConfigTolerateUnreadableHomeTreatsPermissionDeniedAsAbsent(t *testi
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worker-client config load permission tolerance
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Worker-client config load permission tolerance
 func TestHomeConfigTolerateUnreadableHomeStillRefusesUnsafeLayers(t *testing.T) {
 	repo := newCommittedRepo(t)
 	path := mustLayout(t, repo).LocalConfigPath
@@ -695,7 +695,7 @@ func TestHomeConfigRejectsAnUnsafeHomeLayer(t *testing.T) {
 
 // The overlay config.toml layers (<UserLayerDir>/config.toml and <RepoLayerDir>/config.toml) are
 // private home files too: ResolvedLayerPaths refuses an unsafe one exactly as Load does.
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Home-scoped configuration and default state
 func TestHomeConfigResolvedLayerPathsRejectsAnUnsafeOverlayConfig(t *testing.T) {
 	for name, dir := range map[string]func(Layout) string{
 		"user layer": func(l Layout) string { return l.UserLayerDir },
@@ -1077,7 +1077,7 @@ func TestHomeLayoutGitProbesIgnoreInheritedRepositorySelection(t *testing.T) {
 // A home directory other users can write to controls the ~/.lotan entry; loading refuses it
 // whether or not ~/.lotan exists.
 //
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Private home root is `~/.lotan/`
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Private home root is `~/.lotan/`
 func TestHomeConfigUnsafeHomeDirectoryIsRefused(t *testing.T) {
 	repo := newCommittedRepo(t)
 	home := os.Getenv("HOME")

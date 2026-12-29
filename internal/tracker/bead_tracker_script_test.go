@@ -15,7 +15,7 @@ import (
 // config get actor` names a different local user, while still refusing beads
 // held by a third actor (never blanket --force) and keeping standalone runs
 // unchanged, and that close sweeps the matching session handoffs.
-// @spec-ref: openspec/specs/lotan/payload/spec.md#Best-effort bead-close handoff cleanup in `bead_tracker.py`
+// @spec-ref: openspec/specs/lotan/payload/bundled-suites/spec.md#Best-effort bead-close handoff cleanup in `bead_tracker.py`
 func TestBeadTrackerHubLeaseActor(t *testing.T) {
 	script, err := filepath.Abs(filepath.Join("..", "..", ".lotan", "scripts", "bead_tracker.py"))
 	if err != nil {

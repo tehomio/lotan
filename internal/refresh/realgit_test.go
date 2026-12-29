@@ -134,7 +134,7 @@ func worker(cfg config.Config) Target {
 // -- worker targeted sync ----------------------------------------------------
 
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Phase 13 updates worker worktrees via targeted skill sync commits
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[refresh] paths` scopes targeted worker skill sync
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#`[refresh] paths` scopes targeted worker skill sync
 func TestRealSyncOnAPushedDirtyBranchCommitsOnlyTheChangedWatchedPaths(t *testing.T) {
 	requireGit(t)
 	cfg, origin := cloned(t)
@@ -373,7 +373,7 @@ func TestRealSyncThatCannotWriteTheWorktreeRollsTheBranchBack(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[refresh] paths` scopes targeted worker skill sync
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#`[refresh] paths` scopes targeted worker skill sync
 func TestRealCommitOutsideTheWatchedPathsMovesNothing(t *testing.T) {
 	requireGit(t)
 	cfg, origin := cloned(t)
@@ -388,7 +388,7 @@ func TestRealCommitOutsideTheWatchedPathsMovesNothing(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[refresh] paths` scopes targeted worker skill sync
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#`[refresh] paths` scopes targeted worker skill sync
 func TestRealSyncFollowsAnOverlayOnlyChange(t *testing.T) {
 	requireGit(t)
 	cfg, origin := cloned(t)

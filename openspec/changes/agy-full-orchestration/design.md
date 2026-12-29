@@ -316,14 +316,14 @@ All new and modified canonical requirements bind directly to live Go unit or Tie
 
 | Spec Ref | Bound Test(s) |
 | --- | --- |
-| `openspec/specs/lotan/payload/spec.md#User-scope Gemini plugin publishes all core skills and workflows` | `internal/adapters/skill_test.go`, `internal/install/gemini_test.go` |
-| `openspec/specs/lotan/payload/spec.md#Canonical Agy persona tool names, read-only enforcement, MCP grants, and Step protocol` | `internal/adapters/render_test.go`, `internal/adapters/user_agents_test.go`, `internal/personaaudit/audit_test.go` |
-| `openspec/specs/lotan/payload/spec.md#Bundled qa-breaker review persona with audited shell-review isolation` (MODIFIED) | `internal/itest/seam_isolation_test.go` (`IT-ISO-07`, updated), `internal/personaaudit/audit_test.go` |
-| `openspec/specs/lotan/configuration/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard` | `internal/config/load_test.go`, `internal/config/usage_test.go`, `internal/itest/seam_throttle_test.go` (`IT-THR-05`) |
-| `openspec/specs/lotan/configuration/spec.md#Fleet providers are bound by the tier ladder` (MODIFIED) | `internal/config/tiers_test.go` (updated), `internal/config/research_persona_test.go` (updated) |
+| `openspec/specs/lotan/payload/install-and-rendering/spec.md#User-scope Gemini plugin publishes all core skills and workflows` | `internal/adapters/skill_test.go`, `internal/install/gemini_test.go` |
+| `openspec/specs/lotan/payload/install-and-rendering/spec.md#Canonical Agy persona tool names, read-only enforcement, MCP grants, and Step protocol` | `internal/adapters/render_test.go`, `internal/adapters/user_agents_test.go`, `internal/personaaudit/audit_test.go` |
+| `openspec/specs/lotan/payload/bundled-suites/spec.md#Bundled qa-breaker review persona with audited shell-review isolation` (MODIFIED) | `internal/itest/seam_isolation_test.go` (`IT-ISO-07`, updated), `internal/personaaudit/audit_test.go` |
+| `openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard` | `internal/config/load_test.go`, `internal/config/usage_test.go`, `internal/itest/seam_throttle_test.go` (`IT-THR-05`) |
+| `openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Fleet providers are bound by the tier ladder` (MODIFIED) | `internal/config/tiers_test.go` (updated), `internal/config/research_persona_test.go` (updated) |
 | `openspec/specs/lotan/worker/spec.md#Multi-harness worker execution` (MODIFIED) | `internal/harness/agy_test.go`, `internal/scheduler/panemodel_harness_test.go` (updated) |
 | `openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness` | `internal/worker/acp_runner_test.go`, `internal/worker/steer_test.go`, `internal/scheduler/agy_acp_scheduler_test.go`, `internal/itest/seam_conductor_test.go` (`IT-COND-12`) |
 | `openspec/specs/lotan/worker/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt` | `internal/sandbox/agy_test.go`, `internal/itest/live/seam_sandbox_live_test.go` (`IT-LIVE-03`) |
 | `openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff` | `internal/conductor/agy_test.go`, `internal/cli/usage_wiring_test.go`, `internal/itest/seam_throttle_test.go` (`IT-THR-05`) |
-| `openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover` | `internal/subagent/broker_test.go`, `internal/subagent/mcp_test.go`, `internal/cli/subagent_cmd_test.go`, `internal/itest/seam_conductor_test.go` (`IT-COND-12`) |
-| `openspec/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run` | `internal/cli/worker_attach_cmd_test.go`, `internal/itest/seam_conductor_test.go` (`IT-COND-12`) |
+| `openspec/specs/lotan/cli/drains/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover` | `internal/subagent/broker_test.go`, `internal/subagent/mcp_test.go`, `internal/cli/subagent_cmd_test.go`, `internal/itest/seam_conductor_test.go` (`IT-COND-12`) |
+| `openspec/specs/lotan/cli/drains/spec.md#Operator worker inspection and interactive steering via lotan attach --run` | `internal/cli/worker_attach_cmd_test.go`, `internal/itest/seam_conductor_test.go` (`IT-COND-12`) |

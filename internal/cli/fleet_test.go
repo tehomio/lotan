@@ -113,7 +113,7 @@ func TestFleetNamedAndAmbientZellijClientsAreDistinct(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#The --multiplexer flag (R2)
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#The --multiplexer flag (R2)
 func TestMultiplexerFlagOverridesConfig(t *testing.T) {
 	herdrLayout := multiplexer.Layout{Grouped: true, WorkersPerTab: 3, TabsCloseWithLastWorker: true, TypesLaunchIntoShell: true}
 	for _, tc := range []struct {

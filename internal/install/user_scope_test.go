@@ -227,7 +227,7 @@ func TestUserInstallRetiresTheLegacyHomeRootCore(t *testing.T) {
 // retired even though the current payload changed that file: an upgrade from
 // v0.19.0 must leave no legacy-user-core finding for the health probe's
 // verify (lotan-3yyzy.19).
-// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope core, formula and rendered roots
+// @spec-ref: openspec/specs/lotan/payload/install-and-rendering/spec.md#User-scope core, formula and rendered roots
 // @spec-drift-reviewed: lotan-3yyzy.21
 func TestUserInstallRetiresAnOlderReleaseLegacyCopy(t *testing.T) {
 	home := consumerHome(t)

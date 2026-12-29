@@ -186,7 +186,7 @@ func TestHomeLegacyNonGitDirectoryIsRefusedWithoutOfferingAMigration(t *testing.
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Attended migration of legacy Lotan configuration and state
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Attended migration of legacy Lotan configuration and state
 func TestHomeLegacyLoadRefusesBeforeUsingAnyLayerOrCreatingAnything(t *testing.T) {
 	repo := newCommittedRepo(t)
 	home := os.Getenv("HOME")
@@ -537,7 +537,7 @@ func TestHomeLegacyAcquireDoesNotCreateALockInAnUnsafeStateDirectory(t *testing.
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#A local telemetry source needs a confirmed untracked layer
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#A local telemetry source needs a confirmed untracked layer
 func TestHomeLegacyValidateConfigSourceNeedsPositiveEvidenceAndPlainFiles(t *testing.T) {
 	t.Run("untracked regular file", func(t *testing.T) {
 		root := newGitRepo(t)

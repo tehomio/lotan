@@ -95,7 +95,7 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rolling 24h supervisor budgets and audited remediation verbs
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Trusted server `--supervisor-config` `[supervisor.budgets]` caps
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Trusted server `--supervisor-config` `[supervisor.budgets]` caps
 func TestParseSupervisorConfigBudgets(t *testing.T) {
 	cfg, err := ParseSupervisorConfig("")
 	if err != nil {
@@ -115,7 +115,7 @@ func TestParseSupervisorConfigBudgets(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Trusted server `--supervisor-config` `[supervisor.budgets]` caps
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Trusted server `--supervisor-config` `[supervisor.budgets]` caps
 func TestParseSupervisorConfigBudgetsRefusalsNameTheKeyWithoutEchoing(t *testing.T) {
 	for _, tc := range []struct{ doc, key, value string }{
 		{"[supervisor.budgets]\nmax_fix_beads_per_24h = -7\n", "supervisor.budgets.max_fix_beads_per_24h", "-7"},
@@ -1323,7 +1323,7 @@ check_keys = true
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Trusted server-side Vault policy, registry, allowlist, and pre-flight configuration
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Trusted server-side Vault policy, registry, allowlist, and pre-flight configuration
 func TestParseSupervisorConfigRefusesInvalidVaultPoliciesAndPreflight(t *testing.T) {
 	const baseVault = "[vault]\naddress = \"https://vault.example.internal\"\ntoken_file = \"/run/secrets/vault-token\"\n"
 	const baseAdapter = "[deploy.adapters.app]\ncommand = [\"/usr/local/bin/deploy\"]\n"

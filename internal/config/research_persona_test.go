@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worker research persona key
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Worker research persona key
 func TestResearchPersonaDefaultAndLayer(t *testing.T) {
 	isolateEnv(t)
 	if got := mustLoad(t, unrelatedCommitted).Worker.ResearchPersona; got != "architect" {
@@ -17,7 +17,7 @@ func TestResearchPersonaDefaultAndLayer(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worker research persona key
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Worker research persona key
 func TestResearchPersonaInvalidRefusedNamingKeyAndLayer(t *testing.T) {
 	for name, value := range map[string]string{
 		"empty":    "",
@@ -36,7 +36,7 @@ func TestResearchPersonaInvalidRefusedNamingKeyAndLayer(t *testing.T) {
 // The legacy usage.auth_key path names usage.auth_key and the layer that set
 // it, not usage.auth_keys.
 //
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Fleet providers are bound by the tier ladder
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Fleet providers are bound by the tier ladder
 func TestRetiredAntigravityGeminiAuthKeyIsRefusedWithMigration(t *testing.T) {
 	isolateEnv(t)
 	body := "[usage]\nauth_key = \"antigravity-gemini\"\n"

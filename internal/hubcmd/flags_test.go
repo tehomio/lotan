@@ -33,7 +33,7 @@ func resolveServe(t *testing.T, env map[string]string, args ...string) (ServeCon
 	return f.Resolve()
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan-server token` administration subcommands and serve flags
+// @spec-ref: openspec/specs/lotan/cli/supervisor/spec.md#`lotan-server token` administration subcommands and serve flags
 func TestServeFlagsDefaultsAndPrecedence(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -130,7 +130,7 @@ func TestServeFlagsRefuseAnInvalidServerForge(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan-server token` administration subcommands and serve flags
+// @spec-ref: openspec/specs/lotan/cli/supervisor/spec.md#`lotan-server token` administration subcommands and serve flags
 func TestServeFlagsRefusesInvalidValues(t *testing.T) {
 	for _, tc := range []struct {
 		name string

@@ -74,7 +74,7 @@ func promptTexts(t *testing.T, logPath string) []string {
 	return texts
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`agy` ACP driver semantics in `lotan supervisor run`
+// @spec-ref: openspec/specs/lotan/cli/supervisor/spec.md#`agy` ACP driver semantics in `lotan supervisor run`
 func TestAgyACPDriverRunsSessionAndMapsUpdates(t *testing.T) {
 	d, env, logPath := fakeACPDriver(t, func(c *AgyACPConfig) {
 		c.Model = "gemini-test"
@@ -172,7 +172,7 @@ func TestAgyACPDriverRunsSessionAndMapsUpdates(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`agy` ACP driver semantics in `lotan supervisor run`
+// @spec-ref: openspec/specs/lotan/cli/supervisor/spec.md#`agy` ACP driver semantics in `lotan supervisor run`
 func TestAgyACPDriverQueuesFollowUpsAndAbortCancels(t *testing.T) {
 	gate := filepath.Join(t.TempDir(), "gate")
 	if err := syscall.Mkfifo(gate, 0o600); err != nil {

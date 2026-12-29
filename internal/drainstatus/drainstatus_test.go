@@ -427,7 +427,7 @@ func TestMeasureTrackerDownFailsFirstReadSayingSo(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`drain status` is the CLI-owned drain measurement
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#`drain status` is the CLI-owned drain measurement
 func TestMeasureACloseoutKeepsAFinishedDrainActive(t *testing.T) {
 	tr := newTracker()
 	tr.root("E", "The epic")
@@ -556,7 +556,7 @@ func TestMeasureWedgedAndPostMergeEpicDrains(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#status and drain status surface active deploy authorization
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#status and drain status surface active deploy authorization
 // @spec-drift-reviewed: pr-784
 func TestDeployAuthSurfacesWhileActiveOrHeld(t *testing.T) {
 	now := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -733,7 +733,7 @@ func TestMeasureAppliesBlocksOnEpicsInsideTheTree(t *testing.T) {
 
 // A blocked one-bead drain labelled no-auto waits on its block, not on a
 // no-auto consent its drain entry already gave.
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`drain status` is the CLI-owned drain measurement
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#`drain status` is the CLI-owned drain measurement
 func TestIdleWaitReasonsNameABlockedOneBeadDrainBlocked(t *testing.T) {
 	tr := newTracker()
 	tr.f.Records["B2"] = beads.Bead("B2", "Held bead", beads.WithStatus("blocked"), beads.WithLabels([]string{"no-auto"}))

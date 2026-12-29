@@ -352,7 +352,7 @@ func TestDeployAdapterCarriesParentEpicAndRecordsTheApprovalAttestation(t *testi
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Local supervisor deploy source withholds `post-merge` deploy beads until integration lands
+// @spec-ref: openspec/specs/lotan/cli/supervisor/spec.md#Local supervisor deploy source withholds `post-merge` deploy beads until integration lands
 func TestDeployAdapterWithholdsPostMergeUntilCloseoutPostMerge(t *testing.T) {
 	repo := t.TempDir()
 	cfg := config.DefaultConfig(repo)
