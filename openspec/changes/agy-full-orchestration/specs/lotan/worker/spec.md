@@ -74,3 +74,14 @@ The scheduler SHALL support pluggable `HarnessAdapter` implementations for `pi`,
 - **WHEN** `[worker] harnesses = ["agy", "pi"]` and `[usage] auth_keys = ["agy-gemini", "anthropic"]`
 - **THEN** panes routed to `agy-gemini` launch `lotan worker --harness agy` using `[worker.profiles.agy]`, 4-layer `agy-tiers.toml` (`OrchestratorFloorForAgy`), `--process-per-session`, and `LOTAN_AGY_FAMILY=gemini`
 - **AND** panes routed to `anthropic` (e.g., when `agy-gemini` is halted or has less headroom) launch `lotan worker --harness pi` using `[worker.profiles.pi]`
+
+### Requirement: Conductor-side local multiplexer screen hashing for `PaneDigest`
+A `lotan loop` conductor answering `Request.pane_digest` SHALL, for each active non-lost run with a non-empty `pane_id`, first hash `state_digest` from `<StateRunDir>/worker-heartbeat.json` (when readable, matching `SpawnToken`, and non-empty) without calling `DumpScreen`. Otherwise, it SHALL fall back to `DumpScreen` on `herdr-core`, `tmux`, or `zellij`, discarding raw text immediately, and return an empty `sha256` only when neither source is available.
+
+#### Scenario: Conductor hashes ACP heartbeat `state_digest` first without calling `DumpScreen`
+- **WHEN** a conductor receives `Request.pane_digest` for an active run whose `worker-heartbeat.json` matches its `SpawnToken` and has a non-empty `state_digest` (including on a `headless` multiplexer)
+- **THEN** it returns `sha256` equal to the lowercase hex SHA-256 of `state_digest`, does not invoke `DumpScreen`, and returns only `run_id`, `pane_id`, `sha256`, and `pending_question`
+
+#### Scenario: Conductor hashes local multiplexer pane screen without exporting raw bytes
+- **WHEN** a conductor receives `Request.pane_digest` for an active run without a matching non-empty `state_digest`
+- **THEN** it reads the pane via `DumpScreen` on `herdr-core`, `tmux`, or `zellij` (discarding raw text after hashing), returns only `run_id`, `pane_id`, `sha256`, and `pending_question`, and returns an empty `sha256` only if the pane is lost/gone or the backend is `headless` with no matching ACP heartbeat
