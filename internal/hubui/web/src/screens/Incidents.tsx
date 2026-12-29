@@ -1030,7 +1030,9 @@ export function Incidents({ hubRepoId, repoName = "" }: { hubRepoId: string; rep
         if (!hubRepoId) return;
         try {
           const list = (await api.watcherRunners(signal)).runners ?? [];
-          setRunners(list.filter((r) => r.repoName === hubRepoId || (repoName !== "" && r.repoName === repoName)));
+          // A runner names its repository as configured; the hub repository id is its canonical lowercase owner/repo.
+          const names = new Set([hubRepoId, repoName].map((n) => n.trim().toLowerCase()).filter(Boolean));
+          setRunners(list.filter((r) => names.has(r.repoName.trim().toLowerCase())));
         } catch (err) {
           if (!isAbortError(err) && err instanceof ApiError && err.status === 404) {
             setRunners(null);

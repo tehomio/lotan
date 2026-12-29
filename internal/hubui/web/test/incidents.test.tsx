@@ -178,7 +178,7 @@ function stubIncidentHub(h: Partial<Hub> = {}) {
     checks: [check(), check({ checkRunId: "run-2", checkName: "qbittorrent_tunnel", status: "suppressed", consecutiveFailures: 0, incidentId: "", suppressedBy: "tevel-maint:vpn-swap", summary: "maintenance window" }), check({ checkRunId: "run-3", checkName: "disk_runway", status: "ok", consecutiveFailures: 0, incidentId: "", summary: "40 days of runway" })],
     incidents: [incident(), childIncident()],
     self: [],
-    runners: [runner(), runner({ clientId: "runner-other", repoName: "org/other", host: "elsewhere" })],
+    runners: [runner({ repoName: "Org/App" }), runner({ clientId: "runner-other", repoName: "org/other", host: "elsewhere" })],
     detail: detail(),
     posts: {},
     ...h,
