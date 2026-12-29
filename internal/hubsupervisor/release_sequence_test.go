@@ -23,7 +23,7 @@ import (
 // plan requires at that exact head, nothing leaves frozen without a person,
 // and no rollback of a release that is not the current soaking one.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One transition table for release plans and promotions
 func TestReleasePipelineRandomRouteSequencesKeepInvariants(t *testing.T) {
 	const sequences, steps = 12, 250
 	totalMerged, totalRollbacks := 0, 0

@@ -2,7 +2,7 @@ package hubversion
 
 import "testing"
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Leading-`v` normalization in hub version admission
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Leading-`v` normalization in hub version admission
 func TestCompareOrdersReleaseVersions(t *testing.T) {
 	cases := []struct {
 		a, b string
@@ -40,7 +40,7 @@ func TestCompareRejectsNonReleaseVersions(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Leading-`v` normalization in hub version admission
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Leading-`v` normalization in hub version admission
 func TestAdmits(t *testing.T) {
 	cases := []struct {
 		minimum, client string

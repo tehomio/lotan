@@ -694,7 +694,7 @@ func TestDeployBlanketAuthWaivesGuardrailsAndAttestsGrantProvenance(t *testing.T
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // @spec-drift-reviewed: lotan-r8fj3
 func TestDeployBlanketAuthNeverWaivesANeverUnattendedLabel(t *testing.T) {
 	auth := &BlanketDeployAuth{GrantID: "grant-nu", GrantedBy: "aaron", GrantedAt: testNow.Add(-time.Minute), NoExpiry: true}
@@ -718,7 +718,7 @@ func TestDeployBlanketAuthNeverWaivesANeverUnattendedLabel(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 func TestDeployBlanketAuthNeverSettlesANeedsHumanOrNeedsSpecBead(t *testing.T) {
 	auth := &BlanketDeployAuth{GrantID: "grant-nh", GrantedBy: "aaron", GrantedAt: testNow.Add(-time.Minute), NoExpiry: true}
 	for _, label := range []string{"needs-human", "Needs-Spec", "needs-human:yes"} {
@@ -737,7 +737,7 @@ func TestDeployBlanketAuthNeverSettlesANeedsHumanOrNeedsSpecBead(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 func TestDeployRechecksTheGrantBeforeDispatchingACardSettledUnderIt(t *testing.T) {
 	auth := &BlanketDeployAuth{GrantID: "grant-re", GrantedBy: "aaron", GrantedAt: testNow.Add(-time.Minute), NoExpiry: true}
 	revoked := *auth

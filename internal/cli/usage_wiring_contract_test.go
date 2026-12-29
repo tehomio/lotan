@@ -14,7 +14,7 @@ import (
 
 const contractNoticePrefix = "usage throttle: subscription account"
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#The readability notice names the account's effect
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#The readability notice names the account's effect
 func TestWiringEpisodeNoticeText(t *testing.T) {
 	var all []string
 

@@ -352,7 +352,7 @@ func TestDeployRefusesDangerousCardNoPersonApproved(t *testing.T) {
 // deploy-failed wake classifies sev1; one refused before it ran only holds up
 // the release (sev2).
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 // @spec-drift-reviewed: lotan-rshqo (owner-only decisions joining needs-you leave this deploy-failed severity unchanged; new behavior pinned elsewhere)
 func TestDeployFailedWakeTagsWhatIsAtRisk(t *testing.T) {
 	cases := []struct {

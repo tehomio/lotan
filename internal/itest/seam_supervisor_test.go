@@ -569,7 +569,7 @@ func TestITSup04HubBridgeAttachAndShutdown(t *testing.T) {
 		ID:       "IT-SUP-04",
 		Boundary: "supervisor",
 		SpecRefs: []string{
-			"openspec/specs/lotan/web/spec.md#Hub gRPC `SupervisorConnect` relay and per-supervisor HTTP+SSE API",
+			"openspec/specs/lotan/web/hub-api-and-auth/spec.md#Hub gRPC `SupervisorConnect` relay and per-supervisor HTTP+SSE API",
 			"openspec/specs/lotan/cli/supervisor/spec.md#`lotan supervisor run` runs the managed supervisor runtime",
 			"openspec/specs/lotan/cli/supervisor/spec.md#`lotan supervisor attach` attaches a local TUI to a running supervisor",
 			"openspec/specs/lotan/cli/release/spec.md#`lotan supervisor unblock` read-only inspection and `lotan supervisor self-release run` explicit trigger",
@@ -767,7 +767,7 @@ func TestITSup02DeployScopeAndApproval(t *testing.T) {
 		Boundary: "supervisor",
 		SpecRefs: []string{
 			"openspec/specs/lotan/cli/release/spec.md#Durable approval decisions across `supervisor run`, `attach`, and `self-release run`",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence",
+			"openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence",
 		},
 		Invariant:      "isolation:deploy-active-drain-scope",
 		RegressionBead: "lotan-bne0",
@@ -2682,9 +2682,9 @@ func TestITSup10SecurityPluginStandaloneTriageAndCLI(t *testing.T) {
 			"openspec/specs/lotan/cli/supervisor/spec.md#Built-in supervisor security plugin verb",
 			"openspec/specs/lotan/cli/supervisor/spec.md#Top-level lotan security CLI subcommands",
 			"openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Local-only supervisor security configuration",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted SecurityFlow dual-source ingestion",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Zero-echo secret-leak containment",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Periodic opt-in AppSec audits and read-only security HTTP/SSE routes",
+			"openspec/specs/lotan/supervisor-server-actions/security-and-vault/spec.md#Server-hosted SecurityFlow dual-source ingestion",
+			"openspec/specs/lotan/supervisor-server-actions/security-and-vault/spec.md#Zero-echo secret-leak containment",
+			"openspec/specs/lotan/supervisor-server-actions/security-and-vault/spec.md#Periodic opt-in AppSec audits and read-only security HTTP/SSE routes",
 			"openspec/specs/lotan/testing/spec.md#Security integration journeys and sealed manifests",
 		},
 	})

@@ -177,7 +177,7 @@ func TestInsideIsTerminalIDPresence(t *testing.T) {
 	assertHerdrCore(t, "HomePaneID outside", err)
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#herdr-core worker terminals
+// @spec-ref: openspec/specs/lotan/worker/multiplexer/spec.md#herdr-core worker terminals
 func TestNewPaneStartsDetachedLabelledTerminal(t *testing.T) {
 	f := NewFakeHC()
 	home := f.AddTerminal("home", map[string]string{LabelFleet: "alpha"})
@@ -239,7 +239,7 @@ func TestNewPaneStartsDetachedLabelledTerminal(t *testing.T) {
 	assertHerdrCore(t, "NewPane with a newline in the title", err)
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#herdr-core herdr-app layout
+// @spec-ref: openspec/specs/lotan/worker/multiplexer/spec.md#herdr-core herdr-app layout
 func TestNewPaneCopiesHomeHerdrSpace(t *testing.T) {
 	f := NewFakeHC()
 	home := f.AddTerminal("home", map[string]string{LabelFleet: "alpha", LabelSpace: "spe9", LabelTab: "tbHOME"})
@@ -384,7 +384,7 @@ func TestPendingTabAppearsUntilFirstTerminalAndVanishesWithLast(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#herdr-core worker titles survive a scheduler restart
+// @spec-ref: openspec/specs/lotan/worker/multiplexer/spec.md#herdr-core worker titles survive a scheduler restart
 func TestSnapshotReadsTabNameAndTitleAfterRestart(t *testing.T) {
 	f := NewFakeHC()
 	home := f.AddTerminal("home", map[string]string{LabelFleet: "alpha"})
@@ -446,7 +446,7 @@ func TestTabIDsAreNotDecimal(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#herdr-core finished and gone terminals
+// @spec-ref: openspec/specs/lotan/worker/multiplexer/spec.md#herdr-core finished and gone terminals
 func TestSnapshotIgnoresFinishedTerminals(t *testing.T) {
 	f := NewFakeHC()
 	c := newClient(f, headlessEnv())
@@ -492,7 +492,7 @@ func TestSnapshotIgnoresFinishedTerminals(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#herdr-core release, adoption and server identity
+// @spec-ref: openspec/specs/lotan/worker/multiplexer/spec.md#herdr-core release, adoption and server identity
 func TestClosePaneKillsAndRemovesTerminal(t *testing.T) {
 	f := NewFakeHC()
 	home := f.AddTerminal("home", map[string]string{LabelFleet: "alpha"})
@@ -550,7 +550,7 @@ func callsAfter(f *FakeHC, call []string) [][]string {
 	return nil
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#herdr-core fleet identity
+// @spec-ref: openspec/specs/lotan/worker/multiplexer/spec.md#herdr-core fleet identity
 func TestRenameHomeWritesFleetAndAttentionLabels(t *testing.T) {
 	f := NewFakeHC()
 	home := f.AddTerminal("home", map[string]string{LabelFleet: "alpha"})
@@ -648,7 +648,7 @@ func TestHomeWithoutFleetLabelHasEmptyHomeName(t *testing.T) {
 // TestWorkersAreLabelledLotanAndLegacyTerminalsAreNotAdopted: a worker of a
 // lotan.fleet home carries lotan.* labels only, and a terminal carrying only
 // the pre-Lotan shachar.* labels is not a fleet terminal.
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Multiplexer labels, worktree sweep namespaces, and OS runtime wrappers
+// @spec-ref: openspec/specs/lotan/worker/multiplexer/spec.md#Multiplexer labels, worktree sweep namespaces, and OS runtime wrappers
 func TestWorkersAreLabelledLotanAndLegacyTerminalsAreNotAdopted(t *testing.T) {
 	f := NewFakeHC()
 	home := f.AddTerminal("home", map[string]string{LabelFleet: "alpha"})
@@ -691,7 +691,7 @@ func TestWorkersAreLabelledLotanAndLegacyTerminalsAreNotAdopted(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#herdr-core release, adoption and server identity
+// @spec-ref: openspec/specs/lotan/worker/multiplexer/spec.md#herdr-core release, adoption and server identity
 func TestAdoptionSeesOnlyFleetTerminalsWithBead(t *testing.T) {
 	f := NewFakeHC()
 	home := f.AddTerminal("home", map[string]string{LabelFleet: "alpha"})
@@ -724,7 +724,7 @@ func TestAdoptionSeesOnlyFleetTerminalsWithBead(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#herdr-core release, adoption and server identity
+// @spec-ref: openspec/specs/lotan/worker/multiplexer/spec.md#herdr-core release, adoption and server identity
 func TestServerInstanceChangesWithCoreRestart(t *testing.T) {
 	f := NewFakeHC()
 	c := newClient(f, headlessEnv())
@@ -755,7 +755,7 @@ func TestServerInstanceChangesWithCoreRestart(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#herdr-core finished and gone terminals
+// @spec-ref: openspec/specs/lotan/worker/multiplexer/spec.md#herdr-core finished and gone terminals
 func TestDumpScreenOfGoneTerminalIsEmpty(t *testing.T) {
 	f := NewFakeHC()
 	home := f.AddTerminal("home", map[string]string{LabelFleet: "alpha"})
@@ -794,7 +794,7 @@ func TestWriteCharsUsesHCSend(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#herdr-core worker tab naming and lifetime
+// @spec-ref: openspec/specs/lotan/worker/multiplexer/spec.md#herdr-core worker tab naming and lifetime
 func TestTabNamingSkippedSilentlyWithoutHerdrAppWindow(t *testing.T) {
 	f := NewFakeHC()
 	home := f.AddTerminal("home", map[string]string{LabelFleet: "alpha"})
@@ -1037,7 +1037,7 @@ func TestNewPaneAfterRenameHomeLabelsTheRenamedFleet(t *testing.T) {
 // WriteChars types only into a terminal carrying a non-empty lotan.fleet
 // (a worker or a fleet home) or lotan.supervisor, read immediately before the send, and sends to
 // the address that read returned.
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Deduped non-destructive soft-refresh pane brief
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Deduped non-destructive soft-refresh pane brief
 func TestWriteCharsRefusesTerminalsOutsideAnyFleet(t *testing.T) {
 	for _, labels := range []map[string]string{
 		nil,
@@ -1077,7 +1077,7 @@ func TestWriteCharsRefusesTerminalsOutsideAnyFleet(t *testing.T) {
 
 // A terminal an operator's supervisor runs in is typed into once labelled
 // lotan.supervisor by SetSupervisorLabel, and refused again once cleared.
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Deduped non-destructive soft-refresh pane brief
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Deduped non-destructive soft-refresh pane brief
 func TestWriteCharsAllowsSupervisorLabelledTerminal(t *testing.T) {
 	f := NewFakeHC()
 	sup := f.AddTerminal("sup", nil)
@@ -1104,7 +1104,7 @@ func TestWriteCharsAllowsSupervisorLabelledTerminal(t *testing.T) {
 	assertHerdrCore(t, "SetSupervisorLabel newline", c.SetSupervisorLabel(sup, "a\nb"))
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Interactive supervisor pane launch and close on `herdr-core`
+// @spec-ref: openspec/specs/lotan/worker/multiplexer/spec.md#Interactive supervisor pane launch and close on `herdr-core`
 func TestLaunchSupervisorStartsLabelledDetachedTerminal(t *testing.T) {
 	f := NewFakeHC()
 	c := newClient(f, headlessEnv())
@@ -1148,7 +1148,7 @@ func TestSupervisorLiveIsTrueOnlyForRunningTerminals(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Interactive supervisor pane launch and close on `herdr-core`
+// @spec-ref: openspec/specs/lotan/worker/multiplexer/spec.md#Interactive supervisor pane launch and close on `herdr-core`
 func TestCloseSupervisorClosesLabelledAndRefusesForeign(t *testing.T) {
 	f := NewFakeHC()
 	c := newClient(f, headlessEnv())

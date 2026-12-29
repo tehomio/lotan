@@ -38,7 +38,7 @@ describe("api", () => {
     expect(JSON.parse(String(init?.body))).toEqual({ run: "r1", questionId: "q1", text: "yes" });
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
   it("wires the client, supervisor and shared-drain controls to the hub routes", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
@@ -73,7 +73,7 @@ describe("api", () => {
     ]);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   // @spec-drift-reviewed: lotan-rshqo (owner-only decisions joining needs-you leave this answer-route call unchanged; new behavior pinned elsewhere)
   it("posts an escalation answer to its answer route", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
@@ -87,7 +87,7 @@ describe("api", () => {
     expect(JSON.parse(String(init?.body))).toEqual({ text: "replacement is on the way" });
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   it("reads a supervisor's runtime, as null before its first push (404) or while offline (409)", async () => {
     const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
     const fetchMock = vi

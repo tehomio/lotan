@@ -32,8 +32,8 @@ func setPersonHold(t *testing.T, g *rcRig, release, deploy bool) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Held time is not counted and a resume restarts a failed rollback
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 // The time a person holds the rollback does not count towards its merge
 // wait: after an hour's hold, one passing merge error is waited out.
 func TestReleaseControlDoesNotCountHeldTimeAgainstTheRollback(t *testing.T) {
@@ -69,8 +69,8 @@ func TestReleaseControlDoesNotCountHeldTimeAgainstTheRollback(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Held time is not counted and a resume restarts a failed rollback
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A failed release retries at most twice before a human decides
 // A person's resume of a run whose rollback failed restarts the rollback,
 // not the failed soak: the same revert merges and is verified.
 func TestReleaseControlResumeRestartsAFailedRollback(t *testing.T) {
@@ -104,8 +104,8 @@ func TestReleaseControlResumeRestartsAFailedRollback(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Held time is not counted and a resume restarts a failed rollback
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 // The time a person holds the rollout does not count towards its merge
 // wait either: after an hour's hold, one passing merge error is waited out.
 func TestReleaseControlDoesNotCountHeldTimeAgainstTheRollout(t *testing.T) {
@@ -140,8 +140,8 @@ func TestReleaseControlDoesNotCountHeldTimeAgainstTheRollout(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Held time is not counted and a resume restarts a failed rollback
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A failed release retries at most twice before a human decides
 // A resumed rollback whose revert merged but whose hub never went back is
 // verified again from the resume: the merged revert is not merged again and
 // the hub gets a fresh verify window.
@@ -204,8 +204,8 @@ func stripRaised(t *testing.T, g *rcRig, runID string, attempt int) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A lost card is rebuilt and the wait for Flux is bounded
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A stopped release run always has a card
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A lost card is rebuilt and the wait for Flux is bounded
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A stopped release run always has a card
 // A run stopped for a person without a stored card (the hub stopped
 // between storing the run and raising it) gets its card built from its
 // stored state, once, with the lost card's dedup key.
@@ -261,9 +261,9 @@ func TestReleaseControlRaisesALostNeedsHumanCardFromStoredState(t *testing.T) {
 // rollout companion.
 const fluxControl = `{"items":[{"pr":10,"epic":"lotan-x1","coupling":"none"}],"databaseRollback":"proven"}`
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A lost card is rebuilt and the wait for Flux is bounded
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A stopped release run always has a card
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A lost card is rebuilt and the wait for Flux is bounded
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A stopped release run always has a card
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 // The run waits for Flux's pull request of its tag for at most
 // ReleaseMergeWaitTimeout, not counting time a person held it, and then
 // stops for a person with a card.
@@ -302,8 +302,8 @@ func TestReleaseControlStopsWhenFluxOpensNoPullRequest(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Held time is not counted and a resume restarts a failed rollback
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A failed release retries at most twice before a human decides
 // A run still stored rolling back after its rollback failed (the hub
 // stopped before it stored the run) was not resumed by a person: the
 // failure is recorded and the run stops for a person, the rollback is not
@@ -350,7 +350,7 @@ func TestReleaseControlDoesNotRestartAFailedRollbackWithoutAResume(t *testing.T)
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Held time is not counted and a resume restarts a failed rollback
 // P2-2: A person's resume of a failed rollback is not lost when AcquireReleaseStepLock
 // bumps updated_at before a crash, nor when restartRollback hits a transient store error.
 func TestReleaseControlRollbackResumeSurvivesLockAndStoreError(t *testing.T) {
@@ -475,8 +475,8 @@ func TestReleaseControlRollbackResumeSurvivesLockAndStoreError(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin can always leave a release run, plan or freeze
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#An admin can always leave a release run, plan or freeze
 // P3-2: A failed forward step whose HandledAt was lost (crash right after saveRun)
 // is restarted on admin Resume instead of re-handling the same failure.
 func TestReleaseControlResumeRestartsForwardStepWhenHandledAtMissing(t *testing.T) {
@@ -511,8 +511,8 @@ func TestReleaseControlResumeRestartsForwardStepWhenHandledAtMissing(t *testing.
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 // N1: A resumed rollout step keeps its RolloutPR, PreviousVersion and merge
 // record across resume: Flux PR and staged-monorepo pin PR are not searched
 // only among open PRs after merging, rollback is still offered on a later
@@ -665,7 +665,7 @@ func TestReleaseControlResumeKeepsRolloutMergeAndPreviousVersion(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Persisted release runs that survive restarts
 // N1: A soak that stopped for missing data (OutcomeEscalate) clears the stored
 // escalate result on resume so the soak runs fresh instead of failing at once.
 func TestReleaseControlResumeClearsSoakEscalateOutcome(t *testing.T) {
@@ -731,8 +731,8 @@ func TestReleaseControlResumeClearsSoakEscalateOutcome(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 // R1: A closed, never-merged Flux rollout PR is dropped on resume so the run
 // picks the new open Flux PR instead of looping on the closed one.
 func TestReleaseControlResumeReplacesClosedUnmergedFluxRolloutPR(t *testing.T) {
@@ -776,8 +776,8 @@ func TestReleaseControlResumeReplacesClosedUnmergedFluxRolloutPR(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 // R1 (zaphon): After a failed deploy of pin PR #20 with unproven DB rollback,
 // opening a newer pin PR #21 of the same version and resuming takes #21 and
 // notes the replacement in the run, while keeping the superseded merge counted
@@ -862,7 +862,7 @@ func TestReleaseControlResumeTakesNewerPinPRAfterFailedDeploy(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Persisted release runs that survive restarts
 // R2: After a soak stops for a person and the hub restarts on the same version
 // before resume, the resumed soak checks version and health once and uses the
 // current process as the new restart reference instead of rolling back.
@@ -1004,7 +1004,7 @@ func TestReleaseControlResumeSoakUsesCurrentProcessAfterHubRestart(t *testing.T)
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Held time is not counted and a resume restarts a failed rollback
 // R7: After Resume restarts a failed rollback and the restarted revert fails
 // again, the run returns to needs_human with a rollback-failed stop, and no
 // further revert or merge happens without a second Resume, including after a

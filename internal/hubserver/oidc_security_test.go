@@ -95,7 +95,7 @@ func (h *oidcHub) approvalStatus(id string) string {
 	return a.Status
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Human roles are denied by default
 func TestOIDCSecurityReadsAreViewerTheAuditIsOperatorAndRotateIsAdmin(t *testing.T) {
 	h, rot, _, _ := securityOIDCHub(t)
 	vic := h.session(hostA, viewer)
@@ -148,7 +148,7 @@ func TestOIDCSecurityReadsAreViewerTheAuditIsOperatorAndRotateIsAdmin(t *testing
 }
 
 // @spec-drift-reviewed: supervisor-release-control
-// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Dangerous actions need a recent sign-in
 func TestOIDCStaleAdminMustReauthenticateToRotateACredential(t *testing.T) {
 	h, rot, _, _ := securityOIDCHub(t)
 	admin := h.session(hostA, boss)
@@ -211,7 +211,7 @@ func TestOIDCStaleAdminMustReauthenticateToSeedVault(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Dangerous actions need a recent sign-in
 func TestOIDCApprovingASecurityCardIsAdminOnlyWithARecentSignIn(t *testing.T) {
 	h, rot, _, prs := securityOIDCHub(t)
 	op := h.session(hostA, ada)
@@ -293,7 +293,7 @@ func TestOIDCAuditRowsCarryNoRawPathRepo(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Cookie-authenticated changes are bound to an allowed origin
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Cookie-authenticated changes are bound to an allowed origin
 func TestOIDCSecurityIngestWithoutWebhooksIsBoundToAnAllowedOrigin(t *testing.T) {
 	h, _, _, _ := securityOIDCHub(t)
 	admin := h.session(hostA, boss)
@@ -318,7 +318,7 @@ func TestOIDCSecurityIngestWithoutWebhooksIsBoundToAnAllowedOrigin(t *testing.T)
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Human roles are denied by default
 func TestOIDCViewerAndOperatorSecurityIngestIsARoleDenial(t *testing.T) {
 	h, _, _, _ := securityOIDCHub(t)
 	ingest := "/api/v1/security/ingest/ci?format=generic&hub_repo_id=" + url.QueryEscape(actionRepo)

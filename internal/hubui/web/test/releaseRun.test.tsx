@@ -1,4 +1,4 @@
-// @spec-ref: openspec/specs/lotan/web/spec.md#The Releases tab shows the running release
+// @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#The Releases tab shows the running release
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HubContext, initialHubState, type HubState } from "../src/hub";

@@ -17,7 +17,7 @@ import (
 // reader honours it in place of the layers it cannot open, whether bwrap hides
 // ~/.lotan behind an empty tmpfs or seatbelt denies the reads.
 // @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Tracker identity comes from user-level layers and bd metadata
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Consumer worker panes run on the user-level asset roots
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Consumer worker panes run on the user-level asset roots
 func TestSandboxedPaneResolvesTheLaunchersTrackerIdentity(t *testing.T) {
 	isolateEnvironment(t)
 	home, err := filepath.EvalSymlinks(t.TempDir())

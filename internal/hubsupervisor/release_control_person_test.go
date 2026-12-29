@@ -64,7 +64,7 @@ func (g *rcRig) ticks(t *testing.T, n int) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The release control document is attached to a plan through the hub
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#The release control document is attached to a plan through the hub
 // A patch plan's contents are bound without a person only when every item
 // is in the plan, scores patch and carries no needs-human label; anything
 // else opens the contents card.
@@ -111,7 +111,7 @@ func TestReleaseControlBindsAPatchPlanWithoutACardOnlyForItsOwnUnguardedPatchIte
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The release control document is attached to a plan through the hub
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#The release control document is attached to a plan through the hub
 // A person's rejection of a patch plan's contents card stays final: lifting
 // the label that opened the card does not bind the plan without a person.
 func TestReleaseControlNeverBindsAPatchPlanWhoseContentsAPersonRejected(t *testing.T) {
@@ -147,7 +147,7 @@ func TestReleaseControlNeverBindsAPatchPlanWhoseContentsAPersonRejected(t *testi
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A person's hold, freeze or ownership stops every release action
 // @spec-drift-reviewed: lotan-cxpa7.25
 // What a person decides while a run merges its planned pull requests is
 // read again before the next merge: the run merges nothing more.
@@ -185,7 +185,7 @@ func TestReleaseControlMergesNoFurtherPlannedPRAfterAPersonSaysNo(t *testing.T) 
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A person's hold, freeze or ownership stops every release action
 // A person's release hold on the released repository, a frozen plan or an
 // admin's ownership stops the rollout, an operator dispatch and the fleet
 // update the run was about to make.
@@ -254,7 +254,7 @@ func cmpOr(a, b string) string {
 	return b
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A person's hold, freeze or ownership stops every release action
 // An admin who took over to repair production by hand keeps the hub's
 // revert out: the rollback waits, asks, and runs once the release returns.
 func TestReleaseControlOpensNoRevertWhileAnAdminOwnsTheRelease(t *testing.T) {

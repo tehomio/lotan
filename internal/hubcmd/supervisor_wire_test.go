@@ -33,7 +33,7 @@ func (r repoLookup) GetRepo(context.Context, string) (hubstore.Repo, error) { re
 const guardedRepoConfig = "[guardrails]\nnever_unattended = [\"secrets\"]\n" +
 	"[repos.\"org/lib\".guardrails]\nnever_unattended = [\"security-review\"]\n"
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // neverUnattendedFor returns a failed repository lookup instead of the
 // top-level tokens alone, and both layers of tokens once the lookup succeeds.
 func TestNeverUnattendedForFailsClosedOnARepositoryLookupError(t *testing.T) {
@@ -72,7 +72,7 @@ func (r *countingRunner) Run(argv []string, _ process.Options) (process.CommandR
 	return process.CommandResult{Argv: argv}, nil
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // A blanket-settled deploy of a bead carrying a repository-scoped
 // never_unattended token never runs under the grant when the repository's
 // tokens cannot be resolved.

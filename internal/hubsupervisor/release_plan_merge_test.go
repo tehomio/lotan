@@ -34,7 +34,7 @@ func lastAudit(t *testing.T, st hubstore.Store, action string) hubstore.AuditEnt
 	return rows[len(rows)-1]
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release Please merge approval cards and fail-closed server execution
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Release Please merge approval cards and fail-closed server execution
 // @spec-drift-reviewed: lotan-cxpa7.14
 func TestReleasePRsApprovedPlanReplacesTheMergeCard(t *testing.T) {
 	st := newStore(t)
@@ -72,7 +72,7 @@ func TestReleasePRsApprovedPlanReplacesTheMergeCard(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side Release Please PR lifecycle manager
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Server-side Release Please PR lifecycle manager
 // @spec-drift-reviewed: lotan-cxpa7.14
 func TestReleasePRsRunHoldAdmitsOnlyItsOwnRunsReleasePR(t *testing.T) {
 	ctx := context.Background()
@@ -133,7 +133,7 @@ func TestReleasePRsRunHoldAdmitsOnlyItsOwnRunsReleasePR(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
 func TestBranchSyncFilesConflictBeadsForPlannedPRsThenEscalates(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
@@ -194,7 +194,7 @@ func TestBranchSyncFilesConflictBeadsForPlannedPRsThenEscalates(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
 func TestReleaseReviewFailureFilesOneFixBeadPerHead(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
@@ -227,7 +227,7 @@ func TestReleaseReviewFailureFilesOneFixBeadPerHead(t *testing.T) {
 
 // The run's own major release PR passes its run's hold and raises its
 // release-pr-merge card instead of merging on the plan's authority.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release Please merge approval cards and fail-closed server execution
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Release Please merge approval cards and fail-closed server execution
 func TestReleasePRsRunsMajorReleasePRRaisesItsCardThroughItsOwnHold(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
@@ -249,7 +249,7 @@ func TestReleasePRsRunsMajorReleasePRRaisesItsCardThroughItsOwnHold(t *testing.T
 
 // A conflict that its bead resolved does not count toward the escalation: a
 // new conflict starts at try 1 with a fresh, uniquely labelled bead.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
 func TestBranchSyncResolvedConflictsDoNotCountTowardEscalation(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
@@ -325,7 +325,7 @@ func newConflictSyncer(st hubstore.Store, f *fakeSyncForge, plan *releasetrain.P
 
 // A plan whose approval no longer stands gets no conflict bead: its
 // capability PR is held like any other and its conflict wakes a person.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
 func TestBranchSyncFilesNoConflictBeadOnceTheApprovalNoLongerStands(t *testing.T) {
 	st := newStore(t)
 	tracker, relay := newFakeDoltTracker("r1"), &supervisorflows.FakeRelay{}
@@ -346,7 +346,7 @@ func TestBranchSyncFilesNoConflictBeadOnceTheApprovalNoLongerStands(t *testing.T
 // A drain that fails is retried on the next tick for the same bead; the
 // try is counted only once it drained, and a drained bead that is still
 // open is never drained again.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
 func TestBranchSyncRetriesAFailedConflictBeadDrain(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
@@ -395,7 +395,7 @@ func TestBranchSyncRetriesAFailedConflictBeadDrain(t *testing.T) {
 
 // A release-pr-merge card raised before the run reached its release step is
 // withdrawn when the plan merges the PR.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release Please merge approval cards and fail-closed server execution
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Release Please merge approval cards and fail-closed server execution
 func TestReleasePRsPlanMergeWithdrawsAnEarlierCard(t *testing.T) {
 	st := newStore(t)
 	f := &fakeReleaseForge{open: []supervisorforge.PRSummary{rpPR(2, "0.2.0")}}

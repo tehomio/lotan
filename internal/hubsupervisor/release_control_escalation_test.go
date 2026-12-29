@@ -98,7 +98,7 @@ func (x *rcHost) closedFor(id string) string {
 // open (answered) while the run still needs the human, and closes as
 // cause_gone, forgetting the answer, once a person resumed the run and it
 // released.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run's escalations close once the run moves on
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run's escalations close once the run moves on
 // @spec-drift-reviewed: lotan-cxpa7.21
 func TestAReleaseRunsSev1ClosesOnceAPersonResumesItAndItReleases(t *testing.T) {
 	ctx := context.Background()
@@ -148,7 +148,7 @@ func TestAReleaseRunsSev1ClosesOnceAPersonResumesItAndItReleases(t *testing.T) {
 // TestAReleaseRunsFreezeStaysOpenUntilItsNextAttemptStarts pins the freeze
 // sev1 of a run that failed after its rollout: it stays open while the run
 // rolls back and waits for its fix, and closes once the next attempt starts.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run's escalations close once the run moves on
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run's escalations close once the run moves on
 func TestAReleaseRunsFreezeStaysOpenUntilItsNextAttemptStarts(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -188,7 +188,7 @@ func TestAReleaseRunsFreezeStaysOpenUntilItsNextAttemptStarts(t *testing.T) {
 // TestAnOperatorStepsConfirmCardClosesOnceAPersonConfirmsIt pins the sev1 of
 // an operator step that waits for a person: open while it waits, closed once
 // a person confirmed the step.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run's escalations close once the run moves on
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run's escalations close once the run moves on
 func TestAnOperatorStepsConfirmCardClosesOnceAPersonConfirmsIt(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"prod/moloch","after":"merge"}],"databaseRollback"`, 1))
@@ -219,7 +219,7 @@ func TestAnOperatorStepsConfirmCardClosesOnceAPersonConfirmsIt(t *testing.T) {
 // no fix in time: a fix pull request closes it, and once that pull request
 // closes unmerged the run again waits for a diagnosis, so the escalation is
 // open again.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run's escalations close once the run moves on
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run's escalations close once the run moves on
 func TestAReleaseRunsMissingDiagnosisReopensOnceItsFixPRClosesUnmerged(t *testing.T) {
 	g := newRCRig(t, lotanControl)
 	run := g.attach(t)

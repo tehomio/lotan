@@ -434,7 +434,7 @@ func TestITTrust03WorktreeContainment(t *testing.T) {
 		ID:       "IT-TRUST-03",
 		Boundary: "trust",
 		SpecRefs: []string{
-			"openspec/specs/lotan/worker/spec.md#Local `worktree.copy_paths` enforces source containment inside the repository root",
+			"openspec/specs/lotan/worker/isolation/spec.md#Local `worktree.copy_paths` enforces source containment inside the repository root",
 			"openspec/specs/lotan/configuration/core-and-layers/spec.md#Committed `[prompts]` patterns and `[worktree]` ref/branch templates stay repo-contained and safe",
 		},
 		RegressionBead: "lotan-ffta.1",
@@ -845,9 +845,9 @@ func TestITTrust04SandboxAndPAT(t *testing.T) {
 		ID:       "IT-TRUST-04",
 		Boundary: "trust",
 		SpecRefs: []string{
-			"openspec/specs/lotan/worker/spec.md#Pluggable OS sandbox wrapper",
-			"openspec/specs/lotan/worker/spec.md#Private home root and expanded credential confinement",
-			"openspec/specs/lotan/worker/spec.md#Cross-platform proxy-only sandbox network relay",
+			"openspec/specs/lotan/worker/isolation/spec.md#Pluggable OS sandbox wrapper",
+			"openspec/specs/lotan/worker/isolation/spec.md#Private home root and expanded credential confinement",
+			"openspec/specs/lotan/worker/isolation/spec.md#Cross-platform proxy-only sandbox network relay",
 			"openspec/specs/lotan/configuration/core-and-layers/spec.md#Sandbox proxy URL and credential opt-in configuration",
 			"openspec/specs/lotan/forge/spec.md#Supervisor merge and write operations are isolated in `internal/supervisorforge`",
 			// The sandbox-network-isolation change's ADDED requirement

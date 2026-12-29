@@ -145,7 +145,7 @@ func TestDeployAuthRefusalsExitTwoAndWriteNothing(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-pane lotan-deploy enforces live blanket deploy authorization and deploy_hold
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Worker-pane lotan-deploy enforces live blanket deploy authorization and deploy_hold
 func TestDeployAuthWorkerPaneMayInspectButNotMutate(t *testing.T) {
 	deployAuthEnv(t, deployAuthT0)
 	opts := drainOptions(t, "")

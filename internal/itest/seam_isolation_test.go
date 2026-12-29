@@ -236,7 +236,7 @@ func TestITIsoFleetsNeverCrossAdopt(t *testing.T) {
 		Boundary: "isolation",
 		SpecRefs: []string{
 			"openspec/specs/lotan/cli/core/spec.md#Repository registry (`~/.lotan/repos.json`) and target resolution",
-			"openspec/specs/lotan/worker/spec.md#Worker pane title and adoption (R6)",
+			"openspec/specs/lotan/worker/multiplexer/spec.md#Worker pane title and adoption (R6)",
 		},
 		Invariant:      "isolation:multi-repo-fleet",
 		RegressionBead: "lotan-may",
@@ -342,7 +342,7 @@ func TestITIsoHerdrSpace(t *testing.T) {
 		ID:       "IT-ISO-02",
 		Boundary: "isolation",
 		SpecRefs: []string{
-			"openspec/specs/lotan/worker/spec.md#Home anchor and domain hint (R5)",
+			"openspec/specs/lotan/worker/multiplexer/spec.md#Home anchor and domain hint (R5)",
 			"openspec/specs/lotan/cli/supervisor/spec.md#Managed interactive supervisor lifecycle (`lotan supervisor start|stop|status|attach`)",
 		},
 		RegressionBead: "lotan-mmas",

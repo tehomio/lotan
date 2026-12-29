@@ -125,8 +125,8 @@ func TestITHubFollowerWorkerMovesWithFleetTarget(t *testing.T) {
 		ID:       "IT-HUB-24",
 		Boundary: "hub",
 		SpecRefs: []string{
-			"openspec/specs/lotan/worker/spec.md#Hosts follow the hub-approved version safely",
-			"openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers",
+			"openspec/specs/lotan/worker/execution/spec.md#Hosts follow the hub-approved version safely",
+			"openspec/specs/lotan/worker/execution/spec.md#Asset updates wait for the repository's workers",
 			"openspec/specs/lotan/testing/spec.md#Release control integration journey",
 		},
 	})

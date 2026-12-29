@@ -163,7 +163,7 @@ func TestSupervisorConnectRejectsBadHello(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Hub self-release control action and deploy blast-radius approval cards
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Hub self-release control action and deploy blast-radius approval cards
 func TestSupervisorRoutesRelayCommands(t *testing.T) {
 	srv, base := startServer(t, Options{AllowUnauthenticated: true})
 	hub := dial(t, base)
@@ -350,7 +350,7 @@ func TestLegacySupervisorHeartbeatKeepsManagedFlag(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
+// @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
 func TestSupervisorEscalationsCountAndResolveRoute(t *testing.T) {
 	srv, base := startServer(t, Options{AllowUnauthenticated: true})
 	hub := dial(t, base)
@@ -493,7 +493,7 @@ func TestSupervisorConnectTriggersOnSupervisorConnect(t *testing.T) {
 // in a worker's state is pushed at once as an actionable worker-question wake
 // to the supervisors whose token covers the worker's repository, once per
 // question, with its text secret-scrubbed.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Immediate worker question push and two-phase `triaging` lifecycle
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Immediate worker question push and two-phase `triaging` lifecycle
 func TestNewWorkerQuestionPushesARepoScopedWake(t *testing.T) {
 	st := openTestStore(t)
 	srv, base := startServer(t, Options{AuthToken: testToken, Store: st})

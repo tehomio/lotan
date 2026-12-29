@@ -44,7 +44,7 @@ func controlBody(doc string) string {
 	return `{"control":` + doc + `}`
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The release control document is attached to a plan through the hub
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#The release control document is attached to a plan through the hub
 // @spec-drift-reviewed: lotan-cxpa7.19
 func TestTheAttachRouteCreatesReplacesAndThenRefusesApprovedContents(t *testing.T) {
 	ctx := context.Background()
@@ -130,7 +130,7 @@ func TestTheAttachRouteCreatesReplacesAndThenRefusesApprovedContents(t *testing.
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The release control document is attached to a plan through the hub
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#The release control document is attached to a plan through the hub
 func TestAPlanCardApprovalBindsOnlyTheContentsTheCardShowed(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -206,7 +206,7 @@ func (s *runAppearsStore) ListReleaseRuns(ctx context.Context, f hubstore.Releas
 	return runs, nil
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The release control document is attached to a plan through the hub
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#The release control document is attached to a plan through the hub
 func TestAnAttachRacingAnotherRunCreationIsRefusedAsAConflict(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)

@@ -127,7 +127,7 @@ func TestHomeLayoutSharesOneIdentityAcrossWorktreesRoutesAndSubdirectories(t *te
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#User-wide usage, lease, and pricing paths under `~/.lotan/`
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#User-wide usage, lease, and pricing paths under `~/.lotan/`
 func TestHomeLayoutPathShapeIsUnderTheCanonicalHome(t *testing.T) {
 	repo := newCommittedRepo(t)
 	realHome := t.TempDir()
@@ -297,7 +297,7 @@ func TestHomeLayoutKeepsPathWhitespaceIntact(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#Account discovery configuration
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#Account discovery configuration
 func TestHomeLayoutRelocatingStateDoesNotMoveGlobalUsagePaths(t *testing.T) {
 	a, b := newCommittedRepo(t), newCommittedRepo(t)
 	before := mustLayout(t, a)
@@ -372,7 +372,7 @@ func TestHomeLayoutRequiresAnAbsoluteUsableHome(t *testing.T) {
 
 // ── usage-writer record ────────────────────────────────────────────────
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#User-wide usage, lease, and pricing paths under `~/.lotan/`
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#User-wide usage, lease, and pricing paths under `~/.lotan/`
 func TestHomeUsageWriterDoesNotCreateOrReadAnythingMerelyResolving(t *testing.T) {
 	repo := newCommittedRepo(t)
 	home := os.Getenv("HOME")
@@ -396,7 +396,7 @@ func TestHomeUsageWriterDoesNotCreateOrReadAnythingMerelyResolving(t *testing.T)
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#User-wide usage, lease, and pricing paths under `~/.lotan/`
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#User-wide usage, lease, and pricing paths under `~/.lotan/`
 func TestHomeUsageWriterTwoWorktreesShareTheUsagePaths(t *testing.T) {
 	primary := newCommittedRepo(t)
 	linked := filepath.Join(t.TempDir(), "linked")
