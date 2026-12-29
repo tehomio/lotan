@@ -2,43 +2,15 @@ package cli
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/tehomio/lotan/internal/subagent"
 )
-
-type cliFakeSubagentRunner struct {
-	calls   [][]string
-	results []subagent.CommandResult
-}
-
-func (f *cliFakeSubagentRunner) Run(_ context.Context, argv []string, _ string, _ time.Duration) subagent.CommandResult {
-	f.calls = append(f.calls, append([]string(nil), argv...))
-	if len(f.results) == 0 {
-		return subagent.CommandResult{ReturnCode: 0, Stdout: `{"output":"cli ok"}`}
-	}
-	r := f.results[0]
-	f.results = f.results[1:]
-	return r
-}
-
-func installSubagentTestSeams(t *testing.T, r subagent.Runner, lp func(string) (string, error)) {
-	t.Helper()
-	oldRunner, oldLP, oldIn := subagentRunner, subagentLookPath, subagentMCPInput
-	subagentRunner = r
-	subagentLookPath = lp
-	t.Cleanup(func() {
-		subagentRunner = oldRunner
-		subagentLookPath = oldLP
-		subagentMCPInput = oldIn
-	})
-}
 
 // @spec-ref: openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
 func TestSubagentCLIRunAndMCP(t *testing.T) {
@@ -143,6 +115,36 @@ func TestSubagentCLIRunAndMCP(t *testing.T) {
 		}
 	})
 
+	t.Run("non-failover failure exits 1 without failover and reports exit_code 1 in --json", func(t *testing.T) {
+		fake := &cliFakeSubagentRunner{
+			results: []subagent.CommandResult{{ReturnCode: 1, Stderr: "boom"}},
+		}
+		installSubagentTestSeams(t, fake, func(bin string) (string, error) { return "/usr/bin/" + bin, nil })
+
+		var out, errb bytes.Buffer
+		code := run([]string{
+			"--repo", repoRoot,
+			"subagent", "run",
+			"--persona", "review-senior-engineer",
+			"--parent-family", "gemini",
+			"--prompt", "Review diff",
+			"--json",
+		}, &out, &errb)
+		if code != exitError {
+			t.Fatalf("exit = %d, want 1; stdout=%q stderr=%q", code, out.String(), errb.String())
+		}
+		if len(fake.calls) != 1 {
+			t.Fatalf("runner calls = %d, want 1 (no failover)", len(fake.calls))
+		}
+		var doc subagent.Result
+		if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+			t.Fatalf("decode JSON %q: %v", out.String(), err)
+		}
+		if doc.Schema != subagent.SchemaRunV1 || doc.ExitCode != 1 || doc.Backend != subagent.BackendAgy3P || doc.Degraded {
+			t.Fatalf("doc = %+v, want schema=%s exit_code=1 backend=%s degraded=false", doc, subagent.SchemaRunV1, subagent.BackendAgy3P)
+		}
+	})
+
 	t.Run("prompt-file reads prompt text from disk", func(t *testing.T) {
 		fake := &cliFakeSubagentRunner{
 			results: []subagent.CommandResult{{ReturnCode: 0, Stdout: `{"output":"from file"}`}},
@@ -156,6 +158,9 @@ func TestSubagentCLIRunAndMCP(t *testing.T) {
 		code := run([]string{"--repo", repoRoot, "subagent", "run", "--persona", "senior-engineer", "--prompt-file", pf}, &out, &errb)
 		if code != exitOK || strings.TrimSpace(out.String()) != "from file" {
 			t.Fatalf("exit=%d out=%q err=%q", code, out.String(), errb.String())
+		}
+		if len(fake.calls) != 1 || !slices.Contains(fake.calls[0], "Prompt from file") {
+			t.Fatalf("calls = %v, want single call containing prompt text %q", fake.calls, "Prompt from file")
 		}
 	})
 }

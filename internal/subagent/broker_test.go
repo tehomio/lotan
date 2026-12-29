@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -292,6 +294,43 @@ func TestRunCrossFamilyClaudeReviewOrderAndFailover(t *testing.T) {
 		}
 	})
 
+	t.Run("order [agy, pi] with pi missing and agy-3p 429 degrades to agy-gemini with skipped pi attempt", func(t *testing.T) {
+		_, homeDir, lotanHome, loadOpts := setupBrokerFixture(t)
+		runner := &fakeRunner{
+			results: []CommandResult{
+				{ReturnCode: 1, Stderr: "HTTP 429"},
+				{ReturnCode: 0, Stdout: `{"output":"gemini fallback"}`},
+			},
+		}
+		res, err := Run(context.Background(), Request{
+			Persona:           "review-senior-engineer",
+			Prompt:            "Review diff",
+			ParentFamily:      FamilyGemini,
+			ClaudeReviewOrder: []string{"agy", "pi"},
+			LoadOptions:       loadOpts,
+			HomeDir:           homeDir,
+			LotanHome:         lotanHome,
+			LookPath:          piMissing,
+			Runner:            runner,
+			Now:               func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("Run error: %v", err)
+		}
+		if res.Backend != BackendAgyGemini || res.ResolvedFamily != FamilyGemini || res.CrossFamily || !res.Degraded || res.Output != "gemini fallback" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if len(res.Attempts) != 3 ||
+			res.Attempts[0].Backend != BackendAgy3P || res.Attempts[0].Reason != reasonRateLimited ||
+			res.Attempts[1].Backend != BackendPiAnthropic || !res.Attempts[1].Skipped || res.Attempts[1].Reason != reasonBinaryMissing ||
+			res.Attempts[2].Backend != BackendAgyGemini || res.Attempts[2].ExitCode != 0 {
+			t.Fatalf("attempts = %+v, want [agy-3p rate-limited, skipped pi-anthropic binary-unavailable, agy-gemini ok]", res.Attempts)
+		}
+		if len(runner.Calls()) != 2 {
+			t.Fatalf("runner calls = %d, want 2", len(runner.Calls()))
+		}
+	})
+
 	t.Run("all Pi anthropic accounts halted skips pi-anthropic with quota-halted", func(t *testing.T) {
 		_, homeDir, lotanHome, loadOpts := setupBrokerFixture(t)
 		snap := usage.Snapshot{
@@ -343,11 +382,40 @@ func TestRunCrossFamilyClaudeReviewOrderAndFailover(t *testing.T) {
 
 // @spec-ref: openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
 func TestExecRunnerTimeoutKillsProcessGroup(t *testing.T) {
-	res := (execRunner{}).Run(context.Background(), []string{"sh", "-c", "sleep 30 & wait"}, t.TempDir(), 50*time.Millisecond)
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "grandchild.pid")
+	script := `sleep 30 & pid=$!; printf '%d\n' "$pid" > "$1.tmp" && mv "$1.tmp" "$1"; wait`
+	res := (execRunner{}).Run(context.Background(), []string{"sh", "-c", script, "sh", pidFile}, dir, 250*time.Millisecond)
 	if !res.TimedOut {
 		t.Fatalf("TimedOut = false, want true; res=%+v", res)
 	}
 	if res.ReturnCode == 0 {
 		t.Fatalf("ReturnCode = 0 on timeout, want non-zero")
+	}
+
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read grandchild pid file: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		t.Fatalf("parse grandchild pid %q: %v", string(raw), err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	for {
+		err := syscall.Kill(pid, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			t.Fatalf("grandchild pid %d still alive after process-group kill (last kill(0) err=%v)", pid, err)
+		}
 	}
 }
