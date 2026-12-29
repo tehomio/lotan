@@ -13,6 +13,7 @@ import (
 
 type recordedCall struct {
 	Argv    []string
+	Stdin   string
 	Cwd     string
 	Timeout time.Duration
 }
@@ -21,16 +22,16 @@ type fakeRunner struct {
 	mu      sync.Mutex
 	calls   []recordedCall
 	results []CommandResult
-	handler func(argv []string, cwd string, timeout time.Duration) CommandResult
+	handler func(argv []string, stdin string, cwd string, timeout time.Duration) CommandResult
 }
 
-func (f *fakeRunner) Run(_ context.Context, argv []string, cwd string, timeout time.Duration) CommandResult {
+func (f *fakeRunner) Run(_ context.Context, argv []string, stdin string, cwd string, timeout time.Duration) CommandResult {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cp := append([]string(nil), argv...)
-	f.calls = append(f.calls, recordedCall{Argv: cp, Cwd: cwd, Timeout: timeout})
+	f.calls = append(f.calls, recordedCall{Argv: cp, Stdin: stdin, Cwd: cwd, Timeout: timeout})
 	if f.handler != nil {
-		return f.handler(cp, cwd, timeout)
+		return f.handler(cp, stdin, cwd, timeout)
 	}
 	if len(f.results) == 0 {
 		return CommandResult{ReturnCode: 0, Stdout: `{"output":"ok"}`}

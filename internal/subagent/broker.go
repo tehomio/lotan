@@ -38,11 +38,11 @@ const (
 	// SchemaRunV1 is the JSON schema identifier emitted by `lotan subagent run --json`.
 	SchemaRunV1 = "lotan.subagent.run/v1"
 
-	// BackendAgy3P runs `agy --no-server -p` on a 3p-* Claude binding.
+	// BackendAgy3P runs `agy --no-server` (prompt via stdin) on a 3p-* Claude binding.
 	BackendAgy3P = "agy-3p"
-	// BackendPiAnthropic runs `pi -p` on an Anthropic binding.
+	// BackendPiAnthropic runs `pi -p --` on an Anthropic binding.
 	BackendPiAnthropic = "pi-anthropic"
-	// BackendAgyGemini runs `agy --no-server -p` on a Gemini binding.
+	// BackendAgyGemini runs `agy --no-server` (prompt via stdin) on a Gemini binding.
 	BackendAgyGemini = "agy-gemini"
 
 	// FamilyAuto selects the target family automatically (cross-family for review personas).
@@ -102,7 +102,7 @@ type CommandResult struct {
 
 // Runner executes one subprocess with process-group isolation and timeout kill.
 type Runner interface {
-	Run(ctx context.Context, argv []string, cwd string, timeout time.Duration) CommandResult
+	Run(ctx context.Context, argv []string, stdin string, cwd string, timeout time.Duration) CommandResult
 }
 
 // Request configures one subagent broker execution.
@@ -258,6 +258,15 @@ func validateRequestBasic(req Request) error {
 	}
 	if req.ParentFamily != "" && req.ParentFamily != FamilyGemini && req.ParentFamily != FamilyClaude {
 		return fmt.Errorf("%w: invalid parent family %q (want gemini or claude)", ErrUsage, req.ParentFamily)
+	}
+	if req.Cwd != "" {
+		info, err := os.Stat(req.Cwd)
+		if err != nil {
+			return fmt.Errorf("%w: invalid cwd %q: %v", ErrUsage, req.Cwd, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%w: invalid cwd %q: not a directory", ErrUsage, req.Cwd)
+		}
 	}
 	return nil
 }
@@ -458,7 +467,7 @@ func runSingleAgy(
 		backend = BackendAgy3P
 	}
 	argv := buildAgyArgv(req, agyAgent, binding, meta)
-	cmdRes := runner.Run(ctx, argv, req.Cwd, timeout)
+	cmdRes := runner.Run(ctx, argv, req.Prompt, req.Cwd, timeout)
 	attempt := Attempt{
 		Backend:  backend,
 		Family:   family,
@@ -567,7 +576,7 @@ func tryAgyClaude(
 	}
 
 	argv := buildAgyArgv(req, agyAgent, binding, meta)
-	cmdRes := runner.Run(ctx, argv, req.Cwd, timeout)
+	cmdRes := runner.Run(ctx, argv, req.Prompt, req.Cwd, timeout)
 	if cmdRes.ReturnCode == 0 {
 		res.Attempts = append(res.Attempts, Attempt{
 			Backend:  BackendAgy3P,
@@ -664,7 +673,7 @@ func tryPiAnthropic(
 
 	promptFile := resolvePiPersonaPrompt(req, req.HomeDir)
 	argv := buildPiArgv(piBin, binding, meta, promptFile, req.Prompt)
-	cmdRes := runner.Run(ctx, argv, req.Cwd, timeout)
+	cmdRes := runner.Run(ctx, argv, "", req.Cwd, timeout)
 	if cmdRes.ReturnCode == 0 {
 		res.Attempts = append(res.Attempts, Attempt{
 			Backend:  BackendPiAnthropic,
@@ -732,12 +741,20 @@ func allPiAnthropicHalted(snap usage.Snapshot, now time.Time, staleAfter time.Du
 	return false
 }
 
+// buildAgyArgv constructs argv for `agy` without putting the prompt on argv.
+// Verified against agy 1.6.5 (`agy --help` and CLI probes):
+//   - `-p`/`--print` is a value flag whose parser rejects flag-like prompt values
+//     (`Error: -p took "--dangerously-skip-permissions" as its prompt`) and rejects
+//     positional prompts after `--` (`Prompts are read only from -p/--print,
+//     -i/--prompt-interactive, or stdin`).
+//   - Piping the non-empty prompt on stdin with `--no-server --output-format json`
+//     enters non-interactive print mode without ever exposing the prompt to flag parsing.
 func buildAgyArgv(req Request, agyAgent string, binding tiers.Binding, meta personaMeta) []string {
 	agyBin := req.AgyBinary
 	if agyBin == "" {
 		agyBin = config.WorkerHarnessAgy
 	}
-	argv := []string{agyBin, "--no-server", "-p"}
+	argv := []string{agyBin, "--no-server"}
 	if req.AgyGeminiDir != "" {
 		argv = append(argv, "--gemini-dir", req.AgyGeminiDir)
 	}
@@ -752,11 +769,15 @@ func buildAgyArgv(req Request, agyAgent string, binding tiers.Binding, meta pers
 		"--model", binding.Model,
 		"--effort", binding.Effort,
 		"--output-format", "json",
-		req.Prompt,
 	)
 	return argv
 }
 
+// buildPiArgv constructs argv for `pi -p` with an explicit `--` end-of-options
+// separator before the prompt. Verified against pi 1.12.0 (`pi --help`:
+// `--  End option parsing; treat remaining arguments as messages/files` and
+// example `pi -p -- "- Summarize these points"`, plus probe with
+// `-- "--tools=read,bash,edit,write"`).
 func buildPiArgv(piBin string, binding tiers.Binding, meta personaMeta, promptFile, prompt string) []string {
 	argv := []string{
 		piBin, "-p", "--no-session",
@@ -769,7 +790,7 @@ func buildPiArgv(piBin string, binding tiers.Binding, meta personaMeta, promptFi
 	if promptFile != "" {
 		argv = append(argv, "--append-system-prompt", promptFile)
 	}
-	argv = append(argv, prompt)
+	argv = append(argv, "--", prompt)
 	return argv
 }
 
@@ -913,7 +934,7 @@ func resolveTimeout(explicit time.Duration) time.Duration {
 
 type execRunner struct{}
 
-func (execRunner) Run(ctx context.Context, argv []string, cwd string, timeout time.Duration) CommandResult {
+func (execRunner) Run(ctx context.Context, argv []string, stdin string, cwd string, timeout time.Duration) CommandResult {
 	if len(argv) == 0 {
 		return CommandResult{ReturnCode: 127, StartErr: errors.New("subagent: empty argv")}
 	}
@@ -926,6 +947,9 @@ func (execRunner) Run(ctx context.Context, argv []string, cwd string, timeout ti
 
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	cmd.Dir = cwd
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return killProcessGroup(cmd.Process) }
 	cmd.WaitDelay = 100 * time.Millisecond
@@ -936,7 +960,22 @@ func (execRunner) Run(ctx context.Context, argv []string, cwd string, timeout ti
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return CommandResult{
+			ReturnCode: 127,
+			Stderr:     err.Error(),
+			StartErr:   err,
+		}
+	}
+	pgid := cmd.Process.Pid
+	err := cmd.Wait()
+	// Reap any background grandchildren left in the child's process group
+	// (e.g. `sleep 300 &`) even after a normal leader exit. POSIX keeps a PGID
+	// bound while any member remains alive, so signaling -pgid immediately after
+	// Wait() kills surviving grandchildren and returns ESRCH when none exist.
+	if pgid > 0 {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	}
 	if runCtx.Err() == context.DeadlineExceeded {
 		return CommandResult{
 			ReturnCode: 124,
@@ -963,13 +1002,14 @@ func (execRunner) Run(ctx context.Context, argv []string, cwd string, timeout ti
 }
 
 func killProcessGroup(p *os.Process) error {
-	if p == nil {
+	if p == nil || p.Pid <= 0 {
 		return nil
 	}
-	if err := p.Signal(syscall.Signal(0)); err != nil {
-		return err
+	err := syscall.Kill(-p.Pid, syscall.SIGKILL)
+	if errors.Is(err, syscall.ESRCH) {
+		return nil
 	}
-	return syscall.Kill(-p.Pid, syscall.SIGKILL)
+	return err
 }
 
 type cappedBuffer struct {

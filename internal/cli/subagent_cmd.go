@@ -28,6 +28,7 @@ const (
 	subagentSubcommand = "subagent"
 	subagentVerbRun    = "run"
 	subagentVerbMCP    = "mcp"
+	exitSubagentFailed = 1 // runtime or subprocess failure (exitError is 2 for config/usage)
 )
 
 // Test seams for subagent CLI tests; nil means production defaults.
@@ -109,7 +110,7 @@ func runSubagentRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		data, err := os.ReadFile(promptFile)
 		if err != nil {
 			scrubbedPrintf(stderr, "%s: subagent run: read --prompt-file: %v\n", config.Program, err)
-			return exitError
+			return exitSubagentFailed
 		}
 		prompt = string(data)
 	}
@@ -126,7 +127,10 @@ func runSubagentRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	req, err := buildSubagentBaseRequest(opts)
 	if err != nil {
 		scrubbedPrintf(stderr, "%s: %v\n", config.Program, err)
-		return exitError
+		if errors.Is(err, subagent.ErrUsage) {
+			return exitUsage
+		}
+		return exitSubagentFailed
 	}
 	req.Persona = persona
 	req.Prompt = prompt
@@ -143,7 +147,7 @@ func runSubagentRun(argv []string, opts options, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 		scrubbedPrintf(stderr, "%s: %v\n", config.Program, err)
-		return exitError
+		return exitSubagentFailed
 	}
 
 	if asJSON {
@@ -152,7 +156,7 @@ func runSubagentRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stdout, res.Output)
 	}
 	if res.ExitCode != 0 {
-		return exitError
+		return exitSubagentFailed
 	}
 	return exitOK
 }
@@ -165,7 +169,10 @@ func runSubagentMCP(argv []string, opts options, stdout, stderr io.Writer) int {
 	baseReq, err := buildSubagentBaseRequest(opts)
 	if err != nil {
 		scrubbedPrintf(stderr, "%s: %v\n", config.Program, err)
-		return exitError
+		if errors.Is(err, subagent.ErrUsage) {
+			return exitUsage
+		}
+		return exitSubagentFailed
 	}
 	in := subagentMCPInput
 	if in == nil {
@@ -173,7 +180,7 @@ func runSubagentMCP(argv []string, opts options, stdout, stderr io.Writer) int {
 	}
 	if err := subagent.ServeMCP(context.Background(), in, stdout, baseReq, version); err != nil {
 		scrubbedPrintf(stderr, "%s: subagent mcp: %v\n", config.Program, err)
-		return exitError
+		return exitSubagentFailed
 	}
 	return exitOK
 }
@@ -190,7 +197,7 @@ func buildSubagentBaseRequest(opts options) (subagent.Request, error) {
 	}
 	rs, err := resolveDetectedScope(scopeOpts)
 	if err != nil {
-		return subagent.Request{}, err
+		return subagent.Request{}, fmt.Errorf("%w: %v", subagent.ErrUsage, err)
 	}
 
 	var loadOpts tiers.LoadOptions
@@ -227,15 +234,18 @@ func buildSubagentBaseRequest(opts options) (subagent.Request, error) {
 
 	reviewOrder := config.DefaultAntigravity().ClaudeReviewOrder
 	staleAfter := time.Duration(config.DefaultUsage().StaleAfterSeconds * float64(time.Second))
-	if cfg, cfgErr := buildConfig(scopeOpts); cfgErr == nil {
+	if rs.scope != scopeUser || opts.config != "" {
+		load := config.LoadOptions{TolerateUnreadableHome: os.Getenv(assetroots.EnvAssetsRoot) != ""}
+		cfg, _, cfgErr := resolveConfigWithLayout(scopeOpts, load)
+		if cfgErr != nil {
+			return subagent.Request{}, fmt.Errorf("%w: %v", subagent.ErrUsage, cfgErr)
+		}
 		if len(cfg.Antigravity.ClaudeReviewOrder) > 0 {
 			reviewOrder = cfg.Antigravity.ClaudeReviewOrder
 		}
 		if cfg.Usage.StaleAfterSeconds > 0 {
 			staleAfter = time.Duration(cfg.Usage.StaleAfterSeconds * float64(time.Second))
 		}
-	} else if opts.config != "" {
-		return subagent.Request{}, cfgErr
 	}
 
 	homeDir, _ := os.UserHomeDir()

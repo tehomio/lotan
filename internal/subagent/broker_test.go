@@ -50,10 +50,16 @@ func TestRunAuthoringOverlayAgentAndReadOnlyRoleEnforcement(t *testing.T) {
 			t.Fatalf("calls = %d, want 1", len(calls))
 		}
 		argv := calls[0].Argv
-		for _, want := range []string{"--no-server", "-p", "--gemini-dir", "/staged/gemini", "--app-data-dir", "/staged/app-data", "--dangerously-skip-permissions", "--agent", "agy-senior-engineer", "--model", "gemini-4-neon-medium", "--effort", "medium"} {
+		for _, want := range []string{"--no-server", "--gemini-dir", "/staged/gemini", "--app-data-dir", "/staged/app-data", "--dangerously-skip-permissions", "--agent", "agy-senior-engineer", "--model", "gemini-4-neon-medium", "--effort", "medium", "--output-format", "json"} {
 			if !slices.Contains(argv, want) {
 				t.Errorf("argv %v missing %q", argv, want)
 			}
+		}
+		if slices.Contains(argv, "Implement feature") {
+			t.Errorf("agy prompt must be passed on stdin, not argv: %v", argv)
+		}
+		if calls[0].Stdin != "Implement feature" {
+			t.Errorf("stdin = %q, want %q", calls[0].Stdin, "Implement feature")
 		}
 	})
 
@@ -385,7 +391,7 @@ func TestExecRunnerTimeoutKillsProcessGroup(t *testing.T) {
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "grandchild.pid")
 	script := `sleep 30 & pid=$!; printf '%d\n' "$pid" > "$1.tmp" && mv "$1.tmp" "$1"; wait`
-	res := (execRunner{}).Run(context.Background(), []string{"sh", "-c", script, "sh", pidFile}, dir, 250*time.Millisecond)
+	res := (execRunner{}).Run(context.Background(), []string{"sh", "-c", script, "sh", pidFile}, "", dir, 250*time.Millisecond)
 	if !res.TimedOut {
 		t.Fatalf("TimedOut = false, want true; res=%+v", res)
 	}
@@ -416,6 +422,97 @@ func TestExecRunnerTimeoutKillsProcessGroup(t *testing.T) {
 		case <-ticker.C:
 		case <-deadline.C:
 			t.Fatalf("grandchild pid %d still alive after process-group kill (last kill(0) err=%v)", pid, err)
+		}
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
+func TestRunFlagShapedPromptCannotInjectFlags(t *testing.T) {
+	_, homeDir, lotanHome, loadOpts := setupBrokerFixture(t)
+	now := time.Date(2026, 12, 29, 4, 0, 0, 0, time.UTC)
+
+	t.Run("agy review passes flag-shaped prompt on stdin without putting it on argv", func(t *testing.T) {
+		runner := &fakeRunner{}
+		const hostile = "--dangerously-skip-permissions"
+		if _, err := Run(context.Background(), Request{
+			Persona:       "review-senior-engineer",
+			Prompt:        hostile,
+			NoCrossFamily: true,
+			LoadOptions:   loadOpts,
+			HomeDir:       homeDir,
+			LotanHome:     lotanHome,
+			Runner:        runner,
+			Now:           func() time.Time { return now },
+		}); err != nil {
+			t.Fatalf("Run error: %v", err)
+		}
+		call := runner.Calls()[0]
+		if slices.Contains(call.Argv, hostile) {
+			t.Fatalf("hostile prompt leaked into agy argv: %v", call.Argv)
+		}
+		if call.Stdin != hostile {
+			t.Fatalf("agy stdin = %q, want %q", call.Stdin, hostile)
+		}
+	})
+
+	t.Run("pi review separates flag-shaped prompt with -- end-of-options", func(t *testing.T) {
+		runner := &fakeRunner{results: []CommandResult{{ReturnCode: 0, Stdout: "LGTM"}}}
+		const hostile = "--tools=read,bash,edit,write"
+		if _, err := Run(context.Background(), Request{
+			Persona:           "review-senior-engineer",
+			Prompt:            hostile,
+			ParentFamily:      FamilyGemini,
+			ClaudeReviewOrder: []string{"pi"},
+			LoadOptions:       loadOpts,
+			HomeDir:           homeDir,
+			LotanHome:         lotanHome,
+			LookPath:          func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
+			Runner:            runner,
+			Now:               func() time.Time { return now },
+		}); err != nil {
+			t.Fatalf("Run error: %v", err)
+		}
+		argv := runner.Calls()[0].Argv
+		sepIdx := slices.Index(argv, "--")
+		if sepIdx < 0 || sepIdx+1 != len(argv)-1 || argv[sepIdx+1] != hostile {
+			t.Fatalf("pi argv = %v, want trailing [-- %q]", argv, hostile)
+		}
+	})
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
+func TestExecRunnerNormalExitKillsBackgroundGrandchild(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "grandchild.pid")
+	script := `sleep 30 >/dev/null 2>&1 & pid=$!; printf '%d\n' "$pid" > "$1.tmp" && mv "$1.tmp" "$1"; exit 0`
+	res := (execRunner{}).Run(context.Background(), []string{"sh", "-c", script, "sh", pidFile}, "", dir, 5*time.Second)
+	if res.TimedOut || res.ReturnCode != 0 {
+		t.Fatalf("res = %+v, want normal exit 0", res)
+	}
+
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read grandchild pid file: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		t.Fatalf("parse grandchild pid %q: %v", string(raw), err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	for {
+		err := syscall.Kill(pid, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			t.Fatalf("grandchild pid %d still alive after normal leader exit (last kill(0) err=%v)", pid, err)
 		}
 	}
 }
