@@ -6,167 +6,95 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
-	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/watcher"
 )
 
-type fakeWatcherHub struct {
-	hubpb.UnimplementedHubServiceServer
-
-	mu            sync.Mutex
-	registers     []*hubpb.RegisterRequest
-	authTokens    []string
-	dropFirst     bool
-	connectCount  atomic.Int32
-	jobToDispatch chan *hubpb.WatchJob
-	acks          chan *hubpb.WatchJobAck
-	results       chan *hubpb.WatchJobResult
-	heartbeats    chan struct{}
-	capacities    chan *hubpb.WatchRunnerCapacity
-}
-
-func newFakeWatcherHub(dropFirst bool) *fakeWatcherHub {
-	return &fakeWatcherHub{
-		dropFirst:     dropFirst,
-		jobToDispatch: make(chan *hubpb.WatchJob, 8),
-		acks:          make(chan *hubpb.WatchJobAck, 8),
-		results:       make(chan *hubpb.WatchJobResult, 8),
-		heartbeats:    make(chan struct{}, 16),
-		capacities:    make(chan *hubpb.WatchRunnerCapacity, 16),
-	}
-}
-
-func (f *fakeWatcherHub) Register(ctx context.Context, req *hubpb.RegisterRequest) (*hubpb.RegisterResponse, error) {
-	f.mu.Lock()
-	f.registers = append(f.registers, req)
-	if md, ok := metadata.FromIncomingContext(ctx); ok {
-		if vals := md.Get("authorization"); len(vals) > 0 {
-			f.authTokens = append(f.authTokens, vals[0])
-		}
-	}
-	f.mu.Unlock()
-	return &hubpb.RegisterResponse{
-		ClientId:          "cli-watcher-1",
-		SessionId:         "sess-" + time.Now().UTC().Format("150405.000000"),
-		ServerVersion:     "0.28.0",
-		MinVersion:        "0.1.0",
-		HeartbeatInterval: "100ms",
-	}, nil
-}
-
-func (f *fakeWatcherHub) Connect(stream grpc.BidiStreamingServer[hubpb.ConnectRequest, hubpb.ConnectResponse]) error {
-	n := f.connectCount.Add(1)
-	first, err := stream.Recv()
+func startRealWatcherHub(t *testing.T, opts hubserver.Options) (addr string, stop func()) {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return err
+		t.Fatal(err)
 	}
-	if first.GetHello() == nil {
-		return status.Error(codes.InvalidArgument, "expected hello")
-	}
-	if f.dropFirst && n == 1 {
-		return status.Error(codes.Unavailable, "simulated hub restart")
-	}
-
-	ctx, cancel := context.WithCancel(stream.Context())
-	defer cancel()
-
-	// Forward queued WatchJobs to the runner.
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case job := <-f.jobToDispatch:
-				_ = stream.Send(&hubpb.ConnectResponse{
-					Body: &hubpb.ConnectResponse_DispatchWatchJob{DispatchWatchJob: job},
-				})
-			}
+	srv := hubserver.New(opts)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, lis) }()
+	var stopped atomic.Bool
+	stopFn := func() {
+		if !stopped.CompareAndSwap(false, true) {
+			return
 		}
-	}()
-
-	for {
-		msg, err := stream.Recv()
-		if err != nil {
-			return err
-		}
-		switch b := msg.GetBody().(type) {
-		case *hubpb.ConnectRequest_Heartbeat:
-			select {
-			case f.heartbeats <- struct{}{}:
-			default:
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("hubserver.Serve: %v", err)
 			}
-		case *hubpb.ConnectRequest_WatchRunnerCapacity:
-			select {
-			case f.capacities <- b.WatchRunnerCapacity:
-			default:
-			}
-		case *hubpb.ConnectRequest_WatchJobAck:
-			f.acks <- b.WatchJobAck
-		case *hubpb.ConnectRequest_WatchJobResult:
-			f.results <- b.WatchJobResult
+		case <-time.After(5 * time.Second):
+			t.Errorf("timed out waiting for hubserver.Serve to stop")
 		}
 	}
+	t.Cleanup(stopFn)
+	return lis.Addr().String(), stopFn
 }
 
-type secretEchoProbe struct{}
-
-func (secretEchoProbe) Name() string { return "echo-probe" }
-func (secretEchoProbe) Probe(ctx context.Context, req watcher.ProbeRequest) (watcher.ProbeResult, error) {
-	ref, _ := req.Params["secret_ref"].(string)
-	val, err := req.Secrets.Resolve(ctx, ref)
-	if err != nil {
-		return watcher.ProbeResult{}, err
+func waitRecv[T any](t *testing.T, ch <-chan T, timeout time.Duration, desc string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(timeout):
+		t.Fatalf("timed out waiting for %s", desc)
+		var zero T
+		return zero
 	}
-	return watcher.ProbeResult{
-		Status:   watcher.StatusDegraded,
-		Severity: watcher.SeveritySev2,
-		Summary:  "probe saw secret=" + val,
-		Evidence: map[string]any{"leaked": val, "ok": true},
-	}, nil
-}
-
-type stubRemediator struct {
-	executed atomic.Int32
-}
-
-func (s *stubRemediator) Name() string { return "stub-rem" }
-func (s *stubRemediator) PreCheck(_ context.Context, _ watcher.RemediationRequest) (watcher.RemediationStepResult, error) {
-	return watcher.RemediationStepResult{Passed: true, Status: watcher.StatusOK, Summary: "pre ok"}, nil
-}
-func (s *stubRemediator) Execute(_ context.Context, _ watcher.RemediationRequest) (watcher.RemediationStepResult, error) {
-	s.executed.Add(1)
-	return watcher.RemediationStepResult{Passed: true, Status: watcher.StatusOK, Summary: "exec ok"}, nil
-}
-func (s *stubRemediator) PostVerify(_ context.Context, _ watcher.RemediationRequest) (watcher.RemediationStepResult, error) {
-	return watcher.RemediationStepResult{Passed: true, Status: watcher.StatusOK, Summary: "post ok"}, nil
 }
 
 func TestRunnerClientReconnectAndWatchJobExecution(t *testing.T) {
 	t.Parallel()
 
-	lis := bufconn.Listen(1 << 20)
-	t.Cleanup(func() { _ = lis.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-	hub := newFakeWatcherHub(true) // drops first stream to verify reconnect
-	srv := grpc.NewServer()
-	hubpb.RegisterHubServiceServer(srv, hub)
-	go func() { _ = srv.Serve(lis) }()
-	t.Cleanup(srv.Stop)
-
-	// Set up symlink-rotated local secret_ref.
 	dir := t.TempDir()
+	st, err := hubstore.Open(ctx, hubstore.Config{
+		Driver: hubstore.DriverSQLite,
+		DSN:    filepath.Join(dir, "hub.sqlite"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	workerToken, _, err := hubserver.MintToken(ctx, st, "watcher-runner-1", hubserver.RoleWorker, []string{"tehomio/lotan"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	router := newRecordingWatchRouter()
+	hubOpts := hubserver.Options{
+		Store:             st,
+		StrictWorkerAuth:  true,
+		Watch:             router,
+		HeartbeatInterval: 100 * time.Millisecond,
+	}
+
+	addr1, stopHub1 := startRealWatcherHub(t, hubOpts)
+	var activeAddr atomic.Pointer[string]
+	activeAddr.Store(&addr1)
+
+	// Set up a local secret_ref backed by a symlinked file.
 	secretTarget := filepath.Join(dir, "secret-v1")
 	if err := os.WriteFile(secretTarget, []byte("super-secret-token-xyz\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -193,23 +121,24 @@ func TestRunnerClientReconnectAndWatchJobExecution(t *testing.T) {
 
 	connected := make(chan string, 4)
 	client, err := watcher.NewRunnerClient(watcher.RunnerClientOptions{
-		Address:           "passthrough:///bufnet",
+		Address:           "passthrough:///hub-test",
 		RepoName:          "tehomio/lotan",
 		Host:              "runner-test-host",
 		Tags:              []string{"in-cluster", "media"},
 		MaxConcurrent:     4,
 		Registry:          reg,
 		Secrets:           resolver,
-		Token:             func() string { return "worker-bearer-123" },
+		Token:             func() string { return workerToken },
 		BackoffMin:        20 * time.Millisecond,
 		BackoffMax:        50 * time.Millisecond,
 		HeartbeatInterval: 100 * time.Millisecond,
-		OnConnected: func(clientID, sessionID string) {
+		OnConnected: func(_, sessionID string) {
 			connected <- sessionID
 		},
 		DialOptions: []grpc.DialOption{
-			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-				return lis.DialContext(ctx)
+			grpc.WithContextDialer(func(dialCtx context.Context, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(dialCtx, "tcp", *activeAddr.Load())
 			}),
 		},
 	})
@@ -217,43 +146,42 @@ func TestRunnerClientReconnectAndWatchJobExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- client.Run(ctx) }()
 
-	// Wait for second connection (after first is dropped).
-	for i := 0; i < 2; i++ {
-		select {
-		case <-connected:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("timed out waiting for runner connect #%d", i+1)
-		}
+	// Wait for initial attach against hub #1 and assert registered metadata.
+	runner1 := waitRecv(t, router.attached, 5*time.Second, "initial AttachRunner")
+	_ = waitRecv(t, connected, 5*time.Second, "initial OnConnected")
+	if runner1.Mode != watcher.ModeWatcherRunner {
+		t.Fatalf("expected mode=%q, got %q", watcher.ModeWatcherRunner, runner1.Mode)
+	}
+	if runner1.RepoName != "tehomio/lotan" {
+		t.Fatalf("expected repo_name=tehomio/lotan, got %q", runner1.RepoName)
+	}
+	if !slices.Equal(runner1.Capabilities.GetTags(), []string{"in-cluster", "media"}) {
+		t.Fatalf("unexpected tags: %v", runner1.Capabilities.GetTags())
+	}
+	plugins := runner1.Capabilities.GetPlugins()
+	if !slices.Contains(plugins, "echo-probe") || !slices.Contains(plugins, "stub-rem") {
+		t.Fatalf("expected echo-probe and stub-rem in plugins, got %v", plugins)
 	}
 
-	// Verify heartbeat arrived.
-	select {
-	case <-hub.heartbeats:
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for runner heartbeat")
+	// Simulate hub restart: start hub #2 on a fresh listener, switch dialer, stop hub #1.
+	addr2, stopHub2 := startRealWatcherHub(t, hubOpts)
+	activeAddr.Store(&addr2)
+	stopHub1()
+
+	runner2 := waitRecv(t, router.attached, 5*time.Second, "reconnected AttachRunner")
+	_ = waitRecv(t, connected, 5*time.Second, "reconnected OnConnected")
+	if runner2.Mode != watcher.ModeWatcherRunner || runner2.RepoName != "tehomio/lotan" {
+		t.Fatalf("unexpected reconnected runner: mode=%q repo=%q", runner2.Mode, runner2.RepoName)
+	}
+	if runner2.SessionID == runner1.SessionID {
+		t.Fatalf("expected new session ID after hub restart, got same %q", runner2.SessionID)
 	}
 
-	// Verify Register payload and auth metadata.
-	hub.mu.Lock()
-	if len(hub.registers) < 2 {
-		t.Fatalf("expected >= 2 Register calls across reconnect, got %d", len(hub.registers))
-	}
-	regReq := hub.registers[0]
-	if regReq.GetMode() != watcher.ModeWatcherRunner {
-		t.Fatalf("expected mode=%q, got %q", watcher.ModeWatcherRunner, regReq.GetMode())
-	}
-	if regReq.GetRepoName() != "tehomio/lotan" {
-		t.Fatalf("expected repo_name=tehomio/lotan, got %q", regReq.GetRepoName())
-	}
-	if len(hub.authTokens) == 0 || hub.authTokens[0] != "Bearer worker-bearer-123" {
-		t.Fatalf("expected bearer token metadata, got %v", hub.authTokens)
-	}
-	hub.mu.Unlock()
+	// Verify capacity frame arrives on the reconnected hub.
+	_ = waitRecv(t, router.capacities, 3*time.Second, "WatchRunnerCapacity")
 
 	// Dispatch a probe WatchJob using secret_ref and verify scrubbing.
 	probeSpec, err := (watcher.JobSpec{
@@ -265,40 +193,38 @@ func TestRunnerClientReconnectAndWatchJobExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hub.jobToDispatch <- &hubpb.WatchJob{
-		JobId:      "job-probe-1",
-		Attempt:    1,
-		HubRepoId:  "repo-1",
-		Kind:       watcher.JobKindProbe,
-		Plugin:     "echo-probe",
-		TargetName: "media",
-		SpecJson:   probeSpec,
-		Timeout:    "5s",
+	if err := runner2.Send(&hubpb.ConnectResponse{
+		Body: &hubpb.ConnectResponse_DispatchWatchJob{
+			DispatchWatchJob: &hubpb.WatchJob{
+				JobId:      "job-probe-1",
+				Attempt:    1,
+				HubRepoId:  "repo-1",
+				Kind:       watcher.JobKindProbe,
+				Plugin:     "echo-probe",
+				TargetName: "media",
+				SpecJson:   probeSpec,
+				Timeout:    "5s",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send probe job: %v", err)
 	}
 
-	select {
-	case ack := <-hub.acks:
-		if !ack.GetAccepted() || ack.GetJobId() != "job-probe-1" {
-			t.Fatalf("unexpected ack: %+v", ack)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for WatchJobAck")
+	ack := waitRecv(t, router.acks, 3*time.Second, "probe WatchJobAck")
+	if !ack.GetAccepted() || ack.GetJobId() != "job-probe-1" {
+		t.Fatalf("unexpected ack: %+v", ack)
 	}
 
-	select {
-	case res := <-hub.results:
-		if res.GetJobId() != "job-probe-1" || res.GetStatus() != string(watcher.StatusDegraded) {
-			t.Fatalf("unexpected probe result: %+v", res)
-		}
-		if strings.Contains(res.GetSummary(), "super-secret-token-xyz") || strings.Contains(res.GetEvidenceJson(), "super-secret-token-xyz") {
-			t.Fatalf("raw secret leaked in WatchJobResult: summary=%q evidence=%q", res.GetSummary(), res.GetEvidenceJson())
-		}
-		var ev map[string]any
-		if err := json.Unmarshal([]byte(res.GetEvidenceJson()), &ev); err != nil {
-			t.Fatalf("evidence_json is not valid JSON: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for WatchJobResult")
+	res := waitRecv(t, router.results, 3*time.Second, "probe WatchJobResult")
+	if res.GetJobId() != "job-probe-1" || res.GetStatus() != string(watcher.StatusDegraded) {
+		t.Fatalf("unexpected probe result: %+v", res)
+	}
+	if strings.Contains(res.GetSummary(), "super-secret-token-xyz") || strings.Contains(res.GetEvidenceJson(), "super-secret-token-xyz") {
+		t.Fatalf("raw secret leaked in WatchJobResult: summary=%q evidence=%q", res.GetSummary(), res.GetEvidenceJson())
+	}
+	var ev map[string]any
+	if err := json.Unmarshal([]byte(res.GetEvidenceJson()), &ev); err != nil {
+		t.Fatalf("evidence_json is not valid JSON: %v", err)
 	}
 
 	// Dispatch a remediation WatchJob with shell metacharacter -> must fail closed!
@@ -312,17 +238,26 @@ func TestRunnerClientReconnectAndWatchJobExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hub.jobToDispatch <- &hubpb.WatchJob{
-		JobId:      "job-rem-bad",
-		Attempt:    1,
-		Kind:       watcher.JobKindRemediate,
-		Plugin:     "stub-rem",
-		TargetName: "media",
-		SpecJson:   badRemSpec,
-		Timeout:    "5s",
+	if err := runner2.Send(&hubpb.ConnectResponse{
+		Body: &hubpb.ConnectResponse_DispatchWatchJob{
+			DispatchWatchJob: &hubpb.WatchJob{
+				JobId:      "job-rem-bad",
+				Attempt:    1,
+				Kind:       watcher.JobKindRemediate,
+				Plugin:     "stub-rem",
+				TargetName: "media",
+				SpecJson:   badRemSpec,
+				Timeout:    "5s",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send bad remediation job: %v", err)
 	}
-	<-hub.acks
-	badRes := <-hub.results
+	badAck := waitRecv(t, router.acks, 3*time.Second, "bad remediation WatchJobAck")
+	if !badAck.GetAccepted() || badAck.GetJobId() != "job-rem-bad" {
+		t.Fatalf("unexpected bad-rem ack: %+v", badAck)
+	}
+	badRes := waitRecv(t, router.results, 3*time.Second, "bad remediation WatchJobResult")
 	if badRes.GetStatus() != string(watcher.StatusRefused) {
 		t.Fatalf("expected refused status for bad params, got %q", badRes.GetStatus())
 	}
@@ -341,17 +276,26 @@ func TestRunnerClientReconnectAndWatchJobExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hub.jobToDispatch <- &hubpb.WatchJob{
-		JobId:      "job-rem-ok",
-		Attempt:    1,
-		Kind:       watcher.JobKindRemediate,
-		Plugin:     "stub-rem",
-		TargetName: "media",
-		SpecJson:   goodRemSpec,
-		Timeout:    "5s",
+	if err := runner2.Send(&hubpb.ConnectResponse{
+		Body: &hubpb.ConnectResponse_DispatchWatchJob{
+			DispatchWatchJob: &hubpb.WatchJob{
+				JobId:      "job-rem-ok",
+				Attempt:    1,
+				Kind:       watcher.JobKindRemediate,
+				Plugin:     "stub-rem",
+				TargetName: "media",
+				SpecJson:   goodRemSpec,
+				Timeout:    "5s",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send good remediation job: %v", err)
 	}
-	<-hub.acks
-	goodRes := <-hub.results
+	goodAck := waitRecv(t, router.acks, 3*time.Second, "good remediation WatchJobAck")
+	if !goodAck.GetAccepted() || goodAck.GetJobId() != "job-rem-ok" {
+		t.Fatalf("unexpected good-rem ack: %+v", goodAck)
+	}
+	goodRes := waitRecv(t, router.results, 3*time.Second, "good remediation WatchJobResult")
 	if goodRes.GetStatus() != string(watcher.StatusOK) || !goodRes.GetPreCheckPassed() || !goodRes.GetPostVerifyPassed() {
 		t.Fatalf("expected ok remediation with pre/post passed, got %+v", goodRes)
 	}
@@ -360,12 +304,8 @@ func TestRunnerClientReconnectAndWatchJobExecution(t *testing.T) {
 	}
 
 	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("RunnerClient.Run returned error on cancel: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for RunnerClient to stop")
+	if err := waitRecv(t, done, 3*time.Second, "RunnerClient.Run shutdown"); err != nil {
+		t.Fatalf("RunnerClient.Run returned error on cancel: %v", err)
 	}
+	stopHub2()
 }

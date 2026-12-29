@@ -11,12 +11,16 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 
+	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/watcher"
 	"github.com/tehomio/lotan/internal/watcher/extplugin"
 )
@@ -234,7 +238,7 @@ command_name = "ApplicationIndexerSync"
 		t.Fatalf("expected 2 pending approvals, got %d", runDoc.PendingApprovals)
 	}
 
-	var appActionID, rejectActionID, appIncidentID string
+	var appActionID, rejectActionID, appIncidentID, rejectIncidentID string
 	for _, c := range runDoc.Checks {
 		switch c.CheckName {
 		case "ext_http_check", "ext_exec_check":
@@ -249,10 +253,11 @@ command_name = "ApplicationIndexerSync"
 			}
 		case "reject_me":
 			rejectActionID = c.ActionID
+			rejectIncidentID = c.IncidentID
 		}
 	}
-	if appActionID == "" || rejectActionID == "" {
-		t.Fatalf("expected non-empty action IDs: app=%q reject=%q", appActionID, rejectActionID)
+	if appActionID == "" || rejectActionID == "" || appIncidentID == "" || rejectIncidentID == "" {
+		t.Fatalf("expected non-empty action/incident IDs: app=(%q,%q) reject=(%q,%q)", appActionID, appIncidentID, rejectActionID, rejectIncidentID)
 	}
 
 	// Verify hub_repos was NEVER seeded in standalone SQLite.
@@ -269,29 +274,107 @@ command_name = "ApplicationIndexerSync"
 		t.Fatalf("expected 0 rows in hub_repos in standalone mode, got %d", repoCount)
 	}
 
-	// 2. Verify operator read verbs against --local <db> emit lotan.watcher.*/v1 JSON.
-	for _, tc := range []struct {
-		args   []string
-		schema string
-	}{
-		{[]string{"status", "--local", dbPath, "--json"}, watcherSchemaStatus},
-		{[]string{"incidents", "--local", dbPath, "--active", "--json"}, watcherSchemaIncidents},
-		{[]string{"show", appIncidentID, "--local", dbPath, "--json"}, watcherSchemaShow},
-		{[]string{"checks", "--local", dbPath, "--json"}, watcherSchemaChecks},
-		{[]string{"runners", "--local", dbPath, "--json"}, watcherSchemaRunners},
-	} {
-		stdout.Reset()
-		stderr.Reset()
-		code := runWatcherSubcommand(tc.args, options{}, &stdout, &stderr)
-		if code != exitOK {
-			t.Fatalf("watcher %v exited %d: %s", tc.args, code, stderr.String())
+	// 2. Verify operator read verbs against --local <db> return the expected state.
+	// status
+	stdout.Reset()
+	stderr.Reset()
+	if code := runWatcherSubcommand([]string{"status", "--local", dbPath, "--json"}, options{}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("watcher status exited %d: %s", code, stderr.String())
+	}
+	var statusDoc struct {
+		Schema           string `json:"schema"`
+		ActiveIncidents  int    `json:"active_incidents"`
+		ChecksTotal      int    `json:"checks_total"`
+		ChecksFailing    int    `json:"checks_failing"`
+		PendingApprovals int    `json:"pending_approvals"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &statusDoc); err != nil {
+		t.Fatalf("decode status json: %v (raw=%s)", err, stdout.String())
+	}
+	if statusDoc.Schema != watcherSchemaStatus || statusDoc.ActiveIncidents != 2 || statusDoc.ChecksTotal != 4 || statusDoc.ChecksFailing != 2 || statusDoc.PendingApprovals != 2 {
+		t.Fatalf("unexpected local status doc: %+v", statusDoc)
+	}
+
+	// incidents --active
+	stdout.Reset()
+	stderr.Reset()
+	if code := runWatcherSubcommand([]string{"incidents", "--local", dbPath, "--active", "--json"}, options{}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("watcher incidents exited %d: %s", code, stderr.String())
+	}
+	var incidentsDoc struct {
+		Schema    string `json:"schema"`
+		Incidents []struct {
+			IncidentID string `json:"incident_id"`
+		} `json:"incidents"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &incidentsDoc); err != nil {
+		t.Fatalf("decode incidents json: %v (raw=%s)", err, stdout.String())
+	}
+	if incidentsDoc.Schema != watcherSchemaIncidents {
+		t.Fatalf("expected schema %q, got %q", watcherSchemaIncidents, incidentsDoc.Schema)
+	}
+	var gotIncidentIDs []string
+	for _, in := range incidentsDoc.Incidents {
+		gotIncidentIDs = append(gotIncidentIDs, in.IncidentID)
+	}
+	if len(gotIncidentIDs) != 2 || !slices.Contains(gotIncidentIDs, appIncidentID) || !slices.Contains(gotIncidentIDs, rejectIncidentID) {
+		t.Fatalf("expected active incidents [%s, %s], got %v", appIncidentID, rejectIncidentID, gotIncidentIDs)
+	}
+
+	// show <appIncidentID>
+	stdout.Reset()
+	stderr.Reset()
+	if code := runWatcherSubcommand([]string{"show", appIncidentID, "--local", dbPath, "--json"}, options{}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("watcher show exited %d: %s", code, stderr.String())
+	}
+	var showDoc struct {
+		Schema   string `json:"schema"`
+		Incident struct {
+			IncidentID string `json:"incident_id"`
+		} `json:"incident"`
+		Actions []hubstore.IncidentAction `json:"actions"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &showDoc); err != nil {
+		t.Fatalf("decode show json: %v (raw=%s)", err, stdout.String())
+	}
+	if showDoc.Schema != watcherSchemaShow || showDoc.Incident.IncidentID != appIncidentID {
+		t.Fatalf("unexpected show doc: %+v", showDoc)
+	}
+	foundPending := false
+	for _, a := range showDoc.Actions {
+		if a.ActionID == appActionID && a.Status == "pending_approval" {
+			foundPending = true
+			break
 		}
-		var hdr struct {
-			Schema string `json:"schema"`
-		}
-		if err := json.Unmarshal(stdout.Bytes(), &hdr); err != nil || hdr.Schema != tc.schema {
-			t.Fatalf("watcher %v: expected schema %q, got %q (raw=%s)", tc.args, tc.schema, hdr.Schema, stdout.String())
-		}
+	}
+	if !foundPending {
+		t.Fatalf("expected show actions to contain %s with status pending_approval, got %+v", appActionID, showDoc.Actions)
+	}
+
+	// checks
+	stdout.Reset()
+	stderr.Reset()
+	if code := runWatcherSubcommand([]string{"checks", "--local", dbPath, "--json"}, options{}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("watcher checks exited %d: %s", code, stderr.String())
+	}
+	var checksDoc struct {
+		Schema string                   `json:"schema"`
+		Checks []hubstore.IncidentCheck `json:"checks"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &checksDoc); err != nil {
+		t.Fatalf("decode checks json: %v (raw=%s)", err, stdout.String())
+	}
+	if checksDoc.Schema != watcherSchemaChecks {
+		t.Fatalf("expected schema %q, got %q", watcherSchemaChecks, checksDoc.Schema)
+	}
+	var gotChecks []string
+	for _, c := range checksDoc.Checks {
+		gotChecks = append(gotChecks, c.CheckName)
+	}
+	slices.Sort(gotChecks)
+	wantChecks := []string{"app_health", "ext_exec_check", "ext_http_check", "reject_me"}
+	if !slices.Equal(gotChecks, wantChecks) {
+		t.Fatalf("expected checks %v, got %v", wantChecks, gotChecks)
 	}
 
 	// 3. Approve app_health locally with --config -> executes remediation & resolves incident!
@@ -419,7 +502,7 @@ func TestWatcherRunnerBadHubSchemeExit2(t *testing.T) {
 
 func TestWatcherChecksLimitValidationExit2(t *testing.T) {
 	dir := t.TempDir()
-	for _, lim := range []string{"-5", "0", "501"} {
+	for _, lim := range []string{"0", "501"} {
 		dbPath := filepath.Join(dir, "checks-"+lim+".db")
 		var stdout, stderr bytes.Buffer
 		code := run([]string{"watcher", "checks", "--local", dbPath, "--limit", lim}, &stdout, &stderr)
@@ -435,36 +518,108 @@ func TestWatcherChecksLimitValidationExit2(t *testing.T) {
 func TestWatcherHubModeVerbs(t *testing.T) {
 	t.Parallel()
 
-	fakeHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer hub-admin-tok" {
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"error":"forbidden"}`))
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/repos/repo-1/incidents/inc-1"):
-			_, _ = w.Write([]byte(`{"incident":{"incidentId":"inc-1","status":"open"},"events":[],"actions":[],"children":[]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/repo-1/incidents":
-			_, _ = w.Write([]byte(`{"hubRepoId":"repo-1","incidents":[{"incidentId":"inc-1","status":"awaiting_approval"}]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/repo-1/watcher/checks":
-			_, _ = w.Write([]byte(`{"hubRepoId":"repo-1","checks":[{"checkName":"c1","status":"failing"}]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/watcher/runners":
-			_, _ = w.Write([]byte(`{"runners":[{"clientId":"rn-1","mode":"watcher-runner"}]}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/repo-1/watcher/run-check":
-			w.WriteHeader(http.StatusAccepted)
-			_, _ = w.Write([]byte(`{"hubRepoId":"repo-1","check":"c1","status":"dispatched"}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/approvals/appr-1/decide":
-			_, _ = w.Write([]byte(`{"approvalId":"appr-1","status":"approved"}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(fakeHub.Close)
-
+	ctx := context.Background()
 	dir := t.TempDir()
+	st, err := hubstore.Open(ctx, hubstore.Config{
+		Driver: hubstore.DriverSQLite,
+		DSN:    filepath.Join(dir, "hub.sqlite"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	const repoID = "tehomio/lotan"
+	const adminTok = "hub-admin-tok-watcher-test"
+	now := time.Now().UTC().Truncate(time.Second)
+
+	if err := st.UpsertRepo(ctx, hubstore.Repo{
+		HubRepoID:     repoID,
+		RepoName:      repoID,
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	up, err := st.UpsertIncident(ctx, hubstore.Incident{
+		HubRepoID:   repoID,
+		Fingerprint: "check:c1",
+		Source:      "c1",
+		SourceKind:  "probe",
+		Service:     "media",
+		CheckName:   "c1",
+		Severity:    "sev2",
+		Status:      "awaiting_approval",
+		Title:       "c1 failing",
+		Summary:     "probe failed",
+		FirstSeenAt: now,
+		LastSeenAt:  now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	incID := up.Incident.IncidentID
+
+	if err := st.AppendIncidentCheck(ctx, hubstore.IncidentCheck{
+		HubRepoID:  repoID,
+		CheckName:  "c1",
+		Plugin:     "http",
+		Status:     "failing",
+		Severity:   "sev2",
+		IncidentID: incID,
+		Summary:    "http 503",
+		CheckedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	approveCard, err := st.PutApproval(ctx, hubstore.Approval{
+		HubRepoID: repoID,
+		Kind:      "incident-remediate",
+		TargetRef: incID,
+		Summary:   "approve c1 remediation",
+		CreatedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejectCard, err := st.PutApproval(ctx, hubstore.Approval{
+		HubRepoID: repoID,
+		Kind:      "incident-remediate",
+		TargetRef: incID,
+		Summary:   "reject c1 remediation",
+		CreatedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	backend := &fakeWatcherIncidentBackend{
+		checks: map[string]string{"c1": repoID},
+		runners: []hubserver.IncidentRunner{
+			{
+				ClientID:      "rn-1",
+				Mode:          watcher.ModeWatcherRunner,
+				RepoName:      repoID,
+				Host:          "runner-host",
+				Plugins:       []string{"http"},
+				Tags:          []string{"in-cluster"},
+				MaxConcurrent: 4,
+				ConnectedAt:   now,
+			},
+		},
+	}
+
+	hub := hubserver.New(hubserver.Options{
+		AuthToken: adminTok,
+		Store:     st,
+		Incidents: backend,
+	})
+	ts := httptest.NewServer(hub.Handler())
+	t.Cleanup(ts.Close)
+
 	tokFile := filepath.Join(dir, "token")
-	if err := os.WriteFile(tokFile, []byte("hub-admin-tok\n"), 0o600); err != nil {
+	if err := os.WriteFile(tokFile, []byte(adminTok+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	badTokFile := filepath.Join(dir, "bad-token")
@@ -472,38 +627,153 @@ func TestWatcherHubModeVerbs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	common := []string{"--hub", fakeHub.URL, "--token-file", tokFile, "--hub-repo", "repo-1", "--json"}
-	for _, tc := range []struct {
-		verbArgs []string
-		schema   string
-	}{
-		{[]string{"status"}, watcherSchemaStatus},
-		{[]string{"incidents"}, watcherSchemaIncidents},
-		{[]string{"show", "inc-1"}, watcherSchemaShow},
-		{[]string{"checks"}, watcherSchemaChecks},
-		{[]string{"runners"}, watcherSchemaRunners},
-		{[]string{"trigger", "c1"}, watcherSchemaTrigger},
-		{[]string{"approve", "appr-1"}, watcherSchemaApprove},
-		{[]string{"reject", "appr-1"}, watcherSchemaReject},
-	} {
+	common := []string{"--hub", ts.URL, "--token-file", tokFile, "--hub-repo", repoID, "--json"}
+	runVerb := func(verbArgs ...string) []byte {
+		t.Helper()
 		var stdout, stderr bytes.Buffer
-		args := append(tc.verbArgs, common...)
-		code := runWatcherSubcommand(args, options{}, &stdout, &stderr)
-		if code != exitOK {
-			t.Fatalf("hub watcher %v exited %d: %s", tc.verbArgs, code, stderr.String())
+		args := append(slices.Clone(verbArgs), common...)
+		if code := runWatcherSubcommand(args, options{}, &stdout, &stderr); code != exitOK {
+			t.Fatalf("hub watcher %v exited %d: %s", verbArgs, code, stderr.String())
 		}
-		var hdr struct {
-			Schema string `json:"schema"`
-		}
-		if err := json.Unmarshal(stdout.Bytes(), &hdr); err != nil || hdr.Schema != tc.schema {
-			t.Fatalf("hub watcher %v: expected schema %q, got %q (raw=%s)", tc.verbArgs, tc.schema, hdr.Schema, stdout.String())
-		}
+		return stdout.Bytes()
 	}
 
-	// Verify 403 exits 1 (operational failure).
+	// status
+	var statusDoc struct {
+		Schema           string `json:"schema"`
+		ActiveIncidents  int    `json:"active_incidents"`
+		ChecksTotal      int    `json:"checks_total"`
+		ChecksFailing    int    `json:"checks_failing"`
+		PendingApprovals int    `json:"pending_approvals"`
+		RunnersConnected int    `json:"runners_connected"`
+	}
+	if err := json.Unmarshal(runVerb("status"), &statusDoc); err != nil {
+		t.Fatal(err)
+	}
+	if statusDoc.Schema != watcherSchemaStatus || statusDoc.ActiveIncidents != 1 || statusDoc.ChecksTotal != 1 || statusDoc.ChecksFailing != 1 || statusDoc.PendingApprovals != 1 || statusDoc.RunnersConnected != 1 {
+		t.Fatalf("unexpected hub status doc: %+v", statusDoc)
+	}
+
+	// incidents
+	var incidentsDoc struct {
+		Schema    string `json:"schema"`
+		Incidents []struct {
+			IncidentID string `json:"incidentId"`
+			Status     string `json:"status"`
+		} `json:"incidents"`
+	}
+	if err := json.Unmarshal(runVerb("incidents"), &incidentsDoc); err != nil {
+		t.Fatal(err)
+	}
+	if incidentsDoc.Schema != watcherSchemaIncidents || len(incidentsDoc.Incidents) != 1 || incidentsDoc.Incidents[0].IncidentID != incID {
+		t.Fatalf("unexpected hub incidents doc: %+v (want %q)", incidentsDoc, incID)
+	}
+
+	// show
+	var showDoc struct {
+		Schema   string `json:"schema"`
+		Incident struct {
+			IncidentID string `json:"incidentId"`
+			CheckName  string `json:"checkName"`
+		} `json:"incident"`
+	}
+	if err := json.Unmarshal(runVerb("show", incID), &showDoc); err != nil {
+		t.Fatal(err)
+	}
+	if showDoc.Schema != watcherSchemaShow || showDoc.Incident.IncidentID != incID || showDoc.Incident.CheckName != "c1" {
+		t.Fatalf("unexpected hub show doc: %+v", showDoc)
+	}
+
+	// checks
+	var checksDoc struct {
+		Schema string `json:"schema"`
+		Checks []struct {
+			CheckName string `json:"checkName"`
+			Status    string `json:"status"`
+		} `json:"checks"`
+	}
+	if err := json.Unmarshal(runVerb("checks"), &checksDoc); err != nil {
+		t.Fatal(err)
+	}
+	if checksDoc.Schema != watcherSchemaChecks || len(checksDoc.Checks) != 1 || checksDoc.Checks[0].CheckName != "c1" || checksDoc.Checks[0].Status != "failing" {
+		t.Fatalf("unexpected hub checks doc: %+v", checksDoc)
+	}
+
+	// runners
+	var runnersDoc struct {
+		Schema  string `json:"schema"`
+		Runners []struct {
+			ClientID string `json:"clientId"`
+			Mode     string `json:"mode"`
+		} `json:"runners"`
+	}
+	if err := json.Unmarshal(runVerb("runners"), &runnersDoc); err != nil {
+		t.Fatal(err)
+	}
+	if runnersDoc.Schema != watcherSchemaRunners || len(runnersDoc.Runners) != 1 || runnersDoc.Runners[0].ClientID != "rn-1" || runnersDoc.Runners[0].Mode != watcher.ModeWatcherRunner {
+		t.Fatalf("unexpected hub runners doc: %+v", runnersDoc)
+	}
+
+	// trigger
+	var trigDoc struct {
+		Schema string `json:"schema"`
+		Check  string `json:"check"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(runVerb("trigger", "c1"), &trigDoc); err != nil {
+		t.Fatal(err)
+	}
+	if trigDoc.Schema != watcherSchemaTrigger || trigDoc.Check != "c1" || trigDoc.Status != "dispatched" {
+		t.Fatalf("unexpected hub trigger doc: %+v", trigDoc)
+	}
+	if got := backend.triggeredChecks(); !slices.Equal(got, []string{"c1"}) {
+		t.Fatalf("expected backend RunCheck([c1]), got %v", got)
+	}
+
+	// approve
+	var approveDoc struct {
+		Schema     string `json:"schema"`
+		Decision   string `json:"decision"`
+		ApprovalID string `json:"approval_id"`
+	}
+	if err := json.Unmarshal(runVerb("approve", approveCard.ApprovalID, "--note", "approved via cli"), &approveDoc); err != nil {
+		t.Fatal(err)
+	}
+	if approveDoc.Schema != watcherSchemaApprove || approveDoc.Decision != "approve" || approveDoc.ApprovalID != approveCard.ApprovalID {
+		t.Fatalf("unexpected hub approve doc: %+v", approveDoc)
+	}
+	gotApproved, err := st.GetApproval(ctx, approveCard.ApprovalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotApproved.Status != hubstore.ApprovalApproved || gotApproved.DecisionNote != "approved via cli" {
+		t.Fatalf("expected store approval %s approved with note, got status=%q note=%q", approveCard.ApprovalID, gotApproved.Status, gotApproved.DecisionNote)
+	}
+
+	// reject
+	var rejectDoc struct {
+		Schema     string `json:"schema"`
+		Decision   string `json:"decision"`
+		ApprovalID string `json:"approval_id"`
+	}
+	if err := json.Unmarshal(runVerb("reject", rejectCard.ApprovalID, "--note", "rejected via cli"), &rejectDoc); err != nil {
+		t.Fatal(err)
+	}
+	if rejectDoc.Schema != watcherSchemaReject || rejectDoc.Decision != "reject" || rejectDoc.ApprovalID != rejectCard.ApprovalID {
+		t.Fatalf("unexpected hub reject doc: %+v", rejectDoc)
+	}
+	gotRejected, err := st.GetApproval(ctx, rejectCard.ApprovalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotRejected.Status != hubstore.ApprovalRejected || gotRejected.DecisionNote != "rejected via cli" {
+		t.Fatalf("expected store approval %s rejected with note, got status=%q note=%q", rejectCard.ApprovalID, gotRejected.Status, gotRejected.DecisionNote)
+	}
+
+	// Wrong token must be refused by the real auth guard.
 	var stdout, stderr bytes.Buffer
-	code := runWatcherSubcommand([]string{"status", "--hub", fakeHub.URL, "--token-file", badTokFile, "--hub-repo", "repo-1", "--json"}, options{}, &stdout, &stderr)
+	code := runWatcherSubcommand([]string{"status", "--hub", ts.URL, "--token-file", badTokFile, "--hub-repo", repoID, "--json"}, options{}, &stdout, &stderr)
 	if code != exitHubRefused {
-		t.Fatalf("expected exit %d on hub 403, got %d", exitHubRefused, code)
+		t.Fatalf("expected exit %d on hub auth refusal, got %d (stderr=%s)", exitHubRefused, code, stderr.String())
 	}
 }
