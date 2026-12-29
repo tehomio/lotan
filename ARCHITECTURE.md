@@ -78,10 +78,10 @@ scheduler passes no bead `harness:<name>` requirements to `Select` yet. On a
 fleet that lists more than one harness, the wrapper argv carries `--harness
 <name>` and `run.spawned` and `run.revived` record `worker_harness`. A
 single-harness fleet's argv and journal keep their shape. Agy panes take their
-models from the `agy-tiers.toml` companion of the tier ladder, and a
-scheduler-local floor (`agyOrchestratorFloor` in
-`internal/scheduler/paneorchestrator.go`) refuses an orchestrator that has no
-agy model or shares one with a mechanical persona. The `main-sync` pane always
+models from the `agy-tiers.toml` companion of the tier ladder, and
+`adapters.OrchestratorFloorForAgy` (`internal/adapters/orchestrator_floor.go`)
+refuses an orchestrator that has no agy model or shares one with a mechanical
+persona. The `main-sync` pane always
 runs on the first listed harness. The `agy`
 adapter (`internal/harness/agy.go`) requires an `agy acp` command, refuses
 `--server`, adds `--process-per-session`, and exports the routed model family

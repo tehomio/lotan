@@ -63,6 +63,38 @@ const contextBriefSection = "## Context brief\n\n" +
 	"your context brief and relevant `.agents/docs/` highlights. Pull `bd memories\n" +
 	"<keyword>` only for an uncovered convention or tool quirk.\n"
 
+// agyToolBindingSection is the Agy-specific "## Tool binding" section rendered
+// into persona agy wrappers (omitted on agy-lotan-research).
+const agyToolBindingSection = "## Tool binding\n\n" +
+	"Use Agy's native `run_command` tool for shell commands, `read_file` for files,\n" +
+	"and `write_file` / `edit_file` for file edits when granted. `call_mcp_tool`\n" +
+	"(alongside `list_resources` / `read_resource`) is a separate gateway for\n" +
+	"configured MCP servers, not a shell launcher: an empty MCP inventory says\n" +
+	"nothing about native shell availability. Orchestrator and research seats\n" +
+	"delegate step personas via the `lotan_run_subagent` MCP tool (or\n" +
+	"`lotan subagent run` via `run_command`). Use the actual exposed tool schema;\n" +
+	"if a required native tool is missing or fails, report that tool and its error,\n" +
+	"without changing settings, inventing an MCP replacement, or bypassing a\n" +
+	"persona's write restrictions. File persistence that a persona's own document\n" +
+	"assigns uses the actual native file-write tool when that document grants it;\n" +
+	"returned text never substitutes for a mandatory persisted output. Personas\n" +
+	"without a write grant return complete artifacts instead. Authority,\n" +
+	"destination and refusal rules live in the persona document.\n" +
+	"Use complete supplied absolute artifact paths and exact bead IDs. Report the\n" +
+	"actual attempted path/ID and native error; ENOENT or a missing bead does not\n" +
+	"establish missing tool authorization.\n\n" +
+	"Keep your session alive until required own-session background validation has\n" +
+	"finished; collect its actual exit status and output before returning success.\n" +
+	"A launch receipt is not a pass, and exiting may terminate that background work.\n"
+
+// agyStepProtocolSection mirrors the "## Step protocol" section of
+// .lotan/adapters/templates/persona.md.tmpl for Agy persona wrappers (omitted
+// on agy-lotan-research).
+const agyStepProtocolSection = "## Step protocol\n\n" +
+	"LIVE CONFIRMATION. A spawned persona never treats its context brief, the bead permissions or an earlier answer as a live confirmation: before each destructive or irreversible item it exits with the distinct status `needs-confirmation` naming that one item and runs nothing for it. The pane, on exit-status routing, asks the attended requester; when the bead's verified grant reads `Destructive items: delegated`, that approved grant is the confirmation and the pane re-spawns the persona naming only that item, attended or unattended, with no extra guard; otherwise an unattended run halts as the formula prescribes, and a confirmed item is re-spawned naming only that item. A run-authorized act a step prescribes, such as the merge or a branch or worktree removal, is not such an item. A scheduler pane is always unattended.\n\n" +
+	"NAVIGATION. The pane navigates every molecule, including a nested molecule a step pours, wisps or bonds, and spawns every persona; a persona never spawns another persona. The pane's own actions are `bd ready`, `bd show`, `bd close`, the position report, exit-code routing, and spawning the persona the step's `Persona:` line names, passing no model at spawn.\n\n" +
+	"SPAWN BUDGET. The pane reads the persona's wall-clock budget from the environment variable `LOTAN_SPAWN_BUDGET_SECONDS`. When a spawn exceeds it, the pane re-spawns that persona once with the same brief; a second expiry ends the step exhausted with a report, and the run parks needs-human through the existing park path. When the variable is unset the pane applies no budget.\n"
+
 // LegacyPiPersonaPath returns the old slot for a rendered Pi persona. Pi
 // prefers that slot over the new one, so it must not retain a second copy.
 func LegacyPiPersonaPath(e archive.Entry) string {
@@ -435,38 +467,31 @@ func (r *renderer) addAgy(name, source, role string) error {
 	}
 	desc := r.descs[name]
 	if isResearchSkill(name) {
-		desc = "Run the canonical Shachar Research workflow."
+		desc = "Run the canonical Lotan Research workflow."
 	}
 	quoted, err := yamlQuote(desc)
 	if err != nil {
 		return err
 	}
-	tools := "read_file, list_dir, grep_search, find_by_name"
-	switch role {
-	case "author":
-		tools += ", run_command, write_to_file, replace_file_content"
-		if name == "build-orchestrator" || isResearchSkill(name) {
-			tools += ", invoke_subagent"
-		}
-	case "review":
-		if r.reviewShell[name] {
-			tools += ", run_command"
-		}
-	default:
-		return fmt.Errorf("adapters: invalid agy role %q for %s", role, name)
+	toolList, err := agyToolList(name, role, r.reviewShell[name], r.bindings[name].vals)
+	if err != nil {
+		return err
 	}
+	tools := strings.Join(toolList, ", ")
 	model := "inherit"
-	if role != "review" && name != "build-orchestrator" && !isResearchSkill(name) {
+	if role != "review" && name != orchestratorPersona && !isResearchSkill(name) {
 		if alias := r.agyModels[r.bindings[name].tier]; alias != "" {
 			model = alias
 		}
 	}
-	// The template ends with "{{context_brief}}\n"; the value supplies the
-	// blank line and the section without its final newline, which the template
-	// provides, so the render matches the historical bytes exactly.
-	contextBrief := ""
+	// The template ends with "{{context_brief}}{{tool_binding}}{{step_protocol}}\n";
+	// each value supplies its leading blank line and section without a trailing
+	// newline, which the template provides, so agy-lotan-research omits all three.
+	contextBrief, toolBinding, stepProtocol := "", "", ""
 	if !isResearchSkill(name) {
 		contextBrief = "\n\n" + strings.TrimSuffix(contextBriefSection, "\n")
+		toolBinding = "\n\n" + strings.TrimSuffix(agyToolBindingSection, "\n")
+		stepProtocol = "\n\n" + strings.TrimSuffix(agyStepProtocolSection, "\n")
 	}
 	// A repo-scope canonical persona pointer also names the user-scope copy:
 	// a worktree can lack the gitignored .lotan/. Overlay sources and the
@@ -475,13 +500,108 @@ func (r *renderer) addAgy(name, source, role string) error {
 	if strings.HasPrefix(source, lotanCore+"/personas/") {
 		sourceFallback = " (or `~/" + source + "` if `" + lotanCore + "/` is absent in a worktree)"
 	}
-	content, err := renderTemplate(r.tmpls["agy"], map[string]string{"name": name, "source": source, "source_fallback": sourceFallback, "description": quoted, "tools": tools, "model": model, "context_brief": contextBrief})
+	content, err := renderTemplate(r.tmpls["agy"], map[string]string{
+		"name":            name,
+		"source":          source,
+		"source_fallback": sourceFallback,
+		"description":     quoted,
+		"tools":           tools,
+		"model":           model,
+		"context_brief":   contextBrief,
+		"tool_binding":    toolBinding,
+		"step_protocol":   stepProtocol,
+	})
 	if err != nil {
 		return err
 	}
 	r.owners[out] = "agy:" + name
 	r.out = append(r.out, archive.Entry{Path: out, Content: []byte(content)})
 	return nil
+}
+
+func agyToolList(name, role string, allowReviewShell bool, vals table) ([]string, error) {
+	rawTools := strings.TrimSpace(bindingString(vals, "tools"))
+	excluded := toolSet(bindingString(vals, "excludeTools"))
+	var grantRead, grantBash, grantWrite, grantEdit, grantMCP, grantSubagent bool
+	switch role {
+	case "author":
+		isOrchOrResearch := name == orchestratorPersona || isResearchSkill(name)
+		if rawTools == "" {
+			grantRead, grantBash, grantWrite, grantEdit = true, true, true, true
+			grantMCP = isOrchOrResearch
+			grantSubagent = isOrchOrResearch
+		} else {
+			allowed := toolSet(rawTools)
+			grantRead = allowed["read"]
+			grantBash = allowed["bash"]
+			grantWrite = allowed["write"]
+			grantEdit = allowed["edit"]
+			grantMCP = isOrchOrResearch || hasMCPTool(rawTools)
+			grantSubagent = isOrchOrResearch || allowed["subagent"] || allowed["subagents"]
+		}
+	case "review":
+		grantRead = true
+		grantBash = allowReviewShell
+		if rawTools != "" {
+			allowed := toolSet(rawTools)
+			grantRead = grantRead && allowed["read"]
+			grantBash = grantBash && allowed["bash"]
+		}
+	default:
+		return nil, fmt.Errorf("adapters: invalid agy role %q for %s", role, name)
+	}
+	if excluded["read"] {
+		grantRead = false
+	}
+	if excluded["bash"] {
+		grantBash = false
+	}
+	if excluded["write"] {
+		grantWrite = false
+	}
+	if excluded["edit"] {
+		grantEdit = false
+	}
+	if excluded["subagent"] || excluded["subagents"] {
+		grantSubagent = false
+	}
+	var out []string
+	if grantRead {
+		out = append(out, "read_file")
+	}
+	if grantBash {
+		out = append(out, "run_command")
+	}
+	if grantWrite {
+		out = append(out, "write_file")
+	}
+	if grantEdit {
+		out = append(out, "edit_file")
+	}
+	if grantMCP {
+		out = append(out, "call_mcp_tool", "list_resources", "read_resource")
+	}
+	if grantSubagent {
+		out = append(out, "invoke_subagent")
+	}
+	return out, nil
+}
+
+func bindingString(vals table, key string) string {
+	if vals == nil {
+		return ""
+	}
+	s, _ := vals[key].(string)
+	return s
+}
+
+func hasMCPTool(tools string) bool {
+	for _, tok := range strings.Split(tools, ",") {
+		if strings.HasPrefix(strings.TrimSpace(tok), "mcp:") {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *renderer) checkOutput(name, out string) error {
