@@ -59,6 +59,7 @@ flowchart LR
 | `lotan worker` wrapper | `internal/worker`, started by the conductor in each pane | One agent process, its signals, and its resource limits |
 | Agent harness | Command from `[worker]` config | The agent's own session |
 | `lotan-server` hub | `cmd/lotan-server` calling `internal/hubcmd` (`serve`, plus the offline store commands `token mint\|list\|revoke` and `session list\|revoke`) | Client registry, bead dispatch, leases, dashboard, epic closeout, the pure-Go GitHub client when a `[forge]` table or `--forge-*` flags configure one, and, with `--supervisor-config`, hosted supervisor flows |
+| `lotan watcher` (`run` or `runner`) | `cmd/lotan` calling `internal/cli/watcher_cmd.go` (also packaged as a distroless image in `cmd/lotan/Dockerfile.watcher-runner` and `deploy/docker-compose.watcher.yml` with `standalone` and `hub` profiles) | Standalone single-process incident watcher over local SQLite (`watcher.StandaloneEngine`), or a gRPC `watcher-runner` data-plane daemon (`watcher.RunnerClient`) executing hub-dispatched `WatchJob`s |
 
 The conductor never starts the agent directly. It starts the worker wrapper,
 which journals the agent's lifetime and forwards signals.
@@ -137,7 +138,11 @@ which journals the agent's lifetime and forwards signals.
   patrol check runs (`hub_incident_checks`), remediation action attempts
   (`hub_incident_actions`), and the outbound notification queue with dedup and
   quiet-hours holding (`hub_notification_log`). Like defects, these rows carry
-  no foreign key to `hub_repos`, so a standalone watcher can reuse the schema.
+  no foreign key to `hub_repos`. `lotan watcher run` opens a local SQLite file
+  through `hubstore.Open`, reuses migration v15 without seeding `hub_repos`,
+  writes incidents under `watcher.DefaultStandaloneRepoID` (or the configured
+  repo), and stores local Tier 1 pending approvals in `hub_incident_actions`
+  (`status = 'pending_approval'`).
   Events and actions cascade from their incident, repository deletion removes
   all five tables explicitly, and `PruneIncidents` applies retention.
   `lotan-server` calls it at start and daily with the `[watcher]`
@@ -235,8 +240,16 @@ which journals the agent's lifetime and forwards signals.
   `WatchRouter` seam, `hubsupervisor.WatchDispatcher`) and drains their watch
   frames on a per-stream queue off the receive loop, so watch work never
   delays heartbeats. With `Options.Watch` nil, no stream gets watch jobs.
-  `internal/hubcmd` sets it whenever `--supervisor-config` is given. No
-  runner-side code handles watch jobs yet. `ConnectResponse.dispatch_watch_job`
+  `internal/hubcmd` sets it whenever `--supervisor-config` is given.
+  `watcher.RunnerClient` (`internal/watcher/runner_client.go`, launched by
+  `lotan watcher runner`) implements the runner side. It registers with mode
+  `watcher-runner` and `WatchRunnerCapabilities`, reads its `RoleWorker` token
+  file on each RPC for live rotation, and holds the `Connect` stream with
+  heartbeats and capped exponential-backoff reconnects. It resolves
+  `secret_ref` locally through `watcher.DefaultSecretResolver`, runs dispatched
+  jobs bounded by `max_concurrent` and job deadlines, cancels active jobs on
+  `AbortWatchJob`, and scrubs and bounds every `WatchJobResult` before sending.
+  `ConnectResponse.dispatch_watch_job`
   carries a `WatchJob`: a probe, query, silence check or remediation step for
   one repository and incident. Its `spec_json` (`lotan.watcher.job/v1`,
   `watcher.JobSpec`) holds allowlisted params and
@@ -1083,9 +1096,12 @@ which journals the agent's lifetime and forwards signals.
   `internal/watcher/builtin`, and `internal/watcher/extplugin` define the
   incident-response plugin layer. `lotan-server` registers only notifier
   plugins (the built-in Discord, Slack and webhook notifiers and one
-  SSRF-guarded `external-http` plugin per external `[notifiers.*]` entry);
-  probe, query and remediation plugins have no runner-side host yet, and
-  `lotan` uses none of them. `watcher.DefaultSecretResolver` resolves logical `secret_ref` names
+  SSRF-guarded `external-http` plugin per external `[notifiers.*]` entry).
+  `lotan watcher` (`internal/cli/watcher_cmd.go`) registers all eight built-in
+  plugins (`http`, `promql`, `loki`, `alertmanager`, `k8s`, `discord`, `slack`,
+  `webhook`) plus configured `external-http` and `external-exec` plugins for
+  both `watcher.StandaloneEngine` and `watcher.RunnerClient`.
+  `watcher.DefaultSecretResolver` resolves logical `secret_ref` names
   locally from `secret_file` or `secret_env` on each call, following symlinks
   for live rotation. Raw secrets never cross plugin requests or errors.
   `watcher.ScrubText`, `ScrubSummary`, `ScrubEvidence`, and
@@ -1265,8 +1281,8 @@ answer "where does X live?".
 | `internal/supervisorrun` | The supervisor runtime: harness driver (`agy`, `pi`), `runtime-state.json` (`Store`, `EscalationStore`), and `HubBridge` (`SupervisorConnect` wakes, `FleetTarget` handoff, and cached `RuntimeState.ReleaseRuns` rollout-outage escalation) |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard (including the sev1 needs-you escalations shown apart from the supervisor digest, the per-repository and supervisor Release PRs panels and `release-pr-merge` approval cards, refreshed by `release-prs` and `approvals` SSE events, the per-repository Velocity screen over the DevOps read routes, refreshed by `devops` SSE events, the read-only per-repository Security tab over the security read routes, refreshed by `security` SSE events, and the overview and per-repository deploy authorization panel, refreshed by `deploy-auth` SSE events) |
-| `internal/watcher` | Neutral incident-response watcher plugin core, used by `lotan-server`'s incident engine and notifiers: the `lotan.watcher.job/v1` watch job spec (`JobSpec`, `JobKind*`), the seven plugin interfaces (`ProbePlugin`, `LogQueryPlugin`, `MetricQueryPlugin`, `SilencePlugin`, `ChangeProvider`, `RemediationPlugin`, `NotifierPlugin`), `RunnerOnlyPlugin`, thread-safe `Registry`, fail-closed `ParamSchema` allowlist, `SecretResolver` (`DefaultSecretResolver`), redaction and `<untrusted-flow-data>` framing (`ScrubText`, `ScrubSummary`, `ScrubEvidence`, `FrameUntrustedData`), and dial-time SSRF guard (`SSRFGuardDialContext`, `NewSSRFGuardedHTTPClient`) |
-| `internal/watcher/builtin` | Compiled-in watcher plugins registered by `RegisterAll` (only the notifiers are registered by `lotan-server`; the rest await a runner-side host): `HTTPPlugin` (HTTP/JSON probes and `*arr` remediations), `PromQLPlugin`, `LokiPlugin`, `AlertmanagerPlugin`, pure-Go Kubernetes REST `K8sPlugin` (no `client-go` or `kubectl`), and SSRF-guarded `DiscordNotifier`, `SlackNotifier`, and `WebhookNotifier` |
+| `internal/watcher` | Neutral incident-response watcher core used by `lotan-server` and `lotan watcher`: the `lotan.watcher.job/v1` watch job spec (`JobSpec`, `JobKind*`), the seven plugin interfaces (`ProbePlugin`, `LogQueryPlugin`, `MetricQueryPlugin`, `SilencePlugin`, `ChangeProvider`, `RemediationPlugin`, `NotifierPlugin`), `RunnerOnlyPlugin`, thread-safe `Registry`, fail-closed `ParamSchema` allowlist, `SecretResolver` (`DefaultSecretResolver`), redaction and `<untrusted-flow-data>` framing (`ScrubText`, `ScrubSummary`, `ScrubEvidence`, `FrameUntrustedData`), dial-time SSRF guard (`SSRFGuardDialContext`, `NewSSRFGuardedHTTPClient`), `StandaloneEngine` (`standalone.go`, single-process patrol, silence, topology grouping, local `hub_incident_actions` approvals via `DecideLocalAction`, and notifications over local SQLite), and `RunnerClient` (`runner_client.go`, gRPC `watcher-runner` daemon with heartbeats, reconnects, local `secret_ref` resolution, and `ExecuteWatchJob`) |
+| `internal/watcher/builtin` | Compiled-in watcher plugins registered by `RegisterAll` (`lotan-server` registers only the notifiers; `lotan watcher` registers all eight): `HTTPPlugin` (HTTP/JSON probes and `*arr` remediations), `PromQLPlugin`, `LokiPlugin`, `AlertmanagerPlugin`, pure-Go Kubernetes REST `K8sPlugin` (no `client-go` or `kubectl`), and SSRF-guarded `DiscordNotifier`, `SlackNotifier`, and `WebhookNotifier` |
 | `internal/watcher/extplugin` | External watcher plugin adapters: `HTTPPlugin` (`external-http`, registered by `lotan-server` for external notifiers, `lotan.watcher.plugin.req/v1` / `lotan.watcher.plugin.resp/v1`) and runner-only `ExecPlugin` (`external-exec`) and `MCPPlugin` (`external-mcp`) |
 
 ### Asset suite and tooling
@@ -2218,6 +2234,17 @@ unavailable instead of running the agent unsandboxed.
   `Remediate` on an incident awaiting approval keeps its pending card when
   the circuit, cooldown or attempt window would hold the run. A runner's
   result status outside the `watcher.Status` values is stored as `error`.
+- `lotan watcher` (`internal/cli/watcher_cmd.go`), `watcher.RunnerClient`, and
+  `watcher.StandaloneEngine` fail closed on config, dispatch, and remediation.
+  Config loading exits `2` on unknown TOML keys, cyclic `[watcher.topology]`
+  dependencies, invalid durations, timezones, or severities, conflicting
+  `*_file`/`*_env` fields, or an unreadable `--token-file` at runner startup.
+  `RunnerClient` refuses duplicate active job IDs or jobs beyond
+  `max_concurrent` with `WatchJobAck{Accepted: false}` and returns
+  `StatusRefused` for invalid `JobSpec` payloads or unsupported job kinds.
+  `StandaloneEngine` enforces `allowed_params`, cooldowns, attempt windows,
+  circuit breakers, and `require_approval` locally; rejecting a pending action
+  in `hub_incident_actions` escalates the incident without running the playbook.
 
 ### Warn and continue
 
@@ -2246,6 +2273,10 @@ unavailable instead of running the agent unsandboxed.
   `Host.IngestAlertWebhook` joins a failed incident write with subscriber
   errors and still hands the alert to its owner. A failed incident-ledger
   prune or escalation notification is logged and retried on the next tick.
+- **Watcher runner connection.** `watcher.RunnerClient` logs a scrubbed warning
+  on register failure or stream drop and reconnects with capped jittered
+  exponential backoff (1s to 60s by default) until canceled. A stream loss
+  cancels in-flight jobs before reconnecting.
 - **Supervisor launch environment.** A missing launch-env file, for example
   after a pane respawn, costs one warning. The supervisor command then starts
   without the caller's environment. The stale-file sweep in
