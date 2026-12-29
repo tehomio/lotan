@@ -65,8 +65,8 @@ func hasUserPersonaSources(entries []archive.Entry) bool {
 // .lotan/personas/ pointer, sorted by Path. It preserves the exact agy YAML
 // frontmatter (tools role boundaries, model alias, description),
 // GeneratedMarker, Context brief, Tool binding, and Step protocol. It returns
-// (nil, nil) on synthetic entry sets lacking ConfigPath or .lotan/personas/*.md, or when the agy target is
-// not configured.
+// (nil, nil) on synthetic entry sets lacking ConfigPath or
+// .lotan/personas/*.md, or when the agy target is not configured.
 func RenderUserGeminiAgents(entries []archive.Entry) ([]archive.Entry, error) {
 	if !hasUserPersonaSources(entries) {
 		return nil, nil

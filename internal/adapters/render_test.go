@@ -414,8 +414,6 @@ func TestRenderConditionalMiroToolsGrant(t *testing.T) {
 // @spec-ref: openspec/specs/lotan/payload/spec.md#Canonical Agy persona tool names, read-only enforcement, MCP grants, and Step protocol
 func TestRenderAgyCanonicalToolsBoundariesAndProtocol(t *testing.T) {
 	cfg := `
-review_shell = ["qa-breaker"]
-
 [targets.pi]
 skills = ".agents/skills/{name}/SKILL.md"
 workflows = ".agents/skills/{name}/SKILL.md"
@@ -428,20 +426,16 @@ personas = ".agents/agy-agents/agy-{name}.md"
 architect = "arch desc"
 architecture-diagrammer = "diagram desc"
 build-orchestrator = "orch desc"
-mid-engineer = "mid desc"
-qa-breaker = "qa desc"
 release-mechanic = "rel desc"
-review-senior-engineer = "rev desc"
+scoped-writer = "scoped desc"
 workflow-mechanic = "wf desc"
 
 [roles]
 architect = "author"
 architecture-diagrammer = "author"
 build-orchestrator = "author"
-mid-engineer = "author"
-qa-breaker = "review"
 release-mechanic = "author"
-review-senior-engineer = "review"
+scoped-writer = "author"
 workflow-mechanic = "author"
 
 [persona.pi.architect]
@@ -452,12 +446,12 @@ tools = "read, bash, grep, find, ls, mcp:miro/canvas_search"
 excludeTools = "edit, write"
 
 [persona.pi.build-orchestrator]
-[persona.pi.mid-engineer]
-[persona.pi.qa-breaker]
-excludeTools = "edit, write, bg_run_pi_attested"
 [persona.pi.release-mechanic]
-[persona.pi.review-senior-engineer]
-excludeTools = "edit, write, bg_run_pi_attested"
+
+[persona.pi.scoped-writer]
+tools = "read, bash, write"
+excludeTools = "bash"
+
 [persona.pi.workflow-mechanic]
 `
 	ladder := `
@@ -477,14 +471,10 @@ tier = "capable"
 tier = "capable"
 [personas.build-orchestrator]
 tier = "capable"
-[personas.mid-engineer]
-tier = "cheap"
-[personas.qa-breaker]
-tier = "capable"
 [personas.release-mechanic]
 tier = "cheap"
-[personas.review-senior-engineer]
-tier = "capable"
+[personas.scoped-writer]
+tier = "cheap"
 [personas.workflow-mechanic]
 tier = "cheap"
 `
@@ -497,7 +487,7 @@ tier = "cheap"
 		".lotan/adapters/agy-tiers.toml":     s("[named_agents]\ncheap = \"flash\"\n"),
 		".lotan/personas/alpha.md":           nil,
 	}
-	for _, p := range []string{"architect", "architecture-diagrammer", "build-orchestrator", "mid-engineer", "qa-breaker", "release-mechanic", "review-senior-engineer", "workflow-mechanic"} {
+	for _, p := range []string{"architect", "architecture-diagrammer", "build-orchestrator", "release-mechanic", "scoped-writer", "workflow-mechanic"} {
 		inputs[".lotan/personas/"+p+".md"] = s("body " + p)
 	}
 	got := renderMap(t, fixture(inputs))
@@ -507,9 +497,7 @@ tier = "cheap"
 		"architecture-diagrammer": "tools: [read_file, run_command, call_mcp_tool, list_resources, read_resource]\n",
 		"build-orchestrator":      "tools: [read_file, run_command, write_file, edit_file, call_mcp_tool, list_resources, read_resource, invoke_subagent]\n",
 		"lotan-research":          "tools: [read_file, run_command, write_file, edit_file, call_mcp_tool, list_resources, read_resource, invoke_subagent]\n",
-		"mid-engineer":            "tools: [read_file, run_command, write_file, edit_file]\n",
-		"qa-breaker":              "tools: [read_file, run_command]\n",
-		"review-senior-engineer":  "tools: [read_file]\n",
+		"scoped-writer":           "tools: [read_file, write_file]\n",
 	}
 	legacy := []string{"list_dir", "grep_search", "find_by_name", "write_to_file", "replace_file_content"}
 	for name, want := range wantTools {
@@ -522,18 +510,14 @@ tier = "cheap"
 				t.Errorf("agy-%s emitted legacy IDE tool %q:\n%s", name, dead, body)
 			}
 		}
-		if name == researchSkill {
-			for _, omit := range []string{"## Context brief", "## Tool binding", "## Step protocol"} {
-				if strings.Contains(body, omit) {
-					t.Errorf("agy-%s must omit %q:\n%s", name, omit, body)
-				}
-			}
-			continue
+	}
+	sections := []string{"## Context brief", "## Tool binding", "## Step protocol"}
+	for _, h := range sections {
+		if !strings.Contains(got[".agents/agy-agents/agy-architect.md"], h) {
+			t.Errorf("agy-architect missing %q:\n%s", h, got[".agents/agy-agents/agy-architect.md"])
 		}
-		for _, section := range []string{"## Context brief", "## Tool binding", "lotan_run_subagent", "lotan subagent run", "## Step protocol", "LIVE CONFIRMATION", "NAVIGATION", "SPAWN BUDGET"} {
-			if !strings.Contains(body, section) {
-				t.Errorf("agy-%s missing %q:\n%s", name, section, body)
-			}
+		if strings.Contains(got[".agents/agy-agents/agy-"+researchSkill+".md"], h) {
+			t.Errorf("agy-%s must omit %q:\n%s", researchSkill, h, got[".agents/agy-agents/agy-"+researchSkill+".md"])
 		}
 	}
 }

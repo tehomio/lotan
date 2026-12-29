@@ -473,30 +473,9 @@ func (r *renderer) addAgy(name, source, role string) error {
 	if err != nil {
 		return err
 	}
-	toolList := []string{"read_file"}
-	switch role {
-	case "author":
-		toolList = append(toolList, "run_command")
-		excluded := toolSet(bindingString(r.bindings[name].vals, "excludeTools"))
-		if !excluded["write"] {
-			toolList = append(toolList, "write_file")
-		}
-		if !excluded["edit"] {
-			toolList = append(toolList, "edit_file")
-		}
-		isOrchOrResearch := name == orchestratorPersona || isResearchSkill(name)
-		if isOrchOrResearch || hasMCPTool(bindingString(r.bindings[name].vals, "tools")) {
-			toolList = append(toolList, "call_mcp_tool", "list_resources", "read_resource")
-		}
-		if isOrchOrResearch {
-			toolList = append(toolList, "invoke_subagent")
-		}
-	case "review":
-		if r.reviewShell[name] {
-			toolList = append(toolList, "run_command")
-		}
-	default:
-		return fmt.Errorf("adapters: invalid agy role %q for %s", role, name)
+	toolList, err := agyToolList(name, role, r.reviewShell[name], r.bindings[name].vals)
+	if err != nil {
+		return err
 	}
 	tools := strings.Join(toolList, ", ")
 	model := "inherit"
@@ -538,6 +517,74 @@ func (r *renderer) addAgy(name, source, role string) error {
 	r.owners[out] = "agy:" + name
 	r.out = append(r.out, archive.Entry{Path: out, Content: []byte(content)})
 	return nil
+}
+
+func agyToolList(name, role string, allowReviewShell bool, vals table) ([]string, error) {
+	rawTools := strings.TrimSpace(bindingString(vals, "tools"))
+	excluded := toolSet(bindingString(vals, "excludeTools"))
+	var grantRead, grantBash, grantWrite, grantEdit, grantMCP, grantSubagent bool
+	switch role {
+	case "author":
+		isOrchOrResearch := name == orchestratorPersona || isResearchSkill(name)
+		if rawTools == "" {
+			grantRead, grantBash, grantWrite, grantEdit = true, true, true, true
+			grantMCP = isOrchOrResearch
+			grantSubagent = isOrchOrResearch
+		} else {
+			allowed := toolSet(rawTools)
+			grantRead = allowed["read"]
+			grantBash = allowed["bash"]
+			grantWrite = allowed["write"]
+			grantEdit = allowed["edit"]
+			grantMCP = isOrchOrResearch || hasMCPTool(rawTools)
+			grantSubagent = isOrchOrResearch || allowed["subagent"] || allowed["subagents"]
+		}
+	case "review":
+		grantRead = true
+		grantBash = allowReviewShell
+		if rawTools != "" {
+			allowed := toolSet(rawTools)
+			grantRead = grantRead && allowed["read"]
+			grantBash = grantBash && allowed["bash"]
+		}
+	default:
+		return nil, fmt.Errorf("adapters: invalid agy role %q for %s", role, name)
+	}
+	if excluded["read"] {
+		grantRead = false
+	}
+	if excluded["bash"] {
+		grantBash = false
+	}
+	if excluded["write"] {
+		grantWrite = false
+	}
+	if excluded["edit"] {
+		grantEdit = false
+	}
+	if excluded["subagent"] || excluded["subagents"] {
+		grantSubagent = false
+	}
+	var out []string
+	if grantRead {
+		out = append(out, "read_file")
+	}
+	if grantBash {
+		out = append(out, "run_command")
+	}
+	if grantWrite {
+		out = append(out, "write_file")
+	}
+	if grantEdit {
+		out = append(out, "edit_file")
+	}
+	if grantMCP {
+		out = append(out, "call_mcp_tool", "list_resources", "read_resource")
+	}
+	if grantSubagent {
+		out = append(out, "invoke_subagent")
+	}
+	return out, nil
 }
 
 func bindingString(vals table, key string) string {
