@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/sandbox"
 )
 
 // waitFor receives one value from ch or fails the test after a bounded wait.
@@ -184,5 +186,123 @@ func TestRunOneshotDrivesOneACPTurn(t *testing.T) {
 	fake.events <- ACPEvent{Kind: ACPEventAgentEnd}
 	if code := waitFor(t, done, "Run to return"); code != 1 {
 		t.Fatalf("oneshot Run = %d, want 1 for a turn that ended in error", code)
+	}
+}
+
+// Under the real Seatbelt (sandbox-exec) backend, an agy ACP pane appends
+// --gemini-dir and --app-data-dir matching LOTAN_AGY_GEMINI_DIR and
+// LOTAN_AGY_APP_DATA_DIR to the launched agy acp argv without duplicating
+// flags already present.
+//
+// @spec-ref: openspec/specs/lotan/worker/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
+func TestRunAgySandboxDirFlags(t *testing.T) {
+	cases := []struct {
+		name     string
+		runID    string
+		argv     []string
+		wantTail func(geminiDir, appDataDir string) []string
+	}{
+		{
+			name:  "appends flags from seatbelt env overrides",
+			runID: "r-sbx-agy",
+			argv:  []string{"agy", "acp", "--model", "gemini-x", "/build r1"},
+			wantTail: func(geminiDir, appDataDir string) []string {
+				return []string{
+					"agy", "acp", "--process-per-session",
+					"--gemini-dir", geminiDir,
+					"--app-data-dir", appDataDir,
+				}
+			},
+		},
+		{
+			name:  "does not duplicate flags already present",
+			runID: "r-sbx-agy-dedup",
+			argv: []string{
+				"agy", "acp",
+				"--gemini-dir", "/explicit/gemini",
+				"--app-data-dir=/explicit/data",
+				"/build r1",
+			},
+			wantTail: func(_, _ string) []string {
+				return []string{
+					"agy", "acp",
+					"--gemini-dir", "/explicit/gemini",
+					"--app-data-dir=/explicit/data",
+					"--process-per-session",
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			journalFile := journalPath(t)
+			runDir := filepath.Dir(journalFile)
+			tmp := t.TempDir()
+			fakeBin := fakeSandboxBinary(t, "sandbox-exec", filepath.Join(t.TempDir(), "sandbox-exec.args"), `shift 2; exec "$@"`)
+
+			fake := newFakeACPSession(0)
+			launches := make(chan ACPLaunch, 1)
+			var diag bytes.Buffer
+			done := make(chan int, 1)
+			go func() {
+				done <- Run(Options{
+					RunID:       tc.runID,
+					JournalFile: journalFile,
+					Clock:       frozen,
+					Harness:     config.WorkerHarnessAgy,
+					Argv:        tc.argv,
+					Sandbox:     &config.Sandbox{Backend: sandbox.BackendSandboxExec},
+					SandboxSpec: sandbox.Spec{HomeDir: home, Harness: config.WorkerHarnessAgy},
+					SandboxHost: sandbox.Host{
+						GOOS:     "darwin",
+						TempDir:  tmp,
+						LookPath: func(string) (string, error) { return fakeBin, nil },
+					},
+					NewACPSession: func(_ context.Context, l ACPLaunch) (ACPSession, error) {
+						launches <- l
+						return fake, nil
+					},
+					stdout: &bytes.Buffer{},
+					stderr: &diag,
+				})
+			}()
+
+			launch := waitFor(t, launches, "the ACP launch")
+			envGeminiDir, ok := lookupRenderedEnv(launch.Env, sandbox.AgyGeminiDirEnv)
+			if !ok {
+				t.Fatalf("launch env missing %s", sandbox.AgyGeminiDirEnv)
+			}
+			if filepath.Dir(envGeminiDir) != runDir || !strings.HasPrefix(filepath.Base(envGeminiDir), "agy-gemini-") {
+				t.Fatalf("%s = %q, want fresh agy-gemini-* under %q", sandbox.AgyGeminiDirEnv, envGeminiDir, runDir)
+			}
+			envAppDataDir, ok := lookupRenderedEnv(launch.Env, sandbox.AgyAppDataDirEnv)
+			if !ok {
+				t.Fatalf("launch env missing %s", sandbox.AgyAppDataDirEnv)
+			}
+			wantAppDataDir := filepath.Join(envGeminiDir, "antigravity-cli")
+			if envAppDataDir != wantAppDataDir {
+				t.Fatalf("%s = %q, want %q", sandbox.AgyAppDataDirEnv, envAppDataDir, wantAppDataDir)
+			}
+
+			if len(launch.Argv) < 3 || launch.Argv[0] != fakeBin || launch.Argv[1] != "-f" || filepath.Dir(launch.Argv[2]) != tmp {
+				t.Fatalf("launch argv prefix = %q, want [%q -f <profile under %q> ...]", launch.Argv, fakeBin, tmp)
+			}
+			wantArgv := append([]string{fakeBin, "-f", launch.Argv[2]}, tc.wantTail(envGeminiDir, envAppDataDir)...)
+			if !slices.Equal(launch.Argv, wantArgv) {
+				t.Errorf("launch argv = %q, want %q", launch.Argv, wantArgv)
+			}
+
+			_ = waitFor(t, fake.promptedCh, "initial prompt")
+			fake.events <- ACPEvent{Kind: ACPEventAgentStart}
+			fake.events <- ACPEvent{Kind: ACPEventAgentEnd}
+			if code := waitFor(t, done, "Run to return"); code != 0 {
+				t.Fatalf("Run = %d, want 0 (stderr %q)", code, diag.String())
+			}
+		})
 	}
 }

@@ -600,6 +600,7 @@ func Run(opts Options) int {
 	}
 	launch := launchArgv(wrapped.Argv, plan)
 	if opts.acp() {
+		launch = appendAgySandboxDirFlags(launch, wrapped.EnvOverrides)
 		// An ACP pane: RunACPWithRetry drives the session (worker-acp.json,
 		// worker-heartbeat.json, worker-stream.jsonl, steer-*.json) and
 		// stops it on a terminating signal. There is no child pid here to
@@ -749,6 +750,9 @@ func wrapSandbox(opts Options, argv, env []string) (sandbox.WrapResult, sandbox.
 		return bare, nil, err
 	}
 	spec := opts.SandboxSpec
+	if spec.Harness == "" {
+		spec.Harness = opts.Harness
+	}
 	if spec.WorktreeDir == "" {
 		if wd, err := os.Getwd(); err == nil {
 			spec.WorktreeDir = wd
