@@ -12,17 +12,23 @@ package scheduler
 import (
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/throttle"
 )
 
-// liveByProvider counts runs by EffectiveProvider, skipping the run whose
-// RunID is exclude. Callers pass board.SlotHolders().
+// liveByProvider counts runs by main-session provider, skipping the run whose
+// RunID is exclude. An agy-fallback run launches a Claude orchestrator, so it
+// counts toward anthropic. Callers pass board.SlotHolders().
 func liveByProvider(runs []model.RunState, exclude string) map[string]int {
 	live := map[string]int{}
 	for _, r := range runs {
 		if r.RunID == exclude {
 			continue
 		}
-		live[r.EffectiveProvider()]++
+		p := r.EffectiveProvider()
+		if r.AgyFallback {
+			p = events.ProviderAnthropic
+		}
+		live[p]++
 	}
 	return live
 }
@@ -80,7 +86,7 @@ func choosePaneProvider(orders *ThrottleOrders, live map[string]int, routable fu
 	for _, p := range orders.Providers {
 		if p.Discovered && !p.Halted && !routable(p.Provider) {
 			choice.Unroutable = append(choice.Unroutable, p.Provider)
-			spare = spare || live[p.Provider] < p.Cap
+			spare = spare || !providerAtCap(orders, p, live)
 		}
 	}
 	if best := lowestPct(orders, live, routable, true); best != "" {
@@ -108,7 +114,7 @@ func lowestPct(orders *ThrottleOrders, live map[string]int, routable func(string
 		if !p.Discovered || p.Halted || !routable(p.Provider) {
 			continue
 		}
-		if capped && live[p.Provider] >= p.Cap {
+		if capped && providerAtCap(orders, p, live) {
 			continue
 		}
 		// Only a strictly lower Pct replaces the current best, so the
@@ -121,6 +127,24 @@ func lowestPct(orders *ThrottleOrders, live map[string]int, routable func(string
 		return ""
 	}
 	return orders.Providers[best].Provider
+}
+
+// providerAtCap reports whether p has reached its throttle cap. While the agy
+// fallback is active and anthropic is throttled, google-ai-ultra Build panes
+// run a Claude orchestrator and count toward anthropic's cap, so
+// google-ai-ultra is also at cap once anthropic is.
+func providerAtCap(orders *ThrottleOrders, p ProviderOrders, live map[string]int) bool {
+	if live[p.Provider] >= p.Cap {
+		return true
+	}
+	if orders.AgyFallback && p.Provider == events.ProviderGoogleAIUltra {
+		for _, op := range orders.Providers {
+			if op.Provider == events.ProviderAnthropic && (op.Halted || op.Level != throttle.LevelFull.String()) {
+				return live[events.ProviderAnthropic] >= op.Cap
+			}
+		}
+	}
+	return false
 }
 
 // crossFamily reports whether a pane on provider can get reviewers from
@@ -145,9 +169,9 @@ func crossFamily(orders *ThrottleOrders, provider string, routable func(string) 
 // paneRoute is the routing decision journalled on run.spawned/run.revived
 // for Build and scheduler-dispatched Research panes alike. AgyFallback marks
 // a Build pane routed to google-ai-ultra while the agy fallback is
-// effective: Provider stays google-ai-ultra (its accounting provider), but
-// the pane launches a Claude orchestrator (launchProvider) that delegates
-// its build subagents to agy.
+// effective: Provider stays google-ai-ultra on the journal, but the pane
+// launches a Claude orchestrator (launchProvider) that delegates its build
+// subagents to agy and counts toward anthropic's throttle cap.
 type paneRoute struct {
 	Provider    string
 	CrossFamily bool

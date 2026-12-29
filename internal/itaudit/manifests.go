@@ -695,6 +695,7 @@ var repoManifest = Manifest{
 		"POST /api/v1/repos/{repoId}/prs/{number}/merge":                          {Auth: AuthAdmin, Coverage: "it:IT-HUB-02,IT-HUB-21,IT-HUB-24"},
 		"POST /api/v1/repos/{repoId}/prs/{number}/closeout":                       {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
 		"POST /api/v1/repos/{repoId}/prs/{number}/update-branch":                  {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
+		"POST /api/v1/repos/{repoId}/prs/{number}/ready":                          {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
 		"POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive":             {Auth: AuthAdmin, Coverage: "it:IT-HUB-13"},
 		"GET /api/v1/repos/{repoId}/release-train":                                {Auth: AuthAdmin, Coverage: "it:IT-HUB-02,IT-HUB-21"},
 		"POST /api/v1/repos/{repoId}/release-train/open":                          {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
@@ -715,7 +716,8 @@ var repoManifest = Manifest{
 		"GET /api/v1/repos/{repoId}/release-runs/{runId}":                         {Auth: AuthAdmin, Coverage: "it:IT-HUB-12,IT-HUB-21,IT-HUB-24"},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/reviews":                {Auth: AuthAdmin, Coverage: "it:IT-HUB-21"},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/soak":                   {Auth: AuthAdmin, Coverage: "it:IT-HUB-21,IT-HUB-24"},
-		"POST /api/v1/repos/{repoId}/release-runs/{runId}/resume":                 {Auth: AuthAdmin, Coverage: "it:IT-HUB-21"},
+		"POST /api/v1/repos/{repoId}/release-runs/{runId}/resume":                 {Auth: AuthAdmin, Coverage: "it:IT-HUB-21,IT-HUB-25"},
+		"POST /api/v1/repos/{repoId}/release-runs/{runId}/rerun-failed-jobs":      {Auth: AuthAdmin, Coverage: "it:IT-HUB-25"},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/cancel":                 {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/unfreeze":               {Auth: AuthAdmin, Coverage: unitReleaseRunUnfreeze},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/steps/{stepId}/confirm": {Auth: AuthAdmin, Coverage: unitReleaseRuns},
@@ -818,8 +820,8 @@ var repoManifest = Manifest{
 		"pr":                    "it:IT-COND-01",
 		"questions":             "it:IT-COND-02",
 		"refresh-hold":          "it:IT-COND-04",
-		// `release owner` is covered by IT-SUP-01, release pipeline sub-verbs by IT-SUP-08, `release run status` by IT-HUB-21; `release --run` is unit-only (lifecycle_release_record_test.go).
-		"release":    "it:IT-SUP-01,IT-SUP-08,IT-HUB-21",
+		// `release owner` is covered by IT-SUP-01, release pipeline sub-verbs by IT-SUP-08, `release run status` by IT-HUB-21, `release run rerun-failed-jobs` and supervisor `resume` by IT-HUB-25; `release --run` is unit-only (lifecycle_release_record_test.go).
+		"release":    "it:IT-SUP-01,IT-SUP-08,IT-HUB-21,IT-HUB-25",
 		"repo":       "it:IT-ISO-03",
 		"report":     "it:IT-COND-01",
 		"rollback":   "it:IT-SUP-09",

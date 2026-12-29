@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 // promptRig runs a Runner with prompt panes on a shared store and clock.
@@ -327,5 +328,83 @@ func TestNilPromptLauncherPollsQuestionsOnlyForTriage(t *testing.T) {
 				t.Fatalf("prompt reconciler ran without a launcher or triage: source calls=%d", calls)
 			}
 		})
+	}
+}
+
+func TestPartialPendingQuestionsFailureDoesNotDropUnreadClientQuestion(t *testing.T) {
+	g := newPromptRig(t)
+	g.src.set(nil, q1, q2)
+	g.start()
+
+	k1 := QuestionPromptKey(q1.RepoID, q1.RunID, q1.QuestionID)
+	k2 := QuestionPromptKey(q2.RepoID, q2.RunID, q2.QuestionID)
+	st := g.state()
+	if len(st.PromptPanes) != 2 || len(st.Escalations) != 2 {
+		t.Fatalf("initial state: prompt_panes=%d escalations=%d, want 2 each", len(st.PromptPanes), len(st.Escalations))
+	}
+	pane2 := st.PromptPanes[k2].PaneID
+	esc2 := st.PromptPanes[k2].EscalationID
+
+	// Next pass: r1 was read and q1 is answered (absent), while c9 failed to read.
+	g.src.set(&PartialPendingQuestionsError{
+		UnreadableRepoIDs: []string{q2.RepoID},
+		Err:               errors.New("c9: connection refused"),
+	})
+	g.tick()
+
+	st = g.state()
+	if _, ok := st.PromptPanes[k1]; ok {
+		t.Fatalf("answered readable question %s was not dropped", k1)
+	}
+	rec2, ok := st.PromptPanes[k2]
+	if !ok || rec2.PaneID != pane2 || rec2.EscalationID != esc2 {
+		t.Fatalf("unread client question %s was dropped or altered: %+v (want pane=%s esc=%s)", k2, rec2, pane2, esc2)
+	}
+	if len(st.Escalations) != 1 || st.Escalations[0].ID != esc2 {
+		t.Fatalf("escalations = %+v, want only unread client escalation %s preserved", st.Escalations, esc2)
+	}
+}
+
+func TestPushedQuestionKeptWhenClientIDUnreadableUnderDifferentRepoID(t *testing.T) {
+	g := newPromptRig(t)
+	g.src.set(&PartialPendingQuestionsError{
+		UnreadableRepoIDs: []string{"c9"},
+		Err:               errors.New("c9: connection refused"),
+	})
+	g.start()
+
+	// Push a worker-question wake whose repo_key ("acme/app") differs from
+	// UnreadableRepoIDs ("c9"), while client_id is "c9".
+	e := supervisorflows.WakeException{
+		Kind:     QuestionWakeKind,
+		Severity: supervisorflows.WakeActionable,
+		Repo:     "acme/app",
+		Target:   "q-push",
+		Summary:  "Approve deploy?",
+		Facts: map[string]any{
+			"repo_key":    "acme/app",
+			"client_id":   "c9",
+			"run":         "run-9",
+			"bead":        "b-9",
+			"question_id": "q-push",
+			"question":    "Approve deploy?",
+		},
+	}.Normalize(QuestionWakeFlow, g.clock.Now())
+	if err := g.runner.Send(context.Background(), Input{Kind: InputWake, Exception: &e}); err != nil {
+		t.Fatal(err)
+	}
+	// Wait for the pushed question to be recorded, then tick twice so pq.fresh
+	// becomes false and the fallback relies on unreadableRepos[pq.q.ClientID].
+	key := QuestionPromptKey("acme/app", "run-9", "q-push")
+	eventually(t, "pushed question tracked", func() bool {
+		_, ok := g.state().PromptPanes[key]
+		return ok
+	})
+	g.tick()
+	g.tick()
+
+	st := g.state()
+	if _, ok := st.PromptPanes[key]; !ok {
+		t.Fatalf("pushed question %s was dropped despite unreadable client_id c9; prompt_panes=%+v", key, st.PromptPanes)
 	}
 }

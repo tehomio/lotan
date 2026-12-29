@@ -90,7 +90,7 @@ starting a server. `token mint --role` is `worker` (default), `supervisor` or
 `admin`; a supervisor token (also `role = "supervisor"` in `--auth-config`) may
 open `SupervisorConnect` and call the repo-scoped supervisor HTTP routes for its
 `--repos` only, and is refused `403` on token admin, client forget, release-owner
-changes, release run resume, cancel and confirm, and other human-only endpoints. An `admin` token minted with named
+changes, release run cancel, unfreeze and confirm, and other human-only endpoints. An `admin` token minted with named
 `--repos` is held to them on every route (see
 [Scoped admin tokens](#scoped-admin-tokens)). Token creation refuses the reserved
 audit actor names `admin-token-file`, `dashboard` and `insecure-no-auth`, which
@@ -1256,6 +1256,31 @@ hub store.
   `429 rate-limited`, `502 forge-error`). Remains available as an explicit
   on-demand operator action (for example on repositories with GitHub's strict
   up-to-date branch protection enabled).
+- `POST .../prs/{number}/ready` (`{"headSha","reason","beadId"?,"approvalId"?}`):
+  admitted for a repo-scoped supervisor token or human admin; audits every
+  outcome as `pr.ready` with `reason` (trimmed, at most 256 bytes) and
+  `detail.refusalCode`. Refuses moved heads (`409 head-moved`), Release Please
+  and `release-bump/` PRs (`409 release-pr-refused`), `needs-human` on PR or
+  bead labels (`409 pr-needs-human`), release ownership conflicts (`409
+  release-owned-by-other`), and unresolvable or mismatched beads on `epic/<id>`
+  or `sched/<slug>[-g<N>]` branches (`409 bead-mismatch`, `bead-required`,
+  `bead-ambiguous`, or `bead-lookup-truncated` if any tracker listing reaches
+  its limit; on `sched/<raw>`, candidates are the union of beads across all
+  statuses matching `<raw>` and, when `<raw>` ends with a generation suffix
+  `-g<N>` (`N >= 2`, no leading zeros), the stripped slug, and `needs-human`
+  and `gate:draft-pr` apply if any candidate in that union carries them, even
+  when `beadId` is passed explicitly). When the PR or any candidate bead
+  carries `gate:draft-pr`,
+  a person's approval is recorded as a `hub_approvals` card of kind `pr-ready`
+  pinned to `(hubRepoId, prNumber, headSha)` (deterministic ID
+  `pr-ready-<sha256[:16]>`, decided by a human admin on the dashboard or via
+  `POST /api/v1/approvals/{id}/decide`, recorded in `decided_by` and the audit
+  log); calling the route without an approved card opens one pending and
+  answers `409 approval-required` (`{approvalId, approval}`), and a mismatched
+  or cross-repo `approvalId` answers `409 approval-mismatch`. On success it
+  runs `MarkPRReady` (`429 rate-limited`, `502 forge-error`) and answers `200`
+  with `{ready: true, number, headSha, alreadyReady, beadId?, approvalId?,
+  warnings?}`.
 - `POST /api/v1/clients/{clientId}/reset-branch` (`{"branch","reason",
   "baseRef"?,"override"?}`): relays `ResetBranch` to the client over its
   Connect stream. `baseRef` defaults to `origin/<default branch>`. Resets are
@@ -1361,8 +1386,28 @@ hub store.
     findings) and `POST .../release-runs/{runId}/soak` (`{"action":"extend"|
     "fail","minutes"?,"reason"}`; only while `soaking`; nothing shortens or
     passes a soak). Supervisor tokens may post both.
-  - *Human:* `POST .../release-runs/{runId}/resume` (`{"note"?,"retry"?}`;
-    `"retry": true` starts the next attempt), `.../cancel`,
+  - `POST .../release-runs/{runId}/rerun-failed-jobs`
+    (`{"workflowRunId":int64,"reason"}`, strict JSON; reason required; admin
+    with recent sign-in or repo-scoped supervisor). Reruns the failed jobs of
+    a completed failed workflow run belonging to the attempt's commits at most
+    once per attempt (live states `merging`, `qualifying`, `retrying`,
+    `needs_human`; before rollout; no human hold or held plan). Refusals
+    return `400 bad-request`, `409 release-run-workflow-mismatch`,
+    `409 release-run-rerun-exhausted` (naming the prior workflow run), or
+    `409 release-run-human-hold`, audited with the caller's reason and
+    `detail.refusal`.
+  - `POST .../release-runs/{runId}/resume` (`{"note"?,"reason"?,"retry"?}`;
+    admin with recent sign-in keeps optional note and `"retry": true` to start
+    the next attempt; a repo-scoped supervisor may resume with `"retry": false`
+    and a required reason from `retrying` or `needs_human` only when no admin
+    owns the release, no human hold or held plan stands, no rollout/rollback/operator
+    step occurred, and the failed `main_ci` or `qualification` gate is green at
+    the exact failed commit, never on a waiver). Supervisor refusals return
+    `400 bad-request` (empty reason), `403 release-run-supervisor-denied`
+    (`retry=true`, wrong state/step, or post-rollout), `409 release-run-gate-not-green`,
+    or `409 release-run-human-hold`, each audited with the supervisor's reason
+    and `detail.refusal`.
+  - *Human:* `POST .../release-runs/{runId}/cancel`,
     `.../unfreeze` (`{"reason"?}`; only a `cancelled` or `released` run, else
     `409 invalid-release-run-state`: the plans the run's failed soaks froze return to
     their earlier states and the hold the hub set for it is lifted) and
@@ -1372,8 +1417,8 @@ hub store.
     `409 release-control-disabled` without release control, `503` without
     the release controller and `404 release-run-not-found` for an unknown run
     or another repository's, and is audited, refusals included
-    (`release_run.attach`, `.review`, `.soak`, `.resume`, `.cancel`,
-    `.unfreeze`, `.confirm`).
+    (`release_run.attach`, `.review`, `.soak`, `.rerun_failed_jobs`, `.resume`,
+    `.cancel`, `.unfreeze`, `.confirm`).
   - The `oidc` auth tier: `POST /api/v1/release-steps/{stepId}/claim`
     (`{"nonce"}`) and `.../result` (`{"status":"planned"|"succeeded"|"failed",
     "summary"?,"plan"?:{"add","change","destroy","addresses"}}`) accept only a
@@ -1477,12 +1522,31 @@ hub store.
   `*.sops.*`, `*.sops`, `*.pem`, `*.key`, shared with `DeployFlow`) or a green
   PR on `renovate-major-approval`, it opens a deterministic `renovate-merge`
   card pinned to repo, PR number, `head_sha`, and `merge_method`, and withdraws
-  pending cards whose PR closed, merged, or moved to a new head SHA. Approving
-  a `renovate-merge` card checks forge availability, card payload match,
-  matching `head_sha`, merge readiness, and `release_hold` before resolving the
-  card (leaving it `pending` and retryable on `409`), then resolves the card,
-  merges the PR server-side pinned to `head_sha` and `merge_method`, and audits
-  both `approval.decide` and `pr.merge`; rejecting skips merge execution. A
+  pending cards whose PR closed, merged, or moved to a new head SHA. Under
+  `auto_merge_majors = true`, a major update may auto-merge only when the
+  repository does not deploy on merge (not `continuous-gitops`,
+  `staged-monorepo`, deploy-enabled/adapter-configured, or a
+  `release_control.rollout_repo` target), every changed file is a recognised
+  library-dependency manifest/lockfile (or toolchain version /
+  `.github/workflows/*` file), and no stateful/live component token matches;
+  anything else (including unreadable or unavailable file lists) requires a
+  `renovate-merge` approval card, and non-admin direct merges of those PRs are
+  refused with `409 major-approval-required`. `renovate-fix` beads are filed
+  with `gate:ready-pr` and explicit no-merge instructions (and
+  `POST /api/v1/repos/{repoId}/beads` automatically adds `gate:ready-pr` and
+  refuses `gate:merged-pr` on `renovate-fix` beads) so workers stop once checks
+  are green; direct merges naming a `renovate-fix` bead are refused with
+  `409 renovate-fix-no-merge`. Approving a `renovate-merge` card checks forge
+  availability, card payload match, matching `head_sha`, merge readiness,
+  `release_hold`, `deploy_hold`, active deploy soaks, and any non-terminal
+  post-merge release run (`rolling_out`, `soaking`, `updating_fleet`,
+  `rolling_back`, `needs_human`, `fixing`, `retrying`, including upstream runs
+  targeting this repository as their rollout repository, failing closed when
+  state is unreadable) before resolving the card (leaving it `pending` and
+  retryable on `409`, including `409 rollout-in-progress`), then resolves the
+  card, merges the PR server-side pinned to `head_sha` and `merge_method`, and
+  audits both `approval.decide` and `pr.merge`; rejecting skips merge
+  execution. A
   decision also wakes the connected supervisors that may see the repository
   with an `actionable` `SupervisorWake{kind: "approval-decided"}`, which opens
   no escalation and closes the ones about that card, its target or its bead.

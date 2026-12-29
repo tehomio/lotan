@@ -49,6 +49,21 @@ const (
 	// CodeReleasePlanNotFound answers an unknown plan and another
 	// repository's plan alike.
 	CodeReleasePlanNotFound = "release-plan-not-found"
+	// CodeReleaseRunRerunExhausted refuses a second failed-jobs rerun in the
+	// same attempt.
+	CodeReleaseRunRerunExhausted = "release-run-rerun-exhausted"
+	// CodeReleaseRunWorkflowMismatch refuses a workflow run that does not
+	// belong to the attempt's commits or is not a completed failed run.
+	CodeReleaseRunWorkflowMismatch = "release-run-workflow-mismatch"
+	// CodeReleaseRunSupervisorDenied refuses a supervisor action outside its
+	// permitted scope (403).
+	CodeReleaseRunSupervisorDenied = "release-run-supervisor-denied"
+	// CodeReleaseRunGateNotGreen refuses a supervisor resume whose failed
+	// gate is not green at the exact failed commit (409).
+	CodeReleaseRunGateNotGreen = "release-run-gate-not-green"
+	// CodeReleaseRunHumanHold refuses a supervisor action while a person's
+	// release hold or held plan stands (409).
+	CodeReleaseRunHumanHold = "release-run-human-hold"
 )
 
 // ReleaseRunAPI maps the hub's release run routes onto a ReleaseController.
@@ -82,6 +97,7 @@ func routeRefusal(err error) error {
 	if errors.As(err, &transition) {
 		return err
 	}
+	status := 0
 	code := ""
 	switch {
 	case errors.Is(err, ErrReleaseContentsApproved):
@@ -100,10 +116,21 @@ func routeRefusal(err error) error {
 		code = CodeReleaseSoakCapped
 	case errors.Is(err, releasesoak.ErrSoakFinished):
 		code = CodeReleaseSoakFinished
+	case errors.Is(err, ErrReleaseRunRerunExhausted):
+		code = CodeReleaseRunRerunExhausted
+	case errors.Is(err, ErrReleaseRunWorkflowMismatch):
+		code = CodeReleaseRunWorkflowMismatch
+	case errors.Is(err, ErrReleaseRunSupervisorDenied):
+		status = http.StatusForbidden
+		code = CodeReleaseRunSupervisorDenied
+	case errors.Is(err, ErrReleaseRunGateNotGreen):
+		code = CodeReleaseRunGateNotGreen
+	case errors.Is(err, ErrReleaseRunHumanHold):
+		code = CodeReleaseRunHumanHold
 	default:
 		return err
 	}
-	return &hubserver.ReleaseRunRefusal{Code: code, Message: err.Error()}
+	return &hubserver.ReleaseRunRefusal{Status: status, Code: code, Message: err.Error()}
 }
 
 // Attach implements hubserver.ReleaseRunController.
@@ -148,6 +175,12 @@ func (a *ReleaseRunAPI) Soak(ctx context.Context, run hubstore.ReleaseRun, act h
 // Resume implements hubserver.ReleaseRunController.
 func (a *ReleaseRunAPI) Resume(ctx context.Context, run hubstore.ReleaseRun, by hubserver.ReleaseRunActor, _ string, retry bool) error {
 	_, err := a.Controller.Resume(ctx, run.RunID, retry, releaseActorOf(by))
+	return routeRefusal(err)
+}
+
+// RerunFailedJobs implements hubserver.ReleaseRunController.
+func (a *ReleaseRunAPI) RerunFailedJobs(ctx context.Context, run hubstore.ReleaseRun, workflowRunID int64, reason string, by hubserver.ReleaseRunActor) error {
+	_, err := a.Controller.RerunFailedJobs(ctx, run.RunID, workflowRunID, reason, releaseActorOf(by))
 	return routeRefusal(err)
 }
 

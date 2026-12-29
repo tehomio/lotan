@@ -380,14 +380,23 @@ home, the same file the Lotan Pi extension writes), and it is controlled by
     handoff reason is `agy-fallback`, and a run already recycled is not asked
     again.
   - A `google-ai-ultra` Build pane then starts on a Claude orchestrator that
-    delegates to `agy`. It keeps its `google-ai-ultra` accounting provider, is
-    journaled with `agy_fallback: true`, and is reviewed cross-family only while
-    `anthropic` is available.
+    delegates to `agy`. It is journaled with `provider: "google-ai-ultra"` and
+    `agy_fallback: true` and is reviewed cross-family only while `anthropic` is
+    available, but because its main session runs Claude it counts toward
+    `anthropic`'s throttle cap and hardening force cap rather than bypassing
+    `anthropic`'s brake.
+  - While the fallback is effective and `anthropic` is throttled (75%, 80%,
+    90%), `google-ai-ultra` contributes no extra slots above `anthropic`'s cap:
+    its per-provider cap is bounded by `anthropic`'s and the combined Claude
+    panes (native plus fallback) cannot exceed `anthropic`'s cap. The lowered
+    cap and admission hold also reach `lotan-server` through
+    `WorkerCapacity.free_slots` and `hold_reason` so the hub does not dispatch
+    past it.
   - Research panes are pinned to `anthropic`; they defer while it is halted or
     undiscovered.
-  - A halted `anthropic` also halts `google-ai-ultra` (its share and cap go to
-    zero), since a fallback pane needs a Claude orchestrator. The fleet still
-    halts only when every discovered provider is halted.
+  - A halted `anthropic` (95%) also halts `google-ai-ultra` (its share and cap
+    go to zero), since a fallback pane needs a Claude orchestrator. The fleet
+    still halts only when every discovered provider is halted.
 - **Status.** `lotan status` prints `agy fallback: ...` (`active (auto, <reason>,
   resets <time>)`, `active (manual)` or `forced`, with `[agy not on PATH]` when
   `agy` is missing), and `status --json` carries the same facts under

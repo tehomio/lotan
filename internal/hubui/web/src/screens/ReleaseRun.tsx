@@ -8,7 +8,7 @@
 // (every step change and soak sample) and on a reconnect. Resume, retry,
 // cancel and a waiting step's confirmation are admin-only on the hub and sit
 // behind confirmation dialogs; a refusal stays in the dialog.
-import { CircleCheck, CirclePause, Hourglass, Info, OctagonAlert, Server, TriangleAlert, Workflow } from "lucide-react";
+import { CircleCheck, CirclePause, Hourglass, Info, OctagonAlert, RotateCw, Server, TriangleAlert, Workflow } from "lucide-react";
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -66,6 +66,7 @@ const STEP_LABELS: Record<string, string> = {
   fleet: "Fleet update",
   rollback: "Rollback",
   fix: "Fix the failed attempt",
+  ci_rerun: "Rerun failed CI jobs",
 };
 
 const STEP_TONES: Record<string, Tone> = {
@@ -340,7 +341,7 @@ function StepPlan({ step }: { step: ReleaseRunStepView }) {
 
 function Steps({ hubRepoId, run, onChanged }: { hubRepoId: string; run: ReleaseRunView; onChanged: () => void }) {
   const id = useId();
-  const steps = [...(run.steps ?? [])].sort((a, b) => a.seq - b.seq);
+  const steps = [...(run.steps ?? [])].sort((a, b) => (a.seq <= 0 ? 1 : 0) - (b.seq <= 0 ? 1 : 0) || a.seq - b.seq);
   return (
     <div className="min-w-0">
       <h3 id={id} className={H3}>
@@ -370,7 +371,7 @@ function Steps({ hubRepoId, run, onChanged }: { hubRepoId: string; run: ReleaseR
                               : "border-line-strong text-muted",
                     )}
                   >
-                    {s.seq}
+                    {s.seq > 0 ? s.seq : s.kind === "ci_rerun" ? <RotateCw aria-hidden="true" className="size-3" /> : "·"}
                   </span>
                   <span className="font-medium">{STEP_LABELS[s.kind] ?? words(s.kind)}</span>
                   <Pill tone={tone}>
