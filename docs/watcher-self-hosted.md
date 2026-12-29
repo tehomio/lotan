@@ -38,6 +38,14 @@ lotan watcher reject  <action-or-incident-id> --local ./watcher.sqlite --note "i
 
 The vendored compose bundle [`deploy/docker-compose.watcher.yml`](../deploy/docker-compose.watcher.yml) runs distroless, non-root (`65532:65532`), read-only containers built from [`cmd/lotan/Dockerfile.watcher-runner`](../cmd/lotan/Dockerfile.watcher-runner).
 
+`Dockerfile.watcher-runner` is a self-contained multi-stage build: it compiles the Lotan harness telemetry bundles, generates the hub protobuf code (`buf`) and embedded `payload.tar.gz` archive (`go generate ./internal/hubpb ./internal/payload`), and builds a static `lotan` binary inside the container. It builds directly from a fresh git checkout with no host `mise run go:generate` pre-step.
+
+To build the image explicitly from the repository root (or pass `--build` to `docker compose ... up -d` after pulling changes):
+
+```sh
+docker build -f cmd/lotan/Dockerfile.watcher-runner -t lotan-watcher-runner:local .
+```
+
 ### Standalone Profile
 
 ```sh

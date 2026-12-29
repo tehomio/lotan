@@ -6,6 +6,11 @@
 #   - hub: lotan-server control plane + dedicated lotan-watcher-runner data-plane container
 #       docker compose -f deploy/docker-compose.watcher.yml --profile hub up -d
 #
+# Both profiles build cmd/lotan/Dockerfile.watcher-runner directly from a clean checkout
+# (harness bundle, hub protobuf code, and embedded payload.tar.gz are generated in the
+# multi-stage builder; no host `mise run go:generate` pre-step is required). Pass `--build`
+# after pulling source changes to rebuild the local image.
+#
 # See docs/watcher-self-hosted.md for configuration, secret mounts, and CLI approval workflows.
 
 services:
