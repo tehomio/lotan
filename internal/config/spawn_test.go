@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Per-tier spawn budget
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Per-tier spawn budget
 func TestSpawnBudgetForTier(t *testing.T) {
 	b := SpawnBudget{
 		DefaultSeconds: 10, FrontierSeconds: 20,
@@ -37,8 +37,8 @@ func TestSpawnBudgetForTier(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Top tier pointer
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Per-tier spawn budget
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Top tier pointer
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Per-tier spawn budget
 func TestSpawnBudgetAndTopTierConfig(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		cfg, err := Load(newRepo(t), "")

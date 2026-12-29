@@ -55,7 +55,7 @@ func findingSeverities(r Report) map[string]speclint.Severity {
 	return out
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
 // @spec-ref: openspec/specs/lotan/testing/spec.md#OpenSpec storage taxonomy and structural quality standard
 func TestAuditCleanRepositoryCountersAndRubric(t *testing.T) {
 	dir := t.TempDir()
@@ -198,7 +198,7 @@ reason = "just-because: not in allowlist"
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Optional `.agents/spec-standards.toml` repository standards overlay
+// @spec-ref: openspec/specs/lotan/configuration/lifecycle/spec.md#Optional `.agents/spec-standards.toml` repository standards overlay
 func TestAuditOverlayPromotionSuppressionTighteningAndLockedRefusal(t *testing.T) {
 	dir := t.TempDir()
 	spec := `# Spec
@@ -372,7 +372,7 @@ reason = "bad-prefix: ignored in single-file mode"
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
 func TestAuditRefusesSymlinkEscapingRootForReadmeAndWaiver(t *testing.T) {
 	t.Run("escaping-readme", func(t *testing.T) {
 		outside := t.TempDir()
@@ -414,7 +414,7 @@ func TestAuditRefusesSymlinkEscapingRootForReadmeAndWaiver(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
 // @spec-ref: openspec/specs/lotan/testing/spec.md#OpenSpec storage taxonomy and structural quality standard
 func TestAuditSurfacesLintErrorWithExitCode1(t *testing.T) {
 	dir := t.TempDir()
@@ -448,7 +448,7 @@ The system SHALL perform the example action deterministically.
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Optional `.agents/spec-standards.toml` repository standards overlay
+// @spec-ref: openspec/specs/lotan/configuration/lifecycle/spec.md#Optional `.agents/spec-standards.toml` repository standards overlay
 func TestAuditOverlayCustomRegexRules(t *testing.T) {
 	dir := t.TempDir()
 	// Rules are declared in reverse ID order (z-no-todo before a-no-fixme) and

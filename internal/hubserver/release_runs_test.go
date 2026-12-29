@@ -48,7 +48,7 @@ func seedSoakingRun(t *testing.T, st hubstore.Store) (hubstore.ReleaseRun, []hub
 	return run, steps
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan release run` shows and steers release runs
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#`lotan release run` shows and steers release runs
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub measures the soak and the supervisor can only be stricter
 // @spec-drift-reviewed: lotan-cxpa7.16
 func TestReleaseRunRoutesLetSupervisorsReadReviewAndJudgeSoaksButKeepSteeringHuman(t *testing.T) {
@@ -201,7 +201,7 @@ func TestReleaseRunUnfreezeIsAPersonsAndOnlyForAFinishedRun(t *testing.T) {
 // controller and the audit carry that name, also while the person owns the
 // release.
 //
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan release run` shows and steers release runs
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#`lotan release run` shows and steers release runs
 func TestOIDCAdminSteersAReleaseRunUnderTheirOwnName(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)

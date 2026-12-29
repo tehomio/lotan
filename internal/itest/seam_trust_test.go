@@ -73,13 +73,13 @@ func TestITTrust01PolicyAndStealth(t *testing.T) {
 		ID:       "IT-TRUST-01",
 		Boundary: "trust",
 		SpecRefs: []string{
-			"openspec/specs/lotan/configuration/spec.md#Local-only security trust boundary",
+			"openspec/specs/lotan/configuration/core-and-layers/spec.md#Local-only security trust boundary",
 			"openspec/specs/lotan/tiers/spec.md#Tier ladder keys",
-			"openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation",
-			"openspec/specs/lotan/cli/spec.md#Plain `lotan init` onboards a consumer repository without writing to it",
-			"openspec/specs/lotan/cli/spec.md#`verify` reports leftover committed Lotan assets and misplaced settings",
-			"openspec/specs/lotan/configuration/spec.md#Committed repository settings are optional allowlisted overrides and committed overlays are never read",
-			"openspec/specs/lotan/configuration/spec.md#Misplaced lifecycle tables in a configuration layer are reported",
+			"openspec/specs/lotan/cli/core/spec.md#Lotan resolves one install scope per invocation",
+			"openspec/specs/lotan/cli/core/spec.md#Plain `lotan init` onboards a consumer repository without writing to it",
+			"openspec/specs/lotan/cli/core/spec.md#`verify` reports leftover committed Lotan assets and misplaced settings",
+			"openspec/specs/lotan/configuration/core-and-layers/spec.md#Committed repository settings are optional allowlisted overrides and committed overlays are never read",
+			"openspec/specs/lotan/configuration/lifecycle/spec.md#Misplaced lifecycle tables in a configuration layer are reported",
 		},
 		RegressionBead: "lotan-ffta.1",
 	})
@@ -435,7 +435,7 @@ func TestITTrust03WorktreeContainment(t *testing.T) {
 		Boundary: "trust",
 		SpecRefs: []string{
 			"openspec/specs/lotan/worker/spec.md#Local `worktree.copy_paths` enforces source containment inside the repository root",
-			"openspec/specs/lotan/configuration/spec.md#Committed `[prompts]` patterns and `[worktree]` ref/branch templates stay repo-contained and safe",
+			"openspec/specs/lotan/configuration/core-and-layers/spec.md#Committed `[prompts]` patterns and `[worktree]` ref/branch templates stay repo-contained and safe",
 		},
 		RegressionBead: "lotan-ffta.1",
 	})
@@ -848,7 +848,7 @@ func TestITTrust04SandboxAndPAT(t *testing.T) {
 			"openspec/specs/lotan/worker/spec.md#Pluggable OS sandbox wrapper",
 			"openspec/specs/lotan/worker/spec.md#Private home root and expanded credential confinement",
 			"openspec/specs/lotan/worker/spec.md#Cross-platform proxy-only sandbox network relay",
-			"openspec/specs/lotan/configuration/spec.md#Sandbox proxy URL and credential opt-in configuration",
+			"openspec/specs/lotan/configuration/core-and-layers/spec.md#Sandbox proxy URL and credential opt-in configuration",
 			"openspec/specs/lotan/forge/spec.md#Supervisor merge and write operations are isolated in `internal/supervisorforge`",
 			// The sandbox-network-isolation change's ADDED requirement
 			// "Sandbox isolated network posture and host-port allowlist" has no

@@ -10,7 +10,7 @@ import (
 // The private home root is ~/.lotan only: a symlink there is refused rather than
 // followed, and the pre-Lotan ~/.shachar tree is never read as a fallback.
 //
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Private home root is `~/.lotan/`
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Private home root is `~/.lotan/`
 func TestPrivateHomeRootIsNeverASymlinkAndNeverFallsBackToShachar(t *testing.T) {
 	t.Run("a symlinked ~/.lotan is refused and never followed", func(t *testing.T) {
 		repo := newCommittedRepo(t)

@@ -360,12 +360,12 @@ func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/web/spec.md#Persistent hub store and per-worker credential RBAC",
 			"openspec/specs/lotan/web/spec.md#The dashboard shows the release owner and the supervisor's credential",
-			"openspec/specs/lotan/configuration/spec.md#Local-only `[server]` worker-mode configuration",
+			"openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Local-only `[server]` worker-mode configuration",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#One recorded release owner per repository",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push",
-			"openspec/specs/lotan/cli/spec.md#lotan drain deploy-auth manages repo-level blanket deploy authorization",
+			"openspec/specs/lotan/cli/drains/spec.md#lotan drain deploy-auth manages repo-level blanket deploy authorization",
 		},
 		RegressionBead: "lotan-sf8w",
 	})
@@ -734,7 +734,7 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 		ID:       "IT-HUB-03",
 		Boundary: "hub",
 		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#Worker-mode `lotan loop --hub-mode` and `lotan drain` hub proxy",
+			"openspec/specs/lotan/cli/drains/spec.md#Worker-mode `lotan loop --hub-mode` and `lotan drain` hub proxy",
 			"openspec/specs/lotan/admission/spec.md#Explicit hub-worker mode without split-brain fallback",
 			"openspec/specs/lotan/admission/spec.md#Strict work-conserving drain priority",
 		},
@@ -2311,7 +2311,7 @@ func TestITHubPostMergeTwoPhaseCloseout(t *testing.T) {
 			"openspec/specs/lotan/admission/spec.md#Post-merge epic children wait for `epic/<id>` integration and target `base_ref`",
 			"openspec/specs/lotan/admission/spec.md#Two-phase epic closeout integrates `epic/<id>` before closing post-merge children",
 			"openspec/specs/lotan/web/spec.md#Mode and drain progress",
-			"openspec/specs/lotan/cli/spec.md#Worker-mode `lotan loop --hub-mode` and `lotan drain` hub proxy",
+			"openspec/specs/lotan/cli/drains/spec.md#Worker-mode `lotan loop --hub-mode` and `lotan drain` hub proxy",
 		},
 		RegressionBead: "lotan-5k1e",
 	})
@@ -3435,7 +3435,7 @@ func TestITHub09FlowsAndAlerts(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted deterministic DevOps flow and migration v10 time-series store",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Scoped DevOps telemetry ingestion and read-only query API",
 			"openspec/specs/lotan/observability/spec.md#Server-side OTLP telemetry and bounded-cardinality DevOps velocity metrics",
-			"openspec/specs/lotan/configuration/spec.md#Committable numeric-only lifecycle devops SLOs and local-only supervisor devops policy",
+			"openspec/specs/lotan/configuration/lifecycle/spec.md#Committable numeric-only lifecycle devops SLOs and local-only supervisor devops policy",
 		},
 		Invariant: "concurrency:server-flows-share-hub-backends",
 	})
@@ -4424,7 +4424,7 @@ func TestITHubReleasePleasePRLifecycle(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Pre-release RC qualification gate before stable Release Please merge",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Risk-tiered release approval cards and human-only promotion or waiver",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure",
-			"openspec/specs/lotan/configuration/spec.md#Local-only `[release_pipeline]` config and trusted server `--supervisor-config` bounds",
+			"openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Local-only `[release_pipeline]` config and trusted server `--supervisor-config` bounds",
 			"openspec/specs/lotan/testing/spec.md#Release control integration journey",
 		},
 		Invariant: "wiring:server-release-please-pr-lifecycle",
@@ -7206,7 +7206,7 @@ func TestITHub16SecurityIngestTriageAndRotation(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Zero-echo secret-leak containment",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Hybrid server-only credential rotation with approval and cooldown gates",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Periodic opt-in AppSec audits and read-only security HTTP/SSE routes",
-			"openspec/specs/lotan/configuration/spec.md#Fail-closed server security and rotation configuration",
+			"openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Fail-closed server security and rotation configuration",
 			"openspec/specs/lotan/testing/spec.md#Security integration journeys and sealed manifests",
 		},
 	})
@@ -7869,8 +7869,8 @@ func TestITHub19VaultPreflightSeedingAndWorkerProbe(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Immutable server-generated mechanical secret seeding with CAS",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Fail-closed `hubdeploy` Vault pre-flight before adapter execution",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Lease-bound worker gRPC Vault probe on `HubService.Connect`",
-			"openspec/specs/lotan/cli/spec.md#Server-backed `lotan supervisor vault status|probe|seed` and deploy pre-flight flags",
-			"openspec/specs/lotan/cli/spec.md#Worker-scoped read-only `lotan vault probe` CLI command",
+			"openspec/specs/lotan/cli/supervisor/spec.md#Server-backed `lotan supervisor vault status|probe|seed` and deploy pre-flight flags",
+			"openspec/specs/lotan/cli/supervisor/spec.md#Worker-scoped read-only `lotan vault probe` CLI command",
 			"openspec/specs/lotan/worker/spec.md#Lease-bound run-directory Vault probe IPC for sandboxed worker panes",
 		},
 	})

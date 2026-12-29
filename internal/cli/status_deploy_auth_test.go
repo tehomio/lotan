@@ -36,7 +36,7 @@ func statusDeployAuthJSON(t *testing.T, root, stateDir string) (*statusDeployAut
 	return doc.DeployAuth, mustRun(t, append(base, "status")...)
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#status and drain status surface active deploy authorization
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#status and drain status surface active deploy authorization
 func TestStatusInAHubWorkerRepositoryReadsTheHubMirror(t *testing.T) {
 	deployAuthEnv(t, deployAuthT0)
 	hub := startFakeDeployAuthHub(t)
@@ -68,7 +68,7 @@ func TestStatusInAHubWorkerRepositoryReadsTheHubMirror(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#status and drain status surface active deploy authorization
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#status and drain status surface active deploy authorization
 func TestStatusInAHubWorkerPaneReadsTheHubMirror(t *testing.T) {
 	deployAuthEnv(t, deployAuthT0)
 	opts := drainOptions(t, "")

@@ -34,7 +34,7 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
 func TestBuiltinHydratesCitedSourcesFromTheResearchCatalog(t *testing.T) {
 	s := mustBuiltin(t)
 	cat, err := researchstd.Load()
@@ -55,7 +55,7 @@ func TestBuiltinHydratesCitedSourcesFromTheResearchCatalog(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Optional `.agents/spec-standards.toml` repository standards overlay
+// @spec-ref: openspec/specs/lotan/configuration/lifecycle/spec.md#Optional `.agents/spec-standards.toml` repository standards overlay
 func TestOverlayMergeAppliesTighteningsAndWaiverCategories(t *testing.T) {
 	overlay := `
 schema_version = 1
@@ -150,7 +150,7 @@ func hasSource(s *Standards, id string) bool {
 	return false
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Optional `.agents/spec-standards.toml` repository standards overlay
+// @spec-ref: openspec/specs/lotan/configuration/lifecycle/spec.md#Optional `.agents/spec-standards.toml` repository standards overlay
 func TestOverlayRefusesRelaxingInvalidTokensAndLockedRules(t *testing.T) {
 	base := mustBuiltin(t)
 	rule := func(extra string) string {
@@ -192,7 +192,7 @@ func TestOverlayRefusesRelaxingInvalidTokensAndLockedRules(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Optional `.agents/spec-standards.toml` repository standards overlay
+// @spec-ref: openspec/specs/lotan/configuration/lifecycle/spec.md#Optional `.agents/spec-standards.toml` repository standards overlay
 func TestLoadAndResolveApplyRepoOverlayAndStopAtRepoRoot(t *testing.T) {
 	outer := t.TempDir()
 	repo := filepath.Join(outer, "repo")

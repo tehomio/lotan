@@ -9,8 +9,8 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 )
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#status surfaces resolved lifecycle architecture policy
-// @spec-ref: openspec/specs/lotan/cli/spec.md#status surfaces active epic closeouts and lifecycle release policy
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#status surfaces resolved lifecycle architecture policy
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#status surfaces active epic closeouts and lifecycle release policy
 func TestStatusSurfacesTheResolvedArchitectureAndReleasePolicy(t *testing.T) {
 	root, _ := statusTiersRepo(t, true)
 	writeStatusTiersFile(t, config.UserLayout(os.Getenv("HOME")).UserCoreRoot, ".lotan/adapters/lifecycle.toml", testLifecycleCore)
@@ -47,8 +47,8 @@ release_pr_merge = "human"
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#status surfaces resolved lifecycle architecture policy
-// @spec-ref: openspec/specs/lotan/cli/spec.md#status surfaces resolved lifecycle UX policy and `ux-designer` ownership
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#status surfaces resolved lifecycle architecture policy
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#status surfaces resolved lifecycle UX policy and `ux-designer` ownership
 func TestVerifyReportsAnInvalidArchitectureOrUXDeclarationAsALifecycleFinding(t *testing.T) {
 	for _, tc := range []struct{ name, repo, want string }{
 		{"architecture.miro enabled without a mode", "[architecture.miro]\nenabled = true\n", "architecture.miro.mode is required"},

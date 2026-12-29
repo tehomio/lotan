@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Usage billing mode key
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Usage billing mode key
 func TestUsageModeDefaults(t *testing.T) {
 	if got := DefaultUsage().Mode; got != UsageModeSubscription {
 		t.Fatalf("DefaultUsage().Mode = %q, want %q", got, UsageModeSubscription)
@@ -29,7 +29,7 @@ func loadUsageGlobalLayers(t *testing.T, global, local string) (Config, error) {
 	return Load(root, "")
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Usage billing mode key
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Usage billing mode key
 func TestUsageModeResolvesByLayerOrder(t *testing.T) {
 	cases := []struct {
 		name, global, local string
@@ -63,7 +63,7 @@ func TestUsageModeResolvesByLayerOrder(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Usage billing mode key
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Usage billing mode key
 func TestUsageModeRefusals(t *testing.T) {
 	cases := []struct {
 		name, committed, local, layer string
@@ -102,7 +102,7 @@ func TestUsageModeLocalOverridesGlobalValue(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Usage billing mode key
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Usage billing mode key
 func TestUsageModeAPIStillValidatesTheSection(t *testing.T) {
 	_, err := loadUsage(t, "[usage]\nmode = \"api\"\npoll_seconds = 0\n")
 	if err == nil || !strings.Contains(err.Error(), "usage.poll_seconds") {
@@ -110,7 +110,7 @@ func TestUsageModeAPIStillValidatesTheSection(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Usage enabled key is retired
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Usage enabled key is retired
 func TestUsageEnabledIsRetiredWithItsOwnWarning(t *testing.T) {
 	cases := []struct {
 		name, committed, local string

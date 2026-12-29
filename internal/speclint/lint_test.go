@@ -52,7 +52,7 @@ func errorRules(r Report) []string {
 }
 
 // @spec-ref: openspec/specs/lotan/testing/spec.md#OpenSpec storage taxonomy and structural quality standard
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
 func TestLintRepositoryCleanAndSkipsNonSpecDirsAndReadme(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
@@ -323,7 +323,7 @@ func TestLintSecretLeakAnchoredTokensAndNoEcho(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands
 func TestLintExit2OnInvalidTargetGlobOversizeAndSymlinkEscape(t *testing.T) {
 	t.Run("missing-target", func(t *testing.T) {
 		if _, err := Lint(filepath.Join(t.TempDir(), "nope"), Options{}); err == nil {

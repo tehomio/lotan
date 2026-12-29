@@ -336,12 +336,12 @@ func TestITLiveSandboxConfinesTheCompiledWorker(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/testing/spec.md#Tier-2 live integration tests exercise real external dependencies",
 			"openspec/specs/lotan/worker/spec.md#In-sandbox Git escape hardening",
-			"openspec/specs/lotan/configuration/spec.md#Sandbox proxy URL and credential opt-in configuration",
+			"openspec/specs/lotan/configuration/core-and-layers/spec.md#Sandbox proxy URL and credential opt-in configuration",
 			"openspec/specs/lotan/worker/spec.md#Private home root and expanded credential confinement",
 			"openspec/specs/lotan/worker/spec.md#Cross-platform proxy-only sandbox network relay",
 			"openspec/specs/lotan/worker/spec.md#Pluggable OS sandbox wrapper",
 			"openspec/specs/lotan/bench/spec.md#Isolated Two-Tier Fixture Execution & Model-Run Approval Gate",
-			"openspec/specs/lotan/cli/spec.md#Eval runner `--unsafe-no-sandbox` escape hatch",
+			"openspec/specs/lotan/cli/suites/spec.md#Eval runner `--unsafe-no-sandbox` escape hatch",
 			// The sandbox-network-isolation change's ADDED requirement
 			// "Sandbox isolated network posture and host-port allowlist" has no
 			// canonical heading until that change is archived, so itaudit cannot

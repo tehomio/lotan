@@ -269,7 +269,7 @@ func requireMigrated(t *testing.T, l config.Layout, files map[string]string, res
 
 // ── preview ────────────────────────────────────────────────────────────
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Attended migration of legacy Lotan configuration and state
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Attended migration of legacy Lotan configuration and state
 func TestStateMigrationPreviewIsReadOnlyAndPathOnly(t *testing.T) {
 	home := isolate(t)
 	root := newRepo(t)
@@ -308,7 +308,7 @@ func TestStateMigrationNothingToMigrateIsACleanNoOp(t *testing.T) {
 
 // ── the transaction ────────────────────────────────────────────────────
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Attended migration of legacy Lotan configuration and state
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Attended migration of legacy Lotan configuration and state
 func TestStateMigrationMovesPrivatelyAndKeepsTheOriginals(t *testing.T) {
 	isolate(t)
 	root := newRepo(t)
@@ -383,7 +383,7 @@ func TestStateMigrationReplacesOnlyAnApprovedEmptyDestination(t *testing.T) {
 	requireMigrated(t, l, files, res)
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Attended migration of legacy Lotan configuration and state
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Attended migration of legacy Lotan configuration and state
 func TestStateMigrationRefusesAnUnexpectedDestination(t *testing.T) {
 	cases := map[string]func(t *testing.T, l config.Layout){
 		"holds config": func(t *testing.T, l config.Layout) {
@@ -491,7 +491,7 @@ func TestStateMigrationRefusesTrackedState(t *testing.T) {
 	requireSameSnapshot(t, before, snapshot(t, home, root))
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Attended migration of legacy Lotan configuration and state
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Attended migration of legacy Lotan configuration and state
 func TestStateMigrationRefusesUnsafeOrAmbiguousWorktrees(t *testing.T) {
 	t.Run("legacy state in two linked worktrees", func(t *testing.T) {
 		home := isolate(t)
@@ -550,7 +550,7 @@ func registerLoop(t *testing.T, stateDir string, pid int) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Attended migration of legacy Lotan configuration and state
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Attended migration of legacy Lotan configuration and state
 func TestStateMigrationRefusesActiveLoops(t *testing.T) {
 	t.Run("held conductor lease", func(t *testing.T) {
 		home := isolate(t)
@@ -703,7 +703,7 @@ func TestStateMigrationKeepsAnExplicitStateDirectoryInPlace(t *testing.T) {
 	requireMode(t, explicit, 0o711)
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Attended migration of legacy Lotan configuration and state
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Attended migration of legacy Lotan configuration and state
 func TestStateMigrationRefusesAChangeSincePreview(t *testing.T) {
 	isolate(t)
 	root := newRepo(t)

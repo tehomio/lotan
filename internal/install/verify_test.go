@@ -1104,8 +1104,8 @@ func TestVerifyRootOpenErrorIsReturned(t *testing.T) {
 }
 
 // @spec-drift-reviewed: lotan-3yyzy.18
-// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope Pi persona agents under `$PI_CODING_AGENT_DIR/agents/lotan/`
-// @spec-ref: openspec/specs/lotan/cli/spec.md#User-scope installs publish inlined `agy` and Pi persona agents with absolute references
+// @spec-ref: openspec/specs/lotan/payload/install-and-rendering/spec.md#User-scope Pi persona agents under `$PI_CODING_AGENT_DIR/agents/lotan/`
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#User-scope installs publish inlined `agy` and Pi persona agents with absolute references
 func TestVerifyUserPiAgentsCatchesStrayLeavesSiblingUntouched(t *testing.T) {
 	home := harnessEnv(t)
 	tg := resolveScope(t, true)

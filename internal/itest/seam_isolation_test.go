@@ -235,7 +235,7 @@ func TestITIsoFleetsNeverCrossAdopt(t *testing.T) {
 		ID:       "IT-ISO-01",
 		Boundary: "isolation",
 		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#Repository registry (`~/.lotan/repos.json`) and target resolution",
+			"openspec/specs/lotan/cli/core/spec.md#Repository registry (`~/.lotan/repos.json`) and target resolution",
 			"openspec/specs/lotan/worker/spec.md#Worker pane title and adoption (R6)",
 		},
 		Invariant:      "isolation:multi-repo-fleet",
@@ -343,7 +343,7 @@ func TestITIsoHerdrSpace(t *testing.T) {
 		Boundary: "isolation",
 		SpecRefs: []string{
 			"openspec/specs/lotan/worker/spec.md#Home anchor and domain hint (R5)",
-			"openspec/specs/lotan/cli/spec.md#Managed interactive supervisor lifecycle (`lotan supervisor start|stop|status|attach`)",
+			"openspec/specs/lotan/cli/supervisor/spec.md#Managed interactive supervisor lifecycle (`lotan supervisor start|stop|status|attach`)",
 		},
 		RegressionBead: "lotan-mmas",
 	})
@@ -553,8 +553,8 @@ func TestITIsoDrainDaemonAndUpDownLifecycle(t *testing.T) {
 		ID:       "IT-ISO-03",
 		Boundary: "isolation",
 		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#Detached drain daemon control (`lotan drain start|stop|restart|logs`)",
-			"openspec/specs/lotan/cli/spec.md#Combined startup and shutdown (`lotan up` / `lotan down`)",
+			"openspec/specs/lotan/cli/drains/spec.md#Detached drain daemon control (`lotan drain start|stop|restart|logs`)",
+			"openspec/specs/lotan/cli/drains/spec.md#Combined startup and shutdown (`lotan up` / `lotan down`)",
 		},
 		RegressionBead: "lotan-hk8y",
 	})
@@ -725,10 +725,10 @@ func TestITIso04ConfigAndScope(t *testing.T) {
 		ID:       "IT-ISO-04",
 		Boundary: "isolation",
 		SpecRefs: []string{
-			"openspec/specs/lotan/configuration/spec.md#Deprecated `[supervisor.runtime]` Vault and `/tmp` keys warn and fall back",
-			"openspec/specs/lotan/configuration/spec.md#`[supervisor.vault]` and `[supervisor.host_hygiene]` are the single sources of truth",
-			"openspec/specs/lotan/configuration/spec.md#Per-repository `[supervisor.runtime]` layering",
-			"openspec/specs/lotan/cli/spec.md#Auto-scoped multi-repo `lotan supervisor run` and `self-release` conductor rollout",
+			"openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Deprecated `[supervisor.runtime]` Vault and `/tmp` keys warn and fall back",
+			"openspec/specs/lotan/configuration/supervisor-and-server/spec.md#`[supervisor.vault]` and `[supervisor.host_hygiene]` are the single sources of truth",
+			"openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Per-repository `[supervisor.runtime]` layering",
+			"openspec/specs/lotan/cli/release/spec.md#Auto-scoped multi-repo `lotan supervisor run` and `self-release` conductor rollout",
 		},
 		RegressionBead: "lotan-9fmf",
 	})
@@ -1026,16 +1026,16 @@ func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
 		ID:       "IT-ISO-06",
 		Boundary: "isolation",
 		SpecRefs: []string{
-			"openspec/specs/lotan/payload/spec.md#Payload bundles `lotan-epic-acceptance` workflow, formula, and per-bead scope-integrity rules",
-			"openspec/specs/lotan/payload/spec.md#Skill `evals/` and `tests/` directories are excluded from the bundled payload and install verification",
-			"openspec/specs/lotan/payload/spec.md#Workflow adapter rendering forwards source frontmatter",
-			"openspec/specs/lotan/payload/spec.md#Canonical `.lotan/` asset root and `lotan-*` skills, workflows, and formulas",
-			"openspec/specs/lotan/cli/spec.md#`update` and the release watch reconcile the user core and every registered consumer render",
-			"openspec/specs/lotan/cli/spec.md#`lotan config --paths` reports the resolved asset roots",
-			"openspec/specs/lotan/payload/spec.md#User-scope core, formula and rendered roots",
-			"openspec/specs/lotan/payload/spec.md#Installed core references are absolute outside the source repository",
-			"openspec/specs/lotan/payload/spec.md#User-level overlays with opt-in `append` and `override` modes",
-			"openspec/specs/lotan/payload/spec.md#The payload and user renders carry the `context-*` suite and `frontier-research-update`",
+			"openspec/specs/lotan/payload/bundled-suites/spec.md#Payload bundles `lotan-epic-acceptance` workflow, formula, and per-bead scope-integrity rules",
+			"openspec/specs/lotan/payload/install-and-rendering/spec.md#Skill `evals/` and `tests/` directories are excluded from the bundled payload and install verification",
+			"openspec/specs/lotan/payload/install-and-rendering/spec.md#Workflow adapter rendering forwards source frontmatter",
+			"openspec/specs/lotan/payload/install-and-rendering/spec.md#Canonical `.lotan/` asset root and `lotan-*` skills, workflows, and formulas",
+			"openspec/specs/lotan/cli/release/spec.md#`update` and the release watch reconcile the user core and every registered consumer render",
+			"openspec/specs/lotan/cli/core/spec.md#`lotan config --paths` reports the resolved asset roots",
+			"openspec/specs/lotan/payload/install-and-rendering/spec.md#User-scope core, formula and rendered roots",
+			"openspec/specs/lotan/payload/install-and-rendering/spec.md#Installed core references are absolute outside the source repository",
+			"openspec/specs/lotan/payload/install-and-rendering/spec.md#User-level overlays with opt-in `append` and `override` modes",
+			"openspec/specs/lotan/payload/bundled-suites/spec.md#The payload and user renders carry the `context-*` suite and `frontier-research-update`",
 		},
 	})
 	e := NewEnv(t)
@@ -1286,10 +1286,10 @@ func TestITIsoQABreakerHarnessIsolationAndQAPolicy(t *testing.T) {
 		ID:       "IT-ISO-07",
 		Boundary: "isolation",
 		SpecRefs: []string{
-			"openspec/specs/lotan/payload/spec.md#Bundled qa-breaker review persona with audited shell-review isolation",
-			"openspec/specs/lotan/payload/spec.md#Bundled QA verification, defect-fix, retro, and supervisor-defects skills and Build qa-verify gate",
+			"openspec/specs/lotan/payload/bundled-suites/spec.md#Bundled qa-breaker review persona with audited shell-review isolation",
+			"openspec/specs/lotan/payload/bundled-suites/spec.md#Bundled QA verification, defect-fix, retro, and supervisor-defects skills and Build qa-verify gate",
 			"openspec/specs/lotan/tiers/spec.md#qa-breaker capable tier binding and minimum tier floor",
-			"openspec/specs/lotan/configuration/spec.md#Committable data-only lifecycle [qa] verification contract",
+			"openspec/specs/lotan/configuration/lifecycle/spec.md#Committable data-only lifecycle [qa] verification contract",
 		},
 		Invariant: "isolation:qa-breaker-review-shell",
 	})

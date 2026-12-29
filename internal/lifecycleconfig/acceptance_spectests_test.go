@@ -106,7 +106,7 @@ func TestResolveAcceptanceAndSpecTestsRefusals(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle `[spec_tests]` table fields, validation, and layering
+// @spec-ref: openspec/specs/lotan/configuration/lifecycle/spec.md#Lifecycle `[spec_tests]` table fields, validation, and layering
 func TestResolveSpecTestsCheckCommandLayeringAndClear(t *testing.T) {
 	t.Run("home-local overrides lower layers", func(t *testing.T) {
 		opts := layeredFixture(t,

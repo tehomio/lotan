@@ -45,10 +45,10 @@ func TestSkillWrapperRefusesMismatchedFrontmatter(t *testing.T) {
 
 // The user-scope Gemini plugin carries a wrapper for every core skill and
 // workflow, each pointing at its absolute source.
-// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope Gemini plugin publishes all core skills and workflows
-// @spec-ref: openspec/specs/lotan/cli/spec.md#User-scope `lotan install` publishes supervisor skills for `agy`
-// @spec-ref: openspec/specs/lotan/payload/spec.md#Core `lotan-session-handoff` skill in the payload and every render
-// @spec-ref: openspec/specs/lotan/cli/spec.md#User-scope `lotan init`, `update`, and `verify` publish `lotan-session-handoff` for `agy`
+// @spec-ref: openspec/specs/lotan/payload/install-and-rendering/spec.md#User-scope Gemini plugin publishes all core skills and workflows
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#User-scope `lotan install` publishes supervisor skills for `agy`
+// @spec-ref: openspec/specs/lotan/payload/bundled-suites/spec.md#Core `lotan-session-handoff` skill in the payload and every render
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#User-scope `lotan init`, `update`, and `verify` publish `lotan-session-handoff` for `agy`
 func TestRenderUserGeminiSkills(t *testing.T) {
 	research := "---\nname: lotan-research\ndescription: Research \"things\".\n---\n\n# Research\n"
 	handoff := "---\nname: lotan-session-handoff\ndescription: Hands off sessions. Not for commits.\n---\n\n# Handoff\n"
@@ -126,8 +126,8 @@ func TestRenderUserGeminiSkills(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan offers the rendered skill suite outside the source repository
-// @spec-ref: openspec/specs/lotan/payload/spec.md#Five extracted hidden built-in supervisor plugin skills
-// @spec-ref: openspec/specs/lotan/payload/spec.md#Bundled hidden secondary skill `lotan-supervisor-alerts`
+// @spec-ref: openspec/specs/lotan/payload/bundled-suites/spec.md#Five extracted hidden built-in supervisor plugin skills
+// @spec-ref: openspec/specs/lotan/payload/bundled-suites/spec.md#Bundled hidden secondary skill `lotan-supervisor-alerts`
 func TestSkillWrapperForwardsDisableModelInvocation(t *testing.T) {
 	src := "---\nname: lotan-skill-author\ndescription: Route authoring.\ndisable-model-invocation: true\n---\n\n# Router\n"
 	got := renderMap(t, fixture(routerFixture(s(src))))
@@ -146,7 +146,7 @@ func TestSkillWrapperOmitsMetadataWhenNotDisabled(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/payload/spec.md#Workflow adapter rendering forwards source frontmatter
+// @spec-ref: openspec/specs/lotan/payload/install-and-rendering/spec.md#Workflow adapter rendering forwards source frontmatter
 func TestWorkflowWrapperForwardsSourceFrontmatter(t *testing.T) {
 	tmpl := "---\nname: \"{{name}}\"\ndescription: {{description}}\n{{metadata}}---\n" + GeneratedMarker + "\nRead `.lotan/workflows/{{name}}.md` now.\n"
 	src := "---\nname: w1\ndescription: Run the flow.\ndisable-model-invocation: true\n---\n\n# W1\n"
