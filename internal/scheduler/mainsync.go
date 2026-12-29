@@ -159,7 +159,8 @@ func mainSyncCircuitBreakerReason(ms *model.MainSyncState, headSHA string, now t
 // mainSyncArgv is the agent argv of a `main-sync` pane: the repo's [worker]
 // command — its executable, flags and resolved {model}/{effort} — with its
 // LAST argument, the workflow prompt by convention, replaced by the bounded
-// merge-only prompt. A one-word command gets the prompt appended. It runs on
+// merge-only prompt. A command with no prompt slot (one word, or agy flags
+// only) gets the prompt appended (withMainSyncPrompt). It runs on
 // the first listed harness ([worker] harnesses[0]) and its profile command.
 // The argv is not wrapped (no bead or run belongs to the pane), except on
 // agy, where `worker --oneshot` drives the ACP session (mainSyncOneshotArgv).
@@ -169,13 +170,11 @@ func (s *Scheduler) mainSyncArgv(outcome refresh.Outcome) ([]string, error) {
 		return nil, err
 	}
 	prompt := templateLiteral(mainSyncPrompt(s.Config, outcome))
-	tmpl := slices.Clone(command)
-	if len(tmpl) > 1 {
-		tmpl[len(tmpl)-1] = prompt
-	} else {
-		tmpl = append(tmpl, prompt)
-	}
 	first := s.Config.Worker.HarnessList()[0]
+	tmpl, err := withMainSyncPrompt(first, command, prompt)
+	if err != nil {
+		return nil, err
+	}
 	pm, err := s.buildPaneModelOn(events.WorkflowBuild, "", first)
 	if err != nil {
 		return nil, err
@@ -202,6 +201,27 @@ func (s *Scheduler) mainSyncArgv(outcome refresh.Outcome) ([]string, error) {
 	// `agy acp` speaks ACP on stdio, so on agy the pane runs it through
 	// `worker --oneshot`, which drives one ACP session and exits with it.
 	return s.mainSyncOneshotArgv(first, agent)
+}
+
+// withMainSyncPrompt is command with its prompt slot — the last argument —
+// replaced by prompt, or prompt appended when command has no prompt slot: a
+// one-word command, or an agy command (`agy acp [flags]`) whose arguments are
+// all flags, as harness.ParseAgyACPWorkerArgv reads them.
+func withMainSyncPrompt(harnessName string, command []string, prompt string) ([]string, error) {
+	tmpl := slices.Clone(command)
+	hasSlot := len(tmpl) > 1
+	if a, err := harness.For(harnessName); err == nil && a.Kind() == harness.KindAgy {
+		spec, err := harness.ParseAgyACPWorkerArgv(tmpl)
+		if err != nil {
+			return nil, errs.Configf("[worker] command: %v", err)
+		}
+		hasSlot = spec.InitialPrompt != ""
+	}
+	if hasSlot {
+		tmpl[len(tmpl)-1] = prompt
+		return tmpl, nil
+	}
+	return append(tmpl, prompt), nil
 }
 
 // mainSyncOneshotArgv wraps agent in `<wrapper> --repo R --state-dir S worker

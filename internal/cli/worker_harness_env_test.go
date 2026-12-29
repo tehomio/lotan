@@ -69,3 +69,19 @@ func TestWorkerHarnessEnvMapsTheSpawnedProvider(t *testing.T) {
 		t.Errorf("generic env = %v, want none", got)
 	}
 }
+
+// TestWorkerHarnessEnvFollowsARevivedProvider: a revive that re-decides the
+// provider (agy-gemini -> agy-claude) exports the revived provider's agy
+// family, not the original spawn's.
+func TestWorkerHarnessEnvFollowsARevivedProvider(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg := config.DefaultConfig(t.TempDir())
+	records := []events.Event{
+		{Event: events.RunSpawned, Data: map[string]any{"provider": events.ProviderAgyGemini}},
+		{Event: events.RunRevived, Data: map[string]any{"provider": events.ProviderAgyClaude}},
+	}
+	got := workerHarnessEnv(cfg, config.WorkerHarnessAgy, assetroots.Roots{}, records)
+	if got["LOTAN_AGY_FAMILY"] != "claude" {
+		t.Errorf("agy env after revive = %v, want LOTAN_AGY_FAMILY=claude", got)
+	}
+}

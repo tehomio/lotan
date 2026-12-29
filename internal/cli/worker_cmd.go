@@ -450,20 +450,33 @@ func workerExtraEnv(cfg config.Config, harnessName string, records []events.Even
 }
 
 // workerHarnessEnv is the environment [worker] harness gives the agent for
-// the provider the pane runs on — run.spawned's provider once journalled,
-// else the ladder's default provider — mapping that provider's [providers.*]
+// the provider the pane runs on — the latest run.spawned or run.revived
+// provider once journalled (a revive may re-decide it), else the ladder's
+// default provider — mapping that provider's [providers.*]
 // binding onto the harness's variables (harness.LaunchEnv). A ladder that
 // cannot load or a provider the harness cannot reach adds nothing: the agent
 // then fails on its own credentials rather than the wrapper refusing here.
 func workerHarnessEnv(cfg config.Config, harnessName string, roots assetroots.Roots, records []events.Event) map[string]string {
 	lc := harness.LaunchContext{Roots: roots, Getenv: os.Getenv}
+	// run.revived journals the re-decided provider but not model or effort,
+	// so those come from the latest run.spawned only while its provider is
+	// still the one the pane runs on.
+	providerSet := false
 	for _, r := range slices.Backward(records) {
+		if r.Event != events.RunSpawned && r.Event != events.RunRevived {
+			continue
+		}
+		provider, _ := r.Data[events.RunSpawnedProviderKey].(string)
+		if !providerSet {
+			lc.Provider, providerSet = provider, true
+		}
 		if r.Event != events.RunSpawned {
 			continue
 		}
-		lc.Provider, _ = r.Data[events.RunSpawnedProviderKey].(string)
-		lc.Model, _ = r.Data["model"].(string)
-		lc.Effort, _ = r.Data["effort"].(string)
+		if provider == lc.Provider {
+			lc.Model, _ = r.Data["model"].(string)
+			lc.Effort, _ = r.Data["effort"].(string)
+		}
 		break
 	}
 	if ladder, err := tiers.LoadLayered(roots.TierLoadOptions()); err == nil {

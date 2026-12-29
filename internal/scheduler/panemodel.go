@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/adapters"
@@ -511,7 +512,33 @@ func (s *Scheduler) chooseProvider(runID string, b paneBinding, persona string, 
 	if err != nil {
 		return paneChoice{}, err
 	}
-	return choosePaneProvider(orders, liveByProvider(board.SlotHolders(), runID), routable, s.openAuthKeys()), nil
+	return choosePaneProvider(b.servableOrders(orders), liveByProvider(board.SlotHolders(), runID), routable, s.openAuthKeys()), nil
+}
+
+// servableOrders is orders with every provider no harness the pane may launch
+// on can serve marked undiscovered, so choosePaneProvider neither counts it
+// as activation drift (Unroutable) nor defers the pane for its spare cap: no
+// re-render can make a provider routable on a harness that cannot serve it,
+// so the pane takes the ordinary throttle-cap choice over the servable
+// providers instead. Cap and Halted are kept (providerAtCap reads anthropic's
+// during the agy fallback). orders is returned as-is when all are servable.
+func (b paneBinding) servableOrders(orders *ThrottleOrders) *ThrottleOrders {
+	var out *ThrottleOrders
+	for i, p := range orders.Providers {
+		if !p.Discovered || b.servable(p.Provider) {
+			continue
+		}
+		if out == nil {
+			copied := *orders
+			copied.Providers = slices.Clone(orders.Providers)
+			out = &copied
+		}
+		out.Providers[i].Discovered = false
+	}
+	if out == nil {
+		return orders
+	}
+	return out
 }
 
 // paneBinding is the active harness binding as orchestratorBinding read it

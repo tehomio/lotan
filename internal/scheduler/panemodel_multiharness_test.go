@@ -121,11 +121,23 @@ func TestPaneHarnessAgyKeepsTheOrchestratorFloor(t *testing.T) {
 // wraps the agy agent in `worker --oneshot --harness agy`, with no --run.
 //
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+//
+// A flags-only command (`agy acp`) has no prompt slot, so the merge-only
+// prompt is appended rather than overwriting the acp subcommand.
 func TestMainSyncOnAgyRunsThroughWorkerOneshot(t *testing.T) {
+	for _, command := range [][]string{{"agy", "acp", "/build {bead}"}, {"agy", "acp"}} {
+		t.Run(strings.Join(command, " "), func(t *testing.T) {
+			assertMainSyncAgyOneshot(t, command)
+		})
+	}
+}
+
+func assertMainSyncAgyOneshot(t *testing.T, command []string) {
+	t.Helper()
 	w, _, _ := mainSyncWorld(t, func(c *config.Config) {
 		c.Worker.Harness = config.WorkerHarnessAgy
 		c.Worker.Harnesses = []string{config.WorkerHarnessAgy}
-		c.Worker.Command = []string{"agy", "acp", "/build {bead}"}
+		c.Worker.Command = command
 		c.Worker.Wrapper = []string{"wrap"}
 	})
 	w.tick()
@@ -142,5 +154,30 @@ func TestMainSyncOnAgyRunsThroughWorkerOneshot(t *testing.T) {
 	if len(agent) < 3 || agent[0] != "agy" || agent[1] != "acp" ||
 		!strings.Contains(agent[len(agent)-1], "git merge --no-edit origin/main") {
 		t.Errorf("agent argv %q, want agy acp with the merge-only prompt last", agent)
+	}
+}
+
+// TestMainSyncPinnedHarnessIgnoresProvidersItCannotServe: main-sync pinned to
+// agy on a mixed fleet, with agy-gemini at its cap and anthropic (which agy
+// cannot serve) spare, takes the ordinary throttle choice of agy-gemini —
+// never an activation-drift deferral naming anthropic.
+func TestMainSyncPinnedHarnessIgnoresProvidersItCannotServe(t *testing.T) {
+	w := multiHarnessWorld(t, []string{events.ProviderAgyGemini, events.ProviderAnthropic}, multiAgyTiers("gem-orchestrator"))
+	w.S.paneOrders = &ThrottleOrders{Level: "none", Providers: []ProviderOrders{
+		{Provider: events.ProviderAgyGemini, Level: "none", Pct: 10, Discovered: true, Share: 1, Cap: 1},
+		{Provider: events.ProviderAnthropic, Level: "none", Pct: 10, Discovered: true, Share: 1, Cap: 2},
+	}}
+	mustRecord(t, w.Store, "live-1", events.RunClaimed, map[string]any{"bead": "live-1"}, events.ActorScheduler)
+	mustRecord(t, w.Store, "live-1", events.RunSpawned, map[string]any{
+		"pane_id": "terminal_live-1", "tab_id": int64(1), "spawn": "s1",
+		events.RunSpawnedProviderKey: events.ProviderAgyGemini,
+	}, events.ActorScheduler)
+
+	pm, err := w.S.buildPaneModelOn(events.WorkflowBuild, "", config.WorkerHarnessAgy)
+	if err != nil {
+		t.Fatalf("buildPaneModelOn(agy) = %v, want the agy-gemini route", err)
+	}
+	if pm.Provider != events.ProviderAgyGemini || pm.drift != nil {
+		t.Errorf("pane model provider %q drift %+v, want agy-gemini with no drift", pm.Provider, pm.drift)
 	}
 }
