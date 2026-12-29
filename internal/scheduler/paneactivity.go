@@ -68,12 +68,9 @@ type paneActivity struct {
 }
 
 // latestPaneActivity is the newest off-screen sign of work for run, false
-// when there is none (no worktree on record, or nothing readable).
+// when there is none (no matching worker heartbeat, no worktree on record, or
+// nothing readable).
 func (s *Scheduler) latestPaneActivity(run model.RunState) (paneActivity, bool) {
-	worktree := run.Worktree
-	if worktree == "" || !filepath.IsAbs(worktree) {
-		return paneActivity{}, false
-	}
 	var latest paneActivity
 	found := false
 	consider := func(a paneActivity, ok bool) {
@@ -81,14 +78,38 @@ func (s *Scheduler) latestPaneActivity(run model.RunState) (paneActivity, bool) 
 			latest, found = a, true
 		}
 	}
-	if gitDir, ok := worktreeGitDir(worktree); ok {
-		consider(reflogActivity(gitDir))
-		consider(s.changedFileActivity(worktree))
-	}
-	for _, dir := range agentSessionDirs(worktree) {
-		consider(newestUnder(dir))
+	consider(s.workerHeartbeatActivity(run))
+	worktree := run.Worktree
+	if worktree != "" && filepath.IsAbs(worktree) {
+		if gitDir, ok := worktreeGitDir(worktree); ok {
+			consider(reflogActivity(gitDir))
+			consider(s.changedFileActivity(worktree))
+		}
+		for _, dir := range agentSessionDirs(worktree) {
+			consider(newestUnder(dir))
+		}
 	}
 	return latest, found
+}
+
+// workerHeartbeatActivity is the last ACP event timestamp recorded in run's
+// worker-heartbeat.json for its current spawn token; false when no matching
+// heartbeat exists, no event has been recorded yet, or last_event_at is
+// unreadable.
+func (s *Scheduler) workerHeartbeatActivity(run model.RunState) (paneActivity, bool) {
+	hb, ok := s.readMatchingHeartbeat(run)
+	if !ok || hb.EventSeq == 0 {
+		return paneActivity{}, false
+	}
+	at, ok := hb.LastEventTime()
+	if !ok {
+		return paneActivity{}, false
+	}
+	what := "worker heartbeat activity"
+	if hb.LastEventKind != "" {
+		what = "worker heartbeat activity (" + hb.LastEventKind + ")"
+	}
+	return paneActivity{at: at, what: what}, true
 }
 
 // worktreeGitDir is the git directory of worktree: <worktree>/.git when it

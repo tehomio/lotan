@@ -2898,6 +2898,7 @@ provider_weights = { agy-gemini = 1, anthropic = 1 }
 [stall]
 enabled = true
 grace_seconds = 1
+settle_seconds = 0.05
 `,
 	})
 	coreAdapters := filepath.Join(w.Home, ".lotan", "user-assets", ".lotan", "adapters")
@@ -3014,17 +3015,40 @@ grace_seconds = 1
 		t.Errorf("steer files still pending in %s after ACP delivery", runDir)
 	}
 
-	// 3. Watchdog heartbeat stall check: the held turn leaves the live
-	// worker silent, so its own worker-heartbeat.json stops advancing; once
-	// it is older than stall.grace_seconds the watchdog ends the
+	// 3. Heartbeat-backed stall confirmation & watchdog check (zero DumpScreen):
+	// poison acp-1's headless pane log path with a directory so any
+	// Mux.DumpScreen call on that pane fails with EISDIR and surfaces in
+	// tick.Errors. The held turn leaves the live worker silent, so its own
+	// worker-heartbeat.json stops advancing; once it is older than
+	// stall.grace_seconds, phase 7 confirms run.stalled from
+	// worker-heartbeat.json without calling DumpScreen, phase 8.6 ends the
 	// unresponsive pane and journals run.respawned (by "watchdog"), then the
 	// next tick revives it with a fresh spawn token, and closing acp-1
 	// cleanly reaps the run.
-	WaitFor(t, condTickTimeout, "watchdog to respawn acp-1 after stale heartbeat", func() bool {
-		w.must(t, 0, "tick")
+	acpPaneID := condStr(spawned, "pane_id")
+	if acpPaneID == "" {
+		t.Fatalf("acp-1 run.spawned missing pane_id: %+v", spawned)
+	}
+	acpLogPath := filepath.Join(w.StateDir, "headless", "logs", acpPaneID+".log")
+	_ = os.Remove(acpLogPath)
+	if err := os.MkdirAll(acpLogPath, 0o700); err != nil {
+		t.Fatalf("poison headless log path %s: %v", acpLogPath, err)
+	}
+	WaitFor(t, condTickTimeout, "heartbeat stall and watchdog respawn of acp-1 without DumpScreen", func() bool {
+		tickRes := w.must(t, 0, "--json", "tick")
+		var tick condTick
+		if err := json.Unmarshal([]byte(tickRes.Stdout), &tick); err != nil {
+			t.Fatalf("decode tick JSON %q: %v", tickRes.Stdout, err)
+		}
+		if len(tick.Errors) != 0 {
+			t.Fatalf("tick reported errors (possible DumpScreen call on poisoned log): %v", tick.Errors)
+		}
 		return condCount(w.journal(t, "acp-1"), "run.respawned") == 1
 	})
 	evs := w.journal(t, "acp-1")
+	if _, ok := condFind(evs, "run.stalled"); !ok {
+		t.Fatalf("expected run.stalled from heartbeat stall check, journal = %v", condNames(evs))
+	}
 	respawned, ok := condFind(evs, "run.respawned")
 	if !ok || condStr(respawned, "by") != "watchdog" {
 		t.Fatalf("after stale heartbeat, journal = %v, want run.respawned by watchdog", condNames(evs))

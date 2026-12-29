@@ -55,7 +55,6 @@ import (
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/watchdog"
-	"github.com/tehomio/lotan/internal/worker"
 )
 
 const (
@@ -170,12 +169,11 @@ func (s *Scheduler) observeWorker(run model.RunState, policy watchdog.Policy) wa
 	if policy.CrashGrace > 0 && run.WorkerPID != nil && run.SpawnToken != "" && run.WorkerStarted {
 		obs.ProcessGone = s.wrapperGone(*run.WorkerPID)
 	}
-	if policy.StaleAfter > 0 && run.SpawnToken != "" {
+	if policy.StaleAfter > 0 {
 		// Only a heartbeat stamped with THIS spawn's token is this worker's: a
 		// replaced worker's file lingers in the run directory until the new
 		// one writes its first.
-		hb, err := worker.ReadACPHeartbeat(s.Config.RunDir(run.RunID))
-		if err == nil && hb.Spawn == run.SpawnToken {
+		if hb, ok := s.readMatchingHeartbeat(run); ok {
 			// A heartbeat without a readable last_event_at says nothing of
 			// when the worker last moved: not seen, never stale.
 			if at, ok := hb.LastEventTime(); ok {
