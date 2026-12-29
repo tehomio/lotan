@@ -14,13 +14,16 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/tehomio/lotan/internal/itest"
@@ -91,14 +94,17 @@ func TestITSup15WatcherStandaloneSQLiteAndCLI(t *testing.T) {
 		t.Fatalf("deploy/docker-compose.watcher.yml missing services.watcher-standalone.command")
 	}
 
+	var healthzHits, promqlHits atomic.Int64
 	bundleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/api/v2/silences"):
 			_, _ = w.Write([]byte(`[]`))
 		case strings.HasPrefix(r.URL.Path, "/api/v1/query"):
+			promqlHits.Add(1)
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1700000000,"0"]}]}}`))
 		case r.URL.Path == "/healthz":
+			healthzHits.Add(1)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"status":"ok"}`))
 		default:
@@ -106,6 +112,11 @@ func TestITSup15WatcherStandaloneSQLiteAndCLI(t *testing.T) {
 		}
 	}))
 	t.Cleanup(bundleSrv.Close)
+
+	bundleURL, err := url.Parse(bundleSrv.URL)
+	if err != nil {
+		t.Fatalf("parse bundleSrv.URL %q: %v", bundleSrv.URL, err)
+	}
 
 	bundleSecretsDir := filepath.Join(e.Root, "bundle-secrets")
 	writeFile(t, filepath.Join(bundleSecretsDir, "app-api-key"), "bundle-app-key\n", 0o600)
@@ -121,6 +132,34 @@ func TestITSup15WatcherStandaloneSQLiteAndCLI(t *testing.T) {
 		"http://prometheus:9090", bundleSrv.URL,
 		"http://app-api:8080", bundleSrv.URL,
 	).Replace(string(exampleBytes))
+	var parsedExample map[string]any
+	if err := toml.Unmarshal([]byte(bundleCfgText), &parsedExample); err != nil {
+		t.Fatalf("parse substituted deploy/watcher.example.toml: %v", err)
+	}
+	var checkSubstitutedURLs func(path string, v any)
+	checkSubstitutedURLs = func(path string, v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, val := range x {
+				checkSubstitutedURLs(path+"."+k, val)
+			}
+		case []any:
+			for i, val := range x {
+				checkSubstitutedURLs(fmt.Sprintf("%s[%d]", path, i), val)
+			}
+		case string:
+			if strings.Contains(x, "://") {
+				u, err := url.Parse(x)
+				if err != nil {
+					t.Fatalf("deploy/watcher.example.toml %s has invalid URL %q: %v", path, x, err)
+				}
+				if u.Host != bundleURL.Host {
+					t.Fatalf("deploy/watcher.example.toml %s contains unsubstituted host in URL %q (got %q, want loopback fake %q)", path, x, u.Host, bundleURL.Host)
+				}
+			}
+		}
+	}
+	checkSubstitutedURLs("root", parsedExample)
 	bundleCfg := filepath.Join(e.Root, "watcher.example.copy.toml")
 	bundleDB := filepath.Join(e.Root, "bundle.sqlite")
 	writeFile(t, bundleCfg, bundleCfgText, 0o600)
@@ -137,9 +176,33 @@ func TestITSup15WatcherStandaloneSQLiteAndCLI(t *testing.T) {
 		}
 	}
 	bundleArgs = append(bundleArgs, "--once", "--json")
-	bundleDoc := runJSON(0, bundleArgs...)
-	if bundleDoc["schema"] != "lotan.watcher.run/v1" {
-		t.Fatalf("shipped bundle run schema = %v, want lotan.watcher.run/v1", bundleDoc["schema"])
+	bundleRes := e.Run(ctx, e.Root, bins.Lotan, bundleArgs...)
+	if bundleRes.Code != 0 {
+		t.Fatalf("shipped bundle run exit %d, stdout=%q stderr=%q; want exit 0", bundleRes.Code, bundleRes.Stdout, bundleRes.Stderr)
+	}
+	var bundleReport watcher.StandaloneRunReport
+	if err := json.Unmarshal([]byte(bundleRes.Stdout), &bundleReport); err != nil {
+		t.Fatalf("shipped bundle run invalid JSON: %v (stdout=%q)", err, bundleRes.Stdout)
+	}
+	if bundleReport.Schema != watcher.RunReportSchema {
+		t.Fatalf("shipped bundle run schema = %q, want %q", bundleReport.Schema, watcher.RunReportSchema)
+	}
+	if bundleReport.ChecksRun != 2 || len(bundleReport.Checks) != 2 {
+		t.Fatalf("shipped bundle checks_run = %d (len(checks)=%d), want 2; report=%+v", bundleReport.ChecksRun, len(bundleReport.Checks), bundleReport)
+	}
+	if bundleReport.IncidentsOpened != 0 {
+		t.Fatalf("shipped bundle incidents_opened = %d, want 0; report=%+v", bundleReport.IncidentsOpened, bundleReport)
+	}
+	for _, c := range bundleReport.Checks {
+		if c.Status != string(watcher.StatusOK) {
+			t.Errorf("shipped bundle check %q status = %q, want %q (summary=%q)", c.CheckName, c.Status, watcher.StatusOK, c.Summary)
+		}
+	}
+	if healthzHits.Load() < 1 {
+		t.Errorf("shipped bundle loopback fake received %d requests on /healthz, want >= 1", healthzHits.Load())
+	}
+	if promqlHits.Load() < 1 {
+		t.Errorf("shipped bundle loopback fake received %d requests on /api/v1/query, want >= 1", promqlHits.Load())
 	}
 
 	// ---- 3. Compiled binary + real external-http server + real external-exec subprocess ----

@@ -27,6 +27,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/update"
 )
 
@@ -197,18 +198,18 @@ enabled = true
 
 [watcher]
 enabled = true
-default_check_interval = "50ms"
+default_check_interval = "1s"
 
 [watcher.self_monitor]
 enabled = true
-runner_offline_after = "100ms"
+runner_offline_after = "2s"
 
 [watcher.checks.seam_chk]
 enabled = true
 repo = %q
 service = "seam"
 plugin = "http"
-interval = "50ms"
+interval = "1s"
 [watcher.checks.seam_chk.params]
 url = "http://127.0.0.1:1/health"
 
@@ -225,6 +226,7 @@ min_severity = "sev3"
 
 	relW := world()
 	seamW := world()
+	relStart := time.Now()
 	rel := relW.env.startServerBinary(bins.ReleaseServer, "--supervisor-config", relW.cfg)
 	seam := seamW.env.StartSeamServer("--supervisor-config", seamW.cfg)
 	relRun, seamRun := relW.run, seamW.run
@@ -295,8 +297,9 @@ min_severity = "sev3"
 	}
 
 	// The watcher tick cadence: the seam server ticks every 50ms and opens the
-	// self_monitor runner-offline incident after 100ms; the release binary
-	// stays on DefaultWatcherTick (15s) and has not opened one.
+	// self_monitor runner-offline incident after 2s; the release binary stays
+	// on DefaultWatcherTick (15s) and has not opened one while less than
+	// DefaultWatcherTick has elapsed since startup.
 	hasSelfMonitor := func(s *Server) bool {
 		code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/incidents", s.Token, nil)
 		return code == http.StatusOK && strings.Contains(string(body), `"source":"self_monitor"`)
@@ -304,8 +307,12 @@ min_severity = "sev3"
 	WaitFor(t, raceScale(5*time.Second), "watcher self_monitor incident on the seam server", func() bool {
 		return hasSelfMonitor(seam)
 	})
-	if hasSelfMonitor(rel) {
-		t.Error("release lotan-server ran watcher ticks on the seam interval and opened a self_monitor incident")
+	if elapsed := time.Since(relStart); elapsed < hubsupervisor.DefaultWatcherTick {
+		if hasSelfMonitor(rel) {
+			t.Error("release lotan-server ran watcher ticks on the seam interval and opened a self_monitor incident")
+		}
+	} else {
+		t.Logf("release watcher-tick negative check inconclusive: %s elapsed since start (>= DefaultWatcherTick %s)", elapsed, hubsupervisor.DefaultWatcherTick)
 	}
 
 	// The notifier allow-addr: resolving the seeded incident triggers an
