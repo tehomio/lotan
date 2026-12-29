@@ -424,3 +424,31 @@ lotan spec export-checker [--out <path>] [--force] [--check] [--init-config] [--
   missing/drifted), and scaffolds `openspec/spec-check.toml` plus a copy-paste
   GitHub Actions snippet with `--init-config` without touching `.github/`
   (`lotan.spec.export-checker/v1`).
+
+### Dual-mode enforcement and the standalone checker
+
+Spec-to-test enforcement runs in two modes that agree on the schema
+(`lotan.spec.check/v1`), the annotation grammar and the rules:
+
+- **Lotan mode** (a `lotan` binary on `PATH`): the Build and Epic Acceptance
+  gates run `[spec_tests].check_command` when it is set (a single-line command
+  that `lotan` config resolution never runs itself; set it to an alternate
+  checker such as `python3 scripts/spec_check.py --diff-base origin/main`),
+  else `lotan spec check --diff-base origin/<base>`, plus `run_command` when
+  set. Both only run with `[spec_tests].enabled = true`.
+- **Standalone mode** (no `lotan`): the gates look for and run
+  `python3 scripts/spec_check.py --diff-base origin/<base>`.
+  `lotan spec export-checker` writes that zero-dependency Python 3.11+ script
+  (it also carries the structural lint and `--lint-only`/`--no-lint`/`--json`),
+  and `--init-config` adds `openspec/spec-check.toml` (`spec_glob`,
+  `test_globs`, `coverage_mode`, `require_every_spec`, `lint`,
+  `waiver_categories`) so a repository without Lotan enforces the same rules in
+  CI. `lotan spec export-checker --check` fails (exit `1`) when the committed
+  copy is missing or drifted from the embedded one.
+
+`.agents/spec-standards.toml` is the optional repository overlay for
+`lotan spec standards` and `lotan spec audit` (`lotan spec lint` does not load
+it): it may tighten limits, promote or suppress
+unlocked warnings and customize `waiver_categories`, never relax a locked rule.
+IT-COND-11 exercises `spec audit`, `export-checker --init-config`/`--check` and
+the exported `scripts/spec_check.py --json` end to end on a temp repository.
