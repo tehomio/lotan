@@ -24,7 +24,7 @@ The operator uses both. The system depends on these external systems:
 |---|---|---|
 | `bd` and Dolt | Bead tracker and work queue | `internal/beads` (the `bd` CLI), `internal/doltbeads` (SQL) |
 | Git and GitHub | Worktrees, branches, pull requests, CI state, releases | `internal/worktrees`, `internal/forge`, `internal/github`, `internal/update`; on the hub, `internal/hubforge` (REST) and git over HTTPS |
-| Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes, and the LLM harness `lotan supervisor run` drives (Agy by default, or Pi) | `internal/harness`; for the supervisor, `internal/supervisorrun` |
+| Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes, the LLM harness `lotan supervisor run` drives (Agy by default, or Pi), and in-pane subagent backends (`agy`, `pi`) | `internal/harness`, `internal/subagent`; for the supervisor, `internal/supervisorrun` |
 | zellij, herdr, herdr-core, tmux | Terminal multiplexers that host panes | `internal/multiplexer` and its adapters |
 | OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink for the CLI and for `lotan-server` (`service.name=lotan-server`) | `internal/telemetry`, `internal/journalotel`, `internal/audit` |
 | HashiCorp Vault | Optional per-lease worker tokens, server-mediated diagnostics and mechanical seeding, deploy pre-flight, and credential rotation | `internal/hubvault`, `internal/hubdeploy`, `internal/hubrotate` |
@@ -516,6 +516,15 @@ as `LOTAN_AGY_FAMILY`.
   `[supervisor.runtime] mcp_servers` list as `mcpServers`, so the harness
   reaches those MCP servers directly. `pi` is opt-in and runs
   `pi --mode rpc`.
+- **Worker to in-pane subagent broker.** `lotan subagent mcp`
+  (`internal/cli/subagent_cmd.go`) serves a stdio JSON-RPC 2.0 MCP server
+  (`subagent.ServeMCP`) exposing one tool, `lotan_run_subagent`.
+  `lotan subagent run` calls `subagent.Run` directly and prints plain output or
+  a `lotan.subagent.run/v1` JSON document. The broker spawns
+  `agy --no-server --output-format json` (prompt on stdin) or
+  `pi -p --no-session` (prompt after `--`) in an isolated process group. It
+  kills the process group after exit or timeout (`DefaultTimeout`, 10 minutes,
+  or `$LOTAN_SPAWN_BUDGET_SECONDS`).
 
 ### Trust boundaries
 
@@ -1094,6 +1103,13 @@ as `LOTAN_AGY_FAMILY`.
   reports the PR `CONFLICTING` or `DIRTY`. It fast-forward pushes the PR head
   branch only when `HEAD` moved. It never merges the PR, and it emits a
   supervisor wake on refusal or conflict. Shutdown drains the worker.
+- **In-pane subagent isolation.** `internal/subagent` enforces read-only review
+  personas and prevents prompt-to-flag injection. For `agy`, it sends the
+  prompt on stdin and passes `--dangerously-skip-permissions` only for `author`
+  or `review_shell` personas. For `pi`, it passes the prompt after `--` and
+  strips `edit`, `write`, and (without `review_shell`) `bash` from `--tools`
+  for `review` personas. Captured stdout and stderr cap at 16 MiB.
+  `internal/cli/probe_guard.go` refuses `lotan subagent` during probe runs.
 
 ### Embedded assets
 
@@ -1169,6 +1185,7 @@ answer "where does X live?".
 | `internal/multiplexer` | The backend-neutral pane contract; a leaf package |
 | `internal/zellij`, `internal/herdr`, `internal/herdrcore`, `internal/tmux`, `internal/headless` | One multiplexer adapter each; `headless` runs detached subprocesses |
 | `internal/harness`, `internal/sandbox` | Harness command templating and environment, including a consumer's rendered skills and adapter directories, per harness (`pi`, `claude`, `codex`, `agy`, `generic`); provider- and requirement-based harness selection (`Select`); OS sandbox wrappers for agents |
+| `internal/subagent` | In-pane subagent broker (`Run`) and stdio MCP server (`ServeMCP`, tool `lotan_run_subagent`): 4-layer tier and overlay resolution, read-only review enforcement, process-group subprocess isolation, and `[antigravity] claude_review_order` cross-family failover |
 | `internal/assetroots` | The read-only resolution of a repository's core, rendered, formula, tracker, OpenSpec, and user-layer roots, and the worker environment that names them |
 
 ### Scheduler
@@ -1320,6 +1337,11 @@ unavailable instead of running the agent unsandboxed.
   failed, 2 usage or configuration refusal. `init` and `update` exit 1, writing
   nothing, when the home path needs shell quoting
   (`install.UnsafeCoreRootError`).
+- `internal/subagent` returns `ErrUsage` for invalid inputs or unknown
+  personas, and `lotan subagent` exits 2 without invoking a model. Subprocess
+  or runtime failures exit 1; timed-out runs record `exit_code` 124 in
+  `lotan.subagent.run/v1`. `ServeMCP` returns JSON-RPC errors for protocol
+  errors and sets `isError: true` on tool failures or non-zero `exit_code`.
 
 ### Fail closed
 
@@ -1366,6 +1388,16 @@ unavailable instead of running the agent unsandboxed.
   provider whose family the layered `agy-tiers.toml` does not define, and any
   positive `[usage.api_budget]` cap while `agy` is listed, because the
   Antigravity subscription cannot be metered against a hard budget.
+- **In-pane subagent failover.** `subagent.Run` (`internal/subagent`) fails
+  closed (`ErrUsage`) on invalid requests, unknown personas, or unreadable tier
+  ladders without spawning a subprocess. For cross-family Claude reviews, it
+  walks `[antigravity] claude_review_order` (`agy-3p`, `pi-anthropic`). It
+  skips a backend with no binding, no binary, or a halted quota snapshot
+  (`throttle.AgyLimits` or Anthropic rotation at 95%). It fails over only on
+  rate limit, quota exhaustion, missing binary, or `pi-anthropic` auth failure.
+  Timeouts and other non-zero exits return directly without failover. When
+  every Claude backend is unavailable or exhausted, it degrades to `agy-gemini`
+  with `degraded: true`, `cross_family: false`, and every attempt recorded.
 - `lotan update` verifies the checksum before it executes a candidate binary,
   and never downgrades.
 - **Self-update rollback.** `update.Apply` refuses any candidate at or below
@@ -2788,6 +2820,8 @@ unavailable instead of running the agent unsandboxed.
 - Generated artifacts (`payload.tar.gz`, `*.pb.go`, `internal/hubui/dist/`)
   never enter Git.
 - Telemetry failure never changes scheduler or server behavior or exit codes.
+- In-pane review subagents run read-only unless `review_shell` permits shell
+  access, and `agy` subagent prompts travel on stdin rather than argv.
 
 ### Non-goals
 
