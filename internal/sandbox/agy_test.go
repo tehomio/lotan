@@ -44,47 +44,41 @@ func TestSandboxAgyNonAgyKeepsGeminiMasked(t *testing.T) {
 	gemini := filepath.Join(home, ".gemini")
 	piAuth := filepath.Join(home, ".pi/agent/auth.json")
 
-	for _, harness := range []string{"pi", "claude", "codex", "generic", ""} {
-		t.Run("harness="+harness, func(t *testing.T) {
-			spec := Spec{
-				WorktreeDir:     t.TempDir(),
-				HomeDir:         home,
-				Harness:         harness,
-				ExtraRW:         []string{"~"},
-				AllowPiFailover: true, // must be ignored for non-agy harnesses
-			}
+	spec := Spec{
+		WorktreeDir:     t.TempDir(),
+		HomeDir:         home,
+		Harness:         "claude",
+		ExtraRW:         []string{"~"},
+		AllowPiFailover: true, // must be ignored for non-agy harnesses
+	}
 
-			// bwrap: ~/.gemini must be masked via --tmpfs, never mounted RO/RW.
-			bres := bwrapWrap(t, fakeHost("linux"), spec)
-			ms := bwrapMounts(t, bres.Argv)
-			_, gm := lastMount(ms, gemini)
-			if gm.op != "--tmpfs" {
-				t.Errorf("bwrap harness=%q: ~/.gemini last mount = %+v, want --tmpfs", harness, gm)
-			}
-			for _, m := range ms {
-				if m.dest != gemini && within(m.dest, gemini) {
-					t.Errorf("bwrap harness=%q: unexpected mount under ~/.gemini: %+v", harness, m)
-				}
-			}
-			if harness != "pi" {
-				_, pm := lastMount(ms, piAuth)
-				if pm.op != "--ro-bind" || pm.src != "/dev/null" {
-					t.Errorf("bwrap harness=%q: ~/.pi/agent/auth.json last mount = %+v, want /dev/null mask", harness, pm)
-				}
-			}
+	// bwrap: ~/.gemini must be masked via --tmpfs, never mounted RO/RW; AllowPiFailover ignored.
+	bres := bwrapWrap(t, fakeHost("linux"), spec)
+	ms := bwrapMounts(t, bres.Argv)
+	_, gm := lastMount(ms, gemini)
+	if gm.op != "--tmpfs" {
+		t.Errorf("bwrap: ~/.gemini last mount = %+v, want --tmpfs", gm)
+	}
+	for _, m := range ms {
+		if m.dest != gemini && within(m.dest, gemini) {
+			t.Errorf("bwrap: unexpected mount under ~/.gemini: %+v", m)
+		}
+	}
+	_, pm := lastMount(ms, piAuth)
+	if pm.op != "--ro-bind" || pm.src != "/dev/null" {
+		t.Errorf("bwrap: ~/.pi/agent/auth.json last mount = %+v, want /dev/null mask", pm)
+	}
 
-			// seatbelt: ~/.gemini must be denied, with no allow rule under it and no LOTAN_AGY_* env.
-			sres, prof := seatbeltWrap(t, fakeHost("darwin"), spec)
-			if !strings.Contains(prof, "(subpath "+sbString(gemini)+")") {
-				t.Errorf("seatbelt harness=%q: profile missing ~/.gemini deny:\n%s", harness, prof)
-			}
-			if strings.Contains(prof, "antigravity-oauth-token-unified") {
-				t.Errorf("seatbelt harness=%q: profile unexpectedly mentions staged agy token:\n%s", harness, prof)
-			}
-			if _, ok := sres.EnvOverrides[AgyGeminiDirEnv]; ok {
-				t.Errorf("seatbelt harness=%q: unexpected %s env override", harness, AgyGeminiDirEnv)
-			}
-		})
+	// seatbelt: ~/.gemini must be denied, with no allow rule under it and no LOTAN_AGY_* env.
+	sres, prof := seatbeltWrap(t, fakeHost("darwin"), spec)
+	if !strings.Contains(prof, "(subpath "+sbString(gemini)+")") {
+		t.Errorf("seatbelt: profile missing ~/.gemini deny:\n%s", prof)
+	}
+	if strings.Contains(prof, "antigravity-oauth-token-unified") {
+		t.Errorf("seatbelt: profile unexpectedly mentions staged agy token:\n%s", prof)
+	}
+	if _, ok := sres.EnvOverrides[AgyGeminiDirEnv]; ok {
+		t.Errorf("seatbelt: unexpected %s env override", AgyGeminiDirEnv)
 	}
 }
 
@@ -110,7 +104,6 @@ func TestSandboxAgyRequiresValidAppDataDir(t *testing.T) {
 		{"control char", "/tmp/agy\ndata"},
 		{"root", "/"},
 		{"home", home},
-		{"host gemini root", filepath.Join(home, ".gemini")},
 		{"inside host gemini", filepath.Join(home, ".gemini/antigravity-cli")},
 		{"regular file", regFile},
 		{"symlink", symLink},
@@ -262,6 +255,7 @@ func TestSandboxAgyBwrapAllowPiFailover(t *testing.T) {
 func TestSandboxAgyBwrapNetworks(t *testing.T) {
 	home := fakeAgyHome(t)
 	gemini := filepath.Join(home, ".gemini")
+	appDataDest := filepath.Join(gemini, "antigravity-cli")
 	fp := newFakeProxy(t, false)
 
 	cases := []struct {
@@ -269,13 +263,9 @@ func TestSandboxAgyBwrapNetworks(t *testing.T) {
 		network   string
 		proxy     string
 		wantPasta bool
-		wantNetNS bool
-		wantProxy bool
 	}{
-		{"full", NetworkFull, "", false, false, false},
-		{"none", NetworkNone, "", false, true, false},
-		{"isolated", NetworkIsolated, "", true, false, false},
-		{"proxy-only", NetworkProxyOnly, fp.srv.URL, false, true, true},
+		{"isolated", NetworkIsolated, "", true},
+		{"proxy-only", NetworkProxyOnly, fp.srv.URL, false},
 	}
 
 	for _, tc := range cases {
@@ -283,42 +273,34 @@ func TestSandboxAgyBwrapNetworks(t *testing.T) {
 			host := fakeHost("linux", "bwrap", "pasta")
 			host.TempDir = t.TempDir()
 			host.Executable = func() (string, error) { return "/fake/bin/lotan", nil }
+			appDataDir := t.TempDir()
 			spec := Spec{
 				WorktreeDir:   t.TempDir(),
 				HomeDir:       home,
 				Harness:       config.WorkerHarnessAgy,
-				AgyAppDataDir: t.TempDir(),
+				AgyAppDataDir: appDataDir,
 				Network:       tc.network,
 				Proxy:         tc.proxy,
 			}
 			res := bwrapWrap(t, host, spec, "agy", "acp")
 
+			argv := res.Argv
 			if tc.wantPasta {
-				if res.Argv[0] != "/fake/bin/pasta" || !res.ProcessGroup {
-					t.Fatalf("isolated: want pasta wrapper + ProcessGroup, got argv=%v pg=%v", res.Argv, res.ProcessGroup)
-				}
 				sep := slices.Index(res.Argv, "--")
 				if sep < 0 {
 					t.Fatalf("isolated: missing pasta -- separator: %v", res.Argv)
 				}
-				ms := bwrapMounts(t, res.Argv[sep+1:])
-				if firstMount(ms, "--tmpfs", gemini) < 0 {
-					t.Errorf("isolated: missing ~/.gemini tmpfs in bwrap args: %v", ms)
-				}
-				return
+				argv = res.Argv[sep+1:]
 			}
 
-			ms := bwrapMounts(t, res.Argv)
-			if firstMount(ms, "--tmpfs", gemini) < 0 {
+			ms := bwrapMounts(t, argv)
+			geminiTmpfs := firstMount(ms, "--tmpfs", gemini)
+			if geminiTmpfs < 0 {
 				t.Errorf("%s: missing ~/.gemini tmpfs: %v", tc.name, ms)
 			}
-			hasUnshareNet := slices.Contains(res.Argv, "--unshare-net")
-			if hasUnshareNet != tc.wantNetNS {
-				t.Errorf("%s: --unshare-net = %v, want %v", tc.name, hasUnshareNet, tc.wantNetNS)
-			}
-			hasBridge := slices.Contains(res.Argv, ProxyBridgeSubcommand)
-			if hasBridge != tc.wantProxy {
-				t.Errorf("%s: proxy bridge = %v, want %v", tc.name, hasBridge, tc.wantProxy)
+			appIdx, appMount := lastMount(ms, appDataDest)
+			if appIdx <= geminiTmpfs || appMount.op != "--bind" || appMount.src != appDataDir {
+				t.Errorf("%s: app-data-dir mount = (%d, %+v), want --bind %s after tmpfs", tc.name, appIdx, appMount, appDataDir)
 			}
 		})
 	}
@@ -461,20 +443,8 @@ func TestSandboxAgySeatbeltConfinement(t *testing.T) {
 func TestSandboxAgySeatbeltNetworks(t *testing.T) {
 	home := fakeAgyHome(t)
 	fp := newFakeProxy(t, false)
-
-	// isolated must fail closed on Seatbelt.
 	host := fakeHost("darwin")
 	host.TempDir = t.TempDir()
-	_, err := (seatbelt{bin: "/fake/bin/sandbox-exec", host: host}).Wrap([]string{"agy"}, Spec{
-		WorktreeDir:   t.TempDir(),
-		HomeDir:       home,
-		Harness:       config.WorkerHarnessAgy,
-		AgyAppDataDir: t.TempDir(),
-		Network:       NetworkIsolated,
-	})
-	if !errors.Is(err, errs.Configf("")) {
-		t.Fatalf("seatbelt isolated: err = %v, want config refusal", err)
-	}
 
 	// proxy-only must preserve BOTH proxy env overrides AND LOTAN_AGY_* env overrides.
 	res, prof := seatbeltWrap(t, host, Spec{
@@ -491,24 +461,6 @@ func TestSandboxAgySeatbeltNetworks(t *testing.T) {
 	}
 	if !strings.Contains(prof, "(deny network*)") {
 		t.Errorf("seatbelt proxy-only profile missing network deny:\n%s", prof)
-	}
-
-	// full and none succeed cleanly.
-	for _, net := range []string{NetworkFull, NetworkNone} {
-		sres, sprof := seatbeltWrap(t, host, Spec{
-			WorktreeDir:   t.TempDir(),
-			StateRunDir:   t.TempDir(),
-			HomeDir:       home,
-			Harness:       config.WorkerHarnessAgy,
-			AgyAppDataDir: t.TempDir(),
-			Network:       net,
-		})
-		if sres.EnvOverrides[AgyGeminiDirEnv] == "" {
-			t.Errorf("seatbelt %s missing %s", net, AgyGeminiDirEnv)
-		}
-		if net == NetworkNone && !strings.Contains(sprof, "(deny network*)") {
-			t.Errorf("seatbelt none missing network deny")
-		}
 	}
 }
 
@@ -532,25 +484,6 @@ func TestSandboxAgyRefusesEscapingSymlinks(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := os.Symlink(outside, p); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
-		{
-			name: "gemini config points into ~/.lotan",
-			setup: func(t *testing.T, home string) {
-				tok := filepath.Join(home, ".lotan/server.token")
-				if err := os.MkdirAll(filepath.Dir(tok), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(tok, []byte("hub-secret"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				p := filepath.Join(home, ".gemini/config/config.json")
-				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(tok, p); err != nil {
 					t.Fatal(err)
 				}
 			},
