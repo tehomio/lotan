@@ -4,7 +4,7 @@
 
 ## Wave 1 — Prerequisites (`lotan-o6rnk` & `addAgy` Fixes) & Shared ACP Core
 
-- [ ] **T1: Publish all core skills and workflows in `RenderUserGeminiSkills` (`lotan-o6rnk`)**
+- [x] **T1: Publish all core skills and workflows in `RenderUserGeminiSkills` (`lotan-o6rnk`)**
   - **Owner:** `mid-engineer`
   - **Depends on:** none
   - **Files:** `internal/adapters/skill.go`, `internal/adapters/skill_test.go`, `internal/install/scope.go`, `internal/install/expected_test.go`, `internal/install/gemini_test.go`, `docs/scheduler-payload.md`
@@ -14,7 +14,7 @@
     - Behavioral tests in `skill_test.go`, `expected_test.go`, and `gemini_test.go` cover core skills, workflows (`lotan-build`), hidden skills, `lotan verify`, and `retireObsolete` cleanup of stale marker-bearing wrappers; bound with `@spec-ref:`.
     - `docs/scheduler-payload.md` updated; `mise run go:test` and `mise run go:lint` pass.
 
-- [ ] **T2: Fix `addAgy` canonical tool names, read-only enforcement, MCP grants, `Step protocol` template, `OrchestratorFloorForAgy`, and `personaaudit` boundaries**
+- [x] **T2: Fix `addAgy` canonical tool names, read-only enforcement, MCP grants, `Step protocol` template, `OrchestratorFloorForAgy`, and `personaaudit` boundaries**
   - **Owner:** `mid-engineer`
   - **Depends on:** none
   - **Files:** `internal/adapters/render.go`, `internal/adapters/user_agents.go`, `internal/adapters/render_test.go`, `internal/adapters/user_agents_test.go`, `internal/adapters/orchestrator_floor.go`, `internal/adapters/orchestrator_floor_test.go`, `.lotan/adapters/templates/agy-persona.md.tmpl`, `internal/personaaudit/boundaries.go`, `internal/personaaudit/audit_test.go`, `.agents/agy-agents/agy-*.md`, `internal/itest/seam_isolation_test.go`
@@ -26,7 +26,7 @@
     - Updates `personaaudit` `agyMutating` to forbid both canonical (`write_file`, `edit_file`) and legacy (`write_to_file`, `replace_file_content`) mutating tools on review personas; re-renders `.agents/agy-agents/agy-*.md`; updates `IT-ISO-07` in `internal/itest/seam_isolation_test.go` (`// itaudit:drift-reviewed=agy-full-orchestration`).
     - `mise run go:adapters:check`, `mise run go:personas:lint`, `mise run go:context:lint`, `mise run go:test`, and `mise run go:lint` pass.
 
-- [ ] **T3: Extract shared `internal/agyacp` JSON-RPC 2.0 ACP client from `internal/supervisorrun/agy_acp.go`**
+- [x] **T3: Extract shared `internal/agyacp` JSON-RPC 2.0 ACP client from `internal/supervisorrun/agy_acp.go`**
   - **Owner:** `senior-engineer`
   - **Depends on:** none
   - **Files:** `internal/agyacp/client.go`, `internal/agyacp/stderr.go`, `internal/agyacp/client_test.go`, `internal/supervisorrun/agy_acp.go`, `internal/supervisorrun/agy_acp_test.go`, `internal/supervisorrun/harness_env.go`
@@ -37,7 +37,7 @@
 
 ## Wave 2 — Config, Harness Adapter, OS Sandbox Confinement, & Dual-Family Throttling
 
-- [ ] **T4: Multi-harness `[worker] harnesses` list & `[worker.profiles.*]`, first-class `"agy"`, `[antigravity] claude_review_order`, `agy-gemini`/`agy-claude` validation, and `[usage.api_budget]` fail-closed guard**
+- [x] **T4: Multi-harness `[worker] harnesses` list & `[worker.profiles.*]`, first-class `"agy"`, `[antigravity] claude_review_order`, `agy-gemini`/`agy-claude` validation, and `[usage.api_budget]` fail-closed guard**
   - **Owner:** `mid-engineer`
   - **Depends on:** T2
   - **Files:** `internal/events/vocabulary.go`, `internal/config/types.go`, `internal/config/load.go`, `internal/config/usage.go`, `internal/config/tiers.go`, `internal/config/enterprise.go`, `internal/config/load_test.go`, `internal/config/tiers_test.go`, `internal/config/research_persona_test.go`, `internal/config/usage_test.go`
@@ -49,7 +49,7 @@
     - Adds `APIBudget.HasCaps()` and fails config load closed (exit `2`) when `cfg.Worker.HasHarness(WorkerHarnessAgy)` is combined with any positive `[usage.api_budget]` USD/token cap.
     - Unit tests cover every rule and bind `@spec-ref:`; `mise run go:test` and `mise run go:lint` pass.
 
-- [ ] **T5: Implement `internal/harness/agy.go` (`agyAdapter`, `KindAgy`, and `ParseAgyACPWorkerArgv`)**
+- [x] **T5: Implement `internal/harness/agy.go` (`agyAdapter`, `KindAgy`, and `ParseAgyACPWorkerArgv`)**
   - **Owner:** `mid-engineer`
   - **Depends on:** T4
   - **Files:** `internal/harness/adapter.go`, `internal/harness/agy.go`, `internal/harness/adapter_test.go`, `internal/harness/agy_test.go`
@@ -69,7 +69,7 @@
     - Verified across `bwrap` (`full`, `isolated` via `pasta`, `proxy-only` via `_sandbox-proxy-bridge`, `none`) and `sandbox-exec` (`full`, `proxy-only`, `none`; fails closed on `isolated`).
     - Unit tests bind `@spec-ref:`; `mise run go:test` and `mise run go:lint` pass.
 
-- [ ] **T7: Dual-family `agy-gemini` + `agy-claude` (`3p-*`) quota observation and fleet throttling wiring**
+- [x] **T7: Dual-family `agy-gemini` + `agy-claude` (`3p-*`) quota observation and fleet throttling wiring**
   - **Owner:** `mid-engineer`
   - **Depends on:** T4
   - **Files:** `internal/conductor/agy.go`, `internal/conductor/agy_test.go`, `internal/cli/usage_wiring.go`, `internal/cli/usage_wiring_test.go`, `internal/cli/conduct.go`, `internal/cli/conduct_test.go`
@@ -138,7 +138,7 @@
     - Adds `agy` sandbox confinement leg to `IT-LIVE-03` (`seam_sandbox_live_test.go`).
     - `mise run go:test:it`, `mise run go:it:audit` (total Tier-1 count = 48 < 50), and `mise run go:lint` pass.
 
-- [ ] **T13: Update `ARCHITECTURE.md`, `openspec/specs/lotan/README.md`, and scheduler reference docs; verify full spec-test traceability**
+- [x] **T13: Update `ARCHITECTURE.md`, `openspec/specs/lotan/README.md`, and scheduler reference docs; verify full spec-test traceability**
   - **Owner:** `junior-engineer`
   - **Depends on:** T12
   - **Files:** `ARCHITECTURE.md`, `openspec/specs/lotan/README.md`, `docs/scheduler-enterprise.md`, `docs/scheduler-usage-throttle.md`, `.agents/docs/reference/scheduler-cli.md`
