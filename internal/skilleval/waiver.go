@@ -161,7 +161,7 @@ func Waive(planDir string, opts WaiveOptions) (WaiveResult, error) {
 	}
 	waivedAt := nowFn().UTC().Format(time.RFC3339Nano)
 	wdir := filepath.Join(planDir, waiversDir)
-	if err := mkdirPrivate(wdir); err != nil {
+	if err := mkdirPrivate(wdir); err != nil && !errors.Is(err, fs.ErrExist) {
 		return WaiveResult{}, fmt.Errorf("skill eval waive: %w", err)
 	}
 	written := make([]Waiver, 0, len(selected))
