@@ -43,6 +43,7 @@ func specArgs(prefix []string, rest ...string) []string {
 
 const specTestsEnabled = "[spec_tests]\nenabled = true\ntest_globs = [\"tests/**/*.py\"]\n"
 
+// @spec-drift-reviewed: spec-standard-suite
 // @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability
 func TestSpecCheckSkipsWhenDisabled(t *testing.T) {
 	_, base := specTestRepo(t, "")

@@ -233,3 +233,7 @@ reason = "skill-eval: persona and skill content (.lotan/personas/review-appsec.m
 [[waiver]]
 spec_ref = "openspec/specs/lotan/payload/bundled-suites/spec.md#Conditional security-trigger AppSec review gate"
 reason = "skill-eval: formula and skill prose (review-gate in .beads/formulas/lotan-build.formula.toml, review-verify in .beads/formulas/lotan-build-direct.formula.toml, .lotan/skills/lotan-hygiene-review.md); verifier: lotan skill eval of the affected skills and workflows, mise run go:skills:lint and formula review; a Go test over formula prose would be a fake prose test"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/testing/spec.md#Dual-mode spec-check workflow dispatch"
+reason = "skill-eval: agent workflow and formula prose (.lotan/workflows/lotan-build.md, .lotan/workflows/lotan-epic-acceptance.md, .lotan/personas/sdet.md, .lotan/skills/lotan-spec-enforce.md, and .beads/formulas/lotan-{build,build-direct,epic-acceptance}.formula.toml); verifier: lotan skill eval (.lotan/skills/lotan-spec-enforce/evals, .lotan/workflows/lotan-build/evals, .lotan/workflows/lotan-epic-acceptance/evals) and mise run go:skills:lint; a Go test over workflow prose would be a fake prose test"

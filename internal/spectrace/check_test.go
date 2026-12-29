@@ -440,6 +440,7 @@ func TestCheckReportIsDeterministic(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: spec-standard-suite
 // @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability
 func TestCheckReportsDuplicateRequirements(t *testing.T) {
 	const dupSpec = "openspec/specs/app/dup/spec.md"
