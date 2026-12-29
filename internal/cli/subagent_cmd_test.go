@@ -7,8 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/subagent"
+	usagepkg "github.com/tehomio/lotan/internal/usage"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 // @spec-ref: openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
@@ -226,6 +230,259 @@ func TestSubagentCLIConfigAndCwdValidationExits2(t *testing.T) {
 		}
 		if len(fake.calls) != 0 {
 			t.Fatalf("runner invoked %d times for nonexistent cwd", len(fake.calls))
+		}
+	})
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
+func TestSubagentCLISandboxedHiddenConfig(t *testing.T) {
+	isolateEnvironment(t)
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatalf("resolve repo root: %v", err)
+	}
+	repoRoot, err = filepath.EvalSymlinks(repoRoot)
+	if err != nil {
+		t.Fatalf("eval symlinks repo root: %v", err)
+	}
+
+	layout, err := config.ResolveLayout(repoRoot)
+	if err != nil {
+		t.Fatalf("resolve layout: %v", err)
+	}
+	lotanDir := filepath.Join(home, ".lotan")
+	overlayDir := filepath.Join(lotanDir, "overlay")
+	if err := os.MkdirAll(overlayDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(layout.LocalConfigPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hostCfg := "[antigravity]\nclaude_review_order = [\"pi\", \"agy\"]\n\n[usage]\nstale_after_seconds = 60\n\n[worker.env]\nAPI_TOKEN = \"s3cret\"\n"
+	if err := os.WriteFile(layout.LocalConfigPath, []byte(hostCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	captured := stubRunWorker(t, 0)
+	stateDir := filepath.Join(t.TempDir(), "state")
+	workerArgv := []string{"--repo", repoRoot, "--state-dir", stateDir, "worker", "--run", "lotan-sub1", "--", "echo", "hi"}
+	var wOut, wErr bytes.Buffer
+	if code := run(workerArgv, &wOut, &wErr); code != exitOK {
+		t.Fatalf("worker run(%v) = %d\nstderr: %s", workerArgv, code, wErr.String())
+	}
+	wantEnv := `{"claude_review_order":["pi","agy"],"stale_after_seconds":60}`
+	if got := captured.ExtraEnv[subagent.EnvSubagentConfig]; got != wantEnv {
+		t.Fatalf("ExtraEnv[%s] = %q, want %q", subagent.EnvSubagentConfig, got, wantEnv)
+	}
+	if strings.Contains(captured.ExtraEnv[subagent.EnvSubagentConfig], "s3cret") {
+		t.Fatalf("%s leaked worker.env secret", subagent.EnvSubagentConfig)
+	}
+	paneEnv := worker.Env(nil, captured.RunID, captured.StateDir, captured.JournalFile, captured.Repo, captured.SpawnToken, captured.ExtraEnv)
+	enterPane := func(t *testing.T) {
+		t.Helper()
+		for _, entry := range paneEnv {
+			key, value, _ := strings.Cut(entry, "=")
+			t.Setenv(key, value)
+		}
+	}
+	piFound := func(bin string) (string, error) { return "/usr/bin/" + bin, nil }
+
+	t.Run("bwrap hides ~/.lotan and honours host claude_review_order", func(t *testing.T) {
+		hidden := filepath.Join(home, "hidden-lotan")
+		if err := os.Rename(lotanDir, hidden); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Rename(hidden, lotanDir) })
+
+		enterPane(t)
+		fake := &cliFakeSubagentRunner{
+			results: []subagent.CommandResult{{ReturnCode: 0, Stdout: "pi review passed"}},
+		}
+		installSubagentTestSeams(t, fake, piFound)
+
+		var out, errb bytes.Buffer
+		code := run([]string{
+			"--repo", repoRoot,
+			"subagent", "run",
+			"--persona", "review-senior-engineer",
+			"--parent-family", "gemini",
+			"--prompt", "Review diff",
+			"--json",
+		}, &out, &errb)
+		if code != exitOK {
+			t.Fatalf("exit = %d, want 0; stdout=%q stderr=%q", code, out.String(), errb.String())
+		}
+		var doc subagent.Result
+		if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+			t.Fatalf("decode JSON %q: %v", out.String(), err)
+		}
+		if doc.Backend != subagent.BackendPiAnthropic || !doc.CrossFamily || doc.Degraded || doc.Output != "pi review passed" {
+			t.Fatalf("doc = %+v, want pi-anthropic first from host claude_review_order", doc)
+		}
+	})
+
+	t.Run("bwrap hides ~/.lotan and honours host stale_after_seconds", func(t *testing.T) {
+		hidden := filepath.Join(home, "hidden-lotan")
+		if err := os.Rename(lotanDir, hidden); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = os.RemoveAll(lotanDir)
+			_ = os.Rename(hidden, lotanDir)
+		})
+
+		// Simulate bwrap's empty ~/.lotan tmpfs with only usage.json exposed (no config.toml).
+		// Sampled 200s ago with healthy 3p-5h (0.80 remaining): stale (fail-closed ->
+		// quota-halted) under host stale_after_seconds=60, fresh under default 900s.
+		if err := os.MkdirAll(lotanDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		sampledAt := now.Add(-200 * time.Second)
+		reset := now.Add(2 * time.Hour).UnixMilli()
+		if err := usagepkg.PublishAgy(lotanDir, usagepkg.AgySample{
+			SampledAtMs: sampledAt.UnixMilli(),
+			Buckets: map[string]usagepkg.AgyReading{
+				"gemini-5h":     {Remaining: 0.80, ResetAtMs: reset},
+				"gemini-weekly": {Remaining: 0.80, ResetAtMs: reset},
+				"3p-5h":         {Remaining: 0.80, ResetAtMs: reset},
+				"3p-weekly":     {Remaining: 0.80, ResetAtMs: reset},
+			},
+		}, sampledAt); err != nil {
+			t.Fatalf("PublishAgy: %v", err)
+		}
+
+		enterPane(t)
+		t.Setenv(subagent.EnvSubagentConfig, subagent.ConfigEnvValue([]string{"agy", "pi"}, 60))
+		fake := &cliFakeSubagentRunner{
+			results: []subagent.CommandResult{{ReturnCode: 0, Stdout: "pi failover on stale agy"}},
+		}
+		installSubagentTestSeams(t, fake, piFound)
+
+		var out, errb bytes.Buffer
+		code := run([]string{
+			"--repo", repoRoot,
+			"subagent", "run",
+			"--persona", "review-senior-engineer",
+			"--parent-family", "gemini",
+			"--prompt", "Review diff",
+			"--json",
+		}, &out, &errb)
+		if code != exitOK {
+			t.Fatalf("exit = %d, want 0; stdout=%q stderr=%q", code, out.String(), errb.String())
+		}
+		var doc subagent.Result
+		if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+			t.Fatalf("decode JSON %q: %v", out.String(), err)
+		}
+		if doc.Backend != subagent.BackendPiAnthropic || len(doc.Attempts) != 2 || !doc.Attempts[0].Skipped || doc.Attempts[0].Reason != "quota-halted" {
+			t.Fatalf("doc = %+v, want agy-3p skipped as quota-halted (stale under host stale_after_seconds=60) then pi-anthropic", doc)
+		}
+	})
+
+	t.Run("seatbelt denies ~/.lotan in source scope and honours host config", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root reads a mode-0 directory")
+		}
+		if err := os.Chmod(lotanDir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(lotanDir, 0o700) })
+
+		enterPane(t)
+		fake := &cliFakeSubagentRunner{
+			results: []subagent.CommandResult{{ReturnCode: 0, Stdout: "seatbelt pi review"}},
+		}
+		installSubagentTestSeams(t, fake, piFound)
+
+		var out, errb bytes.Buffer
+		code := run([]string{
+			"--repo", repoRoot,
+			"subagent", "run",
+			"--persona", "review-senior-engineer",
+			"--parent-family", "gemini",
+			"--prompt", "Review diff",
+			"--json",
+		}, &out, &errb)
+		if code != exitOK {
+			t.Fatalf("exit = %d, want 0; stdout=%q stderr=%q", code, out.String(), errb.String())
+		}
+		var doc subagent.Result
+		if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+			t.Fatalf("decode JSON %q: %v", out.String(), err)
+		}
+		if doc.Backend != subagent.BackendPiAnthropic || doc.Output != "seatbelt pi review" {
+			t.Fatalf("doc = %+v, want pi-anthropic under denied ~/.lotan", doc)
+		}
+	})
+
+	t.Run("seatbelt denies ~/.lotan config in source scope without LOTAN_SUBAGENT_CONFIG tolerates unreadable home", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root reads a mode-0 file")
+		}
+		if err := os.Chmod(layout.LocalConfigPath, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(layout.LocalConfigPath, 0o600) })
+
+		enterPane(t)
+		t.Setenv(subagent.EnvSubagentConfig, "")
+		fake := &cliFakeSubagentRunner{
+			results: []subagent.CommandResult{{ReturnCode: 0, Stdout: `{"output":"agy fallback ok"}`}},
+		}
+		installSubagentTestSeams(t, fake, piFound)
+
+		var out, errb bytes.Buffer
+		code := run([]string{
+			"--repo", repoRoot,
+			"subagent", "run",
+			"--persona", "review-senior-engineer",
+			"--parent-family", "gemini",
+			"--prompt", "Review diff",
+			"--json",
+		}, &out, &errb)
+		if code != exitOK {
+			t.Fatalf("exit = %d, want 0 (unreadable home tolerated in source worker sandbox); stdout=%q stderr=%q", code, out.String(), errb.String())
+		}
+		var doc subagent.Result
+		if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+			t.Fatalf("decode JSON %q: %v", out.String(), err)
+		}
+		if doc.Backend != subagent.BackendAgy3P || doc.Output != "agy fallback ok" {
+			t.Fatalf("doc = %+v, want default agy-3p when LOTAN_SUBAGENT_CONFIG is unset", doc)
+		}
+	})
+
+	t.Run("malformed LOTAN_SUBAGENT_CONFIG exits 2 without invoking runner", func(t *testing.T) {
+		enterPane(t)
+		t.Setenv(subagent.EnvSubagentConfig, `{"claude_review_order":["bogus"],"stale_after_seconds":900}`)
+		fake := &cliFakeSubagentRunner{}
+		installSubagentTestSeams(t, fake, piFound)
+
+		var out, errb bytes.Buffer
+		code := run([]string{
+			"--repo", repoRoot,
+			"subagent", "run",
+			"--persona", "review-senior-engineer",
+			"--parent-family", "gemini",
+			"--prompt", "Review diff",
+		}, &out, &errb)
+		if code != exitUsage {
+			t.Fatalf("exit = %d, want 2; stdout=%q stderr=%q", code, out.String(), errb.String())
+		}
+		if !strings.Contains(errb.String(), subagent.EnvSubagentConfig) {
+			t.Fatalf("stderr = %q, want mention of %s", errb.String(), subagent.EnvSubagentConfig)
+		}
+		if len(fake.calls) != 0 {
+			t.Fatalf("runner invoked %d times on malformed %s", len(fake.calls), subagent.EnvSubagentConfig)
 		}
 	})
 }

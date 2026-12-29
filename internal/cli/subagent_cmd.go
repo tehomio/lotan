@@ -22,6 +22,7 @@ import (
 	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/subagent"
 	"github.com/tehomio/lotan/internal/tiers"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 const (
@@ -236,10 +237,20 @@ func buildSubagentBaseRequest(opts options) (subagent.Request, error) {
 		repoKey = rs.layout.RepoKey
 	}
 
+	tolerateUnreadableHome := subagentTolerateUnreadableHome(scopeOpts)
 	reviewOrder := config.DefaultAntigravity().ClaudeReviewOrder
 	staleAfter := time.Duration(config.DefaultUsage().StaleAfterSeconds * float64(time.Second))
-	if rs.scope != scopeUser || opts.config != "" {
-		load := config.LoadOptions{TolerateUnreadableHome: os.Getenv(assetroots.EnvAssetsRoot) != ""}
+	envCfg, hasEnvCfg, envErr := resolveLauncherSubagentConfig(rs.layout, scopeOpts)
+	if envErr != nil {
+		return subagent.Request{}, fmt.Errorf("%w: %v", subagent.ErrUsage, envErr)
+	}
+	if hasEnvCfg {
+		reviewOrder = envCfg.ClaudeReviewOrder
+		if envCfg.StaleAfterSeconds > 0 {
+			staleAfter = time.Duration(envCfg.StaleAfterSeconds * float64(time.Second))
+		}
+	} else if rs.scope != scopeUser || opts.config != "" {
+		load := config.LoadOptions{TolerateUnreadableHome: tolerateUnreadableHome}
 		cfg, _, cfgErr := resolveConfigWithLayout(scopeOpts, load)
 		if cfgErr != nil {
 			return subagent.Request{}, fmt.Errorf("%w: %v", subagent.ErrUsage, cfgErr)
@@ -259,18 +270,63 @@ func buildSubagentBaseRequest(opts options) (subagent.Request, error) {
 	}
 
 	return subagent.Request{
-		LoadOptions:       loadOpts,
-		RepoKey:           repoKey,
-		ClaudeReviewOrder: reviewOrder,
-		StaleAfter:        staleAfter,
-		HomeDir:           homeDir,
-		LotanHome:         lotanHome,
-		UsageFile:         strings.TrimSpace(os.Getenv(subagent.EnvUsageFile)),
-		AgyGeminiDir:      strings.TrimSpace(os.Getenv(subagent.EnvAgyGeminiDir)),
-		AgyAppDataDir:     strings.TrimSpace(os.Getenv(subagent.EnvAgyAppDataDir)),
-		Runner:            subagentRunner,
-		LookPath:          subagentLookPath,
+		LoadOptions:            loadOpts,
+		TolerateUnreadableHome: tolerateUnreadableHome,
+		RepoKey:                repoKey,
+		ClaudeReviewOrder:      reviewOrder,
+		StaleAfter:             staleAfter,
+		HomeDir:                homeDir,
+		LotanHome:              lotanHome,
+		UsageFile:              strings.TrimSpace(os.Getenv(subagent.EnvUsageFile)),
+		AgyGeminiDir:           strings.TrimSpace(os.Getenv(subagent.EnvAgyGeminiDir)),
+		AgyAppDataDir:          strings.TrimSpace(os.Getenv(subagent.EnvAgyAppDataDir)),
+		Runner:                 subagentRunner,
+		LookPath:               subagentLookPath,
 	}, nil
+}
+
+// subagentTolerateUnreadableHome matches buildWorkerClientConfig's sandbox
+// tolerance (plus consumer-scope LOTAN_ASSETS_ROOT): inside a worker sandbox
+// where the launcher already exported LOTAN_REPO and LOTAN_STATE_DIR (and no
+// explicit --config / LOTAN_CONFIG was requested), an unreadable ~/.lotan
+// layer counts as absent rather than failing every delegation with exit 2.
+func subagentTolerateUnreadableHome(opts options) bool {
+	if opts.config != "" || os.Getenv(config.ConfigPathEnv) != "" {
+		return false
+	}
+	if os.Getenv(assetroots.EnvAssetsRoot) != "" {
+		return true
+	}
+	hasRepo := opts.repo != "" || os.Getenv(repoEnv) != ""
+	hasState := opts.stateDir != "" || os.Getenv(config.StateDirEnv) != ""
+	return hasRepo && hasState
+}
+
+// resolveLauncherSubagentConfig returns the host-resolved broker settings from
+// subagent.EnvSubagentConfig when the worker launcher set it for this
+// repository and no explicit --config / LOTAN_CONFIG was requested. It mirrors
+// config.launcherTrackerIdentity so an operator's shell export or a command
+// aimed at another repository never overrides local config layers.
+func resolveLauncherSubagentConfig(layout config.Layout, opts options) (subagent.EnvConfig, bool, error) {
+	if opts.config != "" || os.Getenv(config.ConfigPathEnv) != "" {
+		return subagent.EnvConfig{}, false, nil
+	}
+	raw := os.Getenv(subagent.EnvSubagentConfig)
+	launcherRepo := os.Getenv(repoEnv)
+	if raw == "" || os.Getenv(worker.EnvRun) == "" || launcherRepo == "" {
+		return subagent.EnvConfig{}, false, nil
+	}
+	if launcherRepo != layout.RepoRoot {
+		launcher, err := config.ResolveLayout(launcherRepo)
+		if err != nil || launcher.RepoKey != layout.RepoKey {
+			return subagent.EnvConfig{}, false, nil
+		}
+	}
+	cfg, err := subagent.ParseConfigEnv(raw)
+	if err != nil {
+		return subagent.EnvConfig{}, false, fmt.Errorf("%s (set by the worker launcher): %v", subagent.EnvSubagentConfig, err)
+	}
+	return cfg, true, nil
 }
 
 func subagentUsage(w io.Writer) {

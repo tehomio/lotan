@@ -15,6 +15,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/subagent"
 	"github.com/tehomio/lotan/internal/worker"
 )
 
@@ -39,6 +40,7 @@ func isolateEnvironment(t *testing.T) {
 	t.Setenv(worker.EnvRun, "")
 	t.Setenv(worker.EnvSpawn, "")
 	t.Setenv(config.EnvTrackerIdentity, "")
+	t.Setenv(subagent.EnvSubagentConfig, "")
 }
 
 // stubGit replaces the git seam for one test and restores it afterwards.

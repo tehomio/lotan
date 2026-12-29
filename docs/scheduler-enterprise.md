@@ -416,6 +416,13 @@ The environment a pane gets is then built in this order, later entries winning:
    secrets, is never bound into a pane. It is honoured only with `LOTAN_RUN` set and
    `LOTAN_REPO` naming the same repository, and a malformed value is refused as
    `identity-invalid`.
+5. `LOTAN_SUBAGENT_CONFIG`, in every scope: the host-resolved `[antigravity]
+   claude_review_order` and `[usage] stale_after_seconds`, as
+   `{"claude_review_order":[...],"stale_after_seconds":N}`. A sandbox masks `~/.lotan`
+   and never re-exposes any `config.toml`, so `lotan subagent run` and
+   `lotan subagent mcp` prefer this over local config layers when `LOTAN_RUN` is set,
+   `LOTAN_REPO` names the same repository, and neither `--config` nor `LOTAN_CONFIG` is
+   set; a malformed value exits `2`.
 
 A `[worker] env` key that matches `[worker.env_policy] deny` is refused at load, naming
 `worker.env.<key>` and not its value. Because that refusal happens at load, a local
