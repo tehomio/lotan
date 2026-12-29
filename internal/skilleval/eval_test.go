@@ -1006,4 +1006,28 @@ func TestProviderRefusedAndWaiverLifecycle(t *testing.T) {
 	if _, err := Waive(res2.Dir, WaiveOptions{Case: "safe", Reason: "none refused", Actor: "aaron"}); !errors.Is(err, ErrRefused) {
 		t.Fatalf("Waive --case with 0 refused = %v, want ErrRefused", err)
 	}
+
+	// A second Waive by --trial in the same plan succeeds once waivers/ exists.
+	res3 := prepare(t, PrepareOptions{Skill: standalone(t, filepath.Join(t.TempDir(), "demo3"), evals), Repeats: 2})
+	if _, err := Run(context.Background(), res3.Dir, RunOptions{ApproveModelRun: true, Runner: r}); err != nil {
+		t.Fatalf("Run repeats for sequential waive: %v", err)
+	}
+	rep3, err := Score(res3.Dir)
+	if err != nil {
+		t.Fatalf("Score res3: %v", err)
+	}
+	var seqRefused []string
+	for _, tr := range rep3.Results {
+		if tr.Status == StatusProviderRefused {
+			seqRefused = append(seqRefused, tr.Trial)
+		}
+	}
+	if len(seqRefused) != 2 {
+		t.Fatalf("seqRefused = %v, want 2", seqRefused)
+	}
+	for i, tid := range seqRefused {
+		if _, err := Waive(res3.Dir, WaiveOptions{Trial: tid, Reason: "sequential waive", Actor: "aaron"}); err != nil {
+			t.Fatalf("sequential Waive #%d (%s): %v", i+1, tid, err)
+		}
+	}
 }
