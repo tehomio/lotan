@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/subagent"
 	"github.com/tehomio/lotan/internal/worker"
 )
 
@@ -241,7 +242,7 @@ func TestWorkerACPSessionNewWiresSubagentMCPAndDelegationPrompt(t *testing.T) {
 		t.Errorf("session/new mcpServers[0] = %+v, want name=lotan-subagent command=%q args=[subagent mcp] non-nil env", got, wantExe)
 	}
 	appendText := params.Meta.Antigravity.SystemPrompt.Append
-	if !strings.Contains(appendText, "lotan_run_subagent") || !strings.Contains(appendText, "lotan subagent run") {
-		t.Errorf("session/new _meta.antigravity.systemPrompt.append = %q, want delegation prompt naming lotan_run_subagent and lotan subagent run", appendText)
+	if !strings.Contains(appendText, subagent.MCPToolName) || !strings.Contains(appendText, "lotan subagent run") {
+		t.Errorf("session/new _meta.antigravity.systemPrompt.append = %q, want delegation prompt naming %s and lotan subagent run", appendText, subagent.MCPToolName)
 	}
 }
