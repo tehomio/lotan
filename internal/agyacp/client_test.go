@@ -403,3 +403,31 @@ func TestStderrRingBoundsAndRedacts(t *testing.T) {
 		t.Errorf("Tail did not drop truncated leading line: %q", got)
 	}
 }
+
+func TestClientCleanExitReportsZeroWhenWaitDelayExpires(t *testing.T) {
+	holdFIFO := filepath.Join(t.TempDir(), "hold.fifo")
+	if err := syscall.Mkfifo(holdFIFO, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if f, err := os.OpenFile(holdFIFO, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_, _ = f.WriteString("done\n")
+			_ = f.Close()
+		}
+	})
+
+	c, _ := newFakeClient(t, func(cfg *Config) {
+		cfg.WaitDelay = 50 * time.Millisecond
+		cfg.Env = append(cfg.Env, fakeACPHoldStdoutEnv+"="+holdFIFO)
+	})
+	ctx := testCtx(t)
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := c.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := c.ExitCode(); got != 0 {
+		t.Fatalf("ExitCode() = %d after clean exit with WaitDelay exceeded, want 0", got)
+	}
+}

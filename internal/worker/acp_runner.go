@@ -669,7 +669,7 @@ func closeWithGrace(sess ACPSession, grace time.Duration) error {
 }
 
 func nonZeroExitCode(code, fallback int) int {
-	if code != 0 {
+	if code > 0 {
 		return code
 	}
 	return fallback

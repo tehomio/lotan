@@ -5,22 +5,33 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"sync"
 	"testing"
 	"time"
 )
 
 const (
-	fakeACPModeEnv = "FAKE_AGYACP_MODE"
-	fakeACPLogEnv  = "FAKE_AGYACP_LOG"
-	fakeACPLeakEnv = "FAKE_AGYACP_LEAK"
-	fakeACPGateEnv = "FAKE_AGYACP_GATE"
-	fakeACPFailEnv = "FAKE_AGYACP_FAIL"
+	fakeACPModeEnv       = "FAKE_AGYACP_MODE"
+	fakeACPLogEnv        = "FAKE_AGYACP_LOG"
+	fakeACPLeakEnv       = "FAKE_AGYACP_LEAK"
+	fakeACPGateEnv       = "FAKE_AGYACP_GATE"
+	fakeACPFailEnv       = "FAKE_AGYACP_FAIL"
+	fakeACPHoldStdoutEnv = "FAKE_AGYACP_HOLD_STDOUT"
 )
 
 func TestMain(m *testing.M) {
-	if os.Getenv(fakeACPModeEnv) == "1" {
+	switch os.Getenv(fakeACPModeEnv) {
+	case "1":
 		os.Exit(fakeACP())
+	case "hold-stdout":
+		if path := os.Getenv(fakeACPHoldStdoutEnv); path != "" {
+			if f, err := os.Open(path); err == nil {
+				_, _ = bufio.NewReader(f).ReadString('\n')
+				_ = f.Close()
+			}
+		}
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
@@ -175,6 +186,15 @@ func fakeACP() int {
 				<-time.After(time.Hour)
 			}
 			turns.Wait()
+			if hold := os.Getenv(fakeACPHoldStdoutEnv); hold != "" {
+				// Spawn a grandchild inheriting stdout/stderr so the child exits
+				// cleanly (0) while the pipes remain open past WaitDelay.
+				gc := exec.Command(os.Args[0], "-test.run=^$")
+				gc.Env = append(os.Environ(), fakeACPModeEnv+"=hold-stdout", fakeACPHoldStdoutEnv+"="+hold)
+				gc.Stdout = os.Stdout
+				gc.Stderr = os.Stderr
+				_ = gc.Start()
+			}
 			return 0
 		}
 	}

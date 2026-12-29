@@ -405,7 +405,7 @@ func (c *Client) run(p *acpProc, pr *io.PipeReader, pw *io.PipeWriter) {
 	_ = pw.Close()
 	<-read
 
-	exitCode := exitCodeFromWaitErr(waitErr)
+	exitCode := exitCodeFromWait(p.cmd.ProcessState, waitErr)
 	exitMsg := "agy acp exited"
 	if waitErr != nil {
 		exitMsg += ": " + waitErr.Error()
@@ -440,16 +440,21 @@ func (c *Client) run(p *acpProc, pr *io.PipeReader, pw *io.PipeWriter) {
 	}
 }
 
-func exitCodeFromWaitErr(waitErr error) int {
+func exitCodeFromWait(ps *os.ProcessState, waitErr error) int {
 	if waitErr == nil {
 		return 0
 	}
 	var ee *exec.ExitError
 	if errors.As(waitErr, &ee) {
-		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		ps = ee.ProcessState
+	}
+	if ps != nil {
+		if ws, ok := ps.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 			return -int(ws.Signal())
 		}
-		return ee.ExitCode()
+		if ps.Exited() {
+			return ps.ExitCode()
+		}
 	}
 	return 1
 }

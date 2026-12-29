@@ -71,8 +71,20 @@ func workerACPEvent(ev agyacp.Event) worker.ACPEvent {
 		SubagentStatus:    ev.SubagentStatus,
 		ContextUsedTokens: ev.ContextUsedTokens,
 		Err:               ev.Err,
-		ExitCode:          ev.ExitCode,
+		ExitCode:          workerExitCode(ev.ExitCode),
 	}
+}
+
+// workerExitCode maps an agyacp exit code onto worker.ACPSession's
+// convention, where negative codes are reserved by worker.RunACP for
+// termination signals received by the wrapper itself. A child killed by a
+// signal (negative code) maps to 1 so RunACPWithRetry still classifies and
+// retries the crash instead of treating it as a wrapper signal.
+func workerExitCode(code int) int {
+	if code < 0 {
+		return 1
+	}
+	return code
 }
 
 func (s *agyWorkerSession) Start(ctx context.Context) error { return s.client.Start(ctx) }
@@ -97,6 +109,8 @@ func (s *agyWorkerSession) Close(ctx context.Context) error {
 
 func (s *agyWorkerSession) Events() <-chan worker.ACPEvent { return s.events }
 
-func (s *agyWorkerSession) PID() int { return s.client.PID() }
+// PID returns 0 so RunACP stamps worker-acp.json with the wrapper's own pid,
+// the process the scheduler checks for liveness and signals.
+func (s *agyWorkerSession) PID() int { return 0 }
 
-func (s *agyWorkerSession) ExitCode() int { return s.client.ExitCode() }
+func (s *agyWorkerSession) ExitCode() int { return workerExitCode(s.client.ExitCode()) }
