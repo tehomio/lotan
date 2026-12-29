@@ -20,12 +20,12 @@ const (
 	AgyGeminiDirEnv  = "LOTAN_AGY_GEMINI_DIR"
 	AgyAppDataDirEnv = "LOTAN_AGY_APP_DATA_DIR"
 
-	geminiRootRel           = ".gemini"
-	agyAppDataRel           = "antigravity-cli"
-	agyConfigRel            = "config"
-	agySeatbeltStageDirName = "agy-gemini"
-	piRootRel               = ".pi"
-	piAuthRel               = "agent/auth.json"
+	geminiRootRel             = ".gemini"
+	agyAppDataRel             = "antigravity-cli"
+	agyConfigRel              = "config"
+	agySeatbeltStageDirPrefix = "agy-gemini-*"
+	piRootRel                 = ".pi"
+	piAuthRel                 = "agent/auth.json"
 )
 
 // agyAppDataROEntries are the read-only host entries staged under
@@ -127,7 +127,7 @@ func validateAgyGeminiRoot(rawGemini string, privRoots, tokens []string) (string
 	info, err := os.Lstat(rawGemini)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return canonical(rawGemini), nil
+			return "", errs.Configf("[worker.sandbox] agy harness requires host %s to exist; refusing to run", rawGemini)
 		}
 		return "", errs.Configf("[worker.sandbox] cannot inspect %s: %v", rawGemini, err)
 	}
@@ -164,6 +164,9 @@ func validateAgyAppDataDir(spec Spec, geminiRoot string, tokens []string) (strin
 
 	homes := withResolved([]string{spec.HomeDir})
 	geminiForms := withResolved([]string{filepath.Join(spec.HomeDir, geminiRootRel), geminiRoot})
+	sensPaths := withResolved(sensitivePaths(spec))
+	privRoots := withResolved(privateRoots(spec.HomeDir))
+	stateRuns := withResolved([]string{spec.StateRunDir})
 	for _, v := range withResolved([]string{appDataDir}) {
 		if v == string(filepath.Separator) {
 			return "", errs.Configf("[worker.sandbox] AgyAppDataDir %q cannot be the filesystem root", raw)
@@ -176,6 +179,19 @@ func validateAgyAppDataDir(spec Spec, geminiRoot string, tokens []string) (strin
 		for _, g := range geminiForms {
 			if within(v, g) || within(g, v) {
 				return "", errs.Configf("[worker.sandbox] AgyAppDataDir %q must be isolated from host ~/.gemini", raw)
+			}
+		}
+		for _, s := range sensPaths {
+			if within(v, s) || within(s, v) {
+				return "", errs.Configf("[worker.sandbox] AgyAppDataDir %q overlaps sensitive path %s; refusing", raw, s)
+			}
+		}
+		for _, pr := range privRoots {
+			if within(pr, v) {
+				return "", errs.Configf("[worker.sandbox] AgyAppDataDir %q cannot be or enclose private app root %s", raw, pr)
+			}
+			if within(v, pr) && (len(stateRuns) == 0 || !insideAny(v, stateRuns)) {
+				return "", errs.Configf("[worker.sandbox] AgyAppDataDir %q inside private app root %s must stay within StateRunDir", raw, pr)
 			}
 		}
 		for _, t := range tokens {
@@ -309,48 +325,34 @@ func appendBwrapAgy(args []string, plan agyPlan) []string {
 	return args
 }
 
-// stageSeatbeltAgy creates the macOS Seatbelt symlink staging tree under
-// <StateRunDir>/agy-gemini (or a private temp dir when StateRunDir is empty),
-// pointing only at the validated read-only host allowlist entries with zero
-// secret bytes copied. The returned cleanup removes all staging symlinks.
+// stageSeatbeltAgy creates a fresh per-Wrap 0700 Seatbelt symlink staging root
+// under StateRunDir (or host.TempDir when StateRunDir is empty), pointing only
+// at the validated read-only host allowlist entries with zero secret bytes
+// copied. The staging root is never reused across spawns and is torn down only
+// via os.RemoveAll, which unlinks without following symlinks.
 func stageSeatbeltAgy(spec Spec, host Host, plan agyPlan) (geminiDir, appDataDir string, cleanup func(), err error) {
-	tempStage := false
+	parent := host.TempDir
 	if spec.StateRunDir != "" {
-		geminiDir = filepath.Join(filepath.Clean(spec.StateRunDir), agySeatbeltStageDirName)
-	} else {
-		geminiDir, err = os.MkdirTemp(host.TempDir, "lotan-agy-gemini-*")
-		if err != nil {
-			return "", "", noop, errs.Configf("[worker.sandbox] cannot create agy staging directory: %v", err)
+		parent = filepath.Clean(spec.StateRunDir)
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			return "", "", noop, errs.Configf("[worker.sandbox] cannot create agy staging parent %q: %v", parent, err)
 		}
-		tempStage = true
+	}
+	geminiDir, err = os.MkdirTemp(parent, agySeatbeltStageDirPrefix)
+	if err != nil {
+		return "", "", noop, errs.Configf("[worker.sandbox] cannot create agy staging directory: %v", err)
+	}
+	removeAll := func() {
+		_ = os.RemoveAll(geminiDir)
 	}
 
 	appDataDir = filepath.Join(geminiDir, agyAppDataRel)
 	configDir := filepath.Join(geminiDir, agyConfigRel)
-	for _, dir := range []string{geminiDir, appDataDir, configDir} {
+	for _, dir := range []string{appDataDir, configDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			if tempStage {
-				_ = os.RemoveAll(geminiDir)
-			}
+			removeAll()
 			return "", "", noop, errs.Configf("[worker.sandbox] cannot create agy staging directory %q: %v", dir, err)
 		}
-	}
-
-	var symlinks []string
-	removeAll := func() {
-		if tempStage {
-			_ = os.RemoveAll(geminiDir)
-			return
-		}
-		for _, l := range symlinks {
-			_ = os.Remove(l)
-		}
-		// Remove empty staging directories; ignore errors if agy wrote
-		// per-run state into appDataDir.
-		_ = os.Remove(filepath.Join(configDir, "plugins"))
-		_ = os.Remove(configDir)
-		_ = os.Remove(appDataDir)
-		_ = os.Remove(geminiDir)
 	}
 
 	for _, e := range plan.entries {
@@ -359,19 +361,10 @@ func stageSeatbeltAgy(spec Spec, host Host, plan agyPlan) (geminiDir, appDataDir
 			removeAll()
 			return "", "", noop, errs.Configf("[worker.sandbox] cannot create agy staging parent %q: %v", filepath.Dir(linkPath), err)
 		}
-		if info, lerr := os.Lstat(linkPath); lerr == nil {
-			if info.Mode()&fs.ModeSymlink != 0 {
-				_ = os.Remove(linkPath)
-			} else {
-				removeAll()
-				return "", "", noop, errs.Configf("[worker.sandbox] agy staging path %q already exists and is not a symlink", linkPath)
-			}
-		}
 		if err := os.Symlink(e.hostPath, linkPath); err != nil {
 			removeAll()
 			return "", "", noop, errs.Configf("[worker.sandbox] cannot symlink agy staged entry %q: %v", linkPath, err)
 		}
-		symlinks = append(symlinks, linkPath)
 	}
 
 	return geminiDir, appDataDir, once(removeAll), nil

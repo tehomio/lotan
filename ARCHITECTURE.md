@@ -879,8 +879,9 @@ as `LOTAN_AGY_FAMILY`.
   harnesses keep `~/.gemini` fully masked. Linux bubblewrap mounts a `0700`
   tmpfs over `~/.gemini`, binds the writable `Spec.AgyAppDataDir` at
   `~/.gemini/antigravity-cli`, and overlays the allowlist read-only. macOS
-  Seatbelt stages allowlist symlinks under `<StateRunDir>/agy-gemini` and
-  exports `LOTAN_AGY_GEMINI_DIR` and `LOTAN_AGY_APP_DATA_DIR` through
+  Seatbelt stages allowlist symlinks in a fresh per-spawn `0700` directory under
+  `<StateRunDir>` (torn down via `os.RemoveAll`) and exports
+  `LOTAN_AGY_GEMINI_DIR` and `LOTAN_AGY_APP_DATA_DIR` through
   `WrapResult.EnvOverrides`. When `Spec.AllowPiFailover` is true, the sandbox
   exposes `~/.pi/agent/auth.json` read-only and keeps the rest of `~/.pi`
   masked. `lotan worker` starts

@@ -557,13 +557,13 @@ func TestSandboxLiveAgyConfinement(t *testing.T) {
 		})
 	}
 
-	// Verify the isolated write landed on the host under StateRunDir.
-	wantWritten := filepath.Join(appDataDir, "run-state.txt")
-	if w.Name() == BackendSandboxExec {
-		wantWritten = filepath.Join(runDir, "agy-gemini/antigravity-cli/run-state.txt")
-	}
-	if b, err := os.ReadFile(wantWritten); err != nil || strings.TrimSpace(string(b)) != "isolated-ok" {
-		t.Errorf("isolated app-data-dir write missing on host at %s: %q, %v", wantWritten, b, err)
+	// Verify the isolated write landed on the host under StateRunDir for bwrap
+	// (on Seatbelt the fresh per-Wrap stage root is removed on Cleanup).
+	if w.Name() != BackendSandboxExec {
+		wantWritten := filepath.Join(appDataDir, "run-state.txt")
+		if b, err := os.ReadFile(wantWritten); err != nil || strings.TrimSpace(string(b)) != "isolated-ok" {
+			t.Errorf("isolated app-data-dir write missing on host at %s: %q, %v", wantWritten, b, err)
+		}
 	}
 
 	// Non-agy harness keeps ~/.gemini completely unreadable.

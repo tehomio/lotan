@@ -95,6 +95,8 @@ func (s seatbelt) Wrap(argv []string, spec Spec) (WrapResult, error) {
 			closeRelay()
 			return failed(err)
 		}
+		ps.rw = append(ps.rw, agyAppDataDir)
+		ps.privateRW = append(ps.privateRW, agyAppDataDir)
 	}
 	port := 0
 	if relay != nil {

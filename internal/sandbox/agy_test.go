@@ -338,16 +338,16 @@ func TestSandboxAgySeatbeltConfinement(t *testing.T) {
 		t.Errorf("seatbelt mutated child argv: got %v, want %v", got, probeArgv)
 	}
 
-	wantGeminiDir := filepath.Join(runDir, "agy-gemini")
-	wantAppDataDir := filepath.Join(wantGeminiDir, "antigravity-cli")
-	if res.EnvOverrides[AgyGeminiDirEnv] != wantGeminiDir {
-		t.Errorf("%s = %q, want %q", AgyGeminiDirEnv, res.EnvOverrides[AgyGeminiDirEnv], wantGeminiDir)
+	gotGeminiDir := res.EnvOverrides[AgyGeminiDirEnv]
+	if filepath.Dir(gotGeminiDir) != runDir || !strings.HasPrefix(filepath.Base(gotGeminiDir), "agy-gemini-") {
+		t.Fatalf("%s = %q, want fresh agy-gemini-* under %q", AgyGeminiDirEnv, gotGeminiDir, runDir)
 	}
+	wantAppDataDir := filepath.Join(gotGeminiDir, "antigravity-cli")
 	if res.EnvOverrides[AgyAppDataDirEnv] != wantAppDataDir {
 		t.Errorf("%s = %q, want %q", AgyAppDataDirEnv, res.EnvOverrides[AgyAppDataDirEnv], wantAppDataDir)
 	}
 
-	// Every staged entry under agy-gemini must be a symlink pointing to the host RO entry.
+	// Every staged entry under the fresh stage root must be a symlink pointing to the host RO entry.
 	for _, rel := range []string{
 		"antigravity-cli/antigravity-oauth-token-unified",
 		"antigravity-cli/installation_id",
@@ -357,7 +357,7 @@ func TestSandboxAgySeatbeltConfinement(t *testing.T) {
 		"config/config.json",
 		"config/skills.json",
 	} {
-		link := filepath.Join(wantGeminiDir, rel)
+		link := filepath.Join(gotGeminiDir, rel)
 		info, err := os.Lstat(link)
 		if err != nil {
 			t.Fatalf("staged link %s missing: %v", rel, err)
@@ -431,11 +431,73 @@ func TestSandboxAgySeatbeltConfinement(t *testing.T) {
 		t.Errorf("seatbelt profile missing ~/.pi/agent/auth.json allow rule:\n%s", prof)
 	}
 
-	// Cleanup must remove staging symlinks (and be idempotent).
+	// Cleanup must remove the fresh stage root completely (and be idempotent).
 	res.Cleanup()
 	res.Cleanup()
-	if _, err := os.Lstat(filepath.Join(wantGeminiDir, "antigravity-cli/antigravity-oauth-token-unified")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("staging symlink remained after Cleanup: err=%v", err)
+	if _, err := os.Lstat(gotGeminiDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("staging root remained after Cleanup: err=%v", err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/worker/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
+func TestSandboxAgySeatbeltCleanupDoesNotFollowSymlinkSwap(t *testing.T) {
+	home := fakeAgyHome(t)
+	runDir := filepath.Join(home, ".lotan/repos/k/state/runs/run-symlink-swap")
+	appDataDir := filepath.Join(runDir, "agy-data")
+	if err := os.MkdirAll(appDataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	host := fakeHost("darwin")
+	host.TempDir = t.TempDir()
+	w := seatbelt{bin: "/fake/bin/sandbox-exec", host: host}
+	res, err := w.Wrap([]string{"agy", "acp"}, Spec{
+		WorktreeDir:   t.TempDir(),
+		StateRunDir:   runDir,
+		HomeDir:       home,
+		Harness:       config.WorkerHarnessAgy,
+		AgyAppDataDir: appDataDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stageRoot := res.EnvOverrides[AgyGeminiDirEnv]
+	victimDir := t.TempDir()
+	victimFiles := map[string]string{
+		"antigravity-oauth-token-unified": "host-oauth-token",
+		"config.json":                     `{"host":true}`,
+	}
+	for name, body := range victimFiles {
+		if err := os.WriteFile(filepath.Join(victimDir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Simulate a confined agent replacing staged subdirs with symlinks to a victim dir.
+	for _, sub := range []string{"antigravity-cli", "config"} {
+		p := filepath.Join(stageRoot, sub)
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victimDir, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res.Cleanup()
+
+	if _, err := os.Lstat(stageRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stage root %s remained after Cleanup: err=%v", stageRoot, err)
+	}
+	for name, want := range victimFiles {
+		got, err := os.ReadFile(filepath.Join(victimDir, name))
+		if err != nil {
+			t.Errorf("victim file %s was damaged or removed by Cleanup: %v", name, err)
+			continue
+		}
+		if string(got) != want {
+			t.Errorf("victim file %s content = %q, want %q", name, got, want)
+		}
 	}
 }
 
@@ -504,6 +566,9 @@ func TestSandboxAgyRefusesEscapingSymlinks(t *testing.T) {
 			name:            "pi failover auth escapes ~/.pi",
 			allowPiFailover: true,
 			setup: func(t *testing.T, home string) {
+				if err := os.MkdirAll(filepath.Join(home, ".gemini"), 0o700); err != nil {
+					t.Fatal(err)
+				}
 				p := filepath.Join(home, ".pi/agent/auth.json")
 				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 					t.Fatal(err)
