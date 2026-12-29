@@ -80,7 +80,7 @@ tier = "cheap"
 tier = "cheap"
 `
 	agyTmpl := "---\nname: \"agy-{{name}}\"\ndescription: {{description}}\nmodel: {{model}}\ntools: [{{tools}}]\n---\n\n" +
-		GeneratedMarker + "\n\nRead `{{source}}` now and follow it exactly.{{context_brief}}\n"
+		GeneratedMarker + "\n\nRead `{{source}}` now and follow it exactly.{{context_brief}}{{tool_binding}}{{step_protocol}}\n"
 	piTmpl := "---\nname: \"{{name}}\"\ndescription: {{description}}\n{{metadata}}---\n\n" +
 		GeneratedMarker + "\n\nRead `.lotan/personas/{{name}}.md` now and follow it exactly.\n\n## Context brief\n"
 	return fixture(map[string]*string{
@@ -159,16 +159,18 @@ func TestRenderUserGeminiAgentsInlinesBodiesAndPreservesFrontmatter(t *testing.T
 		`name: "agy-review-arch"`,
 		`description: "review desc"`,
 		"model: inherit\n",
-		"tools: [read_file, list_dir, grep_search, find_by_name]\n",
+		"tools: [read_file]\n",
 		GeneratedMarker,
 		"## Context brief",
+		"## Tool binding",
+		"## Step protocol",
 		"Review canonical body.\n",
 	} {
 		if !strings.Contains(review, want) {
 			t.Errorf("review agent missing %q:\n%s", want, review)
 		}
 	}
-	for _, forbid := range []string{".lotan/personas/", "run_command", "write_to_file", "replace_file_content", "name: review-arch"} {
+	for _, forbid := range []string{".lotan/personas/", "list_dir", "grep_search", "find_by_name", "write_to_file", "replace_file_content", "name: review-arch"} {
 		if strings.Contains(review, forbid) {
 			t.Errorf("review agent unexpectedly contains %q:\n%s", forbid, review)
 		}
@@ -178,9 +180,11 @@ func TestRenderUserGeminiAgentsInlinesBodiesAndPreservesFrontmatter(t *testing.T
 	for _, want := range []string{
 		`name: "agy-mid-engineer"`,
 		"model: flash\n",
-		"tools: [read_file, list_dir, grep_search, find_by_name, run_command, write_to_file, replace_file_content]\n",
+		"tools: [read_file, run_command, write_file, edit_file]\n",
 		GeneratedMarker,
 		"## Context brief",
+		"## Tool binding",
+		"## Step protocol",
 		"Author canonical body.\n",
 	} {
 		if !strings.Contains(author, want) {
@@ -192,7 +196,7 @@ func TestRenderUserGeminiAgentsInlinesBodiesAndPreservesFrontmatter(t *testing.T
 	}
 
 	orch := m[UserGeminiAgentPath("build-orchestrator")]
-	if !strings.Contains(orch, "model: inherit\n") || !strings.Contains(orch, "invoke_subagent") || !strings.Contains(orch, "Orchestrator canonical body.\n") {
+	if !strings.Contains(orch, "model: inherit\n") || !strings.Contains(orch, "tools: [read_file, run_command, write_file, edit_file, call_mcp_tool, list_resources, read_resource, invoke_subagent]\n") || !strings.Contains(orch, "Orchestrator canonical body.\n") {
 		t.Errorf("orchestrator agent unexpected:\n%s", orch)
 	}
 	if strings.Contains(orch, ".lotan/personas/") {

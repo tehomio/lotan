@@ -214,7 +214,7 @@ func (b paneBinding) orchestratorFloor(provider string) error {
 	}
 	var err error
 	if family := harness.AgyFamily(provider); family != "" {
-		err = agyOrchestratorFloor(b.agy, family, b.persona)
+		err = adapters.OrchestratorFloorForAgy(b.agy, family, b.persona)
 	} else if b.ladder != nil {
 		err = adapters.OrchestratorFloorFor(b.ladder, provider, b.persona)
 	} else {
@@ -222,41 +222,6 @@ func (b paneBinding) orchestratorFloor(provider string) error {
 	}
 	if err != nil {
 		return b.orchestratorRefusal("%v", err)
-	}
-	return nil
-}
-
-// agyMechanicalPersonas mirrors adapters' mechanical tier: the personas an
-// orchestrator must not share a model with.
-var agyMechanicalPersonas = [...]string{"workflow-mechanic", "release-mechanic"}
-
-// agyOrchestratorFloor is the orchestrator floor for an agy pane on family
-// ("gemini" or "claude"): persona's agy-tiers.toml binding
-// (tiers.Ladder.AgyBinding) must exist, as must each mechanical persona's,
-// and none may share persona's model. It is a scheduler-local stand-in with
-// adapters.OrchestratorFloorFor's rule, to be replaced by
-// adapters.OrchestratorFloorForAgy once lotan-6e8w6.19 lands.
-func agyOrchestratorFloor(l *tiers.Ladder, family, persona string) error {
-	scope := fmt.Sprintf("agy family %q", family)
-	model := func(p string) (string, bool) {
-		if l == nil {
-			return "", false
-		}
-		b, ok := l.AgyBinding(p, family)
-		return b.Model, ok && b.Model != ""
-	}
-	own, ok := model(persona)
-	if !ok {
-		return fmt.Errorf("orchestrator floor: persona %q has no model for %s", persona, scope)
-	}
-	for _, mech := range agyMechanicalPersonas {
-		m, ok := model(mech)
-		if !ok {
-			return fmt.Errorf("orchestrator floor: mechanical persona %q has no model for %s, so persona %q cannot be checked", mech, scope, persona)
-		}
-		if m == own {
-			return fmt.Errorf("orchestrator floor: persona %q shares model %q with mechanical persona %q for %s", persona, own, mech, scope)
-		}
 	}
 	return nil
 }
