@@ -333,7 +333,7 @@ func TestAdminAPIOfAHubWithoutAStoreIsUnavailable(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Open fix-bead deduplication and server-side drain guardrails
 // Drain admission reads the same never_unattended tokens as bead unblock and
 // the blanket deploy guardrail, Options.NeverUnattended included.
 func TestHubDrainAddRefusesABeadCarryingAnOptionsNeverUnattendedToken(t *testing.T) {
@@ -354,7 +354,7 @@ func TestHubDrainAddRefusesABeadCarryingAnOptionsNeverUnattendedToken(t *testing
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Open fix-bead deduplication and server-side drain guardrails
 // @spec-drift-reviewed: lotan-r8fj3
 func TestHubDrainAddRefusesGuardedBeadsAndAuditsEveryOutcome(t *testing.T) {
 	ctx := context.Background()

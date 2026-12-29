@@ -385,7 +385,7 @@ var soakEvents = []releaseplan.Event{releaseplan.EventSoakHealthy, releaseplan.E
 // TestReleaseTransitionTableIsComplete fails when a stored state, status or
 // event has no entry in the transition table.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One transition table for release plans and promotions
 func TestReleaseTransitionTableIsComplete(t *testing.T) {
 	covered := map[releaseplan.Event]bool{}
 	for _, r := range planRoutes {
@@ -445,7 +445,7 @@ func TestReleaseTransitionTableIsComplete(t *testing.T) {
 // manager, and checks the stored rows, the merge gate and the number of
 // deploy and rollback commands against the transition table.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One transition table for release plans and promotions
 func TestReleaseTransitionTableExhaustive(t *testing.T) {
 	planStates := append([]string{releaseplan.PlanNone}, releaseplan.PlanStates...)
 	promoStatuses := append([]string{releaseplan.PromoNone}, releaseplan.PromoStatuses...)
@@ -708,7 +708,7 @@ func (r *tableRig) runSoakCase(t *testing.T, name, repo, planFrom, promoFrom str
 // for the same head is recorded but neither closes the merge gate nor moves
 // the plan, and only an admin's change of the waived row ends it.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One transition table for release plans and promotions
 func TestAdminWaiverHoldsAgainstLaterNonAdminRow(t *testing.T) {
 	ctx := context.Background()
 	r := newTableRig(t)
@@ -758,7 +758,7 @@ func TestAdminWaiverHoldsAgainstLaterNonAdminRow(t *testing.T) {
 // head: a superseded Ring 1 promotion neither becomes healthy nor rolls back,
 // and a release-promote card for another head never promotes the plan.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One transition table for release plans and promotions
 func TestOnlyCurrentRing1PromotionAndApprovedHeadMoveForward(t *testing.T) {
 	ctx := context.Background()
 	r := newTableRig(t)

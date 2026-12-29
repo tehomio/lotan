@@ -30,7 +30,7 @@ func (w *world) revivedEvent(beadID string) *events.Event {
 	return found
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Same-family fallback is applied per pane worktree
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Same-family fallback is applied per pane worktree
 func TestPaneProviderReviveRestoresCrossFamilyOnceOtherRecovers(t *testing.T) {
 	w := providerWorld(t, paneProviderSettings)
 	seedWorktree(t, w, "tevel-c1")

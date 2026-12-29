@@ -425,7 +425,7 @@ func TestSupervisorRunnerConfigWiresPromptPanes(t *testing.T) {
 // repository, no bd, gh or git on PATH, no Vault token, deterministic plugins
 // enabled in the config), `supervisor run` still starts, takes a SupervisorWake
 // from the hub as a structured prompt for the LLM, and runs no local flow.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Thin laptop supervisor cutover and server-backed CLI
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Thin laptop supervisor cutover and server-backed CLI
 func TestThinSupervisorWakes(t *testing.T) {
 	isolateSupervisorMux(t)
 	hub := hubserver.New(hubserver.Options{ServerVersion: "dev", AuthToken: supervisorTestToken})

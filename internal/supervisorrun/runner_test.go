@@ -931,7 +931,7 @@ func TestApprovalDecidedWakeClosesItsEscalationsAndOpensNone(t *testing.T) {
 // release run's contents card (target ref: the run id) closes the card's own
 // escalation but never the run's needs-human or freeze sev1, which shares the
 // run id as its target: the run stays stopped, so its card stays.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 func TestDecidingARunsContentsCardKeepsTheRunsSev1Open(t *testing.T) {
 	g := newRig(t, nil)
 	g.prompt() // bootstrap

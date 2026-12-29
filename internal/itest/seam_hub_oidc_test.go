@@ -107,9 +107,9 @@ func TestITHubOIDCSignInActReauthenticateRevoke(t *testing.T) {
 		ID:       "IT-HUB-22",
 		Boundary: "hub",
 		SpecRefs: []string{
-			"openspec/specs/lotan/web/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in",
-			"openspec/specs/lotan/web/spec.md#WebSocket `Origin` guard before terminal attach",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor",
+			"openspec/specs/lotan/web/hub-api-and-auth/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in",
+			"openspec/specs/lotan/web/hub-api-and-auth/spec.md#WebSocket `Origin` guard before terminal attach",
+			"openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Every audited action names its actor",
 		},
 	})
 	e := NewEnv(t)

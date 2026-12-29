@@ -504,7 +504,7 @@ async function expectNoHorizontalScroll(page: Page) {
 }
 
 test.describe("overview", () => {
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dispatch HTTP+SSE API and dashboard views
+  // @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Hub dispatch HTTP+SSE API and dashboard views
   test("summarizes the fleet above supervisors, shared repositories and registered loops", async ({ page, hub }, testInfo) => {
     fleet(hub);
     await page.goto("/");
@@ -527,8 +527,8 @@ test.describe("overview", () => {
     await snap(page, testInfo, "overview-full");
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dispatch HTTP+SSE API and dashboard views
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
+  // @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Hub dispatch HTTP+SSE API and dashboard views
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
   test("Abort asks in an accessible dialog and sends the reason", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     await page.goto("/");
@@ -552,8 +552,8 @@ test.describe("overview", () => {
     expect(sent["POST /api/v1/leases/lease-1/abort"]).toEqual([{ reason: "worker is wedged" }]);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
   test("Forget removes a stale loop after confirmation", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     await page.goto("/");
@@ -572,7 +572,7 @@ test.describe("overview", () => {
 });
 
 test.describe("repository", () => {
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
   test("Active work ranks attention with severity and gates its controls", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     await page.goto("/repos/c01");
@@ -601,8 +601,8 @@ test.describe("repository", () => {
     await snapViewport(page, testInfo, "kill-pane-error");
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI surfaces wedged drains, post-merge beads, and `post-merge` closeout
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI surfaces wedged drains, post-merge beads, and `post-merge` closeout
   test("Closed & drains shows progress, closeouts and wedged drains and admits a drain", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     hub.states.c01.board!.drains.push(
@@ -641,8 +641,8 @@ test.describe("repository", () => {
     expect(sent["POST /api/v1/clients/c01/drain-add"]).toEqual([{ beadId: "tevel-epic9" }]);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI surfaces wedged drains, post-merge beads, and `post-merge` closeout
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI surfaces wedged drains, post-merge beads, and `post-merge` closeout
   test("a worker's Closed & drains shows the hub's shared drains, counted on its tab badge and card", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     // The worker's local journal still lists a pre-worker drain; the hub's shared drains replace it.
@@ -808,7 +808,7 @@ test.describe("repository", () => {
     await expect(page.getByText("Crash when the cache directory is read-only")).toBeVisible();
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
   test("Questions & research renders approval findings inline", async ({ page, hub }, testInfo) => {
     fleet(hub);
     await page.goto("/repos/c01/questions");
@@ -843,7 +843,7 @@ test.describe("repository", () => {
     await snap(page, testInfo, "repo-worker");
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Inverted per-repository release-train controls and actionable held PR list
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Inverted per-repository release-train controls and actionable held PR list
   test("the release train is patch-only by default and offers held pull requests for a person to merge", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     pullRequests(hub, sent);
@@ -1032,7 +1032,7 @@ test.describe("repository", () => {
     await expect(panel.getByRole("heading", { name: "Release PRs 3 in flight" })).toBeVisible();
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Per-repository Dependencies tab for pending dependency updates
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Per-repository Dependencies tab for pending dependency updates
   test("Dependencies lists pending dependency updates with bump kinds and admin controls", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     pullRequests(hub, sent);
@@ -1079,7 +1079,7 @@ test.describe("repository", () => {
     await expect(tab).toContainText("3");
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Per-repository Dependencies tab for pending dependency updates
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Per-repository Dependencies tab for pending dependency updates
   test("Dependencies explains a standalone loop and a quiet repository", async ({ page, hub }, testInfo) => {
     fleet(hub);
     await page.goto("/repos/c01/dependencies");
@@ -1169,7 +1169,7 @@ function deployAuthRoutes(hub: HubMock, sent: Sent, initial: HubDeployAuthStatus
   return { set, get: () => auth };
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI surfaces and manages repo-level blanket deploy authorization
+// @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub UI surfaces and manages repo-level blanket deploy authorization
 test.describe("deploy authorization", () => {
   test("a 4h grant from the repository page counts down, follows deploy-hold and deploy-auth events, and shows on the Overview", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);

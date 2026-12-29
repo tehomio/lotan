@@ -65,7 +65,7 @@ func rcCall(t *testing.T, method, url, token, body string) (int, map[string]any)
 	return resp.StatusCode, out
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Operator steps run only in authorized CI jobs
 // @spec-drift-reviewed: lotan-cxpa7.19
 func TestTheHubClaimRouteAcceptsTheNonceTheControllerDispatched(t *testing.T) {
 	g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"tf/vault-prod","after":"merge"}],"databaseRollback"`, 1))
@@ -120,7 +120,7 @@ func TestTheHubClaimRouteAcceptsTheNonceTheControllerDispatched(t *testing.T) {
 	g.until(t, run.RunID, hubstore.ReleaseRunQualifying, 5)
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator claims and release pull request merges read the holds at that moment
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Operator claims and release pull request merges read the holds at that moment
 // P3-3: When a 409 claim refusal records claim_held and the hold lifts before
 // the controller ticks (even past ReleaseOperatorClaimTimeout), awaitClaim reads
 // claim_held, returns the step to pending once the job completes, and
@@ -201,7 +201,7 @@ func TestTheHubClaimRefusalWritesClaimHeldAndControllerRedispatchesWithoutActive
 	g.until(t, run.RunID, hubstore.ReleaseRunQualifying, 5)
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A failed release retries at most twice before a human decides
 // @spec-drift-reviewed: lotan-cxpa7.19
 func TestReleaseRunRoutesResumeIntoARetryAndRefuseStaleSteering(t *testing.T) {
 	ctx := context.Background()
@@ -240,7 +240,7 @@ func TestReleaseRunRoutesResumeIntoARetryAndRefuseStaleSteering(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 // @spec-drift-reviewed: lotan-cxpa7.19
 func TestReleaseControlRollsTheEarlyGroupBackWithItsHostSettings(t *testing.T) {
 	g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"earlyHostGroup":"early","databaseRollback"`, 1))
@@ -259,7 +259,7 @@ func TestReleaseControlRollsTheEarlyGroupBackWithItsHostSettings(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Hosts follow the hub-approved version safely
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Hosts follow the hub-approved version safely
 func TestHubFleetPublishesAnAllGroupsTargetAboveEveryGroupsGeneration(t *testing.T) {
 	ctx := context.Background()
 	srv := hubserver.New(hubserver.Options{AllowUnauthenticated: true})
@@ -296,7 +296,7 @@ func liveHost(hub *hubserver.Server, host, version string) {
 	hub.Registry().Register(&hubpb.RegisterRequest{MachineId: "m-" + host, Host: host, RepoKey: "rk-" + host, StateDir: "/tmp/" + host, ClientVersion: version})
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Hosts follow the hub-approved version safely
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Hosts follow the hub-approved version safely
 func TestReleaseFleetStepRepublishesItsGenerationAfterAHubRestart(t *testing.T) {
 	g := newRCRig(t, lotanControl)
 	before := hubserver.New(hubserver.Options{AllowUnauthenticated: true})
@@ -323,7 +323,7 @@ func TestReleaseFleetStepRepublishesItsGenerationAfterAHubRestart(t *testing.T) 
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 func TestEarlyGroupRollbackAfterAHubRestartOutranksTheEarlyGeneration(t *testing.T) {
 	g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"earlyHostGroup":"early","databaseRollback"`, 1))
 	before := hubserver.New(hubserver.Options{AllowUnauthenticated: true})
@@ -346,7 +346,7 @@ func TestEarlyGroupRollbackAfterAHubRestartOutranksTheEarlyGeneration(t *testing
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Hosts follow the hub-approved version safely
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Hosts follow the hub-approved version safely
 func TestUnreadableFleetProgressEscalatesAtTheUpdateTimeout(t *testing.T) {
 	g := newRCRig(t, lotanControl)
 	g.fleet.progressErr = errors.New("no host group carries the generation")

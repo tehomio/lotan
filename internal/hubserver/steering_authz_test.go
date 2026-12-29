@@ -230,7 +230,7 @@ func TestWorkerAnswerVersionGateForNonAdmins(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human actions are audited by person
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Human actions are audited by person
 func TestWorkerAnswerAuditSurvivesTabClose(t *testing.T) {
 	h := startOIDCHub(t, "", Options{StaleAfter: 72 * time.Hour})
 	hub, closeHub, err := dialAs(h.base, testToken)

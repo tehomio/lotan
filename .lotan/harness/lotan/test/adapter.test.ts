@@ -225,7 +225,7 @@ test("no registration without an endpoint, when the SDK is disabled, or on a mal
   ]);
 });
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Top-level spans parent to the current step (R10)
+// @spec-ref: openspec/specs/lotan/observability/tracing/spec.md#Top-level spans parent to the current step (R10)
 test("tool-spans-under-step: chat and execute_tool parent to TRACEPARENT before a mol-carrying phase and to step:<seq> after it", async () => {
   const mem = createMemoryExporters();
   const { env, journal } = schedulerEnv();
@@ -263,7 +263,7 @@ test("tool-spans-under-step: chat and execute_tool parent to TRACEPARENT before 
   assert.equal(parentId(tools[1]!), derived);
 });
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness spans and metrics carry workflow position (R3)
+// @spec-ref: openspec/specs/lotan/observability/harness-extension/spec.md#Harness spans and metrics carry workflow position (R3)
 test("position stamping follows the journal tail and counts rounds per (phase, arm); metrics carry workflow, step and round", async () => {
   const mem = createMemoryExporters();
   const { env, journal } = schedulerEnv();
@@ -353,8 +353,8 @@ test("an arm token failing the grammar yields no lotan.step.arm", async () => {
   assert.equal(byName(mem.spans(), "chat good")[0]!.attributes[A.STEP_ARM], "good-arm");
 });
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Tool execution spans are redacted (R3)
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Telemetry redaction (R11)
+// @spec-ref: openspec/specs/lotan/observability/harness-extension/spec.md#Tool execution spans are redacted (R3)
+// @spec-ref: openspec/specs/lotan/observability/metrics-and-logs/spec.md#Telemetry redaction (R11)
 test("redaction: a secret-bearing bash call exports only name, call id, outcome, argument size and identity", async () => {
   const SECRET = "SENTINEL-s3cr3t-9f2c41";
   const mem = createMemoryExporters();
@@ -390,7 +390,7 @@ test("redaction: a secret-bearing bash call exports only name, call id, outcome,
   assert.ok(!everything.includes("Authorization"));
 });
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Agent tool and subagent metrics (R5)
+// @spec-ref: openspec/specs/lotan/observability/metrics-and-logs/spec.md#Agent tool and subagent metrics (R5)
 test("metric-cardinality: seven agent instruments with exact key sets, no session ids on points or the metric resource, bead on every span", async () => {
   const mem = createMemoryExporters();
   const { env, journal } = schedulerEnv({ LOTAN_TELEMETRY_TOOL_STUCK_SECONDS: "60" });
@@ -450,8 +450,8 @@ test("metric-cardinality: seven agent instruments with exact key sets, no sessio
   }
 });
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Token semantics (R4)
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Agent model metrics (R5)
+// @spec-ref: openspec/specs/lotan/observability/metrics-and-logs/spec.md#Token semantics (R4)
+// @spec-ref: openspec/specs/lotan/observability/metrics-and-logs/spec.md#Agent model metrics (R5)
 test("token types are normalized and broken down by model, persona, workflow and step", async () => {
   const mem = createMemoryExporters();
   const { env, journal } = schedulerEnv();
@@ -486,7 +486,7 @@ test("token types are normalized and broken down by model, persona, workflow and
   assert.equal(byName(mem.spans(), "chat model-b")[0]!.attributes[A.USAGE_REASONING], 2);
 });
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Chat spans (R3)
+// @spec-ref: openspec/specs/lotan/observability/harness-extension/spec.md#Chat spans (R3)
 test("chat span carries the R3 attributes and is ERROR on an error stop reason", async () => {
   const mem = createMemoryExporters();
   const { env } = schedulerEnv();
@@ -518,7 +518,7 @@ test("chat span carries the R3 attributes and is ERROR on an error stop reason",
   assert.equal(points(finalMetrics(mem), A.M_INVOCATIONS)[0]!.attributes[A.OUTCOME], "ok");
 });
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Stuck tool watchdog (R3)
+// @spec-ref: openspec/specs/lotan/observability/harness-extension/spec.md#Stuck tool watchdog (R3)
 test("stuck-tool-watchdog: WARN at 60 s and 120 s in the call's span context, in-flight gauge only while in flight, abort -> interrupted", async () => {
   const mem = createMemoryExporters();
   const { env, journal } = schedulerEnv({ LOTAN_TELEMETRY_TOOL_STUCK_SECONDS: "60" });
@@ -616,7 +616,7 @@ test("a call in flight at shutdown ends incomplete with lotan.span.incomplete=tr
   assert.equal(points(finalMetrics(mem), A.M_INVOCATIONS).length, 1, "invocations recorded once");
 });
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Worker usage summary fields (R6)
+// @spec-ref: openspec/specs/lotan/observability/metrics-and-logs/spec.md#Worker usage summary fields (R6)
 test("the usage file is written atomically with the R6 keys, harness_name and harness_version", async () => {
   const mem = createMemoryExporters();
   const { env, dir } = schedulerEnv();
@@ -648,9 +648,9 @@ test("the usage file is written atomically with the R6 keys, harness_name and ha
   assert.deepEqual(readdirSync(dir).filter((f) => f.includes(".tmp-")), [], "no temp file left behind");
 });
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness identity (R3)
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Epic on every span (R1)
-// @spec-ref: openspec/specs/lotan/observability/spec.md#lotan version on every signal (R1)
+// @spec-ref: openspec/specs/lotan/observability/harness-extension/spec.md#Harness identity (R3)
+// @spec-ref: openspec/specs/lotan/observability/tracing/spec.md#Epic on every span (R1)
+// @spec-ref: openspec/specs/lotan/observability/tracing/spec.md#lotan version on every signal (R1)
 test("harness + drain-epic + epics-version-bead (scheduler): identity comes from the resource on every span and metric point", async () => {
   const mem = createMemoryExporters();
   const { env, journal } = schedulerEnv();
@@ -692,7 +692,7 @@ test("harness + drain-epic + epics-version-bead (scheduler): identity comes from
 });
 
 // @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan harness extension telemetry identity and subagent bindings
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Single-namespace metrics, attributes, and service identity
+// @spec-ref: openspec/specs/lotan/observability/metrics-and-logs/spec.md#Single-namespace metrics, attributes, and service identity
 test("every custom span, resource and metric name is lotan-spelled; gen_ai.* and outcome keep theirs", async () => {
   const mem = createMemoryExporters();
   const { env, journal } = schedulerEnv({
@@ -925,7 +925,7 @@ test("effort falls back to ctx.thinkingLevel; start falls back to message.timest
   assert.deepEqual(s.endTime, hr(T0 + 9_000));
 });
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Agent model metrics (R5)
+// @spec-ref: openspec/specs/lotan/observability/metrics-and-logs/spec.md#Agent model metrics (R5)
 test("gen_ai token and duration metrics carry lotan.request.effort; omitted when unknown; no lotan.agent.* metric carries it", async () => {
   const mem = createMemoryExporters();
   const { env } = schedulerEnv();

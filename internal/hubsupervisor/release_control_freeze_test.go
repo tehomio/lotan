@@ -232,7 +232,7 @@ func train(t *testing.T, g *rcRig) (hubstore.ReleaseTrain, string) {
 	return rt, holdRun
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 func TestReleaseControlNeverTakesOverAPersonsHoldWhenItsSoakFails(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -262,7 +262,7 @@ func TestReleaseControlNeverTakesOverAPersonsHoldWhenItsSoakFails(t *testing.T) 
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 func TestReleaseControlNeverErasesADeployHoldSetWhileItHoldsTheTrain(t *testing.T) {
 	g := newRCRig(t, lotanControl)
 	fs, mu := withFaults(t, g)
@@ -321,7 +321,7 @@ func TestLiftRunHoldCrossProcessConflictDoesNotLiftPersonsHold(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 func TestReleaseControlNeverLeavesAFreezeBehind(t *testing.T) {
 	g := newRCRig(t, lotanControl)
 	fs, _ := withFaults(t, g)
@@ -370,7 +370,7 @@ func TestReleaseControlNeverLeavesAFreezeBehind(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 func TestReleaseControlUnfreezesACancelledRunOnlyForAPerson(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -408,8 +408,8 @@ func TestReleaseControlUnfreezesACancelledRunOnlyForAPerson(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A stopped release run always has a card
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A stopped release run always has a card
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Persisted release runs that survive restarts
 func TestReleaseControlRaisesAStoppedRunsCardAgainAfterARestart(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -451,7 +451,7 @@ func TestReleaseControlRaisesAStoppedRunsCardAgainAfterARestart(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A stopped release run always has a card
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A stopped release run always has a card
 func TestReleaseControlRaisesAMissingReviewAgainAfterARestart(t *testing.T) {
 	g := newRCRig(t, lotanControl)
 	g.sides = &fakeSides{}
@@ -485,8 +485,8 @@ func TestReleaseControlRaisesAMissingReviewAgainAfterARestart(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A stopped release run always has a card
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run's escalations close once the run moves on
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A stopped release run always has a card
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run's escalations close once the run moves on
 func TestReleaseControlDoesNotRaiseAResumedRunsCardAgainAfterARestart(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -533,8 +533,8 @@ func escalations(g *rcRig, kind string) []supervisorflows.WakeException {
 	return out
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A stopped release run always has a card
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A stopped release run always has a card
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 func TestReleaseControlStopsForAPersonWhenARolloutOrRollbackPRCannotMerge(t *testing.T) {
 	stoppedBy := func(t *testing.T, g *rcRig, want string) {
 		t.Helper()
@@ -584,8 +584,8 @@ func TestReleaseControlStopsForAPersonWhenARolloutOrRollbackPRCannotMerge(t *tes
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run stops at once when a person cancels or resumes it
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run never takes over a person's hold or leaves a freeze behind
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run stops at once when a person cancels or resumes it
 // P3-1: Cancelling a soaking run concurrently before/between freezeForRun and saveRun
 // leaves no new release_hold and no newly frozen queued plans behind.
 func TestReleaseControlCancelDuringFailureLeavesNoNewFreezeOrHold(t *testing.T) {

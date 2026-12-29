@@ -1092,7 +1092,7 @@ func TestRegistryScanReadsAMaxPriorityAbsentAsNil(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#The conductor reads the cutoff from the registration
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#The conductor reads the cutoff from the registration
 func TestRegistryParseRefusesAnOutOfRangeOrNonIntegerMaxPriority(t *testing.T) {
 	for _, value := range []string{"5", "-1", "2.5", "1.0", "1e0", `"0"`, "true"} {
 		t.Run(value, func(t *testing.T) {
@@ -1170,7 +1170,7 @@ func TestRegistryRegisterSelfAttachRefusesAnOutOfRangeCutoffAndWritesNothing(t *
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#Only an attach states or clears a fleet cutoff
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#Only an attach states or clears a fleet cutoff
 func TestRegistryRegisterSelfAttachStatesTheCutoff(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := Register(dir, mkReg("alpha")); err != nil {
@@ -1256,7 +1256,7 @@ func TestRegistryRegisterSelfAttachWithoutAPaneClearsTheStoredPane(t *testing.T)
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#Only an attach states or clears a fleet cutoff
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#Only an attach states or clears a fleet cutoff
 func TestRegistryRegisterSelfAttachWithoutACutoffClearsIt(t *testing.T) {
 	dir := t.TempDir()
 	existing := mkReg("alpha")
@@ -1283,7 +1283,7 @@ func TestRegistryRegisterSelfAttachWithoutACutoffClearsIt(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#Only an attach states or clears a fleet cutoff
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#Only an attach states or clears a fleet cutoff
 func TestRegistryRegisterSelfServeAndLoopPreserveTheStoredCutoff(t *testing.T) {
 	dir := t.TempDir()
 	existing := mkReg("alpha")
@@ -1319,7 +1319,7 @@ func TestRegistryRegisterSelfServeAndLoopPreserveTheStoredCutoff(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#Only an attach states or clears a fleet cutoff
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#Only an attach states or clears a fleet cutoff
 func TestRegistryClearPanePreservesTheStoredCutoff(t *testing.T) {
 	dir := t.TempDir()
 	existing := mkReg("alpha")

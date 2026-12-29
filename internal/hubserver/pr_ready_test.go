@@ -33,7 +33,7 @@ func seedPRReadyHarness(t *testing.T, prs *fakePullRequests, bw BeadWriter) (hub
 	return st, base, sup
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow
 func TestPRReadyScopedTokenSuccessAndAudit(t *testing.T) {
 	const sha = "1111111111111111111111111111111111111111"
 	bw := readingBeadWriter{fakeBeadWriter: newFakeBeadWriter(
@@ -91,7 +91,7 @@ func TestPRReadyScopedTokenSuccessAndAudit(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow
 func TestPRReadyRefusalsAndForgeErrors(t *testing.T) {
 	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const otherSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -259,7 +259,7 @@ func TestPRReadyRefusalsAndForgeErrors(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow
 func TestPRReadyGateDraftPRApprovalFlow(t *testing.T) {
 	const sha1 = "1111111111111111111111111111111111111111"
 	const sha2 = "2222222222222222222222222222222222222222"
@@ -387,7 +387,7 @@ func TestPRReadyGateDraftPRApprovalFlow(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow
 func TestPRReadyExplicitBeadTwinCannotBypassGate(t *testing.T) {
 	const sha = "9090909090909090909090909090909090909090"
 	bw := readingBeadWriter{fakeBeadWriter: newFakeBeadWriter(
@@ -435,7 +435,7 @@ func TestPRReadyExplicitBeadTwinCannotBypassGate(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow
 func TestPRReadyHyphenPrefixedDottedTwinCannotBypassGate(t *testing.T) {
 	const sha = "9191919191919191919191919191919191919191"
 	bw := readingBeadWriter{fakeBeadWriter: newFakeBeadWriter(
@@ -457,7 +457,7 @@ func TestPRReadyHyphenPrefixedDottedTwinCannotBypassGate(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Server-backed PR ready action and `gate:draft-pr` approval flow
 func TestPRReadyTruncatedBeadLookupFailsClosed(t *testing.T) {
 	const sha = "9292929292929292929292929292929292929292"
 	records := make([]beads.Record, 0, 502)

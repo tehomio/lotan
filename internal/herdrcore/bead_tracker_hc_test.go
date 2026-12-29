@@ -152,7 +152,7 @@ func (s beadTrackerStubs) runClaim(t *testing.T, extraArgs ...string) (int, map[
 	return exitCode, parsed
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Workflow claim labels the hc terminal
+// @spec-ref: openspec/specs/lotan/worker/multiplexer/spec.md#Workflow claim labels the hc terminal
 func TestBeadTrackerClaimLabelsHCTerminal(t *testing.T) {
 	t.Run("claim inside hc terminal sets task label", func(t *testing.T) {
 		s := setupBeadTrackerStubs(t)
@@ -234,7 +234,7 @@ func TestBeadTrackerClaimLabelsHCTerminal(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Workflow claim hc label is independent of herdr
+// @spec-ref: openspec/specs/lotan/worker/multiplexer/spec.md#Workflow claim hc label is independent of herdr
 func TestBeadTrackerClaimHCLabelIndependentOfHerdr(t *testing.T) {
 	t.Run("both herdr and hc succeed independently", func(t *testing.T) {
 		s := setupBeadTrackerStubs(t)

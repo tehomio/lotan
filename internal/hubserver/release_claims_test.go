@@ -150,7 +150,7 @@ func (f *oidcFixture) stepNow(id string) hubstore.ReleaseStep {
 	return st
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Operator steps run only in authorized CI jobs
 // @spec-drift-reviewed: lotan-cxpa7.19
 func TestOperatorStepClaimAcceptsOnlyTheDispatchedWorkflowsOIDCTokenOnce(t *testing.T) {
 	f := newOIDCFixture(t, testPlannedControl)
@@ -229,7 +229,7 @@ func TestOperatorStepClaimAcceptsOnlyTheDispatchedWorkflowsOIDCTokenOnce(t *test
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Operator steps run only in authorized CI jobs
 func TestOperatorStepClaimRefusesATargetOutsideTheApprovedPlan(t *testing.T) {
 	f := newOIDCFixture(t, `{"items":[{"pr":1,"coupling":"none"}]}`)
 	code, resp := f.post(f.step.StepID, "claim", f.token(f.key, nil), `{"nonce":"`+f.nonce+`"}`)
@@ -241,7 +241,7 @@ func TestOperatorStepClaimRefusesATargetOutsideTheApprovedPlan(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Operator steps run only in authorized CI jobs
 func TestOperatorStepResultComesOnlyFromTheRunThatClaimedIt(t *testing.T) {
 	f := newOIDCFixture(t, testPlannedControl)
 	if code, resp := f.post(f.step.StepID, "claim", f.token(f.key, nil), `{"nonce":"`+f.nonce+`"}`); code != http.StatusOK {
@@ -275,7 +275,7 @@ func TestOperatorStepResultComesOnlyFromTheRunThatClaimedIt(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Operator steps run only in authorized CI jobs
 func TestOperatorStepClaimRefusesAStepTheRunIsNotAtOrAnAdminOwnsTheRelease(t *testing.T) {
 	ctx := context.Background()
 	f := newOIDCFixture(t, testPlannedControl)

@@ -135,7 +135,7 @@ spec_ref = "openspec/specs/lotan/payload/install-and-rendering/spec.md#Generated
 reason = "repro-or-container: verifier: mise run go:repro (nightly_tests.yml), a clean double build comparing the harness bundles, payload.tar.gz and the linux/amd64 and darwin/arm64 release binaries byte for byte"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/web/spec.md#Distroless `lotan-server` container image with `git`, CA roots, and read-only rootfs contract"
+spec_ref = "openspec/specs/lotan/web/hub-api-and-auth/spec.md#Distroless `lotan-server` container image with `git`, CA roots, and read-only rootfs contract"
 reason = "repro-or-container: verifier: the server-image job in .github/workflows/ci.yml builds cmd/lotan-server/Dockerfile and smoke-tests it under --read-only --cap-drop=ALL (non-root user, git present, no gh or shell, --version and healthz)"
 
 # ---- skill-eval -----------------------------------------------------------
@@ -145,19 +145,19 @@ spec_ref = "openspec/specs/lotan/testing/spec.md#Agent workflows enforce freshne
 reason = "skill-eval: agent workflow prose; verifier: lotan skill eval of .lotan/workflows/lotan-build/evals and .lotan/workflows/lotan-epic-acceptance/evals, plus mise run go:skills:lint; a Go test over workflow prose would be a fake prose test"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/observability/spec.md#Position report detail (R9)"
+spec_ref = "openspec/specs/lotan/observability/tracing/spec.md#Position report detail (R9)"
 reason = "skill-eval: formula content in .beads/formulas/*.formula.toml (its runtime fold is bound under the R2 position requirements); verifier: lotan skill eval of .lotan/workflows/lotan-build/evals (direct-lane, full-lane and terminal-* fixtures shim report_position) and formula review"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/observability/spec.md#Terminal steps report the workflow end (R9)"
+spec_ref = "openspec/specs/lotan/observability/tracing/spec.md#Terminal steps report the workflow end (R9)"
 reason = "skill-eval: formula content in .beads/formulas/*.formula.toml (its runtime fold is bound under the R2 position requirements); verifier: lotan skill eval of .lotan/workflows/lotan-build/evals (direct-lane, full-lane and terminal-* fixtures shim report_position) and formula review"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/observability/spec.md#Nested invocations name their parent step (R9)"
+spec_ref = "openspec/specs/lotan/observability/tracing/spec.md#Nested invocations name their parent step (R9)"
 reason = "skill-eval: formula content in .beads/formulas/*.formula.toml (its runtime fold is bound under the R2 position requirements); verifier: lotan skill eval of .lotan/workflows/lotan-build/evals (direct-lane, full-lane and terminal-* fixtures shim report_position) and formula review"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/observability/spec.md#Workflow keys (R9)"
+spec_ref = "openspec/specs/lotan/observability/tracing/spec.md#Workflow keys (R9)"
 reason = "skill-eval: formula content in .beads/formulas/*.formula.toml (its runtime fold is bound under the R2 position requirements); verifier: lotan skill eval of .lotan/workflows/lotan-build/evals (direct-lane, full-lane and terminal-* fixtures shim report_position) and formula review"
 
 [[waiver]]
@@ -189,7 +189,7 @@ spec_ref = "openspec/specs/lotan/payload/bundled-suites/spec.md#Bundled thin-mod
 reason = "skill-eval: supervisor skill instructions; verifier: mise run go:skills:lint and lotan skill eval (.lotan/skills/lotan-supervisor/evals and .lotan/skills/lotan-supervisor-{unblock,deploy,closeout,alerts,vault}/evals)"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/supervisor-server-actions/spec.md#Read-only diagnostic subagent alert triage and durable escalation recording"
+spec_ref = "openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Read-only diagnostic subagent alert triage and durable escalation recording"
 reason = "skill-eval: lotan-supervisor and lotan-supervisor-alerts skill instructions; verifier: lotan skill eval (.lotan/skills/lotan-supervisor/evals, .lotan/skills/lotan-supervisor-alerts/evals) and mise run go:skills:lint"
 
 [[waiver]]
@@ -211,7 +211,7 @@ spec_ref = "openspec/specs/lotan/configuration/core-and-layers/spec.md#The commi
 reason = "meta-or-one-time-migration: a one-time rollback-compatibility rule that .agents/lotan.toml documents [multiplexer] in comments only; a test would assert checked-in config (docs/testing.md forbids it); verifier: PR review of .agents/lotan.toml"
 
 [[waiver]]
-spec_ref = "openspec/specs/lotan/observability/spec.md#Observability public surfaces change only through this specification"
+spec_ref = "openspec/specs/lotan/observability/tracing/spec.md#Observability public surfaces change only through this specification"
 reason = "meta-or-one-time-migration: a governance rule that observability surface changes land as spec deltas; no runtime surface; verifier: PR review and the OpenSpec delta check of lotan spec check / go:it:audit"
 
 [[waiver]]

@@ -391,7 +391,7 @@ func TestDiscoverSameHostHubFailureIsNonFatalAndDisabledHubIsNotAsked(t *testing
 // again by the same process: the refusal stays a warning on every call, and
 // a different token is asked afresh (lotan-ha3b9).
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The supervisor's own token answers every read its skills name
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#The supervisor's own token answers every read its skills name
 func TestDiscoverSameHostAsksOnceWithATokenTheHubRefuses(t *testing.T) {
 	home := testHome(t)
 	srv, calls, _ := hubServer(t, http.StatusForbidden, nil)
@@ -421,7 +421,7 @@ func TestDiscoverSameHostAsksOnceWithATokenTheHubRefuses(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Generalized soft-refresh pane brief wording
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Generalized soft-refresh pane brief wording
 func TestNoticeCarriesOnlyTheDigestPrefix(t *testing.T) {
 	got, err := Notice(strings.ToUpper("0123456789abcdef") + strings.Repeat("f", 48))
 	if err != nil {

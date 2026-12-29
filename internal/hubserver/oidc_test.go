@@ -183,7 +183,7 @@ var (
 	boss   = oidcrptest.User{Subject: "sub-boss", Username: "boss", Groups: []string{"admins", "readers"}}
 )
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Optional OpenID Connect sign-in for people
 func TestOIDCSignInCreatesARoleSessionOnItsHost(t *testing.T) {
 	h := startOIDCHub(t, "", Options{})
 
@@ -218,7 +218,7 @@ func TestOIDCSignInCreatesARoleSessionOnItsHost(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Optional OpenID Connect sign-in for people
 func TestOIDCSignInReturnsOnlyToTheHubOrAnAllowedOrigin(t *testing.T) {
 	h := startOIDCHub(t, "", Options{AllowedOrigins: []string{"https://app.example"}})
 	for ret, want := range map[string]string{
@@ -247,7 +247,7 @@ func TestOIDCSignInReturnsOnlyToTheHubOrAnAllowedOrigin(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Optional OpenID Connect sign-in for people
 func TestOIDCSignInStateFitsABrowserCookie(t *testing.T) {
 	h := startOIDCHub(t, "", Options{})
 	// The longest return address a sign-in carries, on the host with the
@@ -270,7 +270,7 @@ func TestOIDCSignInStateFitsABrowserCookie(t *testing.T) {
 // longReturn is a hub path of exactly n bytes.
 func longReturn(n int) string { return "/" + strings.Repeat("a", n-1) }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Optional OpenID Connect sign-in for people
 func TestOIDCSignInRefusesUnmappedForgedAndSingleFactorIdentities(t *testing.T) {
 	h := startOIDCHub(t, `[second_factor]
 roles = ["admin"]
@@ -301,7 +301,7 @@ amr = ["mfa"]
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Human roles are denied by default
 func TestOIDCViewerAndOperatorAreDeniedUnclassifiedRoutes(t *testing.T) {
 	h := startOIDCHub(t, "", Options{})
 	vic := h.session(hostA, viewer)
@@ -338,7 +338,7 @@ func TestOIDCViewerAndOperatorAreDeniedUnclassifiedRoutes(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Human roles are denied by default
 func TestOIDCOperatorReachesEveryEscalationActionAViewerCannot(t *testing.T) {
 	h := startOIDCHub(t, "", Options{})
 	vic := h.session(hostA, viewer)
@@ -362,7 +362,7 @@ func TestOIDCOperatorReachesEveryEscalationActionAViewerCannot(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Dangerous actions need a recent sign-in
 func TestOIDCStaleSignInMustReauthenticateToStartATerminal(t *testing.T) {
 	// The client must outlive the two hours the clock moves.
 	h := startOIDCHub(t, "", Options{StaleAfter: 72 * time.Hour})
@@ -426,7 +426,7 @@ func TestOIDCStaleSignInMustReauthenticateToStartATerminal(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Dangerous actions need a recent sign-in
 func TestOIDCStaleSignInMustReauthenticateToApproveADeploy(t *testing.T) {
 	h := startOIDCHub(t, "", Options{DeployCommitCheck: onDefaultBranch})
 	ctx := context.Background()
@@ -466,7 +466,7 @@ func TestOIDCStaleSignInMustReauthenticateToApproveADeploy(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Dangerous actions need a recent sign-in
 func TestOIDCStaleSignInMustReauthenticateToOpenTheCapabilityWindow(t *testing.T) {
 	h := startOIDCHub(t, "", Options{})
 	ctx := context.Background()
@@ -514,7 +514,7 @@ func TestOIDCStaleSignInMustReauthenticateToOpenTheCapabilityWindow(t *testing.T
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human actions are audited by person
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Human actions are audited by person
 func TestOIDCOperatorAnswersAnApprovalAsThemselves(t *testing.T) {
 	h := startOIDCHub(t, "", Options{})
 	// A provider username that imitates the hub is still a person.
@@ -559,7 +559,7 @@ func TestOIDCOperatorAnswersAnApprovalAsThemselves(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human sessions expire and can be revoked
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Human sessions expire and can be revoked
 func TestOIDCSessionsExpireAndCanBeRevoked(t *testing.T) {
 	h := startOIDCHub(t, `[session]
 idle_timeout = "1h"
@@ -622,7 +622,7 @@ absolute_timeout = "4h"
 }
 
 // @spec-drift-reviewed: lotan-tkyh
-// @spec-ref: openspec/specs/lotan/web/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
 func TestOIDCSessionCookieOnAnHTTPSPublicURLIsSecureAndHostPrefixed(t *testing.T) {
 	h := startOIDCHub(t, "", Options{})
 	resp, body := h.signIn(hostTLS, ada, "", "")
@@ -644,7 +644,7 @@ func TestOIDCSessionCookieOnAnHTTPSPublicURLIsSecureAndHostPrefixed(t *testing.T
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#The admin token remains a fallback
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#The admin token remains a fallback
 func TestAdminTokenSignInWorksAndIsAuditedWhileTheProviderIsDown(t *testing.T) {
 	h := startOIDCHub(t, "", Options{})
 	h.idp.SetDown(true)
@@ -664,7 +664,7 @@ func TestAdminTokenSignInWorksAndIsAuditedWhileTheProviderIsDown(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Clients can discover sign-in methods and version
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Clients can discover sign-in methods and version
 func TestAuthMethodsTellASignedOutClientWhatTheHubOffers(t *testing.T) {
 	h := startOIDCHub(t, "", Options{ServerVersion: "v9.8.7"})
 	r, b := h.call(http.MethodGet, hostA, "/api/v1/auth/methods", "", nil)
@@ -687,8 +687,8 @@ func TestAuthMethodsTellASignedOutClientWhatTheHubOffers(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
-// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Human roles are denied by default
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Dangerous actions need a recent sign-in
 func TestOIDCRolesOnReleaseRunRoutes(t *testing.T) {
 	h := startOIDCHub(t, "", Options{})
 	if err := h.st.UpsertRepo(context.Background(), hubstore.Repo{HubRepoID: "app", RepoName: "app"}); err != nil {
@@ -778,7 +778,7 @@ func floodCookies(n int, real string) string {
 	return strings.Join(parts, "; ")
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human sessions expire and can be revoked
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Human sessions expire and can be revoked
 func TestOIDCSessionCookieLookupsAreBoundedPerRequest(t *testing.T) {
 	st := &sessionCountingStore{Store: openTestStore(t)}
 	h := startOIDCHub(t, "", Options{Store: st})
@@ -806,7 +806,7 @@ func TestOIDCSessionCookieLookupsAreBoundedPerRequest(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#The admin token remains a fallback
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#The admin token remains a fallback
 func TestOIDCSignInExpiresALeftoverAdminTokenCookie(t *testing.T) {
 	h := startOIDCHub(t, "", Options{})
 	tok, b := h.call(http.MethodPost, hostTLS, "/api/v1/auth/session", `{"token":"`+testToken+`"}`, nil)
@@ -856,7 +856,7 @@ func TestOIDCSignInExpiresALeftoverAdminTokenCookie(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Human roles are denied by default
 func TestOIDCOperatorApprovesOnlyAllowlistedApprovalKinds(t *testing.T) {
 	h := startOIDCHub(t, "", Options{})
 	op := h.session(hostA, ada)
@@ -893,7 +893,7 @@ func TestOIDCOperatorApprovesOnlyAllowlistedApprovalKinds(t *testing.T) {
 // recent sign-in, so the session cannot take a dangerous action until a
 // re-authentication, which asks the provider for a fresh login.
 //
-// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Dangerous actions need a recent sign-in
 func TestOIDCSignInWithoutAuthTimeMustReauthenticateForADangerousAction(t *testing.T) {
 	h := startOIDCHub(t, "", Options{})
 	h.idp.SetOmitAuthTime(true)
@@ -940,7 +940,7 @@ func expiresBinding(resp *http.Response) bool {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Optional OpenID Connect sign-in for people
 func TestOIDCCallbackRefusedForCapacityCanBeRetried(t *testing.T) {
 	const most = 64
 	hold := &holdTokenRequests{reached: make(chan struct{}, most), release: make(chan struct{})}
@@ -1022,7 +1022,7 @@ func TestOIDCCallbackRefusedForCapacityCanBeRetried(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Optional OpenID Connect sign-in for people
 func TestOIDCSignInWhoseAuditStallsIsUndoneWithinABound(t *testing.T) {
 	for _, stallRevoke := range []bool{false, true} {
 		t.Run(fmt.Sprintf("revoke stalls %v", stallRevoke), func(t *testing.T) {
@@ -1073,8 +1073,8 @@ func TestOIDCSignInWhoseAuditStallsIsUndoneWithinABound(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human sessions expire and can be revoked
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Optional OpenID Connect sign-in for people
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Human sessions expire and can be revoked
 func TestOIDCSessionStoreStallsReturnWithinBound(t *testing.T) {
 	type callResult struct {
 		status int
@@ -1192,7 +1192,7 @@ func TestOIDCSessionStoreStallsReturnWithinBound(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#The admin token remains a fallback
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#The admin token remains a fallback
 func TestAdminTokenUnaffectedByStalledSessionStore(t *testing.T) {
 	st := &stalledSessionStore{
 		Store:           openTestStore(t),

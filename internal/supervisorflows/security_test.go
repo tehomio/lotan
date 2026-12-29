@@ -250,7 +250,7 @@ func TestSecurityFlowGatedFixPRGetsCardAndStaleCardIsWithdrawn(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#High/Critical CVE correlation with Renovate PRs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/security-and-vault/spec.md#High/Critical CVE correlation with Renovate PRs
 // A guardrail label on the fix PR, in either half of a dimension:value label
 // too, asks a person instead of fast-tracking the merge.
 func TestSecurityFlowDoesNotFastTrackAGuardrailLabelledFixPR(t *testing.T) {

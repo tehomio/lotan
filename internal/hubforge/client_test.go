@@ -2039,7 +2039,7 @@ func TestWorkflowRunsForSHA(t *testing.T) {
 
 // ---- workflow dispatch, rerun, branch commit and revert PR ----
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Operator steps run only in authorized CI jobs
 func TestDispatchWorkflowSendsRefAndInputsAndNeverRetries(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.handle("POST /repos/tehomio/lotan/actions/workflows/infra_deploy_safe.yml/dispatches", func(w http.ResponseWriter, _ *http.Request) {
@@ -2086,7 +2086,7 @@ func TestDispatchWorkflowSendsRefAndInputsAndNeverRetries(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Operator steps run only in authorized CI jobs
 func TestListWorkflowRunsNarrowsToDispatchRunsSince(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.json("GET /repos/tehomio/lotan/actions/workflows/hosts_apply.yml/runs", 200, map[string]any{"workflow_runs": []map[string]any{
@@ -2111,7 +2111,7 @@ func TestListWorkflowRunsNarrowsToDispatchRunsSince(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
 func TestRerunWorkflowRun(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.json("POST /repos/tehomio/lotan/actions/runs/42/rerun-failed-jobs", http.StatusCreated, map[string]string{})
@@ -2139,7 +2139,7 @@ func TestRerunWorkflowRun(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 func TestGetFileAndCommitFile(t *testing.T) {
 	g := newFakeGitHub(t)
 	body := "tag: v1\n# {\"$imagepolicy\": \"flux:lotan\"}\n"
@@ -2208,7 +2208,7 @@ func TestGetFileAndCommitFile(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 func TestOpenRevertPR(t *testing.T) {
 	req := RevertPRRequest{Commit: sha40, Base: "main", Branch: "revert/v2", Title: "Revert v2 rollout", Body: "rollback"}
 	newEnv := func(open []map[string]any) (*fakeGitHub, *Client) {

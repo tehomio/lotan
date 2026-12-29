@@ -522,13 +522,13 @@ func TestITCond01DrainAndEpicAttr(t *testing.T) {
 		ID:       "IT-COND-01",
 		Boundary: "conductor",
 		SpecRefs: []string{
-			"openspec/specs/lotan/admission/spec.md#A drain closes the epics it finishes",
-			"openspec/specs/lotan/admission/spec.md#Epic closeout gates closure on integration PR merge and release confirmation",
-			"openspec/specs/lotan/worker/spec.md#Epic-drain children branch from and target `epic/<id>`",
+			"openspec/specs/lotan/admission/closeout-and-acceptance/spec.md#A drain closes the epics it finishes",
+			"openspec/specs/lotan/admission/closeout-and-acceptance/spec.md#Epic closeout gates closure on integration PR merge and release confirmation",
+			"openspec/specs/lotan/worker/execution/spec.md#Epic-drain children branch from and target `epic/<id>`",
 			"openspec/specs/lotan/cli/drains/spec.md#Tick report lists epic closes",
-			"openspec/specs/lotan/worker/spec.md#Consumer worker panes run on the user-level asset roots",
-			"openspec/specs/lotan/worker/spec.md#Prompt fingerprints watch the resolved core, including Research",
-			"openspec/specs/lotan/observability/spec.md#Drain epic attribute on runs",
+			"openspec/specs/lotan/worker/execution/spec.md#Consumer worker panes run on the user-level asset roots",
+			"openspec/specs/lotan/worker/execution/spec.md#Prompt fingerprints watch the resolved core, including Research",
+			"openspec/specs/lotan/observability/tracing/spec.md#Drain epic attribute on runs",
 		},
 	})
 	t.Run("closeout", func(t *testing.T) {
@@ -761,7 +761,7 @@ func TestITCond02AskAnswerQuestionsScrubbing(t *testing.T) {
 		Boundary: "conductor",
 		SpecRefs: []string{
 			"openspec/specs/lotan/cli/drains/spec.md#Worker CLI confinement resilience",
-			"openspec/specs/lotan/worker/spec.md#Worker environment variable contract (`LOTAN_*`) and scrubbing baseline",
+			"openspec/specs/lotan/worker/isolation/spec.md#Worker environment variable contract (`LOTAN_*`) and scrubbing baseline",
 		},
 	})
 	// The pane's agent IS `lotan ask`: it records a question carrying an ANSI
@@ -957,8 +957,8 @@ func TestITCond04RefreshHoldBlocksAndResumesSync(t *testing.T) {
 		ID:       "IT-COND-04",
 		Boundary: "conductor",
 		SpecRefs: []string{
-			"openspec/specs/lotan/worker/spec.md#Epic-drain children branch from and target `epic/<id>`",
-			"openspec/specs/lotan/throttling/spec.md#Two-tier disk space and inode guardrails with hysteresis",
+			"openspec/specs/lotan/worker/execution/spec.md#Epic-drain children branch from and target `epic/<id>`",
+			"openspec/specs/lotan/throttling/disk-and-hygiene/spec.md#Two-tier disk space and inode guardrails with hysteresis",
 		},
 		Invariant: "concurrency:refresh-hold-defers-worktree-sync",
 	})
@@ -1584,9 +1584,9 @@ func TestITCond07PostMergeCloseoutBlockedParkAndWedged(t *testing.T) {
 		ID:       "IT-COND-07",
 		Boundary: "conductor",
 		SpecRefs: []string{
-			"openspec/specs/lotan/admission/spec.md#Post-merge epic children wait for `epic/<id>` integration and target `base_ref`",
-			"openspec/specs/lotan/admission/spec.md#Two-phase epic closeout integrates `epic/<id>` before closing post-merge children",
-			"openspec/specs/lotan/admission/spec.md#Active runs whose tracker bead becomes `blocked` are parked automatically",
+			"openspec/specs/lotan/admission/closeout-and-acceptance/spec.md#Post-merge epic children wait for `epic/<id>` integration and target `base_ref`",
+			"openspec/specs/lotan/admission/closeout-and-acceptance/spec.md#Two-phase epic closeout integrates `epic/<id>` before closing post-merge children",
+			"openspec/specs/lotan/admission/drains-and-priority/spec.md#Active runs whose tracker bead becomes `blocked` are parked automatically",
 			"openspec/specs/lotan/cli/drains/spec.md#`drain status` reports `post_merge` children, `post-merge` closeout stage, and `wedged` epic drains",
 			"openspec/specs/lotan/journal/spec.md#`epic.closeout_updated` supports the `post-merge` stage",
 		},
@@ -2329,8 +2329,8 @@ func TestITCond09StandaloneEpicAcceptanceRemediationAndLocalWaiver(t *testing.T)
 		ID:       "IT-COND-09",
 		Boundary: "conductor",
 		SpecRefs: []string{
-			"openspec/specs/lotan/admission/spec.md#Epic acceptance gate holds `openspec_change` epic merge until `head_sha` pass or waiver",
-			"openspec/specs/lotan/admission/spec.md#Dispatched isolated acceptance worker with bounded remediation and guardrail escalation",
+			"openspec/specs/lotan/admission/closeout-and-acceptance/spec.md#Epic acceptance gate holds `openspec_change` epic merge until `head_sha` pass or waiver",
+			"openspec/specs/lotan/admission/closeout-and-acceptance/spec.md#Dispatched isolated acceptance worker with bounded remediation and guardrail escalation",
 			"openspec/specs/lotan/cli/supervisor/spec.md#`lotan supervisor epic waive` records `head_sha`-pinned acceptance waivers",
 			"openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Optional local-only `[worker] acceptance_command` configuration",
 			"openspec/specs/lotan/journal/spec.md#Epic closeout state events fold on the scheduler journal",

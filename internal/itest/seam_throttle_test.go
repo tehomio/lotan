@@ -274,7 +274,7 @@ func TestITThrProviderHoldAttribution(t *testing.T) {
 	ctx := itest.Register(t, itest.Scenario{
 		ID:             "IT-THR-01",
 		Boundary:       "throttle",
-		SpecRefs:       []string{"openspec/specs/lotan/throttling/spec.md#Each provider has its own throttle level"},
+		SpecRefs:       []string{"openspec/specs/lotan/throttling/usage-and-fallback/spec.md#Each provider has its own throttle level"},
 		Invariant:      "isolation:provider-429-attribution",
 		RegressionBead: "lotan-qrev",
 	})
@@ -469,7 +469,7 @@ func TestITThrAgyFallbackLatch(t *testing.T) {
 		ID:       "IT-THR-02",
 		Boundary: "throttle",
 		SpecRefs: []string{
-			"openspec/specs/lotan/throttling/spec.md#Persisted google-ai-ultra fallback latch with monthly auto-clear",
+			"openspec/specs/lotan/throttling/usage-and-fallback/spec.md#Persisted google-ai-ultra fallback latch with monthly auto-clear",
 			"openspec/specs/lotan/harness/spec.md#Telemetry-independent google-ai-ultra 429 detection",
 			"openspec/specs/lotan/harness/spec.md#Dynamic N-provider cross-family reviewer routing",
 			"openspec/specs/lotan/harness/spec.md#Fallback subagent delegation via antigravity_delegate",
@@ -912,10 +912,10 @@ func TestITThrTierLadderOrchestratorFloor(t *testing.T) {
 		Boundary: "throttle",
 		SpecRefs: []string{
 			"openspec/specs/lotan/tiers/spec.md#Bindings resolve per persona and provider",
-			"openspec/specs/lotan/worker/spec.md#Build pane model comes from the orchestrator persona",
+			"openspec/specs/lotan/worker/execution/spec.md#Build pane model comes from the orchestrator persona",
 			"openspec/specs/lotan/cli/release/spec.md#Worktree sweep never touches owned or open work",
 			"openspec/specs/lotan/cli/release/spec.md#`lotan disk` and `lotan disk gc` include the `handoff_archive` category",
-			"openspec/specs/lotan/throttling/spec.md#Automatic TTL pruning of archived session handoffs",
+			"openspec/specs/lotan/throttling/disk-and-hygiene/spec.md#Automatic TTL pruning of archived session handoffs",
 		},
 		Invariant:      "wiring:tier-ladder-orchestrator-floor",
 		RegressionBead: "lotan-66x4",
