@@ -65,6 +65,19 @@ func TestRunAgyHarnessDrivesACPSession(t *testing.T) {
 	if launch.Model != "gemini-x" || !slices.Contains(launch.Env, EnvRun+"=r1") {
 		t.Errorf("launch model %q / env missing %s=r1: %q", launch.Model, EnvRun, launch.Env)
 	}
+	if len(launch.MCPServers) != 1 {
+		t.Fatalf("launch.MCPServers = %#v, want 1 entry", launch.MCPServers)
+	}
+	srv, ok := launch.MCPServers[0].(map[string]any)
+	if !ok {
+		t.Fatalf("launch.MCPServers[0] has type %T, want map[string]any", launch.MCPServers[0])
+	}
+	if srv["name"] != acpSubagentMCPServerName || srv["command"] != acpExecutable() || !slices.Equal(srv["args"].([]string), []string{"subagent", "mcp"}) {
+		t.Errorf("launch.MCPServers[0] = %#v, want lotan-subagent stdio server for %q", srv, acpExecutable())
+	}
+	if !strings.Contains(launch.SystemPromptAppend, "lotan_run_subagent") || !strings.Contains(launch.SystemPromptAppend, "lotan subagent run") {
+		t.Errorf("launch.SystemPromptAppend = %q, want delegation instructions naming lotan_run_subagent and lotan subagent run", launch.SystemPromptAppend)
+	}
 	if got := waitFor(t, fake.promptedCh, "the initial prompt"); got != "/build r1" {
 		t.Errorf("initial prompt = %q, want /build r1", got)
 	}

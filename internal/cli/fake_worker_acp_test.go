@@ -9,9 +9,10 @@ import (
 )
 
 const (
-	fakeWorkerACPModeEnv  = "FAKE_WORKER_ACP_MODE"
-	fakeWorkerACPReadyEnv = "FAKE_WORKER_ACP_READY"
-	fakeWorkerACPGateEnv  = "FAKE_WORKER_ACP_GATE"
+	fakeWorkerACPModeEnv       = "FAKE_WORKER_ACP_MODE"
+	fakeWorkerACPReadyEnv      = "FAKE_WORKER_ACP_READY"
+	fakeWorkerACPGateEnv       = "FAKE_WORKER_ACP_GATE"
+	fakeWorkerACPSessionNewEnv = "FAKE_WORKER_ACP_SESSION_NEW_OUT"
 )
 
 // runAsFakeWorkerACPChild serves a minimal ACP JSON-RPC 2.0 child when
@@ -22,6 +23,11 @@ const (
 //     session/prompt, then exits with code 127.
 //   - "gate": completes handshake, notifies FAKE_WORKER_ACP_READY with its pid
 //     on session/prompt, waits for FAKE_WORKER_ACP_GATE, then ends the turn.
+//   - "complete": completes handshake and immediately ends the turn on
+//     session/prompt.
+//
+// When FAKE_WORKER_ACP_SESSION_NEW_OUT is set, the raw JSON params of
+// session/new are written to that file before replying.
 func runAsFakeWorkerACPChild() (int, bool) {
 	mode := os.Getenv(fakeWorkerACPModeEnv)
 	if mode == "" {
@@ -42,6 +48,7 @@ func runAsFakeWorkerACPChild() (int, bool) {
 			var msg struct {
 				ID     json.RawMessage `json:"id"`
 				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
 			}
 			if json.Unmarshal(line, &msg) == nil {
 				switch msg.Method {
@@ -51,6 +58,9 @@ func runAsFakeWorkerACPChild() (int, bool) {
 						"agentCapabilities": map[string]any{},
 					}})
 				case "session/new":
+					if dest := os.Getenv(fakeWorkerACPSessionNewEnv); dest != "" {
+						_ = os.WriteFile(dest, msg.Params, 0o600)
+					}
 					emit(map[string]any{"id": msg.ID, "result": map[string]any{"sessionId": "sess-1"}})
 				case "session/set_model":
 					emit(map[string]any{"id": msg.ID, "result": map[string]any{}})
@@ -63,6 +73,8 @@ func runAsFakeWorkerACPChild() (int, bool) {
 					case "exit-127":
 						_, _ = fmt.Fprintln(os.Stderr, "fatal: something broke")
 						return 127, true
+					case "complete":
+						emit(map[string]any{"id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
 					case "gate":
 						if ready := os.Getenv(fakeWorkerACPReadyEnv); ready != "" {
 							if f, oerr := os.OpenFile(ready, os.O_WRONLY, 0); oerr == nil {

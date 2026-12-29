@@ -4,15 +4,18 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/worker"
 )
 
@@ -165,5 +168,80 @@ func TestWorkerACPMarkerUsesWrapperPID(t *testing.T) {
 	res := <-done
 	if res.code != 0 || res.err != nil {
 		t.Fatalf("RunACP = (%d, %v), want (0, nil)", res.code, res.err)
+	}
+}
+
+// TestWorkerACPSessionNewWiresSubagentMCPAndDelegationPrompt verifies the full
+// worker.Run -> runACPPane -> newWorkerACPSession -> agyacp.Client path sends
+// the lotan-subagent stdio MCP server and delegation systemPrompt.append on
+// session/new.
+func TestWorkerACPSessionNewWiresSubagentMCPAndDelegationPrompt(t *testing.T) {
+	dir := t.TempDir()
+	sessionNewPath := filepath.Join(dir, "session-new.json")
+	journalFile := filepath.Join(dir, "run", "journal.jsonl")
+	if err := os.MkdirAll(filepath.Dir(journalFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	code := worker.Run(worker.Options{
+		RunID:       "r-mcp",
+		JournalFile: journalFile,
+		SpawnToken:  "spn-mcp",
+		Harness:     config.WorkerHarnessAgy,
+		Argv:        []string{"agy", "acp", "--model", "gemini-x", "implement task"},
+		NewACPSession: func(ctx context.Context, launch worker.ACPLaunch) (worker.ACPSession, error) {
+			launch.Argv = []string{os.Args[0], "-test.run=^$"}
+			launch.Env = append(launch.Env,
+				fakeWorkerACPModeEnv+"=complete",
+				fakeWorkerACPSessionNewEnv+"="+sessionNewPath,
+			)
+			return newWorkerACPSession(ctx, launch)
+		},
+	})
+	if code != 0 {
+		t.Fatalf("worker.Run = %d, want 0", code)
+	}
+
+	raw, err := os.ReadFile(sessionNewPath)
+	if err != nil {
+		t.Fatalf("read captured session/new params: %v", err)
+	}
+	var params struct {
+		MCPServers []struct {
+			Name    string   `json:"name"`
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+			Env     []any    `json:"env"`
+		} `json:"mcpServers"`
+		Meta struct {
+			Antigravity struct {
+				SystemPrompt struct {
+					Append string `json:"append"`
+				} `json:"systemPrompt"`
+			} `json:"antigravity"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil {
+		t.Fatalf("unmarshal session/new params %s: %v", raw, err)
+	}
+
+	wantExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	if resolved, rerr := filepath.EvalSymlinks(wantExe); rerr == nil && resolved != "" {
+		wantExe = resolved
+	}
+
+	if len(params.MCPServers) != 1 {
+		t.Fatalf("session/new mcpServers = %s, want 1 entry", raw)
+	}
+	got := params.MCPServers[0]
+	if got.Name != "lotan-subagent" || got.Command != wantExe || !slices.Equal(got.Args, []string{"subagent", "mcp"}) || got.Env == nil {
+		t.Errorf("session/new mcpServers[0] = %+v, want name=lotan-subagent command=%q args=[subagent mcp] non-nil env", got, wantExe)
+	}
+	appendText := params.Meta.Antigravity.SystemPrompt.Append
+	if !strings.Contains(appendText, "lotan_run_subagent") || !strings.Contains(appendText, "lotan subagent run") {
+		t.Errorf("session/new _meta.antigravity.systemPrompt.append = %q, want delegation prompt naming lotan_run_subagent and lotan subagent run", appendText)
 	}
 }

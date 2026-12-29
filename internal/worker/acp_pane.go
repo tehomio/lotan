@@ -16,11 +16,53 @@ import (
 // ACPLaunch is what an ACPSessionFactory starts: the full subprocess argv
 // (limits prefix, sandbox wrapper, then the real `agy acp ...` command, with
 // no model and no prompt), the environment the agent runs in (the same one
-// a non-ACP agent gets) and the model applied over session/set_model.
+// a non-ACP agent gets), the model applied over session/set_model, the
+// session/new mcpServers entries, and the session/new systemPrompt.append text.
 type ACPLaunch struct {
-	Argv  []string
-	Env   []string
-	Model string
+	Argv               []string
+	Env                []string
+	Model              string
+	MCPServers         []any
+	SystemPromptAppend string
+}
+
+const (
+	// acpSubagentMCPServerName matches internal/subagent's MCP server name.
+	acpSubagentMCPServerName = "lotan-subagent"
+
+	// acpDelegationSystemPromptAppend is appended to the agy ACP session's
+	// system prompt on session/new so orchestrator and research seats delegate
+	// step personas through the wired lotan-subagent MCP server (or `lotan
+	// subagent run` via `run_command`), matching internal/adapters' agy tool
+	// binding instructions.
+	acpDelegationSystemPromptAppend = "Orchestrator and research seats delegate step personas via the `lotan_run_subagent` MCP tool (or `lotan subagent run` via `run_command`)."
+)
+
+// acpExecutable resolves the current lotan binary for the in-pane
+// `lotan subagent mcp` stdio server. Overridden in tests when needed.
+var acpExecutable = func() string {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return config.Program
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
+		exe = resolved
+	}
+	return exe
+}
+
+// acpSubagentMCPServers returns the ACP session/new mcpServers list wiring the
+// in-pane `lotan subagent mcp` stdio server. Uses the ACP McpServerStdio wire
+// shape (name, command, args, env).
+func acpSubagentMCPServers() []any {
+	return []any{
+		map[string]any{
+			"name":    acpSubagentMCPServerName,
+			"command": acpExecutable(),
+			"args":    []string{"subagent", "mcp"},
+			"env":     []any{},
+		},
+	}
 }
 
 // ACPSessionFactory builds one unstarted ACPSession for launch. The worker
@@ -68,7 +110,13 @@ func runACPPane(
 		if opts.NewACPSession == nil {
 			return nil, errors.New("acp session factory is nil")
 		}
-		return opts.NewACPSession(ctx, ACPLaunch{Argv: slices.Clone(launch), Env: env, Model: spec.Model})
+		return opts.NewACPSession(ctx, ACPLaunch{
+			Argv:               slices.Clone(launch),
+			Env:                env,
+			Model:              spec.Model,
+			MCPServers:         acpSubagentMCPServers(),
+			SystemPromptAppend: acpDelegationSystemPromptAppend,
+		})
 	}
 	return RunACPWithRetry(context.Background(), factory, ACPRunOptions{
 		RunDir:        runDir,
