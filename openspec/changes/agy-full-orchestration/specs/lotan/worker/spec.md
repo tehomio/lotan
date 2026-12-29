@@ -26,6 +26,41 @@ Under `[worker.sandbox]` with an `"agy"` worker, `bwrap` and `sandbox-exec` SHAL
 - **WHEN** a worker with `[worker] harness = "pi"` or `"claude"` runs under `bwrap` or `sandbox-exec`
 - **THEN** every path under `~/.gemini` remains unreadable and unwritable
 
+### Requirement: Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
+Tick phase 8.6 (`checkWorkerHealth`, `internal/watchdog`) SHALL monitor live runs across all harnesses for crashed wrappers (PID probes `ESRCH` past `dead_worker_grace_seconds` with no reported exit) and unresponsive ACP workers (current-spawn heartbeat stale past `stall.grace_seconds` while not rate-limited). Eligible runs SHALL journal `run.respawned` (`by = "watchdog"`) and close the pane up to 2 times per episode; others SHALL journal `run.exhausted` (`reason = "worker-watchdog"`).
+
+#### Scenario: Watchdog replaces a silently crashed wrapper of any harness
+- **WHEN** an active run (including a `pi` worker) recorded `worker.started` with a wrapper PID that later probes `ESRCH` without journaling `worker.finished` or `worker.failed` and has been quiet for at least `guardrails.dead_worker_grace_seconds`
+- **THEN** tick phase 8.6 journals `run.respawned` with `by = "watchdog"` and `state = "crashed"` and closes the worker pane so the next tick revives the run with a fresh `SpawnToken`
+
+#### Scenario: Watchdog replaces an unresponsive ACP worker while sparing rate-limited and active workers
+- **WHEN** an active ACP worker's `worker-heartbeat.json` for the current `SpawnToken` has `rate_limited = false` and has not advanced for at least `stall.grace_seconds` with no newer journal or off-screen pane activity
+- **THEN** tick phase 8.6 journals `run.respawned` with `by = "watchdog"` and `state = "unresponsive"` and closes the pane
+- **AND** a worker with a fresh heartbeat, `rate_limited = true`, a heartbeat stamped with another spawn token, a recent journal event, or recent off-screen pane activity is left running
+
+#### Scenario: Watchdog parks runs after exhausting replacements, at merge/deploy steps, or when pane close stalls
+- **WHEN** a crashed or unresponsive run has already reached `DefaultMaxReplacements` (2) watchdog replacements in the current episode, or is at a merge or deploy step, or its watchdog-ended pane remains open past `workerReplacementGrace` (5 minutes)
+- **THEN** tick phase 8.6 journals `run.exhausted` with `reason = "worker-watchdog"` without replacing the pane so park routes the run to a human
+
+#### Scenario: Watchdog respects disabled thresholds and concurrent reported exits
+- **WHEN** `stall.enabled` is false and `guardrails.dead_worker_grace_seconds` is 0, or the worker journals `worker.failed` or `worker.finished` before the watchdog acts
+- **THEN** tick phase 8.6 performs no replacement and leaves reported exits to phase 9
+
+### Requirement: Bounded ACP worker retry policy with fail-closed error classification
+`worker.ClassifyError` SHALL classify failures as `transient` (`rate_limit`, `overloaded`, `timeout`, `connection`, `startup_eof`) or fail-closed `fatal` (`canceled`, `sandbox_refusal`, `invalid_argv`, `auth`, `config`, `unknown`, mid-run ACP stream close). `Retry` and `RunACPWithRetry` SHALL retry transient errors with capped exponential backoff and equal jitter (default 4 attempts), fail fast on fatal errors with a single-line redacted `*RetryError`, and abort immediately on cancel or signals.
+
+#### Scenario: Transient ACP startup and turn failures retry with capped exponential backoff and recover
+- **WHEN** `Retry` or `RunACPWithRetry` encounters transient failures (`rate_limit`, `overloaded`, `timeout`, `connection`, or `startup_eof` before session progress) and a subsequent attempt within `MaxAttempts` succeeds
+- **THEN** each retry waits a capped exponential backoff delay with equal jitter in `[d/2, d]` and returns exit code `0` and `nil` error on recovery
+
+#### Scenario: Fatal errors and mid-run stream closes fail fast with a single-line redacted diagnostic
+- **WHEN** `ClassifyError`, `Retry`, or `RunACPWithRetry` encounters a fatal error (`auth`, `config`, `invalid_argv`, `sandbox_refusal`, `canceled`, an unrecognized error, or a mid-run ACP event stream close after `event_seq > 0`)
+- **THEN** execution fails immediately on attempt 1 without backoff sleep and returns a `*RetryError` whose `Error()` is a single-line, secret-redacted diagnostic naming the class, category, and attempt count
+
+#### Scenario: Exhausting transient attempts or receiving cancellation/termination signal stops cleanly
+- **WHEN** transient failures persist through `MaxAttempts`, or `ctx` is canceled, or a termination signal arrives on `opts.Signals` during backoff
+- **THEN** exhaustion returns a `*RetryError` reporting `transient/<category>` and `MaxAttempts/MaxAttempts`, context cancellation aborts without further attempts, and a termination signal returns `-int(sig)` immediately
+
 ## MODIFIED Requirements
 
 ### Requirement: Multi-harness worker execution

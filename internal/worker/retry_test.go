@@ -16,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/errs"
 )
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Bounded ACP worker retry policy with fail-closed error classification
 func TestClassifyError(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -145,6 +146,7 @@ func TestClassifyError(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Bounded ACP worker retry policy with fail-closed error classification
 func TestRetryTransientBackoffAndRecovery(t *testing.T) {
 	clk := newFakeClock(time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC))
 	var sleeps []time.Duration
@@ -203,6 +205,7 @@ func TestRetryTransientBackoffAndRecovery(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Bounded ACP worker retry policy with fail-closed error classification
 func TestRetryExhaustsAttemptsAndReportsDiagnostic(t *testing.T) {
 	var sleeps []time.Duration
 	rootErr := errors.New("503 service unavailable: backend overloaded")
@@ -254,6 +257,7 @@ func TestRetryExhaustsAttemptsAndReportsDiagnostic(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Bounded ACP worker retry policy with fail-closed error classification
 func TestRetryFatalFailsFastWithSingleLineDiagnostic(t *testing.T) {
 	sleepCalled := false
 	fatalErr := errors.New("HTTP 401 unauthorized\ntoken Bearer sk-secret1234567890 rejected")
@@ -298,6 +302,7 @@ func TestRetryFatalFailsFastWithSingleLineDiagnostic(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Bounded ACP worker retry policy with fail-closed error classification
 func TestRetryHonorsContextCancellation(t *testing.T) {
 	t.Run("pre-canceled context runs zero attempts", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -342,6 +347,7 @@ func TestRetryHonorsContextCancellation(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Bounded ACP worker retry policy with fail-closed error classification
 func TestRunACPWithRetryTransientRecoveryAndFatalFailFast(t *testing.T) {
 	t.Run("recovers after transient startup EOF and rate-limit turn failure", func(t *testing.T) {
 		clk := newFakeClock(time.Date(2026, 12, 28, 11, 0, 0, 0, time.UTC))

@@ -226,6 +226,7 @@ func TestGenerateExcludesPrivateCandidateEvidence(t *testing.T) {
 
 // Archive tests cover the bundle-completeness combinatorics in memory; this pins
 // the three wiring contracts of gen with one broken required bundle file.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Payload runtime-bundle completeness check and `lotan verify` harness-bundle finding
 func TestGenerateAndCheckRefuseAnIncompleteHarnessBundle(t *testing.T) {
 	b := archive.HarnessBundles[0]
 	name := b.Required[0]

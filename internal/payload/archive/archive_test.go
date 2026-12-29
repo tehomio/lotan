@@ -634,6 +634,7 @@ func bundleFixture() []Entry {
 	return es
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Payload runtime-bundle completeness check and `lotan verify` harness-bundle finding
 func TestHarnessBundleFailsClosed(t *testing.T) {
 	const (
 		piIndex  = ".lotan/harness/pi/extensions/lotan/index.js"
@@ -708,6 +709,7 @@ func TestHarnessBundleFailsClosed(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Payload runtime-bundle completeness check and `lotan verify` harness-bundle finding
 func TestVerifyHarnessBundlesChecksEveryHarness(t *testing.T) {
 	if err := VerifyHarnessBundles(bundleFixture()); err != nil {
 		t.Fatal(err)
