@@ -38,6 +38,8 @@ services:
     volumes:
       - ${WATCHER_CONFIG_FILE:-./watcher.example.toml}:/etc/lotan/watcher.toml:ro
       - ${WATCHER_SECRETS_DIR:-./secrets}:/var/run/lotan-secrets:ro
+      # /var/lib/lotan is pre-created in Dockerfile.watcher-runner owned by 65532:65532
+      # so fresh named volumes inherit non-root ownership for SQLite.
       - watcher-standalone-data:/var/lib/lotan
     restart: unless-stopped
 
