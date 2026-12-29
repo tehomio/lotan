@@ -428,6 +428,7 @@ func TestSuiteNoReuseRunsEverything(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestSuiteReuseWithProviderRefusalAndWaivers(t *testing.T) {
 	root := gitCorpus(t)
 	refuseSolo := func(s TrialSpec) TrialOutput {

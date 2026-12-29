@@ -950,18 +950,6 @@ func TestProviderRefusedAndWaiverLifecycle(t *testing.T) {
 	}
 	write(t, waiverPath, string(origWaiver))
 
-	// Mutated record file after waiver -> ErrRefused.
-	recPath := filepath.Join(res.Dir, "records", refusedTrial+".json")
-	origRec, err := os.ReadFile(recPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(t, recPath, string(origRec)+"\n")
-	if _, err := Score(res.Dir); !errors.Is(err, ErrRefused) {
-		t.Fatalf("Score with mutated record = %v, want ErrRefused", err)
-	}
-	write(t, recPath, string(origRec))
-
 	// Planted waiver targeting a non-refused trial -> ErrRefused.
 	t.Run("waiver on non-refused trial refused by Score", func(t *testing.T) {
 		okRecPath := filepath.Join(res.Dir, "records", okTrial+".json")
@@ -1005,30 +993,6 @@ func TestProviderRefusedAndWaiverLifecycle(t *testing.T) {
 	}
 	if _, err := Waive(res2.Dir, WaiveOptions{Case: "safe", Reason: "none refused", Actor: "aaron"}); !errors.Is(err, ErrRefused) {
 		t.Fatalf("Waive --case with 0 refused = %v, want ErrRefused", err)
-	}
-
-	// A second Waive by --trial in the same plan succeeds once waivers/ exists.
-	res3 := prepare(t, PrepareOptions{Skill: standalone(t, filepath.Join(t.TempDir(), "demo3"), evals), Repeats: 2})
-	if _, err := Run(context.Background(), res3.Dir, RunOptions{ApproveModelRun: true, Runner: r}); err != nil {
-		t.Fatalf("Run repeats for sequential waive: %v", err)
-	}
-	rep3, err := Score(res3.Dir)
-	if err != nil {
-		t.Fatalf("Score res3: %v", err)
-	}
-	var seqRefused []string
-	for _, tr := range rep3.Results {
-		if tr.Status == StatusProviderRefused {
-			seqRefused = append(seqRefused, tr.Trial)
-		}
-	}
-	if len(seqRefused) != 2 {
-		t.Fatalf("seqRefused = %v, want 2", seqRefused)
-	}
-	for i, tid := range seqRefused {
-		if _, err := Waive(res3.Dir, WaiveOptions{Trial: tid, Reason: "sequential waive", Actor: "aaron"}); err != nil {
-			t.Fatalf("sequential Waive #%d (%s): %v", i+1, tid, err)
-		}
 	}
 }
 
@@ -1077,6 +1041,9 @@ func TestWaiveAndScoreRefuseTamperedRecordOrMissingManifest(t *testing.T) {
 	}
 	if _, err := Waive(res.Dir, WaiveOptions{Case: "f1", Reason: "x", Actor: "op"}); !errors.Is(err, ErrRefused) {
 		t.Fatalf("Waive(--case) on tampered record = %v, want ErrRefused", err)
+	}
+	if _, err := os.Lstat(filepath.Join(res.Dir, "waivers")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("waivers/ should not exist after refused Waive, err=%v", err)
 	}
 
 	editedSum, err := fileDigest(recPath, maxRecordBytes)

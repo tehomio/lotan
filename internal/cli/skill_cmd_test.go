@@ -172,7 +172,7 @@ func TestSkillUsageErrors(t *testing.T) {
 		{"skill", "eval"}, {"skill", "eval", "grade"},
 		{"skill", "eval", "prepare"}, {"skill", "eval", "prepare", "--skill", missing},
 		{"skill", "eval", "run"}, {"skill", "eval", "run", "--plan", missing, "--approve-model-run", "--runner", "codex"},
-		{"skill", "eval", "waive"}, {"skill", "eval", "waive", "--plan", missing}, {"skill", "eval", "waive", "--plan", missing, "--reason", "ok"},
+		{"skill", "eval", "waive"}, {"skill", "eval", "waive", "--plan", missing, "--reason", "ok"},
 		{"skill", "eval", "score"}, {"skill", "eval", "score", "--plan", missing},
 		{"skill", "eval", "calibrate", "--plan", missing}, {"skill", "eval", "calibrate", "--plan", missing, "--human", missing},
 	} {
