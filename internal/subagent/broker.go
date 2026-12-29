@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,6 +67,11 @@ const (
 	EnvSpawnBudget = "LOTAN_SPAWN_BUDGET_SECONDS"
 	// EnvUsageFile optionally overrides the usage snapshot path.
 	EnvUsageFile = "LOTAN_USAGE_FILE"
+	// EnvSubagentConfig carries the host-resolved subagent broker settings
+	// ([antigravity] claude_review_order and [usage] stale_after_seconds) projected
+	// into a worker pane because a sandbox masks ~/.lotan and never re-exposes any
+	// config.toml. Its value is the JSON object ConfigEnvValue renders.
+	EnvSubagentConfig = "LOTAN_SUBAGENT_CONFIG"
 
 	reasonQuotaHalted    = "quota-halted"
 	reasonRateLimited    = "rate-limited"
@@ -115,17 +121,18 @@ type Request struct {
 	NoCrossFamily bool
 	Timeout       time.Duration
 
-	LoadOptions       tiers.LoadOptions
-	RepoKey           string
-	ClaudeReviewOrder []string
-	StaleAfter        time.Duration
-	HomeDir           string
-	LotanHome         string
-	UsageFile         string
-	AgyGeminiDir      string
-	AgyAppDataDir     string
-	AgyBinary         string
-	PiBinary          string
+	LoadOptions            tiers.LoadOptions
+	TolerateUnreadableHome bool
+	RepoKey                string
+	ClaudeReviewOrder      []string
+	StaleAfter             time.Duration
+	HomeDir                string
+	LotanHome              string
+	UsageFile              string
+	AgyGeminiDir           string
+	AgyAppDataDir          string
+	AgyBinary              string
+	PiBinary               string
 
 	LookPath func(string) (string, error)
 	Runner   Runner
@@ -160,6 +167,74 @@ type Result struct {
 	Output          string    `json:"output"`
 }
 
+// EnvConfig holds the host-resolved broker settings projected into a worker
+// pane via EnvSubagentConfig when a sandbox hides ~/.lotan and its config.toml
+// layers.
+type EnvConfig struct {
+	ClaudeReviewOrder []string `json:"claude_review_order"`
+	StaleAfterSeconds float64  `json:"stale_after_seconds"`
+}
+
+// ConfigEnvValue renders order and staleAfterSeconds as the EnvSubagentConfig
+// value the worker launcher exports. Invalid orders or non-finite staleness
+// return "" so the launcher never exports a malformed value; negative staleness
+// clamps to 0 to match [usage] stale_after_seconds.
+func ConfigEnvValue(order []string, staleAfterSeconds float64) string {
+	if !validClaudeReviewOrder(order) || math.IsNaN(staleAfterSeconds) || math.IsInf(staleAfterSeconds, 0) {
+		return ""
+	}
+	if staleAfterSeconds < 0 {
+		staleAfterSeconds = 0
+	}
+	data, err := json.Marshal(EnvConfig{
+		ClaudeReviewOrder: order,
+		StaleAfterSeconds: staleAfterSeconds,
+	})
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+// ParseConfigEnv decodes and validates an EnvSubagentConfig JSON value.
+// The error message never echoes any part of raw.
+func ParseConfigEnv(raw string) (EnvConfig, error) {
+	const refused = `not a valid {"claude_review_order":[...],"stale_after_seconds":<seconds>} object`
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var cfg EnvConfig
+	if err := dec.Decode(&cfg); err != nil {
+		return EnvConfig{}, errors.New(refused)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return EnvConfig{}, errors.New(refused)
+	}
+	if !validClaudeReviewOrder(cfg.ClaudeReviewOrder) ||
+		math.IsNaN(cfg.StaleAfterSeconds) || math.IsInf(cfg.StaleAfterSeconds, 0) ||
+		cfg.StaleAfterSeconds < 0 {
+		return EnvConfig{}, errors.New(refused)
+	}
+	return cfg, nil
+}
+
+func validClaudeReviewOrder(order []string) bool {
+	if len(order) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(order))
+	for _, b := range order {
+		if b != config.ClaudeReviewAgy && b != config.ClaudeReviewPi {
+			return false
+		}
+		if seen[b] {
+			return false
+		}
+		seen[b] = true
+	}
+	return true
+}
+
 type personaMeta struct {
 	Role         string
 	Tools        string
@@ -175,7 +250,8 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		return Result{}, err
 	}
 	loadOpts := req.LoadOptions
-	ladder, droppedHome, err := loadLadderWithSandboxFallback(loadOpts)
+	tolerateUnreadableHome := req.TolerateUnreadableHome || os.Getenv(assetroots.EnvAssetsRoot) != ""
+	ladder, droppedHome, err := loadLadderWithSandboxFallback(loadOpts, tolerateUnreadableHome)
 	if err != nil {
 		return Result{}, err
 	}
@@ -187,7 +263,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		return Result{}, fmt.Errorf("%w: unknown persona %q", ErrUsage, req.Persona)
 	}
 
-	meta, err := loadPersonaMeta(loadOpts, ladder, req.Persona)
+	meta, err := loadPersonaMeta(loadOpts, ladder, req.Persona, tolerateUnreadableHome)
 	if err != nil {
 		return Result{}, err
 	}
@@ -271,7 +347,7 @@ func validateRequestBasic(req Request) error {
 	return nil
 }
 
-func loadLadderWithSandboxFallback(opts tiers.LoadOptions) (*tiers.Ladder, bool, error) {
+func loadLadderWithSandboxFallback(opts tiers.LoadOptions, tolerateUnreadableHome bool) (*tiers.Ladder, bool, error) {
 	load := func(o tiers.LoadOptions) (*tiers.Ladder, error) {
 		ladder, err := tiers.LoadLayered(o)
 		if err != nil {
@@ -286,7 +362,7 @@ func loadLadderWithSandboxFallback(opts tiers.LoadOptions) (*tiers.Ladder, bool,
 		return ladder, nil
 	}
 	ladder, err := load(opts)
-	if err != nil && os.Getenv(assetroots.EnvAssetsRoot) != "" && errors.Is(err, fs.ErrPermission) {
+	if err != nil && tolerateUnreadableHome && errors.Is(err, fs.ErrPermission) {
 		opts.GlobalDir, opts.RepoHomeDir = "", ""
 		ladder, err = load(opts)
 		return ladder, true, err
@@ -294,7 +370,7 @@ func loadLadderWithSandboxFallback(opts tiers.LoadOptions) (*tiers.Ladder, bool,
 	return ladder, false, err
 }
 
-func loadPersonaMeta(opts tiers.LoadOptions, ladder *tiers.Ladder, persona string) (personaMeta, error) {
+func loadPersonaMeta(opts tiers.LoadOptions, ladder *tiers.Ladder, persona string, tolerateUnreadableHome bool) (personaMeta, error) {
 	meta := personaMeta{}
 	coreRoot := opts.CoreRoot
 	if coreRoot == "" {
@@ -333,7 +409,7 @@ func loadPersonaMeta(opts tiers.LoadOptions, ladder *tiers.Ladder, persona strin
 
 	if opts.GlobalDir != "" || opts.RepoHomeDir != "" {
 		ovl, err := overlay.LoadLayered(overlay.UserLayers(opts.GlobalDir, opts.RepoHomeDir), overlay.CoreIndex{})
-		if err != nil && (os.Getenv(assetroots.EnvAssetsRoot) == "" || !errors.Is(err, fs.ErrPermission)) {
+		if err != nil && (!tolerateUnreadableHome || !errors.Is(err, fs.ErrPermission)) {
 			return personaMeta{}, err
 		}
 		for _, asset := range ovl.Assets {

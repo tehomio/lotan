@@ -54,6 +54,7 @@ import (
 	"github.com/tehomio/lotan/internal/journal"
 	"github.com/tehomio/lotan/internal/sandbox"
 	"github.com/tehomio/lotan/internal/store"
+	"github.com/tehomio/lotan/internal/subagent"
 	"github.com/tehomio/lotan/internal/telemetry"
 	"github.com/tehomio/lotan/internal/tiers"
 	"github.com/tehomio/lotan/internal/worker"
@@ -430,10 +431,12 @@ func isLoopbackTrackerHost(host string) bool {
 // tracker (assetroots.Roots.WorkerEnv: LOTAN_ASSETS_ROOT, LOTAN_RENDERED_ROOT,
 // LOTAN_TRACKER_DIR, LOTAN_OPENSPEC_ROOT and an externalized BEADS_DIR), each
 // layer winning over a key of the same name below it, and last, in every
-// scope, config.EnvTrackerIdentity: the tracker shape, host and port this
-// launcher resolved from the user layers, which a sandboxed pane cannot read.
-// It is always written (empty when the identity is invalid) so neither
-// [worker.env] nor an inherited ambient value can stand in for the launcher's.
+// scope, config.EnvTrackerIdentity and subagent.EnvSubagentConfig: the tracker
+// shape, host and port and the subagent broker's [antigravity]
+// claude_review_order / [usage] stale_after_seconds this launcher resolved
+// from the user layers, which a sandboxed pane cannot read. Both are always
+// written (empty when invalid/unset) so neither [worker.env] nor an inherited
+// ambient value can stand in for the launcher's.
 func workerExtraEnv(cfg config.Config, harnessName string, records []events.Event) map[string]string {
 	roots, err := assetroots.Load(cfg)
 	stealth := roots.WorkerEnv()
@@ -441,13 +444,17 @@ func workerExtraEnv(cfg config.Config, harnessName string, records []events.Even
 		stealth = nil
 	}
 	harnessEnv := workerHarnessEnv(cfg, harnessName, roots, records)
-	env := make(map[string]string, len(harnessEnv)+len(cfg.Worker.Env)+len(stealth)+1)
+	env := make(map[string]string, len(harnessEnv)+len(cfg.Worker.Env)+len(stealth)+2)
 	maps.Copy(env, cfg.Worker.Env)
 	maps.Copy(env, harnessEnv)
 	maps.Copy(env, stealth)
 	env[config.EnvTrackerIdentity] = ""
 	if id, ok := cfg.Tracker.Identity(); ok {
 		env[config.EnvTrackerIdentity] = config.TrackerIdentityEnvValue(id)
+	}
+	env[subagent.EnvSubagentConfig] = ""
+	if len(cfg.Antigravity.ClaudeReviewOrder) > 0 {
+		env[subagent.EnvSubagentConfig] = subagent.ConfigEnvValue(cfg.Antigravity.ClaudeReviewOrder, cfg.Usage.StaleAfterSeconds)
 	}
 	return env
 }
