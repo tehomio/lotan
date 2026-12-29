@@ -1,5 +1,5 @@
 // In-memory exporters for adapter tests.
-import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace-base";
+import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace";
 import {
   AggregationTemporality,
   DataPointType,

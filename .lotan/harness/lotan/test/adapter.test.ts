@@ -5,7 +5,7 @@ import { appendFileSync, chmodSync, mkdtempSync, readdirSync, readFileSync, writ
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SpanStatusCode, type Attributes } from "@opentelemetry/api";
-import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
+import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace";
 import type { ResourceMetrics } from "@opentelemetry/sdk-metrics";
 import register from "../src/adapter.ts";
 import type { HarnessApi, HarnessContext } from "../src/adapter.ts";

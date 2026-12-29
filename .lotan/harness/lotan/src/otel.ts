@@ -29,6 +29,7 @@ import {
   ValueType,
   type Attributes,
   type Context,
+  type Logger,
   type Meter,
   type Span,
   type Tracer,
@@ -36,16 +37,15 @@ import {
   type Histogram,
   type ObservableGauge,
 } from "@opentelemetry/api";
-import type { Logger } from "@opentelemetry/api-logs";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import {
   BatchSpanProcessor,
-  BasicTracerProvider,
   SimpleSpanProcessor,
+  TracerProvider,
   type IdGenerator,
   type SpanExporter,
   type SpanProcessor,
-} from "@opentelemetry/sdk-trace-base";
+} from "@opentelemetry/sdk-trace";
 import {
   AggregationTemporality,
   InstrumentType,
@@ -221,7 +221,7 @@ function logExporterFor(o: ProviderOptions): LogRecordExporter {
 function spanProcessorsFor(o: ProviderOptions): SpanProcessor[] {
   if (!o.signals.traces) return [];
   const exporter = o.test ? o.test.spanExporter : spanExporterFor(o);
-  return [o.test ? new SimpleSpanProcessor(exporter) : new BatchSpanProcessor(exporter)];
+  return [o.test ? new SimpleSpanProcessor({ exporter }) : new BatchSpanProcessor({ exporter })];
 }
 
 function metricReaderFor(o: ProviderOptions): PeriodicExportingMetricReader | undefined {
@@ -245,14 +245,10 @@ export function createProviders(o: ProviderOptions): Providers {
   const traceResource = resourceFromAttributes(mergeConfiguredAttributes(o.traceResource, add, set));
   const metricResource = resourceFromAttributes(mergeConfiguredAttributes(o.metricResource, add, set));
   const test = o.test;
-  // forceFlushTimeoutMillis bounds the SDK's own per-processor flush timer. It defaults to 30s and the
-  // timer is NOT unref'd, so a hung exporter kept the process (and every `node --test` file that
-  // exercises one) alive for 30s after withBudget had already given up on it.
-  const tracerProvider = new BasicTracerProvider({
+  const tracerProvider = new TracerProvider({
     resource: traceResource,
     spanProcessors: spanProcessorsFor(o),
     ...(o.idGenerator && { idGenerator: o.idGenerator }),
-    forceFlushTimeoutMillis: EXPORT_TIMEOUT_MS,
   });
   const reader = metricReaderFor(o);
   const meterProvider = new MeterProvider({
