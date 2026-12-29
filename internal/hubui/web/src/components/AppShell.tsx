@@ -402,7 +402,7 @@ function SidebarContent({
             active={path.startsWith("/supervisors")}
             collapsed={collapsed}
             badge={pending}
-            badgeLabel={pending === 1 ? "sev1 escalation needs you" : "sev1 escalations need you"}
+            badgeLabel={pending === 1 ? "escalation needs you" : "escalations need you"}
           />
           <NavItem to="/terminals" label="Terminals" icon={SquareTerminal} active={path.startsWith("/terminals")} collapsed={collapsed} />
           <NavItem to="/tokens" label="Tokens" icon={KeyRound} active={path === "/tokens"} collapsed={collapsed} />

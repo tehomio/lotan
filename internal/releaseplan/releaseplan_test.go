@@ -266,9 +266,9 @@ func TestNewReadinessGateOpensOnlyForSatisfiedAttestation(t *testing.T) {
 }
 
 func TestParseReadiness(t *testing.T) {
-	good := `{"schema":"lotan.release.readiness/v1","head_sha":"abc","rc_tag":"v1.0.0-rc.1.abc","cycle":1,"layer1":"passed","layer2":"passed","golden_tier_a":"passed","golden_tier_b":"skipped","verdict":"passed"}`
+	good := `{"schema":"lotan.release.readiness/v1","head_sha":"abc","rc_tag":"v1.0.0-rc.1.abc","cycle":1,"layer1":"passed","layer2":"passed","golden_tier_a":"passed","golden_tier_b":"skipped","database_rollback":"proven","workflow_run_id":98765,"verdict":"passed"}`
 	r, err := ParseReadiness([]byte(good))
-	if err != nil || r.HeadSHA != "abc" || r.Verdict != StatusPassed {
+	if err != nil || r.HeadSHA != "abc" || r.Verdict != StatusPassed || r.DatabaseRollback != "proven" || r.WorkflowRunID != 98765 {
 		t.Fatalf("ParseReadiness = %+v, %v", r, err)
 	}
 	for name, bad := range map[string]string{
@@ -281,6 +281,140 @@ func TestParseReadiness(t *testing.T) {
 		if _, err := ParseReadiness([]byte(bad)); err == nil {
 			t.Errorf("%s: ParseReadiness succeeded, want refusal", name)
 		}
+	}
+}
+
+func TestParseSandboxReport(t *testing.T) {
+	raw := `{
+		"schema": "lotan.release.sandbox/v1",
+		"rc_version": "0.27.4-rc.1.abcdef12",
+		"head_sha": "abcdef1234567890abcdef1234567890abcdef12",
+		"prev_version": "0.27.3",
+		"complete": true,
+		"verdict": "passed",
+		"database_rollback": "proven",
+		"elapsed_s": 142,
+		"budget_s": 900,
+		"stages": [
+			{"name": "build", "status": "passed", "duration_ms": 12000, "detail": ""},
+			{"name": "golden_tier_a", "status": "passed", "duration_ms": 45000, "detail": "ok"},
+			{"name": "pg_downgrade", "status": "passed", "duration_ms": 8000, "detail": ""}
+		]
+	}`
+	rep, err := ParseSandboxReport([]byte(raw))
+	if err != nil {
+		t.Fatalf("ParseSandboxReport: %v", err)
+	}
+	if rep.RCTag != "v0.27.4-rc.1.abcdef12" || rep.DatabaseRollback != "proven" || rep.GoldenTierA != "passed" || rep.ElapsedS != 142 {
+		t.Fatalf("ParseSandboxReport = %+v", rep)
+	}
+
+	// Non-"proven" database_rollback normalizes to "unproven"; already v-prefixed rc_version does not double-prefix.
+	unproven := strings.Replace(strings.Replace(raw, `"proven"`, `"skipped"`, 1), `"0.27.4-rc.1.abcdef12"`, `"v0.27.4-rc.1.abcdef12"`, 1)
+	rep2, err := ParseSandboxReport([]byte(unproven))
+	if err != nil || rep2.DatabaseRollback != "unproven" || rep2.RCTag != "v0.27.4-rc.1.abcdef12" {
+		t.Fatalf("unproven ParseSandboxReport = %+v, %v", rep2, err)
+	}
+
+	for name, bad := range map[string]string{
+		"bad schema":  strings.Replace(raw, "sandbox/v1", "sandbox/v2", 1),
+		"missing sha": strings.Replace(raw, `"abcdef1234567890abcdef1234567890abcdef12"`, `"  "`, 1),
+		"bad verdict": strings.Replace(raw, `"verdict": "passed"`, `"verdict": "unknown"`, 1),
+		"bad json":    "{not-json",
+	} {
+		if _, err := ParseSandboxReport([]byte(bad)); err == nil {
+			t.Errorf("%s: ParseSandboxReport succeeded, want error", name)
+		}
+	}
+}
+
+func TestNewBaseReadinessGate(t *testing.T) {
+	const (
+		baseSHA = "1111111111111111111111111111111111111111"
+		prHead  = "2222222222222222222222222222222222222222"
+		other   = "3333333333333333333333333333333333333333"
+	)
+	pass := &Qualification{HeadSHA: baseSHA, Status: StatusPassed}
+	rp := releasetrain.ClassReleaseMinor
+
+	g := NewBaseReadinessGate(pass, prHead, baseSHA, false, false)
+	if ok, why := releasetrain.CheckReadiness(g, rp, prHead); !ok {
+		t.Fatalf("CheckReadiness(prHead) = %v, %q, want ok", ok, why)
+	}
+	// Gate is pinned to prHead, not baseSHA or any other head.
+	if ok, why := releasetrain.CheckReadiness(g, rp, baseSHA); ok || why != releasetrain.ReasonRCQualificationRequired {
+		t.Fatalf("CheckReadiness(baseSHA) = %v, %q, want rc-qualification-required", ok, why)
+	}
+	for name, bad := range map[string]*releasetrain.ReadinessGate{
+		"nil qual":           NewBaseReadinessGate(nil, prHead, baseSHA, false, false),
+		"empty prHead":       NewBaseReadinessGate(pass, "", baseSHA, false, false),
+		"unmatched baseSHA":  NewBaseReadinessGate(pass, prHead, other, false, false),
+		"unauthorized waive": NewBaseReadinessGate(&Qualification{HeadSHA: baseSHA, Status: StatusWaived, WaiverRole: "supervisor", WaiverReason: "x"}, prHead, baseSHA, false, false),
+	} {
+		if ok, why := releasetrain.CheckReadiness(bad, rp, prHead); ok || why != releasetrain.ReasonRCQualificationRequired {
+			t.Errorf("%s: CheckReadiness = %v, %q, want rc-qualification-required", name, ok, why)
+		}
+	}
+}
+
+func TestReleasePRChangesOnlyManifestAndChangelog(t *testing.T) {
+	rootCustom := []byte(`{"packages":{".":{"changelog-path":"docs/CHANGELOG.md","extra-files":["version.txt"]}}}`)
+	topLevelCL := []byte(`{"changelog-path":"CHANGES.md","packages":{".":{}}}`)
+	monorepo := []byte(`{
+		"packages": {
+			"services/api": {"component": "api", "changelog-path": "HISTORY.md"},
+			"packages/web": {"package-name": "@acme/web"}
+		}
+	}`)
+	traversal := []byte(`{"packages":{".":{"changelog-path":"../CHANGELOG.md"}}}`)
+	absCL := []byte(`{"packages":{".":{"changelog-path":"/CHANGELOG.md"}}}`)
+	configAsCL := []byte(`{"packages":{".":{"changelog-path":"release-please-config.json"}}}`)
+
+	accept := []struct {
+		name      string
+		files     []string
+		cfg       []byte
+		cfgFound  bool
+		component string
+	}{
+		{"no config root default", []string{".release-please-manifest.json", "CHANGELOG.md"}, nil, false, ""},
+		{"root custom changelog", []string{".release-please-manifest.json", "docs/CHANGELOG.md"}, rootCustom, true, ""},
+		{"top-level changelog fallback", []string{".release-please-manifest.json", "CHANGES.md"}, topLevelCL, true, ""},
+		{"monorepo explicit component", []string{".release-please-manifest.json", "services/api/HISTORY.md"}, monorepo, true, "api"},
+		{"monorepo scoped package-name", []string{".release-please-manifest.json", "packages/web/CHANGELOG.md"}, monorepo, true, "web"},
+	}
+	for _, tc := range accept {
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			if ok, why := ReleasePRChangesOnlyManifestAndChangelog(tc.files, tc.cfg, tc.cfgFound, tc.component); !ok {
+				t.Fatalf("got ok=false (%q), want true", why)
+			}
+		})
+	}
+
+	reject := []struct {
+		name      string
+		files     []string
+		cfg       []byte
+		cfgFound  bool
+		component string
+	}{
+		{"empty file list", nil, nil, false, ""},
+		{"extra file go.mod", []string{".release-please-manifest.json", "CHANGELOG.md", "go.mod"}, nil, false, ""},
+		{"extra-files never allowed", []string{".release-please-manifest.json", "docs/CHANGELOG.md", "version.txt"}, rootCustom, true, ""},
+		{"release-please-config.json never allowed", []string{".release-please-manifest.json", "CHANGELOG.md", "release-please-config.json"}, nil, false, ""},
+		{"component without config", []string{".release-please-manifest.json", "CHANGELOG.md"}, nil, false, "api"},
+		{"unknown component", []string{".release-please-manifest.json", "CHANGELOG.md"}, monorepo, true, "missing"},
+		{"malformed config", []string{".release-please-manifest.json", "CHANGELOG.md"}, []byte("{bad"), true, ""},
+		{"traversal in changelog-path", []string{".release-please-manifest.json", "CHANGELOG.md"}, traversal, true, ""},
+		{"leading slash in changelog-path", []string{".release-please-manifest.json", "CHANGELOG.md"}, absCL, true, ""},
+		{"config file as changelog-path", []string{".release-please-manifest.json", "release-please-config.json"}, configAsCL, true, ""},
+	}
+	for _, tc := range reject {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			if ok, _ := ReleasePRChangesOnlyManifestAndChangelog(tc.files, tc.cfg, tc.cfgFound, tc.component); ok {
+				t.Fatalf("got ok=true, want fail-closed false")
+			}
+		})
 	}
 }
 

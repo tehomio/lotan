@@ -52,6 +52,11 @@ type MergeRequest struct {
 	// HeadRef is the pull request's head branch; it identifies Release Please
 	// PRs (releasetrain.IsReleasePleasePR).
 	HeadRef string
+	// BaseRef and BaseSHA optionally identify the pull request's target branch
+	// and base commit SHA (used by release-pipeline base-commit qualification
+	// verification).
+	BaseRef string
+	BaseSHA string
 
 	// HumanOverride marks a direct admin merge of one held pull request: only a
 	// release hold blocks it. The caller enforces the admin role and

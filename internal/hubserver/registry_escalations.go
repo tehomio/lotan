@@ -6,6 +6,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 // EscalationCheckGrace is how long a new or worsened sev1 escalation waits for
@@ -23,8 +24,9 @@ const (
 )
 
 // needsYouCandidate reports whether e is a needs-you candidate before the
-// check: needs_decision (or the legacy empty disposition), sev1 (or the empty
-// severity of an older runner, counted fail safe), and not answered.
+// check: needs_decision (or the legacy empty disposition), and either sev1 (or
+// the empty severity of an older runner, counted fail safe) or an owner-only
+// decision (supervisorflows.IsOwnerDecisionKind), and not answered.
 func needsYouCandidate(e *hubpb.SupervisorEscalation) bool {
 	switch e.GetDisposition() {
 	case "", escDispNeedsDecision:
@@ -35,7 +37,7 @@ func needsYouCandidate(e *hubpb.SupervisorEscalation) bool {
 	case "", escSeveritySev1:
 		return true
 	}
-	return false
+	return supervisorflows.IsOwnerDecisionKind(e.GetFlow(), e.GetKind(), e.GetSuggestedAction())
 }
 
 // SetOnNewSev1 sets the hook told of every new or worsened needs-you candidate

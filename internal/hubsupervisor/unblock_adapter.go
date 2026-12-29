@@ -18,6 +18,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/drainstatus"
+	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
@@ -421,9 +422,13 @@ func (s *ServerUnblockSource) Clients(ctx context.Context) ([]supervisorflows.Un
 					if id != repo.HubRepoID {
 						continue
 					}
+					kept := out[i].Parked[:0]
 					for j := range out[i].Parked {
-						v.enrich(ctx, &out[i].Parked[j])
+						if v.enrich(ctx, &out[i].Parked[j]) {
+							kept = append(kept, out[i].Parked[j])
+						}
 					}
+					out[i].Parked = kept
 				}
 				blocked, parked, wedged, err := v.drained(ctx)
 				// An unreadable open-PR list leaves PR states unknown; the
@@ -510,7 +515,7 @@ func (s *ServerUnblockSource) liveClient(ctx context.Context, ci *hubpb.ClientIn
 				if d.GetDone() {
 					continue
 				}
-				if d.GetWedged() && d.GetId() != "" {
+				if d.GetWedged() && d.GetId() != "" && d.GetKind() != string(drains.KindBead) {
 					c.WedgedEpics = append(c.WedgedEpics, supervisorflows.UnblockWedgedEpic{
 						Epic:       d.GetId(),
 						Reason:     d.GetWedgedReason(),
@@ -776,24 +781,25 @@ func (v *unblockRepoView) splitBlockers(rec beads.Record) (open, closed []string
 }
 
 // enrich fills a live client's parked run from the tracker: labels,
-// blockers and the pull requests its reason and notes name. An unreadable
-// bead, or one closed or no longer parked (the unblock verb refuses both),
-// is left without prerequisites, which never wakes.
-func (v *unblockRepoView) enrich(ctx context.Context, p *supervisorflows.UnblockParked) {
+// blockers and the pull requests its reason and notes name. It returns false
+// when the bead is unreadable, closed, or no longer parked, so the caller
+// drops it instead of surfacing a stale wake.
+func (v *unblockRepoView) enrich(ctx context.Context, p *supervisorflows.UnblockParked) bool {
 	if v.readTracker() != nil {
-		return
+		return false
 	}
 	rec, err := v.tracker.Show(p.Bead)
 	if err != nil {
 		v.s.log().Debug("unblock: reading parked bead", "repo", v.repo.HubRepoID, "bead", p.Bead, "err", err)
-		return
+		return false
 	}
 	p.Labels = slices.Clone(rec.Labels)
 	if !parkedRecord(rec) {
-		return
+		return false
 	}
 	p.OpenBlockers, p.ClosedBlockers = v.splitBlockers(rec)
 	p.PRs = v.prRefs(ctx, p.Reason, rec.Notes)
+	return true
 }
 
 // parkedRecord reports whether rec will not re-dispatch by itself: status
@@ -826,7 +832,7 @@ func hubWedgedEpics(drainRows []hubstore.Drain, cli beads.Client) ([]supervisorf
 	}
 	var out []supervisorflows.UnblockWedgedEpic
 	for _, e := range report.Entries {
-		if !e.Wedged {
+		if !e.Wedged || e.Kind == string(drains.KindBead) {
 			continue
 		}
 		out = append(out, supervisorflows.UnblockWedgedEpic{
@@ -899,7 +905,11 @@ func (v *unblockRepoView) drained(ctx context.Context) ([]supervisorflows.Unbloc
 			}
 			if parkedRecord(rec) && !parkedSeen[bead] {
 				parkedSeen[bead] = true
-				p := supervisorflows.UnblockParked{Bead: bead, Labels: slices.Clone(rec.Labels)}
+				p := supervisorflows.UnblockParked{
+					Bead:   bead,
+					Reason: parkedLeaseReason(rec.Notes),
+					Labels: slices.Clone(rec.Labels),
+				}
 				p.OpenBlockers, p.ClosedBlockers = v.splitBlockers(rec)
 				p.PRs = v.prRefs(ctx, rec.Notes)
 				parked = append(parked, p)
@@ -922,4 +932,24 @@ func (v *unblockRepoView) drained(ctx context.Context) ([]supervisorflows.Unbloc
 		}
 	}
 	return out, parked, wedged, werr
+}
+
+// parkedLeaseReason extracts the reason from the latest
+// "[hub-lease-parked] ... parked: <reason>" line in notes, or "" if none.
+func parkedLeaseReason(notes string) string {
+	var latest string
+	for _, line := range strings.Split(notes, "\n") {
+		_, afterTag, ok := strings.Cut(line, hubdispatch.NoteLeaseParked)
+		if !ok {
+			continue
+		}
+		_, afterParked, ok := strings.Cut(afterTag, "parked:")
+		if !ok {
+			continue
+		}
+		if reason := strings.TrimSpace(afterParked); reason != "" {
+			latest = reason
+		}
+	}
+	return latest
 }

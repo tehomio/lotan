@@ -1,10 +1,12 @@
 package hubdispatch
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 func linux() *hubpb.WorkerCapabilities {
@@ -993,4 +996,133 @@ func TestMinimumClientVersionExemptsReleaseFixConflictAndReviewBeads(t *testing.
 			t.Fatalf("older worker leases = %v, want exempt release bead %s", got, id)
 		}
 	}
+}
+
+func TestLeaseReportParkedEmitsParkedNeedsHumanWake(t *testing.T) {
+	t.Run("no open blockers emits immediate parked-needs-human wake matching UnblockFlow key", func(t *testing.T) {
+		var mu sync.Mutex
+		var wakes []supervisorflows.WakeException
+		h := newHarnessWith(t, DefaultReposConfig(), func(o *Options) {
+			o.Acceptance = &AcceptanceHooks{
+				EmitWake: func(_ context.Context, e supervisorflows.WakeException) {
+					mu.Lock()
+					wakes = append(wakes, e)
+					mu.Unlock()
+				},
+			}
+		})
+		bead := beads.Bead("b-parked", "needs human choice", beads.WithLabels([]string{"needs-human"}))
+		ready(h, bead)
+		h.tracker.Records["b-parked"] = bead
+		h.repoWithDrains(hubstore.Drain{BeadID: "b-parked"})
+		sess := h.connect("w", 1, linux())
+		h.tick()
+		l := h.leases("w")[0]
+		h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: l.GetLeaseId(), FencingToken: 1, Accepted: true})
+
+		h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{
+			LeaseId: l.GetLeaseId(), FencingToken: 1, Outcome: OutcomeParked, Reason: "needs human decision",
+		})
+
+		if st := h.lease(l.GetLeaseId()).State; st != hubstore.LeaseReleased {
+			t.Fatalf("lease state = %s, want released", st)
+		}
+		mu.Lock()
+		got := slices.Clone(wakes)
+		mu.Unlock()
+		if len(got) != 1 {
+			t.Fatalf("emitted wakes = %+v, want 1 parked-needs-human wake", got)
+		}
+		want := supervisorflows.ParkedNeedsHumanWake("hub:"+testRepo, testRepo, supervisorflows.UnblockParked{
+			Bead:   "b-parked",
+			Reason: "needs human decision",
+			Labels: []string{"needs-human"},
+		})
+		w := got[0]
+		if w.Flow != supervisorflows.UnblockFlowName || w.Kind != supervisorflows.WakeParkedNeedsHuman || w.Severity != supervisorflows.WakeEscalate {
+			t.Fatalf("wake identity = (%q, %q, %q), want (%q, %q, %q)", w.Flow, w.Kind, w.Severity, supervisorflows.UnblockFlowName, supervisorflows.WakeParkedNeedsHuman, supervisorflows.WakeEscalate)
+		}
+		if w.DedupKey != want.DedupKey {
+			t.Fatalf("wake DedupKey = %q, want %q (matching UnblockFlow)", w.DedupKey, want.DedupKey)
+		}
+		if w.Repo != testRepo || w.Target != "b-parked" {
+			t.Fatalf("wake repo/target = (%q, %q), want (%q, %q)", w.Repo, w.Target, testRepo, "b-parked")
+		}
+		if !strings.Contains(w.Summary, "needs human decision") {
+			t.Fatalf("wake Summary = %q, want park reason", w.Summary)
+		}
+		if w.Facts["client"] != "hub:"+testRepo || w.Facts["bead"] != "b-parked" || w.Facts["reason"] != "needs human decision" || w.Facts["worker_client"] != "w" {
+			t.Fatalf("wake Facts = %#v, want client/bead/reason/worker_client", w.Facts)
+		}
+	})
+
+	t.Run("bead with open blocking dependency emits no wake", func(t *testing.T) {
+		var mu sync.Mutex
+		var wakes []supervisorflows.WakeException
+		h := newHarnessWith(t, DefaultReposConfig(), func(o *Options) {
+			o.Acceptance = &AcceptanceHooks{
+				EmitWake: func(_ context.Context, e supervisorflows.WakeException) {
+					mu.Lock()
+					wakes = append(wakes, e)
+					mu.Unlock()
+				},
+			}
+		})
+		bead := beads.Bead("b-blocked", "waiting on dep")
+		ready(h, bead)
+		h.tracker.Records["b-blocked"] = bead
+		h.repoWithDrains(hubstore.Drain{BeadID: "b-blocked"})
+		sess := h.connect("w", 1, linux())
+		h.tick()
+		l := h.leases("w")[0]
+		h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: l.GetLeaseId(), FencingToken: 1, Accepted: true})
+
+		// Worker added an open blocking dependency before parking the lease.
+		h.tracker.BlockersByBead["b-blocked"] = []string{"b-upstream"}
+		h.tracker.Statuses["b-upstream"] = beads.StatusOpen
+
+		h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{
+			LeaseId: l.GetLeaseId(), FencingToken: 1, Outcome: OutcomeParked, Reason: "blocked on b-upstream",
+		})
+
+		mu.Lock()
+		got := slices.Clone(wakes)
+		mu.Unlock()
+		if len(got) != 0 {
+			t.Fatalf("emitted wakes = %+v, want none when bead has an open blocker", got)
+		}
+	})
+
+	t.Run("reason referencing a PR emits no wake", func(t *testing.T) {
+		var mu sync.Mutex
+		var wakes []supervisorflows.WakeException
+		h := newHarnessWith(t, DefaultReposConfig(), func(o *Options) {
+			o.Acceptance = &AcceptanceHooks{
+				EmitWake: func(_ context.Context, e supervisorflows.WakeException) {
+					mu.Lock()
+					wakes = append(wakes, e)
+					mu.Unlock()
+				},
+			}
+		})
+		bead := beads.Bead("b-pr", "waiting on pull request")
+		ready(h, bead)
+		h.tracker.Records["b-pr"] = bead
+		h.repoWithDrains(hubstore.Drain{BeadID: "b-pr"})
+		sess := h.connect("w", 1, linux())
+		h.tick()
+		l := h.leases("w")[0]
+		h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: l.GetLeaseId(), FencingToken: 1, Accepted: true})
+
+		h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{
+			LeaseId: l.GetLeaseId(), FencingToken: 1, Outcome: OutcomeParked, Reason: "awaiting PR #12",
+		})
+
+		mu.Lock()
+		got := slices.Clone(wakes)
+		mu.Unlock()
+		if len(got) != 0 {
+			t.Fatalf("emitted wakes = %+v, want none when park reason references a PR", got)
+		}
+	})
 }

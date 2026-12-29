@@ -302,4 +302,42 @@ describe("Releases tab running release", () => {
     expect(within(panel).getByText("Every live host runs the target.")).toBeTruthy();
     expect(within(panel).queryByRole("list", { name: "Lagging hosts in default" })).toBeNull();
   });
+
+  it("labels a ci_rerun bookkeeping step as Rerun failed CI jobs and orders it after numbered steps", async () => {
+    const current = runDetail({
+      state: "retrying",
+      openRequests: [],
+      steps: [
+        {
+          stepId: "run-7:a2:ci-rerun",
+          attempt: 2,
+          seq: -1,
+          kind: "ci_rerun",
+          targetRepo: "org/app",
+          status: "succeeded",
+          externalRef: "900123",
+          detail: {},
+          createdAt: soakStart,
+          updatedAt: soakStart,
+        },
+        { stepId: "s3", attempt: 2, seq: 3, kind: "main_ci", status: "failed", detail: { failure: "workflow failed" }, createdAt: soakStart, updatedAt: soakStart },
+        { stepId: "s2", attempt: 2, seq: 2, kind: "merge", status: "succeeded", detail: {}, createdAt: soakStart, updatedAt: soakStart },
+      ],
+    });
+    stubHub({ run: () => current });
+    render(
+      <HubContext.Provider value={hubState()}>
+        <RepoPage clientId="c1" tab="releases" />
+      </HubContext.Provider>,
+    );
+
+    const panel = await screen.findByRole("region", { name: /Release run run-7/ });
+    const steps = within(within(panel).getByRole("list", { name: "Steps of attempt 2" })).getAllByRole("listitem");
+    expect(steps.map((li) => li.textContent)).toEqual([
+      expect.stringMatching(/Merge planned pull requests.*succeeded/),
+      expect.stringMatching(/main CI green.*failed.*workflow failed/),
+      expect.stringMatching(/Rerun failed CI jobs.*succeeded.*900123/),
+    ]);
+    expect(steps[2].textContent).not.toContain("-1");
+  });
 });

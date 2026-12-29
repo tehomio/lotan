@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { AppShell } from "../src/components/AppShell";
+import { CommandPalette } from "../src/components/CommandPalette";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { Backlog } from "../src/screens/Backlog";
 import { Overview } from "../src/screens/Overview";
 import { RepoPage, type RepoTab } from "../src/screens/RepoPage";
 import { Ago } from "../src/ui";
-import { client, drain, replayEscalations, replaySupervisor, repoState, run, sev1Escalation, supervisor } from "./fixtures";
+import { client, drain, ownerDecisionEscalation, replayEscalations, replaySupervisor, repoState, run, sev1Escalation, supervisor } from "./fixtures";
 import type { ClientInfo, ClientStatus, DrainView, RepoState } from "../src/types";
 
 type FetchMock = ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
@@ -632,7 +633,7 @@ describe("Overview", () => {
     const kpis = screen.getByRole("region", { name: "Fleet summary" });
     const kpi = within(kpis).getByText("Needs you").closest("div")!.querySelectorAll("dd");
     expect(kpi[0].textContent).toBe("1");
-    expect(kpi[1].textContent).toBe("sev1 incident, act now");
+    expect(kpi[1].textContent).toBe("incident or decision, act now");
 
     const panel = screen.getByRole("heading", { name: /^Needs you/ }).closest("section")!;
     const card = await within(panel).findByRole("article", { name: "Disk scsi2 is failing in pool leviathan" });
@@ -680,8 +681,43 @@ describe("Overview", () => {
     expect(card.textContent).toContain("What changed: condition 1->2; at risk +data");
     expect(card.textContent).toContain("Earlier you said: Replacement is on the way");
     const offline = await within(panel).findByRole("article", { name: "Needs you on far-box" });
-    await waitFor(() => expect(offline.textContent).toContain("2 sev1 escalations on far-box"));
+    await waitFor(() => expect(offline.textContent).toContain("2 escalations on far-box"));
+    expect(within(offline).getByText("2 needs you")).toBeTruthy();
+    expect(within(offline).queryByText(/^sev1$/i)).toBeNull();
     expect(within(offline).getByRole("link", { name: "Respond on far-box" })).toBeTruthy();
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("shows non-sev1 owner decisions in Needs you with Decision needed badge alongside sev1 alerts, omitting empty At risk", async () => {
+    stubFetch((url) => {
+      if (url === "/api/v1/repos") return json({ repos: [] });
+      if (url === "/api/v1/leases") return json({ leases: [] });
+      if (url === "/api/v1/supervisors/sup-1/runtime") {
+        return json({
+          supervisorId: "sup-1",
+          escalations: [sev1Escalation(), ownerDecisionEscalation()],
+        });
+      }
+      return undefined;
+    });
+    renderOverview(
+      hubWith("CLIENT_STATUS_LIVE", {
+        supervisors: [replaySupervisor({ needsYouEscalations: 2 })],
+      }),
+    );
+
+    const panel = screen.getByRole("heading", { name: /^Needs you/ }).closest("section")!;
+    const qCard = await within(panel).findByRole("article", { name: "Approve $15 model run budget for skill eval?" });
+    expect(within(panel).getAllByRole("article")).toHaveLength(2);
+    expect(within(qCard).getByText("Decision needed")).toBeTruthy();
+    expect(within(qCard).queryByText(/^sev1$/i)).toBeNull();
+    expect(within(qCard).queryByText("At risk")).toBeNull();
+    expect(within(qCard).queryByText("Not stated yet.")).toBeNull();
+    expect(within(qCard).getByText("Reply with an owner decision.")).toBeTruthy();
+
+    const sev1Card = within(panel).getByRole("article", { name: "Disk scsi2 is failing in pool leviathan" });
+    expect(within(sev1Card).getByText("sev1")).toBeTruthy();
+    expect(within(sev1Card).queryByText("Decision needed")).toBeNull();
   });
 
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
@@ -764,6 +800,72 @@ describe("Overview", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Forget client" }));
 
     expect((await within(dialog).findByRole("alert")).textContent).toMatch(/reconnected/);
+  });
+
+  it("excludes degraded supervisors from the Live supervisors KPI, shows the degraded count in its hint, and renders degraded status and reason on cards", () => {
+    const reason = "session recycle loop: 3 consecutive sessions recycled within 10m0s without completing a wake";
+    renderOverview(
+      hubWith("CLIENT_STATUS_LIVE", {
+        supervisors: [
+          supervisor({ supervisorId: "sup-live", host: "live-box", status: "SUPERVISOR_STATUS_LIVE", pendingApprovals: 1 }),
+          supervisor({
+            supervisorId: "sup-deg",
+            host: "degraded-box",
+            status: "SUPERVISOR_STATUS_DEGRADED",
+            managedRuntime: true,
+            degradedReason: reason,
+          }),
+          supervisor({ supervisorId: "sup-stale", host: "stale-box", status: "SUPERVISOR_STATUS_STALE" }),
+        ],
+      }),
+    );
+
+    const kpis = screen.getByRole("region", { name: "Fleet summary" });
+    const kpi = (label: string) => within(kpis).getByText(label).closest("div")!.querySelectorAll("dd");
+    expect(kpi("Live supervisors")[0].textContent).toBe("1/3");
+    expect(kpi("Live supervisors")[1].textContent).toBe("1 degraded · 1 approval");
+
+    const liveCard = screen.getByRole("link", { name: "live-box" }).closest("article")!;
+    expect(within(liveCard).getByText("live")).toBeTruthy();
+
+    const degCard = screen.getByRole("link", { name: "degraded-box" }).closest("article")!;
+    expect(within(degCard).getByText("degraded")).toBeTruthy();
+    expect(within(degCard).queryByText("stale")).toBeNull();
+    expect(within(degCard).getByText(reason)).toBeTruthy();
+
+    const staleCard = screen.getByRole("link", { name: "stale-box" }).closest("article")!;
+    expect(within(staleCard).getByText("stale")).toBeTruthy();
+  });
+});
+
+describe("CommandPalette", () => {
+  it("labels degraded supervisors as degraded instead of stale while keeping live and stale hints unchanged", () => {
+    render(
+      <HubContext.Provider
+        value={hubWith("CLIENT_STATUS_LIVE", {
+          supervisors: [
+            supervisor({ supervisorId: "sup-live", host: "live-box", status: "SUPERVISOR_STATUS_LIVE" }),
+            supervisor({ supervisorId: "sup-deg", host: "degraded-box", status: "SUPERVISOR_STATUS_DEGRADED" }),
+            supervisor({ supervisorId: "sup-stale", host: "stale-box", status: "SUPERVISOR_STATUS_STALE" }),
+          ],
+        })}
+      >
+        <CommandPalette open onOpenChange={() => {}} onSignOut={() => {}} />
+      </HubContext.Provider>,
+    );
+
+    const group = screen.getByRole("group", { name: "Supervisors" });
+    const liveOpt = within(group).getByRole("option", { name: /live-box/ });
+    expect(liveOpt.textContent).toContain("sup-live");
+    expect(liveOpt.textContent).not.toContain("stale");
+    expect(liveOpt.textContent).not.toContain("degraded");
+
+    const degOpt = within(group).getByRole("option", { name: /degraded-box/ });
+    expect(degOpt.textContent).toContain("sup-deg · degraded");
+    expect(degOpt.textContent).not.toContain("stale");
+
+    const staleOpt = within(group).getByRole("option", { name: /stale-box/ });
+    expect(staleOpt.textContent).toContain("sup-stale · stale");
   });
 });
 
@@ -932,7 +1034,7 @@ describe("AppShell Supervisors badge", () => {
       }),
     );
     // The live client still has a worker question; the replay has 10 approvals and 9 digest items.
-    for (const link of supervisorsLinks()) expect(link.textContent).toContain("1 sev1 escalation needs you");
+    for (const link of supervisorsLinks()) expect(link.textContent).toContain("1 escalation needs you");
   });
 
   it("shows no badge while nothing needs you", () => {

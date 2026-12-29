@@ -90,7 +90,7 @@ starting a server. `token mint --role` is `worker` (default), `supervisor` or
 `admin`; a supervisor token (also `role = "supervisor"` in `--auth-config`) may
 open `SupervisorConnect` and call the repo-scoped supervisor HTTP routes for its
 `--repos` only, and is refused `403` on token admin, client forget, release-owner
-changes, release run resume, cancel and confirm, and other human-only endpoints. An `admin` token minted with named
+changes, release run cancel, unfreeze and confirm, and other human-only endpoints. An `admin` token minted with named
 `--repos` is held to them on every route (see
 [Scoped admin tokens](#scoped-admin-tokens)). Token creation refuses the reserved
 audit actor names `admin-token-file`, `dashboard` and `insecure-no-auth`, which
@@ -1362,7 +1362,7 @@ hub store.
 
 - `GET /api/v1/repos/{repoId}/vault/status` (`RoleAdmin` or scoped `RoleSupervisor`; `403` for `RoleWorker`; `503` if `[vault]` is unset): returns Vault health, broker token validity/TTL, and the repository's non-secret `defaultMount`, `defaultAuthMount`, `probePrefixes`, `seedPrefixes`, and registered `secrets` summaries.
 - `POST /api/v1/repos/{repoId}/vault/probe` (`RoleAdmin` or scoped `RoleSupervisor`): accepts `{"secretId"}` or `{"mount"?,"path"}` plus optional `checkKeys`, `requiredKeys`, `readerPolicy`, `readerAuthRole`, `readerAuthMount`. Verifies the target mount is KV v2 via `/v1/sys/internal/ui/mounts/` (KV v1 or non-KV mounts are refused with `422 unsupported-kv-version`), probes KV-v2 `/metadata/` (and `/data/` server-side only when `checkKeys` or `requiredKeys` is set, projecting sorted key names only), and evaluates Vault HCL/JSON ACL policies and auth roles into one verdict: `reader-missing` (role or policy `404`), `policy-denied` (probe token `403` on mount/metadata/data/role/policy lookup with `deniedActor: "probe-token"`, or reader ACL omits/denies `read` on `<mount>/data/<path>` or fails to parse), `missing` (secret or any required key absent), or `present`. A version is live when `destroyed` is `false` and `deletion_time` is empty or in the future (`deletion_time > now`, e.g. from `delete_version_after`); it is treated as deleted only when `destroyed` is `true` or `deletion_time <= now`. An unparsable `deletion_time` fails closed (zero-echo error). Audited as `vault.probe`.
-- `POST /api/v1/repos/{repoId}/vault/seed` (`RoleAdmin` or scoped `RoleSupervisor`; OIDC admin sessions require a recent sign-in within the step-up reauth window, else `403 step-up-required`; bearer tokens are unaffected): verifies the target mount is KV v2 (`422 unsupported-kv-version` with zero writes on KV v1) and generates mechanical secrets strictly server-side (unknown JSON fields and caller literals refused with `400`). Refuses `source = "human"` with `403 human-secret-denied` even under `seed_prefixes`. Defaults to `mode = "create-only"` (`cas=0`: returns `201` on create, `409 already-exists` if present); opt-in `mode = "add-missing-keys"` is allowed only for secrets registered in `[vault.secrets."<id>"]` with `source = "mechanical"` (unregistered `seed_prefixes` matches are refused with `403 seed-mode-not-allowed`, and path-only `preflight_vault` entries with `auto_seed_mechanical = true` and `seed_mode = "add-missing-keys"` fail startup with exit `2`). In `add-missing-keys` mode, a live version with a future `deletion_time` is preserved (only missing keys are written with `cas=current_version`, `200` with `noop: true` if all keys already exist), while a soft-deleted (`deletion_time <= now`) or destroyed latest version is refused with `409 secret-deleted` (zero writes) and an unparsable `deletion_time` fails closed. Returns only non-secret metadata (`publicKey` + `SHA256` fingerprint for `ssh-ed25519`, fingerprints/key names for other generators). Audited as `vault.seed`.
+- `POST /api/v1/repos/{repoId}/vault/seed` (`RoleAdmin` or scoped `RoleSupervisor`; OIDC admin sessions require a recent sign-in within the step-up reauth window, else `403 step-up-required`; bearer tokens are unaffected): verifies the target mount is KV v2 (`422 unsupported-kv-version` with zero writes on KV v1) and generates mechanical secrets strictly server-side (unknown JSON fields and caller literals refused with `400`). Refuses `source = "human"` with `403 human-secret-denied` even under `seed_prefixes`. Vault HTTP `403` during seeding (mount lookup, `add-missing-keys` KV-v2 read, or KV-v2 write) fails closed with `403 policy-denied` (zero writes and a `denied` `vault.seed` audit row) rather than `502 vault-error`. Defaults to `mode = "create-only"` (`cas=0`: returns `201` on create, `409 already-exists` if present); opt-in `mode = "add-missing-keys"` is allowed only for secrets registered in `[vault.secrets."<id>"]` with `source = "mechanical"` (unregistered `seed_prefixes` matches are refused with `403 seed-mode-not-allowed`, and path-only `preflight_vault` entries with `auto_seed_mechanical = true` and `seed_mode = "add-missing-keys"` fail startup with exit `2`). In `add-missing-keys` mode, a live version with a future `deletion_time` is preserved (only missing keys are written with `cas=current_version`, `200` with `noop: true` if all keys already exist), while a soft-deleted (`deletion_time <= now`) or destroyed latest version is refused with `409 secret-deleted` (zero writes) and an unparsable `deletion_time` fails closed. Returns only non-secret metadata (`publicKey` + `SHA256` fingerprint for `ssh-ed25519`, fingerprints/key names for other generators). Audited as `vault.seed`.
 - `POST /api/v1/repos/{repoId}/deploy`: runs merged declarative (`adapter` + `repo`) and additive per-request `preflightVault` checks after hold and approval checks and before minting deploy tokens or executing the adapter. When `autoSeedMechanical` is `true` for a `missing` authorized mechanical secret whose reader policy allows `read`, pre-flight seeds it, verifies `present`, and audits `vault.seed`. Any non-`present` verdict fails closed with `409 vault-preflight-failed` (carrying non-secret verdicts), executes zero adapter commands, records a `denied` `deploy.exec` audit row, and attaches verdicts to `DeployRunner`'s `deploy-failed` wake.
 - `HubService.Connect` worker probe (`ConnectRequest.vault_probe = 12`, `ConnectResponse.vault_probe_result = 9`): handled off the receive loop, fenced on `(lease_id, fencing_token)` against live leases owned by `client_id` (stale, aborted, expired, or foreign leases refused with `ERROR_CODE_REFUSED` and a `denied` audit row), scoped strictly to `lease.HubRepoID`'s allowlist, refuses KV v1 mounts with `ERROR_CODE_UNSUPPORTED`, and audited as `vault.probe` for `RoleWorker`. Workers have no seed RPC.
 - Worker CLI `lotan vault probe --json` refusal `reason` values: whenever `error_code` is non-empty or on local `--timeout` expiry, the JSON response sets a stable `reason` string (omitted when the probe completes with a verdict) and exits `1` (local pre-IPC or I/O failures such as missing `$LOTAN_HUB_LEASE`, missing run dir, decode/write errors, or `context.Canceled` print only to stderr and exit `1`):
@@ -1415,6 +1415,31 @@ hub store.
   `429 rate-limited`, `502 forge-error`). Remains available as an explicit
   on-demand operator action (for example on repositories with GitHub's strict
   up-to-date branch protection enabled).
+- `POST .../prs/{number}/ready` (`{"headSha","reason","beadId"?,"approvalId"?}`):
+  admitted for a repo-scoped supervisor token or human admin; audits every
+  outcome as `pr.ready` with `reason` (trimmed, at most 256 bytes) and
+  `detail.refusalCode`. Refuses moved heads (`409 head-moved`), Release Please
+  and `release-bump/` PRs (`409 release-pr-refused`), `needs-human` on PR or
+  bead labels (`409 pr-needs-human`), release ownership conflicts (`409
+  release-owned-by-other`), and unresolvable or mismatched beads on `epic/<id>`
+  or `sched/<slug>[-g<N>]` branches (`409 bead-mismatch`, `bead-required`,
+  `bead-ambiguous`, or `bead-lookup-truncated` if any tracker listing reaches
+  its limit; on `sched/<raw>`, candidates are the union of beads across all
+  statuses matching `<raw>` and, when `<raw>` ends with a generation suffix
+  `-g<N>` (`N >= 2`, no leading zeros), the stripped slug, and `needs-human`
+  and `gate:draft-pr` apply if any candidate in that union carries them, even
+  when `beadId` is passed explicitly). When the PR or any candidate bead
+  carries `gate:draft-pr`,
+  a person's approval is recorded as a `hub_approvals` card of kind `pr-ready`
+  pinned to `(hubRepoId, prNumber, headSha)` (deterministic ID
+  `pr-ready-<sha256[:16]>`, decided by a human admin on the dashboard or via
+  `POST /api/v1/approvals/{id}/decide`, recorded in `decided_by` and the audit
+  log); calling the route without an approved card opens one pending and
+  answers `409 approval-required` (`{approvalId, approval}`), and a mismatched
+  or cross-repo `approvalId` answers `409 approval-mismatch`. On success it
+  runs `MarkPRReady` (`429 rate-limited`, `502 forge-error`) and answers `200`
+  with `{ready: true, number, headSha, alreadyReady, beadId?, approvalId?,
+  warnings?}`.
 - `POST /api/v1/clients/{clientId}/reset-branch` (`{"branch","reason",
   "baseRef"?,"override"?}`): relays `ResetBranch` to the client over its
   Connect stream. `baseRef` defaults to `origin/<default branch>`. Resets are
@@ -1520,8 +1545,28 @@ hub store.
     findings) and `POST .../release-runs/{runId}/soak` (`{"action":"extend"|
     "fail","minutes"?,"reason"}`; only while `soaking`; nothing shortens or
     passes a soak). Supervisor tokens may post both.
-  - *Human:* `POST .../release-runs/{runId}/resume` (`{"note"?,"retry"?}`;
-    `"retry": true` starts the next attempt), `.../cancel`,
+  - `POST .../release-runs/{runId}/rerun-failed-jobs`
+    (`{"workflowRunId":int64,"reason"}`, strict JSON; reason required; admin
+    with recent sign-in or repo-scoped supervisor). Reruns the failed jobs of
+    a completed failed workflow run belonging to the attempt's commits at most
+    once per attempt (live states `merging`, `qualifying`, `retrying`,
+    `needs_human`; before rollout; no human hold or held plan). Refusals
+    return `400 bad-request`, `409 release-run-workflow-mismatch`,
+    `409 release-run-rerun-exhausted` (naming the prior workflow run), or
+    `409 release-run-human-hold`, audited with the caller's reason and
+    `detail.refusal`.
+  - `POST .../release-runs/{runId}/resume` (`{"note"?,"reason"?,"retry"?}`;
+    admin with recent sign-in keeps optional note and `"retry": true` to start
+    the next attempt; a repo-scoped supervisor may resume with `"retry": false`
+    and a required reason from `retrying` or `needs_human` only when no admin
+    owns the release, no human hold or held plan stands, no rollout/rollback/operator
+    step occurred, and the failed `main_ci` or `qualification` gate is green at
+    the exact failed commit, never on a waiver). Supervisor refusals return
+    `400 bad-request` (empty reason), `403 release-run-supervisor-denied`
+    (`retry=true`, wrong state/step, or post-rollout), `409 release-run-gate-not-green`,
+    or `409 release-run-human-hold`, each audited with the supervisor's reason
+    and `detail.refusal`.
+  - *Human:* `POST .../release-runs/{runId}/cancel`,
     `.../unfreeze` (`{"reason"?}`; only a `cancelled` or `released` run, else
     `409 invalid-release-run-state`: the plans the run's failed soaks froze return to
     their earlier states and the hold the hub set for it is lifted) and
@@ -1531,8 +1576,8 @@ hub store.
     `409 release-control-disabled` without release control, `503` without
     the release controller and `404 release-run-not-found` for an unknown run
     or another repository's, and is audited, refusals included
-    (`release_run.attach`, `.review`, `.soak`, `.resume`, `.cancel`,
-    `.unfreeze`, `.confirm`).
+    (`release_run.attach`, `.review`, `.soak`, `.rerun_failed_jobs`, `.resume`,
+    `.cancel`, `.unfreeze`, `.confirm`).
   - The `oidc` auth tier: `POST /api/v1/release-steps/{stepId}/claim`
     (`{"nonce"}`) and `.../result` (`{"status":"planned"|"succeeded"|"failed",
     "summary"?,"plan"?:{"add","change","destroy","addresses"}}`) accept only a
@@ -1636,12 +1681,31 @@ hub store.
   `*.sops.*`, `*.sops`, `*.pem`, `*.key`, shared with `DeployFlow`) or a green
   PR on `renovate-major-approval`, it opens a deterministic `renovate-merge`
   card pinned to repo, PR number, `head_sha`, and `merge_method`, and withdraws
-  pending cards whose PR closed, merged, or moved to a new head SHA. Approving
-  a `renovate-merge` card checks forge availability, card payload match,
-  matching `head_sha`, merge readiness, and `release_hold` before resolving the
-  card (leaving it `pending` and retryable on `409`), then resolves the card,
-  merges the PR server-side pinned to `head_sha` and `merge_method`, and audits
-  both `approval.decide` and `pr.merge`; rejecting skips merge execution. A
+  pending cards whose PR closed, merged, or moved to a new head SHA. Under
+  `auto_merge_majors = true`, a major update may auto-merge only when the
+  repository does not deploy on merge (not `continuous-gitops`,
+  `staged-monorepo`, deploy-enabled/adapter-configured, or a
+  `release_control.rollout_repo` target), every changed file is a recognised
+  library-dependency manifest/lockfile (or toolchain version /
+  `.github/workflows/*` file), and no stateful/live component token matches;
+  anything else (including unreadable or unavailable file lists) requires a
+  `renovate-merge` approval card, and non-admin direct merges of those PRs are
+  refused with `409 major-approval-required`. `renovate-fix` beads are filed
+  with `gate:ready-pr` and explicit no-merge instructions (and
+  `POST /api/v1/repos/{repoId}/beads` automatically adds `gate:ready-pr` and
+  refuses `gate:merged-pr` on `renovate-fix` beads) so workers stop once checks
+  are green; direct merges naming a `renovate-fix` bead are refused with
+  `409 renovate-fix-no-merge`. Approving a `renovate-merge` card checks forge
+  availability, card payload match, matching `head_sha`, merge readiness,
+  `release_hold`, `deploy_hold`, active deploy soaks, and any non-terminal
+  post-merge release run (`rolling_out`, `soaking`, `updating_fleet`,
+  `rolling_back`, `needs_human`, `fixing`, `retrying`, including upstream runs
+  targeting this repository as their rollout repository, failing closed when
+  state is unreadable) before resolving the card (leaving it `pending` and
+  retryable on `409`, including `409 rollout-in-progress`), then resolves the
+  card, merges the PR server-side pinned to `head_sha` and `merge_method`, and
+  audits both `approval.decide` and `pr.merge`; rejecting skips merge
+  execution. A
   decision also wakes the connected supervisors that may see the repository
   with an `actionable` `SupervisorWake{kind: "approval-decided"}`, which opens
   no escalation and closes the ones about that card, its target or its bead.

@@ -112,6 +112,8 @@ const (
 	answerTTL  = 30 * 24 * time.Hour
 	// maxReleaseRuns bounds RuntimeState.ReleaseRuns.
 	maxReleaseRuns = 32
+	// maxPendingWakes bounds RuntimeState.PendingWakes.
+	maxPendingWakes = 32
 )
 
 // RuntimeState is the supervisor's externalized operational state
@@ -160,6 +162,27 @@ type RuntimeState struct {
 	// supervisor can detect a hub outage during rollout or soak without
 	// querying the hub. Older binaries ignore the field.
 	ReleaseRuns map[string]ReleaseRunSnapshot `json:"release_runs,omitempty"`
+	// Degraded is true when the supervisor is connected and running but unable
+	// to work wakes (for example stuck in a session recycle loop).
+	Degraded bool `json:"degraded,omitempty"`
+	// DegradedReason explains why Degraded is set; empty when healthy.
+	DegradedReason string `json:"degraded_reason,omitempty"`
+	// PendingWakes holds undelivered wakes so they survive session recycles and
+	// runner restarts; removed only after flushWakes succeeds.
+	PendingWakes []PendingWake `json:"pending_wakes,omitempty"`
+}
+
+// PendingWake is an undelivered wake persisted in runtime-state.json so it
+// survives session recycles and runner restarts.
+type PendingWake struct {
+	Source           string    `json:"source"`
+	Summary          string    `json:"summary"`
+	Detail           string    `json:"detail,omitempty"`
+	Flow             string    `json:"flow,omitempty"`
+	Kind             string    `json:"kind,omitempty"`
+	DedupKey         string    `json:"dedup_key,omitempty"`
+	TriageEscalation string    `json:"triage_escalation,omitempty"`
+	CreatedAt        time.Time `json:"created_at,omitempty"`
 }
 
 // ReleaseRunSnapshot caches the last-known state of a hub-controlled release
@@ -487,6 +510,7 @@ type ContextMeter struct {
 	EstimatedTokens  int       `json:"estimated_tokens"`
 	TrimHighTokens   int       `json:"trim_high_tokens"`
 	TrimTargetTokens int       `json:"trim_target_tokens"`
+	BaselineTokens   int       `json:"baseline_tokens,omitempty"`
 	TrimCount        int       `json:"trim_count"`
 	LastTrimAt       time.Time `json:"last_trim_at"`
 }

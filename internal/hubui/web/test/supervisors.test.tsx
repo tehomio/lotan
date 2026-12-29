@@ -9,6 +9,7 @@ import {
   drain,
   escalation,
   exhaustedState,
+  ownerDecisionEscalation,
   parkedEscalation,
   replayEscalations,
   replaySupervisor,
@@ -412,6 +413,30 @@ describe("SupervisorScreen", () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/api/v1/supervisors/sup-1");
     expect(init?.method).toBe("DELETE");
+  });
+
+  it("renders a degraded supervisor workstation with a degraded pill, reason banner, enabled controls and no Delete", () => {
+    const reason = "session recycle loop: 3 consecutive sessions recycled within 10m0s without completing a wake";
+    const { push } = renderScreen(
+      hubWith({
+        supervisors: [
+          supervisor({
+            status: "SUPERVISOR_STATUS_DEGRADED",
+            managedRuntime: true,
+            degradedReason: reason,
+          }),
+        ],
+      }),
+    );
+    push("snapshot", runtime({ degraded: true, degradedReason: reason }));
+
+    const heading = screen.getByRole("heading", { level: 1 });
+    expect(within(heading).getByText("degraded")).toBeTruthy();
+    expect(within(heading).queryByText("live")).toBeNull();
+    expect(within(heading).queryByText("stale")).toBeNull();
+    expect(screen.getByText(reason)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Delete supervisor/ })).toBeNull();
+    expect((screen.getByRole("button", { name: "Wake" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("switching supervisors drops the previous one's chat, approvals and draft", () => {
@@ -891,6 +916,55 @@ describe("Needs you", () => {
     expect(within(card).getByText("Replace disk scsi2 in pool leviathan.")).toBeTruthy();
     expect(within(card).queryByText(/What changed/)).toBeNull();
     expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs you");
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("shows a sev2 owner-decision in Needs you with Decision needed badge alongside a sev1 alert", () => {
+    const { push } = renderScreen();
+    const questionEsc = ownerDecisionEscalation();
+    const legacyEsc = sev1Escalation({ id: "esc-legacy000001", summary: "Legacy escalation without severity", severity: "", impact: "", atRisk: [] });
+    push("snapshot", runtime({ escalations: [sev1Escalation(), questionEsc, legacyEsc] }));
+
+    const section = screen.getByRole("heading", { name: /^Needs you/ }).closest("section")!;
+    expect(within(section).getAllByRole("article")).toHaveLength(3);
+
+    const qCard = within(section).getByRole("article", { name: "Approve $15 model run budget for skill eval?" });
+    expect(within(qCard).getByText("Decision needed")).toBeTruthy();
+    expect(within(qCard).queryByText(/^sev1$/i)).toBeNull();
+    expect(within(qCard).queryByText("At risk")).toBeNull();
+    expect(within(qCard).queryByText("Not stated yet.")).toBeNull();
+    expect(within(qCard).getByText("Reply with an owner decision.")).toBeTruthy();
+
+    const sev1Card = within(section).getByRole("article", { name: "Disk scsi2 is failing in pool leviathan" });
+    expect(within(sev1Card).getByText("sev1")).toBeTruthy();
+    expect(within(sev1Card).queryByText("Decision needed")).toBeNull();
+
+    const legacyCard = within(section).getByRole("article", { name: "Legacy escalation without severity" });
+    expect(within(legacyCard).getByText("sev1")).toBeTruthy();
+    expect(within(legacyCard).getByText("Not stated yet.")).toBeTruthy();
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("shows the At risk row on a non-sev1 owner decision when impact or atRisk is stated", () => {
+    const { push } = renderScreen();
+    const esc = ownerDecisionEscalation({
+      summary: "Release run run-7 stopped at qualification: staging failed",
+      impact: "Release v0.20 is blocked until staging checks pass.",
+      atRisk: ["release"],
+    });
+    push("snapshot", runtime({ escalations: [esc] }));
+
+    const section = screen.getByRole("heading", { name: /^Needs you/ }).closest("section")!;
+    const card = within(section).getByRole("article", { name: "Release run run-7 stopped at qualification: staging failed" });
+    expect(within(card).getByText("Decision needed")).toBeTruthy();
+    expect(within(card).queryByText(/^sev1$/i)).toBeNull();
+    expect(within(card).getByText("At risk")).toBeTruthy();
+    expect(within(card).getByText("Release v0.20 is blocked until staging checks pass.")).toBeTruthy();
+    expect(
+      within(within(card).getByRole("list", { name: "Classes at risk" }))
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["release"]);
   });
 
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
@@ -1481,7 +1555,7 @@ describe("Supervisors", () => {
     expect(within(quiet).getByText("2 triaging")).toBeTruthy();
     expect(within(quiet).queryByText(/needs you|sev1|needs decision/)).toBeNull();
     const busy = screen.getByRole("article", { name: "b-host" });
-    expect(within(busy).getByText("sev1")).toBeTruthy();
+    expect(within(busy).queryByText(/^sev1$/i)).toBeNull();
     expect(within(busy).getByText("1 needs you")).toBeTruthy();
     expect(within(busy).getByText("9 in digest")).toBeTruthy();
     expect(within(busy).queryByText(/parked/)).toBeNull();
@@ -1578,6 +1652,13 @@ describe("Supervisors", () => {
         value={hubWith({
           supervisors: [
             supervisor({ supervisorId: "sup-admin", host: "admin-box", managedRuntime: true, credentialRole: "admin" }),
+            supervisor({
+              supervisorId: "sup-deg-admin",
+              host: "deg-admin-box",
+              status: "SUPERVISOR_STATUS_DEGRADED",
+              managedRuntime: true,
+              credentialRole: "admin",
+            }),
             supervisor({ supervisorId: "sup-scoped", host: "scoped-box", managedRuntime: true, credentialRole: "supervisor" }),
             supervisor({ supervisorId: "sup-offline", host: "offline-box", managedRuntime: false, credentialRole: "admin" }),
             supervisor({ supervisorId: "sup-stale", host: "stale-box", status: "SUPERVISOR_STATUS_STALE", credentialRole: "admin" }),
@@ -1590,6 +1671,7 @@ describe("Supervisors", () => {
 
     const adminCard = screen.getByRole("article", { name: "admin-box" });
     expect(within(adminCard).getByText("Admin token")).toBeTruthy();
+    expect(within(screen.getByRole("article", { name: "deg-admin-box" })).getByText("Admin token")).toBeTruthy();
     expect(within(screen.getByRole("article", { name: "scoped-box" })).queryByText("Admin token")).toBeNull();
     expect(within(screen.getByRole("article", { name: "offline-box" })).queryByText("Admin token")).toBeNull();
     expect(within(screen.getByRole("article", { name: "stale-box" })).queryByText("Admin token")).toBeNull();
@@ -1602,6 +1684,79 @@ describe("Supervisors", () => {
     cleanup();
     renderScreen(hubWith({ supervisors: [supervisor({ managedRuntime: true, credentialRole: "supervisor" })] }));
     expect(screen.queryByText("Admin token")).toBeNull();
+  });
+
+  it("shows live/degraded/stale pills, degradedReason on cards, and restricts Delete and stale count to stale supervisors", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.startsWith("/api/v1/approvals")) return Response.json({ approvals: [] });
+        if (url.startsWith("/api/v1/audit")) return Response.json({ entries: [] });
+        return new Response(null, { status: 404 });
+      }),
+    );
+    const reason = "session recycle loop: 3 consecutive sessions recycled within 10m0s without completing a wake";
+    const { rerender } = render(
+      <HubContext.Provider
+        value={hubWith({
+          supervisors: [
+            supervisor({ supervisorId: "sup-live", host: "live-box", status: "SUPERVISOR_STATUS_LIVE", managedRuntime: true }),
+            supervisor({
+              supervisorId: "sup-deg",
+              host: "degraded-box",
+              status: "SUPERVISOR_STATUS_DEGRADED",
+              managedRuntime: true,
+              degradedReason: reason,
+            }),
+            supervisor({ supervisorId: "sup-stale", host: "stale-box", status: "SUPERVISOR_STATUS_STALE" }),
+            supervisor({ supervisorId: "sup-unspec", host: "unspec-box", status: "SUPERVISOR_STATUS_UNSPECIFIED" }),
+          ],
+        })}
+      >
+        <Supervisors />
+      </HubContext.Provider>,
+    );
+
+    expect(screen.getByText(/2 stale supervisors can be deleted\./)).toBeTruthy();
+
+    const liveCard = screen.getByRole("article", { name: "live-box" });
+    expect(within(liveCard).getByText("live")).toBeTruthy();
+    expect(within(liveCard).queryByRole("button", { name: /Delete supervisor/ })).toBeNull();
+
+    const degCard = screen.getByRole("article", { name: "degraded-box" });
+    expect(within(degCard).getByText("degraded")).toBeTruthy();
+    expect(within(degCard).queryByText("stale")).toBeNull();
+    expect(within(degCard).getByText(reason)).toBeTruthy();
+    expect(within(degCard).queryByRole("button", { name: /Delete supervisor/ })).toBeNull();
+
+    const staleCard = screen.getByRole("article", { name: "stale-box" });
+    expect(within(staleCard).getByText("stale")).toBeTruthy();
+    expect(within(staleCard).getByRole("button", { name: "Delete supervisor stale-box" })).toBeTruthy();
+
+    const unspecCard = screen.getByRole("article", { name: "unspec-box" });
+    expect(within(unspecCard).getByText("stale")).toBeTruthy();
+    expect(within(unspecCard).getByRole("button", { name: "Delete supervisor unspec-box" })).toBeTruthy();
+
+    // Without any stale supervisors, degraded alone never triggers the stale-can-be-deleted hint.
+    rerender(
+      <HubContext.Provider
+        value={hubWith({
+          supervisors: [
+            supervisor({ supervisorId: "sup-live", host: "live-box", status: "SUPERVISOR_STATUS_LIVE", managedRuntime: true }),
+            supervisor({
+              supervisorId: "sup-deg",
+              host: "degraded-box",
+              status: "SUPERVISOR_STATUS_DEGRADED",
+              managedRuntime: true,
+              degradedReason: reason,
+            }),
+          ],
+        })}
+      >
+        <Supervisors />
+      </HubContext.Provider>,
+    );
+    expect(screen.queryByText(/stale supervisor/i)).toBeNull();
   });
 });
 

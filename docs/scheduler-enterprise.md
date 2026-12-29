@@ -443,7 +443,10 @@ through. Its layers resolve in this order (`internal/lifecycleconfig`): core
 scope, or the checkout in `tehomio/lotan`), then
 `~/.lotan/overlay/lifecycle.toml`, then optional committed
 `.agents/lifecycle.toml`, then `~/.lotan/overlay/repos/<key>/lifecycle.toml`,
-then the bead's `gate:*` and `handoff:*` labels. `deploy_adapter` is local-only
+then the bead's `gate:*` and `handoff:*` labels. A `renovate-fix` bead is never
+claimed under a merge: with no `gate:*` label the scheduler claims it as
+`gate:ready-pr`, and one labelled `gate:merged-pr` is refused at claim (local
+and hub-lease runs alike). `deploy_adapter` is local-only
 in user lifecycle layers (`"deploy"`, or the legacy alias
 `".agents/overlay/deploy"` with a warning; resolves to `<RepoLayerDir>/deploy`,
 which must be a directory; warned and ignored if committed). The two user files
@@ -1158,6 +1161,22 @@ A green major PR, or one that hits a guardrail, whose hub approval card exists
 raises no escalation wake: the card is the one place the operator sees it. Only
 when no card could be ensured (no approvals surface, or the hub refused) does the
 flow fall back to the `renovate-major-approval` or `renovate-guardrail` wake.
+Failing Renovate PRs file `no-spec` + `renovate-fix` + `gate:ready-pr` beads so
+workers stop at green checks and never merge; the Renovate flow handles merging
+under its own rules, and supervisor bead creation automatically adds
+`gate:ready-pr` (and refuses `gate:merged-pr`) on any `renovate-fix` bead. Major
+updates only auto-merge under `auto_merge_majors = true` when the repository
+does not deploy on merge, every changed file is a recognised library-dependency
+manifest/lockfile (or toolchain version / `.github/workflows/*` file), and no
+stateful/live component token matches; anything else (container images, compose,
+Helm, Kubernetes/GitOps, Terraform, migrations, unknown or unreadable files)
+always requires a human `renovate-merge` approval card. On both the hub and
+local/hub-connected watches, Renovate merges (automatic and approved
+`renovate-merge` cards) are also held whenever `release_hold`, `deploy_hold`, an
+active deploy soak, or any non-terminal post-merge release run (`rolling_out`,
+`soaking`, `updating_fleet`, `rolling_back`, `needs_human`, `fixing`,
+`retrying`) affecting the repository is active, failing closed when that state
+cannot be read.
 
 ### Supervisor chores
 
@@ -1333,8 +1352,8 @@ model = "gemini-4-neon-high"         # the harness's default; "" passes no model
 interactive_prompt_enabled = true    # prompt panes for pending questions and approvals
 interactive_prompt_model = "gemini-4-hydrogen-low"  # prompt-pane model; "" passes no --model
 interactive_prompt_command = []      # agent argv; empty derives it from the harness
-trim_high_tokens = 70000             # 20000..400000
-trim_target_tokens = 48000           # must be below trim_high_tokens
+trim_high_tokens = 200000            # 20000..400000
+trim_target_tokens = 140000          # must be below trim_high_tokens (derived as 70% when omitted)
 idle_recycle_minutes = 45            # 0 disables idle recycle
 status_interval_sec = 600            # 60..86400
 tmp_cleanup_enabled = false          # DEPRECATED: use [supervisor.host_hygiene] enabled
@@ -1376,21 +1395,35 @@ under `pi` an unset or empty value falls back to `model`. A non-empty
 `interactive_prompt_command` is used verbatim (see
 [Interactive prompt panes](#interactive-prompt-panes)).
 
-**Context watermark and clean recycle.** Neither harness has an on-demand
-context trim command, so `/trim` is a no-op; under `agy` the watermark drives a
-recycle.
-The runner watches the context size the harness reports (the ACP
-`usage_update`); when it exceeds `trim_high_tokens` it schedules a clean
-recycle, which waits until the active turn, every in-flight subagent and every
-pending approval have cleared, then closes the session, opens a fresh one with
-the model applied and re-hydrates it from `runtime-state.json`. If a turn stays
-wedged active while a recycle is pending and context reaches `2 ×
-trim_high_tokens`, or if an active turn exceeds 15 minutes with pending wakes
-queued, the runner forces an abort (`session/cancel`) — dropping any steers
-queued into the wedged turn — and opens a fresh session so queued wakes flush
-instead of starving. Under `pi` the
-Lotan extension windows the context in place above `trim_high_tokens` instead
-(down to `trim_target_tokens`) and the runner never recycles for size. Idle recycle and plugin-skill
+**Context watermark, clean recycle, and recycle-loop guard.** Neither harness
+has an on-demand context trim command, so `/trim` is a no-op; under `agy` the
+watermark drives a recycle. The runner watches the context size the harness
+reports (the ACP `usage_update`) and measures the session's start-up baseline
+when the bootstrap turn ends (`context.baseline_tokens`). The effective high
+watermark is `max(trim_high_tokens, baseline + min(trim_high_tokens/2, 60000))`
+(recorded as `context.trim_high_tokens`), so start-up skill/state reading alone
+never recycles a fresh session before it works waiting wakes. Soft watermark
+recycles are suppressed during bootstrap and deferred when 0 wakes have been
+worked while wakes are queued; once context exceeds the effective watermark on
+a work turn, the runner schedules a clean recycle, which waits until the active
+turn, every in-flight subagent and every pending approval have cleared, then
+closes the session, opens a fresh one with the model applied and re-hydrates it
+from `runtime-state.json`. Undelivered wakes (capped at 32, preferring release
+wakes on eviction) are persisted in `runtime-state.json` (`pending_wakes`) so
+they survive clean recycles, forced recycles, and runner restarts until
+delivered. If an active turn (including bootstrap) reaches `2 ×` the effective
+high watermark, or exceeds 15 minutes with pending wakes queued, the runner
+forces an abort (`session/cancel`) — dropping any steers queued into the wedged
+turn — and opens a fresh session so queued wakes flush instead of starving. If
+3 consecutive unproductive recycles or restarts (forced/watermark recycles,
+harness crashes or failed starts, or idle/plugin recycles with wakes waiting)
+occur within 10 minutes without completing a wake, the runner marks itself
+degraded (`degraded` /
+`degraded_reason`), raises a sev1 `session-recycle-loop` escalation, and the
+hub reports `SUPERVISOR_STATUS_DEGRADED` instead of `SUPERVISOR_STATUS_LIVE`
+(clearing once a wake finishes). Under `pi` the Lotan extension windows the
+context in place above `trim_high_tokens` instead (down to `trim_target_tokens`)
+and the runner never recycles for size. Idle recycle and plugin-skill
 fingerprint changes use the same deferred recycle path.
 
 The last three keys are deprecated duplicates of `[supervisor.host_hygiene] enabled`,
@@ -1537,8 +1570,9 @@ dropped.
 Every wake whose severity is not `actionable` (`escalate` and `approval`) also
 opens an escalation: a structured record in `runtime-state.json`
 `escalations` (flow, kind, repo, target, summary, `diagnosis`,
-`recommendation`, `suggested_action` of `clear-exhausted`, `reply` or
-`close-bead`, and the client, run and bead it concerns), keyed by an id
+`recommendation`, `suggested_action` of `clear-exhausted`, `reply`,
+`close-bead` or `owner-decision` (a decision only the owner can take, keyed on
+its own `<repo>|owner-decision|<kind>|<id>` subject), and the client, run and bead it concerns), keyed by an id
 `esc-` plus 12 hex digits of the SHA-256 of the wake's `dedup_key`. The wake
 summary ends with `[escalation <id>]`; the id is the only escalation datum
 outside the untrusted envelope, and an approval wake's record suggests `reply`.
@@ -1681,8 +1715,11 @@ promotes an overdue record to `needs_decision` with a timeout diagnosis, and a
 wake that cannot be delivered or a harness that goes down promotes it at once:
 triage always fails open. `triage_timeout_seconds = 0` seeds `needs_decision`
 directly. A pushed `flow="question"`, `kind="worker-question"` wake runs the
-question triage at once instead of waiting for the 15-second pass. An
-`approval-decided` wake (the operator decided a hub card) never opens one: it
+question triage at once (keeping the pushed payload as a fallback when
+`PendingQuestions` misses or fails for that client) instead of waiting for the
+15-second pass. Owner-decision wakes (`parked-needs-human`, `blocker-held`)
+open a `needs_decision` escalation directly without waking the supervisor LLM.
+An `approval-decided` wake (the operator decided a hub card) never opens one: it
 is sent `actionable`, the runner refuses to seed it whatever its severity, and
 it closes the open escalations about the same card (target = approval id),
 the card's target in the same repository (a leading `#` ignored) or its bead.
@@ -1736,17 +1773,22 @@ A read that fails leaves the item for the next pass.
 
 **Needs you.** The hub `Registry` counts an escalation as needs-you
 (`SupervisorInfo.needs_you_escalations`, `SupervisorEscalation.needs_you`) only
-when it is `needs_decision`, sev1 (or carries no severity, from an older
-runner) and not answered, and the hub confirmed its cause still holds:
+when it is `needs_decision`, not answered, and either `sev1` (or carries no
+severity, from an older runner) or an owner-only decision
+(`supervisorflows.IsOwnerDecisionKind`: `worker-question`, `parked-needs-human`,
+`blocker-held`, or `suggested_action` = `owner-decision`, such as person-only
+release decisions), and the hub confirmed its cause still holds:
 `checked_at` is at or after when it appeared or last worsened (a new
-`what_changed`). A new or worsened candidate is handed at once to
+`what_changed`). Severity stays strictly for alerts, so an owner-only decision
+appears under needs-you while keeping its non-sev1 severity. A new or worsened
+candidate is handed at once to
 `StaleReconciler.CheckOne` (the `SetOnNewSev1` hook), which runs the rules above
 on it and stamps it; if no check lands within 15 seconds
 (`hubserver.EscalationCheckGrace`) it counts anyway, so a slow or broken check
-never hides a sev1. Every other open escalation that is not triaging, plus the
-recently closed ones, is `digest_escalations`, which never counts as waiting.
-`open_escalations` stays every `needs_decision` one. The operator's answer is
-relayed with `POST /api/v1/supervisors/{id}/escalations/{eid}/answer`
+never hides a needs-you card. Every other open escalation that is not triaging,
+plus the recently closed ones, is `digest_escalations`, which never counts as
+waiting. `open_escalations` stays every `needs_decision` one. The operator's
+answer is relayed with `POST /api/v1/supervisors/{id}/escalations/{eid}/answer`
 (`SupervisorEscalationAnswer`).
 
 **Blocker admission.** With `auto_admit_blockers = true` (the default) the
@@ -1795,6 +1837,11 @@ gated bead lacks an approved decision. A bead a live client reports is
 surfaced once, on that client, not again under `hub:<repo>`. The LLM acts
 through `lotan supervisor bead create|update|close|unblock`, `pr list [--held|--deps]`,
 `pr merge [--override]`, `pr closeout`, `pr update-branch`,
+`pr ready --hub-repo R --head-sha SHA --reason TEXT [--bead ID] [--approval ID] NUMBER`
+(marks a handed-over draft PR ready with a repo-scoped supervisor token or admin,
+refusing moved heads, release PRs, `needs-human`, and `gate:draft-pr` without a
+human-approved `pr-ready` card in `hub_approvals` pinned to `(repo, number, headSha)`
+and decided on the dashboard or via `POST /api/v1/approvals/{id}/decide`),
 `epic waive (--hub-repo R | --local) --head-sha SHA --reason TEXT`,
 `deploy run`, `release-train status|open|hold`, `branch reset` and `audit`
 (each with `--json`; `--hub-repo` names the hub repository, `branch reset`
@@ -1887,7 +1934,7 @@ supervisor is needed:
   first (default `all`; text output tags the severity and a parked, triaging
   or answered disposition, e.g. `[sev1]`, `[parked]`).
 - `record --kind KIND --summary TEXT [--flow F] [--repo R] [--target T]
-  [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead]
+  [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead|owner-decision]
   [--client ID] [--run ID] [--bead ID]` upserts a record keyed by flow, kind, repo
   and target, or else by subject, or else by the same `alert:` cause in the same
   repository, so it updates a seeded card instead of duplicating it (an MCP
@@ -1956,22 +2003,27 @@ the pane runs `agy --model <interactive_prompt_model> --mode auto -i
   answers routine and safe reversible unblock questions itself, which closes the
   question with no pane ever opening, or runs `lotan supervisor question escalate
   --reason "<why operator is needed>" QUESTION_ID`, which opens the pane on the
-  next pass with that reason attached; `admin_only` questions cannot be answered
-  by the supervisor and must be escalated for an admin to answer directly. While prompt panes or question triage are
+  next pass with that reason attached. `admin_only` questions skip LLM triage
+  and go straight to the owner immediately. Question triage wakes jump ahead of
+  other pending wakes in the supervisor queue so they flush first at the next
+  turn boundary. While prompt panes or question triage are
   active, the status collector suppresses duplicate `status:question:*` wakes so
-  every question goes through this structured triage path once. The pane also
-  opens when `question_triage_timeout_seconds` (240) pass after the wake was
-  delivered (or `triage_max_queue_wait_seconds`, 600, while it waits in the
-  queue; `lotan supervisor triage extend QUESTION_ID` adds
+  every question goes through this structured triage path once. The question is
+  also handed to the owner when `question_triage_timeout_seconds` (240) pass
+  after the wake was delivered (or at most 60 s — capped by
+  `min(triage_max_queue_wait_seconds, 60)` — while it waits undelivered behind
+  an active turn; `lotan supervisor triage extend QUESTION_ID` adds
   `triage_extend_seconds` once), when the harness is down, or when the wake
   cannot be delivered: triage always fails open to the operator. Approval
   cards are never triaged.
-- **Headless hosts:** with no prompt-pane launcher, question triage still runs
-  (unless `question_triage_timeout_seconds = -1`), and the runner never creates
-  the prompt directory. A question triage hands to the operator becomes a
-  `needs_decision` escalation (flow `question`, kind `worker-question`, target
-  the question id, action `reply`), resolved automatically once the question is
-  answered. For an `admin_only` question, the escalation guides an admin to
+- **Hub escalation & headless hosts:** whenever a question is handed to the
+  owner (on both desktop hosts with a prompt-pane launcher and headless hosts
+  without one), the runner opens a `needs_decision` escalation (flow `question`,
+  kind `worker-question`, target the question id, action `reply`) carrying the
+  question's own text, resolved automatically once the question is answered. On
+  headless hosts, question triage still runs (unless
+  `question_triage_timeout_seconds = -1`) and the runner never creates the prompt
+  directory. For an `admin_only` question, the escalation guides an admin to
   answer the question directly in the Hub Questions view (or locally with
   `lotan answer`), answering the escalation card itself is refused, and any
   still-pending `admin_only` question whose escalation was marked `answered` is

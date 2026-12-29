@@ -284,6 +284,15 @@ type Options struct {
 	// FleetGroup maps a host to its fleet host group; nil places every host
 	// in DefaultFleetGroup.
 	FleetGroup FleetGroupFunc
+	// DeploysOnMerge reports whether merges to repo's default branch deploy
+	// live (continuous-gitops, staged-monorepo, configured deploy adapter, or
+	// named as another repository's release_control.rollout_repo). Nil means
+	// false.
+	DeploysOnMerge func(repo hubstore.Repo) bool
+	// RolloutRepoFor returns the configured release_control.rollout_repo for a
+	// release run's hubRepoID ("" when none), so an active rollout or soak in
+	// one repository holds Renovate merges in its rollout repository.
+	RolloutRepoFor func(hubRepoID string) string
 }
 
 // Server is the one-port hub: gRPC and HTTP on a single listener.
@@ -673,6 +682,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/merge", s.handlePRMerge)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/closeout", s.handlePRCloseout)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/update-branch", s.handlePRUpdateBranch)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/ready", s.handlePRReady)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive", s.handleEpicAcceptanceWaive)
 	m.HandleFunc("GET /api/v1/repos/{repoId}/release-train", s.handleReleaseTrain)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-train/open", s.handleReleaseTrainOpen)
@@ -694,6 +704,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/reviews", s.handleReleaseRunReview)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/soak", s.handleReleaseRunSoak)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/resume", s.handleReleaseRunResume)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/rerun-failed-jobs", s.handleReleaseRunRerunFailedJobs)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/cancel", s.handleReleaseRunCancel)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/unfreeze", s.handleReleaseRunUnfreeze)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/steps/{stepId}/confirm", s.handleReleaseRunConfirm)

@@ -85,9 +85,11 @@ import {
 import { api, ApiError, errorText, supervisorEventsURL } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import {
+  DecisionNeededBadge,
   doThis,
   escalationAnswerLead,
   InformationOnlyPill,
+  isEscalationSev1,
   NeedsYouFacts,
   SeverityPill,
   Sev1Badge,
@@ -103,7 +105,9 @@ import {
   exhaustedRunTarget,
   isLive,
   isSupervisorAdminToken,
+  isSupervisorDegraded,
   isSupervisorLive,
+  isSupervisorStale,
   repoLabel,
   scopedClients,
   useHub,
@@ -111,7 +115,7 @@ import {
 } from "../hub";
 import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, Kbd, LoadError, modKey, Skeleton, useAction, useLoad, useNow } from "../ui";
-import { hubRepoAnchor } from "./Overview";
+import { hubRepoAnchor, SupervisorStatusPill } from "./Overview";
 import { ReleaseBumpBadge, ReleasePRRow, SafeLink, useReleasePRs } from "./RepoPage";
 import { isHubDrainActive, isWedged } from "./SharedDrains";
 import type {
@@ -656,10 +660,11 @@ function ApprovalCard({ supervisorId, approval, enabled }: {
 }
 
 /**
- * An open escalation the operator can act on. The needs-you variant is a sev1
- * the hub says needs a person now: danger-toned, with what happened, what is
- * at risk, the one thing to do and what changed. The digest variant is a
- * quiet, not-urgent decision. Both answer through the answer route (the
+ * An open escalation the operator can act on. The needs-you variant is either
+ * a sev1 alert (danger-toned) or a non-sev1 owner decision (warn-toned, with
+ * a Decision needed badge), showing what happened, what is at risk (when
+ * stated or sev1), the one thing to do and what changed. The digest variant is
+ * a quiet, not-urgent decision. Both answer through the answer route (the
  * runtime remembers the answer and stays quiet until the state gets worse),
  * and offer Clear exhaustion (when the run is exhausted), Park and Dismiss.
  */
@@ -681,6 +686,7 @@ function EscalationCard({ supervisorId, escalation: e, enabled, variant = "needs
   const badge = e.flow ? `${e.flow}/${e.kind}` : e.kind;
   const busy = send.busy || dismiss.busy || parking;
   const needsYou = variant === "needsYou";
+  const sev1 = isEscalationSev1(e);
   const suggestion = needsYou ? null : doThis(e);
   const answer = async (ev: FormEvent) => {
     ev.preventDefault();
@@ -711,12 +717,16 @@ function EscalationCard({ supervisorId, escalation: e, enabled, variant = "needs
       aria-labelledby={summaryId}
       className={cx(
         "min-w-0 rounded-lg border bg-inset p-3",
-        needsYou ? "border-danger/60 border-l-4 border-l-danger-solid" : "border-line",
+        needsYou
+          ? sev1
+            ? "border-danger/60 border-l-4 border-l-danger-solid"
+            : "border-warn/50 border-l-4 border-l-warn"
+          : "border-line",
       )}
     >
       <p className="m-0 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-        {needsYou ? <Sev1Badge /> : <SeverityPill severity={e.severity} />}
-        <Pill tone={needsYou ? "danger" : "neutral"}>{badge}</Pill>
+        {needsYou ? sev1 ? <Sev1Badge /> : <DecisionNeededBadge /> : <SeverityPill severity={e.severity} />}
+        <Pill tone={needsYou ? (sev1 ? "danger" : "warn") : "neutral"}>{badge}</Pill>
         <EscalationSource e={e} />
         <span aria-hidden="true">·</span>
         <Ago iso={e.createdAt} />
@@ -2212,7 +2222,9 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
   }
   // Commands need an open SupervisorConnect stream; the hub answers 409
   // otherwise, so gate them on what its supervisor list says.
-  const live = isSupervisorLive(info);
+  const degraded = isSupervisorDegraded(info);
+  const stale = isSupervisorStale(info);
+  const degradedReason = info.degradedReason || state?.degradedReason || "";
   const adminToken = isSupervisorAdminToken(info);
   const label = supervisorLabel(info, supervisors);
   const questions = activeQuestions(hubState, info.managedRepos);
@@ -2242,7 +2254,7 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
           <h1 title={info.supervisorId} className="m-0 flex min-w-0 flex-wrap items-center gap-2">
             <span className="min-w-0 break-all">{info.host || info.supervisorId}</span>
-            <LivePill live={live} />
+            <SupervisorStatusPill supervisor={info} />
             {adminToken && (
               <Pill
                 tone="warn"
@@ -2273,7 +2285,7 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
                 {plural(approvals.length, "approval")} waiting
               </a>
             )}
-            {!live && (
+            {stale && (
               <DeleteSupervisor
                 supervisor={info}
                 label={label}
@@ -2300,6 +2312,12 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
           ownership and human-only restrictions are not enforced on it.
         </Banner>
       )}
+      {degraded && (
+        <Banner tone="warn" icon={TriangleAlert}>
+          <strong className="font-semibold">Degraded:</strong>{" "}
+          {degradedReason || "this supervisor is connected and heartbeating, but not working wakes."}
+        </Banner>
+      )}
       {!online && (
         <Banner tone="warn" icon={Unplug}>
           The supervisor runtime is not connected: its last state is read-only until it reconnects.
@@ -2319,7 +2337,9 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
         bodyClassName={needsYou.length > 0 ? "p-4" : "px-4 py-3"}
       >
         {!state ? (
-          <p className={MUTED}>No runtime state yet: a sev1 shows here once the supervisor pushes its state.</p>
+          <p className={MUTED}>
+            No runtime state yet: sev1 incidents and owner decisions show here once the supervisor pushes its state.
+          </p>
         ) : needsYou.length > 0 ? (
           <div className="[display:grid] grid-cols-[repeat(auto-fill,minmax(min(30rem,100%),1fr))] gap-3">
             {needsYou.map((e) => (
@@ -2448,7 +2468,6 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
 function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number }) {
   const approvals = s.pendingApprovals ?? 0;
   const subagents = s.inFlightSubagents ?? 0;
-  const needsYou = s.needsYouEscalations ?? 0;
   const digest = s.digestEscalations ?? 0;
   const parked = s.parkedEscalations ?? 0;
   const triaging = s.triagingEscalations ?? 0;
@@ -2466,13 +2485,6 @@ function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number 
               {plural(approvals, "pending approval")}
             </Pill>
           </li>
-          {needsYou > 0 && (
-            <li>
-              <Pill tone="danger" icon={Siren}>
-                {needsYou} needs you
-              </Pill>
-            </li>
-          )}
           {s.digestEscalations !== undefined && (
             <li>
               <Pill tone="neutral" icon={Inbox}>
@@ -2506,14 +2518,21 @@ function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number 
 }
 
 function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: string; questions: number }) {
-  const live = isSupervisorLive(s);
+  const degraded = isSupervisorDegraded(s);
+  const stale = isSupervisorStale(s);
   const adminToken = isSupervisorAdminToken(s);
   const needsYou = s.needsYouEscalations ?? 0;
   const nameId = useId();
   const used = s.contextTokens ?? 0;
   const high = s.contextHighTokens ?? 0;
   return (
-    <article aria-labelledby={nameId} className="flex min-w-0 flex-col gap-3 rounded-lg border border-line bg-panel p-4">
+    <article
+      aria-labelledby={nameId}
+      className={cx(
+        "flex min-w-0 flex-col gap-3 rounded-lg border bg-panel p-4",
+        degraded ? "border-warn/50" : "border-line",
+      )}
+    >
       <header className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Link
@@ -2524,7 +2543,7 @@ function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: str
           >
             {s.host || s.supervisorId}
           </Link>
-          <LivePill live={live} />
+          <SupervisorStatusPill supervisor={s} />
           {s.managedRuntime && (
             <Pill tone="accent" icon={Bot}>
               managed
@@ -2539,10 +2558,20 @@ function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: str
               Admin token
             </Pill>
           )}
-          {needsYou > 0 && <Sev1Badge />}
+          {needsYou > 0 && (
+            <Pill tone="danger" icon={Siren}>
+              {needsYou} needs you
+            </Pill>
+          )}
         </div>
-        {!live && <DeleteSupervisor supervisor={s} label={label} />}
+        {stale && <DeleteSupervisor supervisor={s} label={label} />}
       </header>
+      {degraded && s.degradedReason && (
+        <p className="m-0 flex items-start gap-1.5 text-[0.8125rem] text-warn">
+          <TriangleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+          <span className="min-w-0 break-words">{s.degradedReason}</span>
+        </p>
+      )}
       {s.statusText && <p className="m-0 text-sm">{s.statusText}</p>}
       {s.managedRuntime && high > 0 && (
         <div>
@@ -3129,6 +3158,7 @@ export const AUDIT_ACTIONS = [
   "release_run.cancel",
   "release_run.unfreeze",
   "release_run.confirm",
+  "release_run.rerun_failed_jobs",
   "incident.resolve",
   "incident.suppress",
   "incident.run_check",
@@ -3171,13 +3201,13 @@ export function AuditLog() {
           placeholder="repository (hub repo id)"
           value={repo}
           onChange={(e) => setRepo(e.target.value)}
-          className={INPUT}
+          className={cx(INPUT, "min-w-[12rem]")}
         />
         <select
           aria-label="Filter by action"
           value={action}
           onChange={(e) => setAction(e.target.value)}
-          className="h-8 rounded-md border border-line-strong bg-inset px-2.5 text-sm text-fg"
+          className="h-8 w-full max-w-full rounded-md border border-line-strong bg-inset px-2.5 text-sm text-fg sm:w-auto"
         >
           <option value="">All actions</option>
           {AUDIT_ACTIONS.map((a) => (
@@ -3241,9 +3271,10 @@ export function AuditLog() {
 export function Supervisors() {
   const hubState = useHub();
   const { supervisors, hub } = hubState;
-  // Live supervisors first; the hub list is already sorted by host.
-  const ordered = [...supervisors].sort((a, b) => Number(isSupervisorLive(b)) - Number(isSupervisorLive(a)));
-  const stale = supervisors.length - supervisors.filter((s) => isSupervisorLive(s)).length;
+  // Degraded and live supervisors before stale; the hub list is already sorted by host.
+  const rank = (s: SupervisorInfo) => (isSupervisorDegraded(s) ? 2 : isSupervisorLive(s) ? 1 : 0);
+  const ordered = [...supervisors].sort((a, b) => rank(b) - rank(a));
+  const stale = supervisors.filter((s) => isSupervisorStale(s)).length;
   return (
     <>
       <header className="mb-4">

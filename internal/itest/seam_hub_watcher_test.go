@@ -2,7 +2,7 @@
 
 package itest_test
 
-// IT-HUB-25: real lotan-server (seamserver) + `lotan watcher runner` over gRPC
+// IT-HUB-26: real lotan-server (seamserver) + `lotan watcher runner` over gRPC
 // with loopback fakes covering runner auth/scoping (zero bead leases),
 // WatchJob patrol -> durable hub_incidents across restart, blast-radius
 // topology parent/child grouping, automatic Tier 0 ChangeProvider recent-change
@@ -39,11 +39,11 @@ import (
 	"github.com/tehomio/lotan/internal/itest"
 )
 
-// TestITHub25WatcherRunnerPatrolRemediationAndMetrics is IT-HUB-25.
-func TestITHub25WatcherRunnerPatrolRemediationAndMetrics(t *testing.T) {
+// TestITHub26WatcherRunnerPatrolRemediationAndMetrics is IT-HUB-26.
+func TestITHub26WatcherRunnerPatrolRemediationAndMetrics(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-HUB-25",
+		ID:       "IT-HUB-26",
 		Boundary: "hub",
 		SpecRefs: []string{
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Durable incident ledger (migration v15) and subscriber-based DefectsFlow integration",

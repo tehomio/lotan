@@ -203,8 +203,14 @@ type fakeUpdateBranchCall struct {
 	ExpectedHeadSHA string
 }
 
+// fakeMarkPRReadyCall records one MarkPRReady invocation.
+type fakeMarkPRReadyCall struct {
+	Number          int
+	ExpectedHeadSHA string
+}
+
 // fakePullRequests is a forge with fixed open pull requests that records
-// every merge and branch update it is asked to make.
+// every merge, branch update and mark-ready it is asked to make.
 type fakePullRequests struct {
 	mu     sync.Mutex
 	open   []supervisorforge.PRSummary
@@ -215,8 +221,53 @@ type fakePullRequests struct {
 	mergeErr   error
 	updated    []fakeUpdateBranchCall
 	updateErr  error
+	readyCalls []fakeMarkPRReadyCall
+	readyErr   error
 	// blockers is what MergeBlockers reports GitHub requires and is unmet.
 	blockers []string
+
+	// ReleasePRContentForge fields for base-commit qualification verification.
+	branchHeads  map[string]string
+	branchErr    error
+	prFiles      map[int][]string
+	prFilesErr   error
+	repoFiles    map[string][]byte // keyed by "<lowercase-ref>:<path>"
+	repoFileErr  error
+	readFileRefs []string
+}
+
+var _ ReleasePRContentForge = (*fakePullRequests)(nil)
+
+func (f *fakePullRequests) BranchHeadSHA(_ context.Context, _ hubstore.Repo, branch string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.branchErr != nil {
+		return "", f.branchErr
+	}
+	return f.branchHeads[branch], nil
+}
+
+func (f *fakePullRequests) PRFiles(_ context.Context, _ hubstore.Repo, number int) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.prFilesErr != nil {
+		return nil, f.prFilesErr
+	}
+	return slices.Clone(f.prFiles[number]), nil
+}
+
+func (f *fakePullRequests) ReadRepoFile(_ context.Context, _ hubstore.Repo, ref, path string) ([]byte, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.readFileRefs = append(f.readFileRefs, ref)
+	if f.repoFileErr != nil {
+		return nil, false, f.repoFileErr
+	}
+	data, ok := f.repoFiles[strings.ToLower(strings.TrimSpace(ref))+":"+path]
+	if !ok {
+		return nil, false, nil
+	}
+	return slices.Clone(data), true, nil
 }
 
 // MergeBlockers answers the configured blockers (MergeBlockerExplainer).
@@ -327,6 +378,34 @@ func (f *fakePullRequests) updates() []fakeUpdateBranchCall {
 	return slices.Clone(f.updated)
 }
 
+// MarkPRReady records the call and returns any configured error.
+func (f *fakePullRequests) MarkPRReady(_ context.Context, _ hubstore.Repo, number int, expectedHeadSHA string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.readyCalls = append(f.readyCalls, fakeMarkPRReadyCall{Number: number, ExpectedHeadSHA: expectedHeadSHA})
+	if f.readyErr != nil {
+		return f.readyErr
+	}
+	for i := range f.open {
+		if f.open[i].Number == number {
+			f.open[i].Draft = false
+		}
+	}
+	return nil
+}
+
+func (f *fakePullRequests) setReadyErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.readyErr = err
+}
+
+func (f *fakePullRequests) readies() []fakeMarkPRReadyCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.readyCalls)
+}
+
 // fakeCloseoutTrigger records every PR closeout triggered.
 type fakeCloseoutTrigger struct {
 	mu        sync.Mutex
@@ -380,13 +459,45 @@ type readingBeadWriter struct {
 func (f readingBeadWriter) List(filter doltbeads.ListFilter) ([]beads.Record, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	limit := filter.Limit
+	switch {
+	case limit <= 0:
+		limit = doltbeads.ListDefaultLimit
+	case limit > doltbeads.ListMaxLimit:
+		limit = doltbeads.ListMaxLimit
+	}
+	allStatuses := len(filter.Statuses) == 1 && strings.EqualFold(strings.TrimSpace(filter.Statuses[0]), "all")
+	q := strings.ToLower(strings.TrimSpace(filter.Query))
 	var out []beads.Record
 	for _, id := range f.order {
 		rec := f.records[id]
-		if rec.Status == "closed" || (filter.Label != "" && !slices.Contains(rec.Labels, filter.Label)) {
+		if !allStatuses {
+			if len(filter.Statuses) == 0 {
+				if strings.EqualFold(rec.Status, "closed") {
+					continue
+				}
+			} else if !slices.ContainsFunc(filter.Statuses, func(s string) bool { return strings.EqualFold(strings.TrimSpace(s), rec.Status) }) {
+				continue
+			}
+		}
+		if filter.Label != "" && !slices.Contains(rec.Labels, filter.Label) {
+			continue
+		}
+		if filter.IssueType != "" && rec.IssueType != filter.IssueType {
+			continue
+		}
+		if filter.Parent != "" && rec.Parent != filter.Parent {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(rec.ID), q) &&
+			!strings.Contains(strings.ToLower(rec.Title), q) &&
+			!slices.ContainsFunc(rec.Labels, func(l string) bool { return strings.Contains(strings.ToLower(l), q) }) {
 			continue
 		}
 		out = append(out, rec)
+		if len(out) >= limit {
+			break
+		}
 	}
 	return out, nil
 }

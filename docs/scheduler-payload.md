@@ -358,9 +358,18 @@ reconcile all share it:
   It holds `Entries()`, harness entries included, plus the inlined persona
   agents described under
   [User-scope persona agents](#user-scope-persona-agents), the agy plugin
-  skill wrappers of the supervisor skills and `lotan-session-handoff`
-  (`adapters.RenderUserGeminiSkills`, so an interactive agy session reaches
-  the handoff skill from any directory), and the user render under `rendered/`
+  skill wrappers of every core skill and workflow
+  (`adapters.RenderUserGeminiSkills`: each non-excluded
+  `.lotan/skills/<name>.md` and `.lotan/workflows/<name>.md`, e.g.
+  `lotan-research` and `lotan-build`, at
+  `~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md`, carrying the
+  source's description, forwarding `disable-model-invocation: true`, opening
+  a `UserScopeSkills` wrapper with the lint-first preamble, and pointing at
+  `~/.lotan/user-assets/.lotan/{skills,workflows}/<name>.md` by absolute path,
+  so an interactive agy session in any directory, a consumer repository with
+  no committed `.agents/skills/` included, discovers them; a skill and a
+  workflow of one name are refused as an adapter output collision), and the
+  user render under `rendered/`
   (`~/.lotan/user-assets/rendered/`): every core adapter plus the
   `~/.lotan/overlay/` layer, each skill wrapper pointing at its source by
   absolute path. Every repo-relative `.lotan/<file>` reference in the
@@ -372,12 +381,14 @@ reconcile all share it:
   `lotan-frontier-research-update`) open with a lint-first preamble; only the
   three `*-author` routers are passively advertised. `lotan skill lint` on a
   rendered wrapper (`<dir>/rendered/.agents/skills/<name>/SKILL.md`, user or
-  repository render) lints the owned pair it points at. The private
+  repository render) or an agy plugin skill wrapper
+  (`~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md`) lints the owned
+  pair it points at. The private
   `.lotan/pi-resources/` wrappers are no longer rendered: `verify` reports a
   marker-bearing leftover as `unexpected` and a user-scope reconcile retires
   it. So does a marker-bearing Gemini plugin skill wrapper
   `~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md` that an older
-  release installed for a skill the payload no longer carries; an unmarked
+  release installed for a skill or workflow the payload no longer carries; an unmarked
   file there stays `unexpected`. A rendered adapter is owned only while it
   carries the generated-adapter marker.
 - **Overlay agy agents:** for every repository in `~/.lotan/repos.json` whose

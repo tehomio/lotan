@@ -118,6 +118,31 @@ func (f *soakFixture) setState(id, sess string, st *hubpb.RepoState) {
 	}
 }
 
+func TestSoakClientReaderExcludesDegradedSupervisor(t *testing.T) {
+	f := newSoakFixture(t)
+	f.reg.ConnectSupervisorAs("sup-live", "h", "supervisor", nil, nil)
+	if err := f.reg.SetSupervisorRuntime("sup-live", &hubpb.SupervisorRuntimeState{SupervisorId: "sup-live"}); err != nil {
+		t.Fatal(err)
+	}
+	f.reg.ConnectSupervisorAs("sup-degraded", "h", "supervisor", nil, nil)
+	if err := f.reg.SetSupervisorRuntime("sup-degraded", &hubpb.SupervisorRuntimeState{
+		SupervisorId:   "sup-degraded",
+		Degraded:       true,
+		DegradedReason: "session recycle loop",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := (clientReader{registry: f.reg}).ReadClients(f.ctx)
+	if err != nil {
+		t.Fatalf("ReadClients = %v", err)
+	}
+	want := []string{"supervisor:sup-live"}
+	if !slices.Equal(got.Live, want) {
+		t.Fatalf("ReadClients().Live = %v, want %v (degraded supervisor must be excluded)", got.Live, want)
+	}
+}
+
 // lease creates a lease of bead in repo, pending its acknowledgement.
 func (f *soakFixture) lease(repo, bead, workflow string, expires time.Duration) string {
 	f.t.Helper()

@@ -61,7 +61,8 @@ export interface ClientList {
 export type SupervisorStatus =
   | "SUPERVISOR_STATUS_UNSPECIFIED"
   | "SUPERVISOR_STATUS_LIVE"
-  | "SUPERVISOR_STATUS_STALE";
+  | "SUPERVISOR_STATUS_STALE"
+  | "SUPERVISOR_STATUS_DEGRADED";
 
 export interface SupervisorInfo {
   supervisorId: string;
@@ -87,15 +88,17 @@ export interface SupervisorInfo {
   /** Escalations still under the supervisor's LLM triage, never waiting on the operator; absent from older hubs. */
   triagingEscalations?: number;
   /**
-   * Escalations that need the operator now: needs_decision, sev1, not
-   * answered and checked by the hub. The only escalation count that waits on
-   * a person; a subset of openEscalations.
+   * Escalations that need the operator now: needs_decision, unanswered and
+   * checked by the hub — either a sev1 alert or an owner-only decision. The
+   * only escalation count that waits on a person; a subset of openEscalations.
    */
   needsYouEscalations?: number;
   /** Escalations in the digest (open but not needs-you or triaging, plus recently closed); never waiting. */
   digestEscalations?: number;
   /** Role of the credential the supervisor authenticated with ("supervisor" or "admin"); empty or absent when unknown. */
   credentialRole?: string;
+  /** Why the supervisor is degraded; empty or absent when not degraded. */
+  degradedReason?: string;
 }
 
 export interface SupervisorList {
@@ -481,7 +484,7 @@ export interface SupervisorApproval {
 }
 
 /** Suggested operator action on an escalation; empty when none. */
-export type SupervisorEscalationAction = "" | "clear-exhausted" | "reply" | "close-bead";
+export type SupervisorEscalationAction = "" | "clear-exhausted" | "reply" | "close-bead" | "owner-decision";
 
 /**
  * Whether an escalation waits on the operator, was parked, is still under
@@ -556,7 +559,7 @@ export interface SupervisorEscalation {
   closeReason?: string;
   /** When the hub last confirmed its cause still holds, RFC 3339 UTC; empty when never checked. */
   checkedAt?: string;
-  /** Set by the hub: needs_decision, sev1, not answered and checked (or past the check grace). */
+  /** Set by the hub: needs_decision, not answered, checked (or past grace), and either a sev1 alert or an owner-only decision. */
   needsYou?: boolean;
 }
 
@@ -585,6 +588,10 @@ export interface SupervisorRuntimeState {
   escalations?: SupervisorEscalation[];
   /** Escalations closed in the last 24 hours, newest first, with closedAt and closeReason; absent from older runners. */
   recentlyClosed?: SupervisorEscalation[];
+  /** Whether the supervisor is degraded (connected but not working wakes); absent from older runners. */
+  degraded?: boolean;
+  /** Why the supervisor is degraded; empty or absent when not degraded. */
+  degradedReason?: string;
 }
 
 export type SupervisorEventKind =

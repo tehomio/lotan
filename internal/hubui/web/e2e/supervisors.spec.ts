@@ -16,6 +16,7 @@ import {
   expect,
   expectAccessible,
   isMobile,
+  ownerDecisionEscalation,
   question,
   releasePR,
   replayEscalations,
@@ -424,6 +425,69 @@ test.describe("supervisors list", () => {
     hub.supervisors[0] = { ...hub.supervisors[0], credentialRole: "supervisor" };
     await hub.emit(page, "supervisors", { supervisors: hub.supervisors });
     await expect(page.getByText("Admin token")).toHaveCount(0);
+  });
+
+  test("renders degraded supervisors across Overview, Supervisors and workstation without Delete", async ({ page, hub }, testInfo) => {
+    workstation(hub);
+    const reason = "session recycle loop: 3 consecutive sessions recycled within 10m0s without completing a wake";
+    const degradedSup = supervisor({
+      supervisorId: "sup-deg",
+      host: "looping-box",
+      statusText: "watching 1 repo",
+      terminalClientId: "",
+      status: "SUPERVISOR_STATUS_DEGRADED",
+      managedRuntime: true,
+      contextTokens: 72_510,
+      contextHighTokens: 70_000,
+      degradedReason: reason,
+    });
+    hub.supervisors = [hub.supervisors[0], degradedSup, hub.supervisors[2]];
+    hub.stream("/api/v1/supervisors/sup-deg/events", [
+      {
+        event: "snapshot",
+        data: runtime({
+          supervisorId: "sup-deg",
+          degraded: true,
+          degradedReason: reason,
+          pendingApprovals: [],
+          inFlightSubagents: [],
+        }),
+      },
+    ]);
+
+    // Overview: KPI counts only LIVE (1/3), hint includes "1 degraded", card shows degraded pill + reason.
+    await page.goto("/");
+    const kpis = page.getByRole("region", { name: "Fleet summary" });
+    const supKpi = kpis.getByText("Live supervisors").locator("..");
+    await expect(supKpi).toContainText("1/3");
+    await expect(supKpi).toContainText("1 degraded");
+    const ovCard = page.getByRole("link", { name: "looping-box" }).locator("xpath=ancestor::article[1]");
+    await expect(ovCard.getByText("degraded", { exact: true })).toBeVisible();
+    await expect(ovCard.getByText(reason)).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "overview-degraded-supervisor");
+    await snap(page, testInfo, "overview-degraded-supervisor");
+
+    // Supervisors list: 3-state pills, reason on card, Delete and stale count only for stale.
+    await page.goto("/supervisors");
+    await expect(page.getByText("1 stale supervisor can be deleted.")).toBeVisible();
+    const degCard = page.getByRole("article", { name: "looping-box" });
+    await expect(degCard.getByText("degraded", { exact: true })).toBeVisible();
+    await expect(degCard.getByText(reason)).toBeVisible();
+    await expect(degCard.getByRole("button", { name: /Delete supervisor/ })).toHaveCount(0);
+    await expect(page.getByRole("article", { name: "old-laptop" }).getByRole("button", { name: "Delete supervisor old-laptop" })).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisors-degraded");
+    await snap(page, testInfo, "supervisors-degraded");
+
+    // Workstation: degraded pill, degraded banner with reason, no Delete.
+    await page.goto("/supervisors/sup-deg");
+    await expect(page.getByRole("heading", { level: 1 }).getByText("degraded", { exact: true })).toBeVisible();
+    await expect(page.getByText(reason)).toBeVisible();
+    await expect(page.getByRole("button", { name: /Delete supervisor/ })).toHaveCount(0);
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisor-workstation-degraded");
+    await snap(page, testInfo, "supervisor-workstation-degraded");
   });
 });
 
@@ -844,10 +908,10 @@ test.describe("sev1 needs you and the digest", () => {
     await page.goto("/");
 
     // The singular hint carries the count of one; screens.test.tsx asserts the KPI value itself.
-    await expect(page.getByRole("region", { name: "Fleet summary" }).getByText("sev1 incident, act now")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Fleet summary" }).getByText("incident or decision, act now")).toBeVisible();
     const nav = page.getByRole("navigation", { name: "Primary" });
     if (!isMobile(testInfo)) {
-      await expect(nav.getByRole("link", { name: /^Supervisors/ })).toHaveText("Supervisors1 sev1 escalation needs you");
+      await expect(nav.getByRole("link", { name: /^Supervisors/ })).toHaveText("Supervisors1 escalation needs you");
     }
 
     const panel = page.getByRole("region", { name: /^Needs you/ });
@@ -929,6 +993,46 @@ test.describe("sev1 needs you and the digest", () => {
     await needs.scrollIntoViewIfNeeded();
     await expectAccessible(page, testInfo, "supervisor-needs-you-worse");
     await snapViewport(page, testInfo, "supervisor-needs-you-worse");
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  test("shows a sev2 owner decision alongside a sev1 alert with Decision needed badge and no empty At risk", async ({ page, hub }, testInfo) => {
+    workstation(hub);
+    const decision = ownerDecisionEscalation();
+    const state = runtime({ pendingApprovals: [], escalations: [sev1Escalation(), decision] });
+    hub.supervisors[0] = {
+      ...hub.supervisors[0],
+      host: "arinn-desktop",
+      openEscalations: 2,
+      needsYouEscalations: 2,
+      digestEscalations: 0,
+    };
+    hub.stream(EVENTS, [{ event: "snapshot", data: state }]);
+    hub.runtimes["sup-1"] = state;
+
+    await page.goto("/");
+    const overviewNeeds = page.getByRole("region", { name: /^Needs you/ });
+    const qOverview = overviewNeeds.getByRole("article", { name: "Approve $15 model run budget for skill eval?" });
+    await expect(qOverview).toBeVisible();
+    await expect(qOverview.getByText("Decision needed")).toBeVisible();
+    await expect(qOverview.getByText(/^sev1$/i)).toHaveCount(0);
+    await expect(qOverview.getByText("Not stated yet.")).toHaveCount(0);
+    await expect(overviewNeeds.getByRole("article", { name: "Disk scsi2 is failing in pool leviathan" }).getByText("sev1")).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "overview-needs-you-decision");
+    await snap(page, testInfo, "overview-needs-you-decision");
+
+    await page.goto("/supervisors/sup-1");
+    const detailNeeds = page.getByRole("region", { name: /^Needs you/ });
+    const qDetail = detailNeeds.getByRole("article", { name: "Approve $15 model run budget for skill eval?" });
+    await expect(qDetail).toBeVisible();
+    await expect(qDetail.getByText("Decision needed")).toBeVisible();
+    await expect(qDetail.getByText(/^sev1$/i)).toHaveCount(0);
+    await expect(qDetail.getByText("Not stated yet.")).toHaveCount(0);
+    await expect(qDetail).toContainText("Reply with an owner decision.");
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisor-needs-you-decision");
+    await snapViewport(page, testInfo, "supervisor-needs-you-decision");
   });
 
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately

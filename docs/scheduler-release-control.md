@@ -200,6 +200,25 @@ invalid-release-run-state`) until an admin cancels it.
   bead per try; after 2 failed tries the run asks a person. A merge needs a
   passing combined-change review when a sync had conflicts, both sides changed
   the same package, or either side changed a risk path.
+- **Qualification and release PR.** Under release control, the hub reads
+  `rc_qualify_workflow` (default `rc_qualify.yml` for `versioned-artifact`) at
+  `main`'s tip (the `main` CI step's head) through its server forge instead of
+  requiring a hub token in GitHub. It counts only a completed `push` or
+  `workflow_dispatch` run on the default branch whose `rc_sandbox_layer1` and
+  `rc_attest` jobs succeeded, records failed runs as failed, tracks `run_attempt`
+  in the readiness document (treating a higher attempt of the same run ID after a
+  failure as pending while queued/running and re-reading it on completion, while
+  preserving a recorded pass across re-runs), and reads `database_rollback`
+  (`proven`/`unproven`, default `unproven` only on `ErrArtifactNotFound` or an
+  unparsable report; transient artifact read errors retry on the next pass) from
+  the `rc-sandbox-report` artifact; it records the qualification with the plan id
+  (adopting an existing non-waived row at that SHA) and never overwrites waived
+  rows (`POST .../release-qualifications` remains for manual or other posting).
+  A Release Please PR is accepted on its own `head_sha` qualification or on a
+  passed qualification of its `base_sha` when that base is `main`'s tip and the
+  PR changes only `.release-please-manifest.json` and the changelog resolved
+  from `release-please-config.json` at the base commit; anything else fails
+  closed. Superseding prior qualifications happens only against a qualified SHA.
 
 ## Rollout, soak and failure
 
@@ -218,7 +237,13 @@ invalid-release-run-state`) until an admin cancels it.
   passing GitHub error after a long hold is waited out. The hub also waits at
   most that hour for Flux's tag-only PR of the new version (held time again
   not counted); without it the rollout step fails and the run stops for a
-  person with a card. A blanket deploy
+  person with a card. When a verified tag-only Flux PR is ready (not draft, not
+  conflicting, not checks-held, and its head branch lives in the rollout
+  repository itself rather than a fork) and still has no checks after a 1-minute grace
+  (`ReleaseFluxChecksGrace`), the hub pushes one empty commit to its branch via
+  the Git Data API (no force) to start checks — at most once per PR, recorded on
+  the step before pushing so restarts and resumes never push a second one —
+  while the 1-hour `ReleaseMergeWaitTimeout` remains the fallback. A blanket deploy
   grant never deploys while `release_hold` is set, so it cannot deploy
   around the freeze a failed soak sets.
 - **Operator steps** run only as the configured workflow, dispatched on the
@@ -303,7 +328,12 @@ invalid-release-run-state`) until an admin cancels it.
   be on this version before release control is switched on (`lotan-cxpa7.15`).
   That freeze (`release-step-failed`) and every `release-needs-human` wake
   carry `at_risk: [release]` and `blocking`, so each is a sev1
-  `needs_decision` escalation that counts as needs-you. Each failure of the
+  `needs_decision` escalation that counts as needs-you. Person-only
+  `release-needs-human` wakes (`needsHuman`, `rollbackWaits`, operator step
+  confirmation, and unapprovable release contents) also carry
+  `suggested_action: owner-decision` and a recommendation; the retrying
+  `diagnosis:<attempt>` wake does not, because the supervisor may resolve it
+  itself. Each failure of the
   run, across attempts, carries the next `condition_rank`, so a later failure
   (a new attempt, or the same attempt after a person resumed it) reopens an
   answered escalation instead of staying quiet. These escalations close by
@@ -389,7 +419,8 @@ lotan release run attach --plan ID --control-file PATH|- [--hub-repo R] [--json]
 lotan release run soak extend --minutes N --reason TEXT
 lotan release run soak fail --reason TEXT
 lotan release run review --pr N --head SHA --verdict pass|fail [--findings TEXT | --findings-file PATH]
-lotan release run resume [--retry] [--note TEXT]     # admin token
+lotan release run rerun-failed-jobs --workflow-run ID --reason TEXT  # supervisor (once per attempt) or admin
+lotan release run resume [--retry] [--note TEXT | --reason TEXT]  # admin token; without --retry, supervisor may resume green main_ci/qualification with a reason
 lotan release run cancel [--reason TEXT]             # admin token
 lotan release run unfreeze [--reason TEXT]           # admin token; a cancelled or released run
 # a single frozen plan: POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze (admin, no CLI verb)
@@ -431,10 +462,11 @@ approval, then an attach refused after the approval (409) and by another
 repository's supervisor (403), both audited; the planned merge in
 `patch-only` while an unplanned capability PR stays refused; the supervisor's
 review, soak and resume limits and the claim route refusing hub and forged
-tokens; the release PR merged on the plan's authority and the published
-release; the rollout through Flux's tag-only PR in the GitOps repository, with
-a restart in the middle that reports the new version and repeats no step; a
-soak the supervisor fails, the rollback through a revert PR made from the
+tokens; the release PR merged on the plan's authority (with `rc_qualify` ingestion and
+the base-commit release PR gate) and the published release; the rollout
+through Flux's tag-only PR in the GitOps repository (including the empty-commit
+check trigger), with a restart in the middle that reports the new version and
+repeats no step; a soak the supervisor fails, the rollback through a revert PR made from the
 GitOps mirror and verified by a restart on the old version; the run's fix PR
 merged through its hold and attempt 2 (a new qualification, release PR and
 rollout); a healthy soak and the operator step after it, claimed exactly once
@@ -448,6 +480,18 @@ repository are in `internal/itest/seam_hub_release_forge_test.go`.
 
 `IT-HUB-24` and a leg of `IT-HUB-12` run their own release run on the same
 world (`rcWorld`; they are in `internal/itest/seam_hub_release_legs_test.go`).
+
+`IT-HUB-25` (`internal/itest/seam_hub_release_race_test.go`) drives the
+`main_ci` race, bounded failed-jobs rerun, and supervisor resume journey on
+`rcWorld`: a failed `main_ci` commit moves the run to `retrying`, refuses
+supervisor resume while red (409), refuses `retry=true` and wrong-repo
+supervisors (403), refuses a mismatched workflow run and accepts one
+`rerun-failed-jobs` per attempt through `lotan release run rerun-failed-jobs`
+(refusing a second with 409) before auto-advancing to `qualifying` on attempt 1
+when the commit turns green; and on a `max_attempts = 1` run in `needs_human`,
+refuses supervisor resume while red or under a person's `release_hold` and
+resumes through `lotan release run resume --reason` once the hold is lifted and
+the gate is green at the exact failed commit.
 `IT-HUB-24`, the hub follow journey, runs a `[server] mode = "worker"` loop
 with `[update] follow = "hub"`. It was a leg of `IT-HUB-03` until its two
 worker updates and its hub restart took most of that scenario's budget on a
