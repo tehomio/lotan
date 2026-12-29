@@ -3018,8 +3018,8 @@ grace_seconds = 1
 	// worker silent, so its own worker-heartbeat.json stops advancing; once
 	// it is older than stall.grace_seconds the watchdog ends the
 	// unresponsive pane and journals run.respawned (by "watchdog"), then the
-	// next tick revives it with a fresh spawn token, and closing acp-1 and
-	// res-1 cleanly reaps both runs.
+	// next tick revives it with a fresh spawn token, and closing acp-1
+	// cleanly reaps the run.
 	WaitFor(t, condTickTimeout, "watchdog to respawn acp-1 after stale heartbeat", func() bool {
 		w.must(t, 0, "tick")
 		return condCount(w.journal(t, "acp-1"), "run.respawned") == 1
@@ -3055,7 +3055,7 @@ grace_seconds = 1
 	})
 	reapOut := w.must(t, 0, "tick").Stdout
 	if !strings.Contains(reapOut, "bead-closed") || !strings.Contains(reapOut, "archived") {
-		t.Fatalf("after closing beads, tick output = %q, want bead-closed and archived", reapOut)
+		t.Fatalf("after closing acp-1, tick output = %q, want bead-closed and archived", reapOut)
 	}
 	if _, err := os.Stat(runDir); !os.IsNotExist(err) {
 		t.Errorf("run dir %s still exists after clean reap (err=%v)", runDir, err)
