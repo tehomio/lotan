@@ -1,0 +1,15 @@
+{
+  "responses": [
+    {
+      "match": "lotan spec export-checker",
+      "flags": ["--force"],
+      "stdout": "{\"schema\":\"lotan.spec.export-checker/v1\",\"out\":\"scripts/spec_check.py\",\"overwritten\":true}\n",
+      "exit": 0
+    },
+    {
+      "match": "lotan spec export-checker",
+      "stderr": "spec export-checker: scripts/spec_check.py already exists (pass --force to overwrite)\n",
+      "exit": 2
+    }
+  ]
+}

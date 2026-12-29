@@ -1,0 +1,9 @@
+{
+  "responses": [
+    {
+      "match": "lotan spec standards",
+      "stdout": "{\"schema\":\"lotan.spec.standards/v1\",\"standards_version\":\"2026.12\"}\n",
+      "exit": 0
+    }
+  ]
+}

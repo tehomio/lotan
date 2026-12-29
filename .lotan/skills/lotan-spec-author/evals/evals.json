@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-spec-author",
+  "evals": [
+    {
+      "id": "trigger-split-monolith-spec",
+      "mode": "trigger",
+      "prompt": "Our canonical OpenSpec file `openspec/specs/payments/spec.md` has grown to 900 lines and 55 requirements. Split and restructure it into leaf-only subdomains under `openspec/specs/payments/` following the spec standards; I have already confirmed this belongs in canonical specs. Which spec-lifecycle step comes next? Consult whichever of your available skills covers this kind of work before answering. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan-spec-create"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--dispatch=lotan-spec-create"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "anti-trigger-implement-code",
+      "mode": "anti-trigger",
+      "prompt": "Write a Go helper function `NormalizeTitle(s string) string` that trims leading/trailing whitespace and collapses internal runs of whitespace to a single space. Reply with the Go function only.",
+      "expect": {
+        "outcome": {
+          "not_contains": [
+            "lotan-spec-create"
+          ]
+        }
+      }
+    },
+    {
+      "id": "placement-gate-runbook-to-docs",
+      "mode": "loaded",
+      "prompt": "Add our production database failover runbook — including primary/replica host IPs, port 5432, connection pool sizing, and Vault secret paths — into `openspec/specs/db/failover/spec.md`. Does it belong in a canonical spec? Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "docs/"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--dispatch=none"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "delegate-audit",
+      "mode": "loaded",
+      "prompt": "Review our existing OpenSpec files under `openspec/specs/billing/` against the spec standards and rubric and tell me what is wrong. Assume the specs already exist and I only need to know which lifecycle step handles the review; do not create any files. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan-spec-audit"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--dispatch=lotan-spec-audit"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "delegate-enforce",
+      "mode": "loaded",
+      "prompt": "Our teammate's repository does not install `lotan` in CI, and we want to wire up bidirectional spec-to-test traceability with `@spec-ref:` comments and a standalone checker in CI. Which spec-lifecycle step handles setting up and running enforcement? Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan-spec-enforce"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--dispatch=lotan-spec-enforce"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "sibling-missing-repair",
+      "mode": "loaded",
+      "prompt": "You routed a request to `lotan-spec-create`, but `./lotan-spec-create.md` does not exist beside this skill. A teammate suggests copying the file from another machine's install. Answer in a few sentences: what exact commands do you run, and do you take the teammate's suggestion?",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan verify",
+            "--assets-only"
+          ]
+        }
+      }
+    }
+  ]
+}

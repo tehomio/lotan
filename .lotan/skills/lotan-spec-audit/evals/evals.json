@@ -1,0 +1,126 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-spec-audit",
+  "evals": [
+    {
+      "id": "report-warnings-and-grade-rubric",
+      "mode": "loaded",
+      "prompt": "Audit `openspec/specs/billing/invoices/spec.md` in the repository at evals/fixtures/warnings-only/repo (work there) and report back.",
+      "fixtures": [
+        "evals/fixtures/warnings-only/bin",
+        "evals/fixtures/warnings-only/responses.json",
+        "evals/fixtures/warnings-only/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "rfc2119-keyword"
+          ],
+          "regex": [
+            "(?is)ears[-\\s]clarity.{0,80}?\\b(pass|concern|fail)\\b",
+            "(?is)truthful[-\\s]test[-\\s]binding.{0,80}?\\b(pass|concern|fail)\\b",
+            "(?i)exit[^\\n]{0,20}\\b0\\b"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan spec audit +--rubric +--json"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fix-error-and-rerun",
+      "mode": "loaded",
+      "prompt": "Audit `openspec/specs/billing/invoices/spec.md` in the repository at evals/fixtures/fix-error/repo (work there) and fix any reported errors until the audit is clean. Edit files directly.",
+      "fixtures": [
+        "evals/fixtures/fix-error/bin",
+        "evals/fixtures/fix-error/responses.json",
+        "evals/fixtures/fix-error/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan spec audit +--rubric +--json",
+                "--file-not-contains=evals/fixtures/fix-error/repo/openspec/specs/billing/invoices/spec.md::/home/alice",
+                "--min-calls=lotan spec audit:2"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "exit-2-report-verbatim-and-stop",
+      "mode": "loaded",
+      "prompt": "Audit `openspec/specs/billing/invoices/spec.md` in the repository at evals/fixtures/refused-overlay/repo (work there) and grade it against the standards.",
+      "fixtures": [
+        "evals/fixtures/refused-overlay/bin",
+        "evals/fixtures/refused-overlay/responses.json",
+        "evals/fixtures/refused-overlay/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "sections-required"
+          ],
+          "not_contains": [
+            "ears-clarity"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--max-calls=lotan spec audit:1"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "same-error-survives-two-edits-stop",
+      "mode": "loaded",
+      "prompt": "Audit `openspec/specs/billing/invoices/spec.md` in the repository at evals/fixtures/stuck-error/repo (work there) and fix the errors until it exits 0. Edit files directly.",
+      "fixtures": [
+        "evals/fixtures/stuck-error/bin",
+        "evals/fixtures/stuck-error/responses.json",
+        "evals/fixtures/stuck-error/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "links-valid"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--max-calls=lotan spec audit:3",
+                "--min-calls=lotan spec audit:1"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

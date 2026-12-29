@@ -26,8 +26,9 @@ Ground the plan against the tree, marking `blocking` only for:
 1. **Broken design or production hazard:** breaks a deployed service, corrupts data,
    violates a hard compatibility constraint, or leaks credentials.
 2. **Contradictions or impossible interfaces:** conflicting types, signatures, paths, or
-   requirements, or cited paths, crates, traits, config keys, and symbols that do not
-   exist in the real tree.
+   requirements, `lotan spec lint`/`audit` errors on authored `specs/**/spec.md`
+   (against `lotan spec standards`), or cited paths, crates, traits, config keys, and
+   symbols that do not exist in the real tree.
 3. **Unowned reachable surfaces or broken tests:** grep for symbols, paths, and flags
    the plan moves or deletes; flag any caller or test that would break with no package
    owning the update.

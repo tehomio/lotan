@@ -124,7 +124,7 @@ In `{{research_worktree}}/openspec/changes/{{change}}/`, write concise artifacts
 - `proposal.md` (problem, scope, `## Settled decisions`, and `## Live evidence` if infra)
 - `design.md` (architecture, interfaces, failure modes, testing strategy per `docs/testing.md`, and an `## IT Impact` section listing integration scenarios to `add`, `update`, `retire`, or `none (<reason>)` per `docs/testing.md#integration-testing-policy`, plus `[spec_tests]` binding plans (`@spec-ref:` / `SpecRefs` / justified waivers) whenever lifecycle `[spec_tests] enabled` is true)
 - `tasks.md` (dependency-ordered tasks with engineer owners from lifecycle `package_owners` (a `paths` prefix match on the task's files picks that persona, else the lowest capable engineer tier) and file hints; mark every task that changes a live system — IaC/Terraform apply, deploy, rollout, or live state mutation — `post-merge`, keeping code, config, and read-only plan/probe output in normal pre-merge tasks; plus optional lean `plan.yaml`)
-- `specs/<realm>/<cap>/spec.md` when adding/changing behavioral specs.
+- `specs/<domain>/<subdomain>/.../spec.md` when adding/changing behavioral specs, following `lotan spec standards` and verified with `lotan spec lint` / `lotan spec audit`.
 Commit on `research/{{change}}`.
 """
 acceptance = "Concise OpenSpec artifacts authored and committed on research/{{change}}."
@@ -143,7 +143,7 @@ python3 .lotan/scripts/report_position.py research.plan-review "step=<step-id> m
 ```
 
 Run 1 cold review of `openspec/changes/{{change}}/` against the real git tree in `{{research_worktree}}`:
-1. Spawn `plan-architect` (read-only): block ONLY on broken design, factual contradictions with the codebase, or unbuildable task dependencies. Respect `## Settled decisions` as closed.
+1. Spawn `plan-architect` (read-only): block ONLY on broken design, factual contradictions with the codebase, `lotan spec lint`/`audit` errors on authored specs, or unbuildable task dependencies. Respect `## Settled decisions` as closed.
 2. If critical blocking issues exist, spawn `architect` to fix them in-place and commit on `research/{{change}}`.
 3. Minor edits, clarifications, or typos NEVER invalidate the review and NEVER trigger another review round. Record any advisory notes in step notes.
 """
