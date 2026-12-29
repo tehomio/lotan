@@ -2868,22 +2868,12 @@ grace_seconds = 1
 		t.Errorf("steer files still pending in %s after ACP delivery", runDir)
 	}
 
-	// 3. Watchdog heartbeat stall check: with the worker's own heartbeat
-	// observed above, backdate worker-heartbeat.json past
-	// stall.grace_seconds so the watchdog ends the unresponsive pane and
-	// journals run.respawned (by "watchdog"), then the next tick revives it
-	// with a fresh spawn token, and closing the bead cleanly reaps the run.
-	staleAt := time.Now().UTC().Add(-10 * time.Second)
-	if err := worker.WriteACPHeartbeat(runDir, worker.ACPHeartbeat{
-		Spawn:         spawnToken,
-		EventSeq:      1,
-		LastEventAt:   staleAt.Format(time.RFC3339),
-		TurnActive:    true,
-		LastEventKind: "agent_message",
-		StateDigest:   "digest-1",
-	}); err != nil {
-		t.Fatalf("WriteACPHeartbeat stale: %v", err)
-	}
+	// 3. Watchdog heartbeat stall check: the held turn leaves the live
+	// worker silent, so its own worker-heartbeat.json stops advancing; once
+	// it is older than stall.grace_seconds the watchdog ends the
+	// unresponsive pane and journals run.respawned (by "watchdog"), then the
+	// next tick revives it with a fresh spawn token, and closing the bead
+	// cleanly reaps the run.
 	WaitFor(t, condTickTimeout, "watchdog to respawn acp-1 after stale heartbeat", func() bool {
 		w.must(t, 0, "tick")
 		return condCount(w.journal(t, "acp-1"), "run.respawned") == 1
