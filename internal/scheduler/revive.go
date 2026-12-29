@@ -149,6 +149,7 @@ func (s *Scheduler) revive(board model.Board, p *placer, report *TickReport) err
 		// The revive re-decided provider and cross_family from this tick's
 		// orders, so cross_family=true returns once another provider recovers.
 		revivedPane.pm.journalAttachmentInto(revived, false)
+		revivedPane.pm.journalHarnessInto(revived, s.Config.Worker)
 		// Hashed now, from the directory the revived pane was given, never
 		// copied from the earlier spawn.
 		journalProvenanceInto(revived, revivedPane.cwd)
@@ -211,7 +212,7 @@ type revivedPane struct {
 func (s *Scheduler) reviveOnePane(
 	run model.RunState, p *placer, spawnToken string, report *TickReport,
 ) (revivedPane, error) {
-	if _, _, err := s.agentCommand(run.Workflow, run.TerminalGate); err != nil {
+	if _, _, err := s.agentCommand(run.Workflow, run.TerminalGate, ""); err != nil {
 		return revivedPane{}, err
 	}
 	worktree, err := s.worktreeFor(run)

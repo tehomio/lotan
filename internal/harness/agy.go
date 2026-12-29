@@ -78,6 +78,11 @@ func agyEnv(lc LaunchContext) map[string]string {
 	return nil
 }
 
+// AgyFamily maps an agy provider (or one of its account slots) to its
+// agy-tiers.toml model family ("gemini" or "claude"); "" for any other
+// provider.
+func AgyFamily(provider string) string { return agyFamily(provider) }
+
 // agyFamily maps an agy provider (or one of its account slots) to its model
 // family; "" for any other provider.
 func agyFamily(provider string) string {

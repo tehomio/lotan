@@ -66,10 +66,23 @@ which journals the agent's lifetime and forwards signals.
 `[worker] harnesses` is an ordered, local-only list drawn from `pi`,
 `claude`, `codex`, `agy` and `generic`; the scalar `[worker] harness` is an
 alias of its first entry. Every harness after the first needs a local-only
-`[worker.profiles.<name>]` command. The scheduler launches every pane with
-the first listed harness. `harness.Select` (`internal/harness/select.go`)
-picks the first listed harness that serves a provider and a bead's
-`harness:<name>` requirements, but no scheduler path calls it yet. The `agy`
+`[worker.profiles.<name>]` command. The scheduler picks each pane's harness
+(`buildPaneModelOn` in `internal/scheduler/panemodel.go`): it routes the pane
+only to providers some listed harness serves
+(`config.ProviderHarnessCompatible`), then `harness.Select`
+(`internal/harness/select.go`) picks the first listed harness that serves the
+launch provider. The pane takes that harness's profile command and adapter. A
+provider no listed harness serves counts neither as activation drift nor as
+spare cap, and a pane `Select` cannot place is a configuration refusal. The
+scheduler passes no bead `harness:<name>` requirements to `Select` yet. On a
+fleet that lists more than one harness, the wrapper argv carries `--harness
+<name>` and `run.spawned` and `run.revived` record `worker_harness`. A
+single-harness fleet's argv and journal keep their shape. Agy panes take their
+models from the `agy-tiers.toml` companion of the tier ladder, and a
+scheduler-local floor (`agyOrchestratorFloor` in
+`internal/scheduler/paneorchestrator.go`) refuses an orchestrator that has no
+agy model or shares one with a mechanical persona. The `main-sync` pane always
+runs on the first listed harness. The `agy`
 adapter (`internal/harness/agy.go`) requires an `agy acp` command, refuses
 `--server`, adds `--process-per-session`, and exports the routed model family
 as `LOTAN_AGY_FAMILY`.
@@ -240,10 +253,20 @@ as `LOTAN_AGY_FAMILY`.
   (`internal/cli/vault_cmd.go`) calls `RequestVaultProbe` with
   `$LOTAN_HUB_LEASE` and the run directory. It refuses every other `vault`
   subcommand because seeding stays supervisor- and server-only.
-- **Scheduler to ACP worker.** A `lotan worker` that drives its harness over
-  ACP (`internal/worker/acp_runner.go`) shows a stream in its pane, not the
-  agent's input line, so the scheduler does not type into it. While the run
-  directory holds a `worker-acp.json` marker (schema `lotan.worker.acp/v1`)
+- **Scheduler to ACP worker.** A `lotan worker` whose harness is `agy`
+  (`--harness agy`, or `agy` first in `[worker] harnesses`) drives the
+  `agy acp` subprocess over ACP rather than exec'ing it on the pane's
+  terminal. The wrapper still builds the environment, sandbox and limits
+  prefix, and `internal/worker/acp_pane.go` passes the result to
+  `RunACPWithRetry` (`internal/worker/acp_runner.go`, `retry.go`). Its
+  session factory (`internal/cli/worker_acp.go`) adapts
+  `supervisorrun.AgyACPDriver` with `PassEnv`, so the agent gets the
+  wrapper's environment unchanged. `lotan worker --oneshot --harness agy`
+  runs one ACP session with no run journal, run directory, sandbox or limits.
+  On an agy fleet the `main-sync` pane launches through it
+  (`internal/scheduler/mainsync.go`). An ACP worker shows a stream in its
+  pane, not the agent's input line, so the scheduler does not type into it.
+  While the run directory holds a `worker-acp.json` marker (schema `lotan.worker.acp/v1`)
   for the run's spawn token and a live pid, `deliverPaneMessage`
   (`internal/scheduler/deliver.go`) writes each scheduler message, the stale
   brief, the sync and rebase notices, review-loop feedback and the usage
@@ -1197,7 +1220,7 @@ answer "where does X live?".
 | `internal/selection`, `internal/drains`, `internal/balance` | Which beads may start, drain admission, and per-domain pane budgets |
 | `internal/throttle`, `internal/usage`, `internal/budget`, `internal/pressure` | Fleet sizing from subscription usage (including independent dual-family `agy-gemini` and `agy-claude` quota observation through `conductor.AgyUsage.ObservationForFamily`), API spend caps, memory pressure, and the disk hold |
 | `internal/disk` | Disk hygiene: filesystem probes, a two-tier hysteresis policy, reclaim (caches, Git maintenance, archives, `/tmp`) under a host-wide lock, and the persisted `disk-state.json`; the tick reaches it through the `scheduler.DiskHygiene` seam |
-| `internal/worker`, `internal/worktrees` | The pane wrapper, the ACP execution loop (`acp_runner.go`), run-dir steering IPC (`steer.go`), heartbeat and rolling stream log (`acp_state.go`, `acp_stream.go`), worker error classification and bounded retry (`retry.go`), and the worktree it runs in |
+| `internal/worker`, `internal/worktrees` | The pane wrapper, the ACP execution loop (`acp_runner.go`) and the agy pane path into it (`acp_pane.go`), run-dir steering IPC (`steer.go`), heartbeat and rolling stream log (`acp_state.go`, `acp_stream.go`), worker error classification and bounded retry (`retry.go`), and the worktree it runs in |
 | `internal/watchdog` | Pure worker-health assessment (`Assess`: `Healthy`, `Crashed`, `Unresponsive`) and the bounded replacement decision (`Decide`: `Replace` or `GiveUp`); it touches no pane, process, or file, and the tick's worker-health phase (`internal/scheduler/workerhealth.go`) is its caller |
 | `internal/health`, `internal/reload`, `internal/notify` | Failing-tick records, restart on binary change, operator notification |
 | `internal/closeout` | The epic closeout gate, shared with the hub |

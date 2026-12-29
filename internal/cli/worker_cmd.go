@@ -95,6 +95,8 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		vaultTokenFile        string
 		vaultAddr             string
 		vaultNamespace        string
+		harnessFlag           string
+		oneshotFlag           bool
 	)
 	fs := newSubcommandFlags(workerSubcommand)
 	fs.SetInterspersed(false)
@@ -134,6 +136,12 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		"internal: the Vault address of a hub lease's token, exported to the agent as "+worker.EnvVaultAddr)
 	fs.StringVar(&vaultNamespace, worker.FlagVaultNamespace, "",
 		"internal: the Vault namespace of a hub lease's token, exported to the agent as "+worker.EnvVaultNamespace)
+	fs.StringVar(&harnessFlag, worker.FlagHarness, "",
+		"internal: the listed [worker] harnesses entry this pane runs (default: [worker] harness); "+
+			"agy drives the agent over ACP")
+	fs.BoolVar(&oneshotFlag, worker.FlagOneshot, false,
+		"internal: run one agy ACP session with no --run journal or run directory, "+
+			"exiting when its turn completes (the main-sync pane)")
 	if code, ok := parseSubcommand(fs, argv, workerUsage, stdout, stderr); !ok {
 		return code
 	}
@@ -158,6 +166,26 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 			return exitUsage
 		}
 		return exitError
+	}
+	harnessName, err := workerHarness(cfg.Worker, harnessFlag, oneshotFlag)
+	if err != nil {
+		if _, err := fmt.Fprintf(stderr, "%s: %v\n", config.Program, err); err != nil {
+			return exitUsage
+		}
+		return exitError
+	}
+	if oneshotFlag {
+		return workerExitStatus(runWorker(worker.Options{
+			Argv:          agentArgv,
+			Oneshot:       true,
+			Harness:       harnessName,
+			NewACPSession: newWorkerACPSession,
+			EnvPolicy:     cfg.Worker.EnvPolicy,
+			Git:           &cfg.Git,
+			StateDir:      cfg.StateDir,
+			Repo:          cfg.RepoRoot,
+			ExtraEnv:      workerExtraEnv(cfg, harnessName, nil),
+		}))
 	}
 
 	// THE GATE THAT MAKES runid.go's DECISION REACHABLE. `worker` is the
@@ -267,19 +295,46 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		VaultNamespace:     vaultNamespace,
 		HubLeaseID:         workerHubLeaseID(records),
 		SliceName:          cfg.Fleet.Slice,
-		ExtraEnv:           workerExtraEnv(cfg, records),
+		ExtraEnv:           workerExtraEnv(cfg, harnessName, records),
 		Linger:             lingerFlag,
 		Sandbox:            &sandboxCfg,
-		SandboxSpec:        workerSandboxSpec(cfg, sandboxCfg),
+		SandboxSpec:        workerSandboxSpec(cfg, harnessName, sandboxCfg),
+		Harness:            harnessName,
+		NewACPSession:      newWorkerACPSession,
 	})
+	return workerExitStatus(exitCode)
+}
+
+// workerExitStatus is the process status for worker.Run's exit code.
+// worker.Run journals a signal death as a negative status (-SIGINT,
+// -SIGTERM, ...), but a Unix command-line process reports a signal-derived
+// status as 128+signal rather than passing a negative value to os.Exit
+// (which would truncate -2 to 254).
+func workerExitStatus(exitCode int) int {
 	if exitCode < 0 {
-		// worker.Run journals a signal death as a negative status
-		// (-SIGINT, -SIGTERM, ...), but a Unix command-line process reports a
-		// signal-derived status as 128+signal rather than passing a negative
-		// value to os.Exit (which would truncate -2 to 254).
 		return 128 - exitCode
 	}
 	return exitCode
+}
+
+// workerHarness is the harness this pane runs: --harness when given, which
+// must be one of [worker] harnesses (the scheduler passes the one
+// harness.Select chose for the pane's provider), else the first listed
+// harness. --oneshot runs one ACP session, so it needs the agy harness.
+func workerHarness(w config.Worker, flag string, oneshot bool) (string, error) {
+	listed := w.HarnessList()
+	name := listed[0]
+	if flag != "" {
+		if !slices.Contains(listed, flag) {
+			return "", fmt.Errorf("worker --%s %q is not one of [worker] harnesses %q", worker.FlagHarness, flag, listed)
+		}
+		name = flag
+	}
+	if oneshot && name != config.WorkerHarnessAgy {
+		return "", fmt.Errorf("worker --%s needs the %s harness (an ACP session), not %q",
+			worker.FlagOneshot, config.WorkerHarnessAgy, name)
+	}
+	return name, nil
 }
 
 // workerHubLeaseID returns the hub lease id from the latest run.claimed event
@@ -313,12 +368,12 @@ func workerHubLeaseID(records []events.Event) string {
 // layout-derived fields stay empty and the sandbox backend refuses the run (it
 // cannot hide credentials without a home), rather than the sandbox being
 // skipped.
-func workerSandboxSpec(cfg config.Config, sb config.Sandbox) sandbox.Spec {
+func workerSandboxSpec(cfg config.Config, harnessName string, sb config.Sandbox) sandbox.Spec {
 	spec := sandbox.Spec{RepoDir: cfg.RepoRoot}
 	if sb.Backend == "none" || sb.Backend == "" {
 		return spec
 	}
-	spec.Harness = cfg.Worker.Harness
+	spec.Harness = harnessName
 	spec.XDGConfigHome = os.Getenv("XDG_CONFIG_HOME")
 	spec.Proxy = sb.Proxy
 	spec.AllowCredentialPaths = slices.Clone(sb.AllowCredentialPaths)
@@ -376,13 +431,13 @@ func isLoopbackTrackerHost(host string) bool {
 // launcher resolved from the user layers, which a sandboxed pane cannot read.
 // It is always written (empty when the identity is invalid) so neither
 // [worker.env] nor an inherited ambient value can stand in for the launcher's.
-func workerExtraEnv(cfg config.Config, records []events.Event) map[string]string {
+func workerExtraEnv(cfg config.Config, harnessName string, records []events.Event) map[string]string {
 	roots, err := assetroots.Load(cfg)
 	stealth := roots.WorkerEnv()
 	if err != nil {
 		stealth = nil
 	}
-	harnessEnv := workerHarnessEnv(cfg, roots, records)
+	harnessEnv := workerHarnessEnv(cfg, harnessName, roots, records)
 	env := make(map[string]string, len(harnessEnv)+len(cfg.Worker.Env)+len(stealth)+1)
 	maps.Copy(env, cfg.Worker.Env)
 	maps.Copy(env, harnessEnv)
@@ -395,23 +450,43 @@ func workerExtraEnv(cfg config.Config, records []events.Event) map[string]string
 }
 
 // workerHarnessEnv is the environment [worker] harness gives the agent for
-// the provider the pane runs on — run.spawned's provider once journalled,
-// else the ladder's default provider — mapping that provider's [providers.*]
+// the provider the pane runs on — the latest run.spawned or run.revived
+// provider once journalled (a revive may re-decide it), else the ladder's
+// default provider — mapping that provider's [providers.*]
 // binding onto the harness's variables (harness.LaunchEnv). A ladder that
 // cannot load or a provider the harness cannot reach adds nothing: the agent
 // then fails on its own credentials rather than the wrapper refusing here.
-func workerHarnessEnv(cfg config.Config, roots assetroots.Roots, records []events.Event) map[string]string {
+func workerHarnessEnv(cfg config.Config, harnessName string, roots assetroots.Roots, records []events.Event) map[string]string {
 	lc := harness.LaunchContext{Roots: roots, Getenv: os.Getenv}
+	// run.revived journals the re-decided provider but not model or effort,
+	// so those come from the latest run.spawned only while its provider is
+	// still the one the pane runs on.
+	providerSet := false
 	for _, r := range slices.Backward(records) {
+		if r.Event != events.RunSpawned && r.Event != events.RunRevived {
+			continue
+		}
+		provider, _ := r.Data[events.RunSpawnedProviderKey].(string)
+		if !providerSet {
+			lc.Provider, providerSet = provider, true
+		}
 		if r.Event != events.RunSpawned {
 			continue
 		}
-		lc.Provider, _ = r.Data[events.RunSpawnedProviderKey].(string)
-		lc.Model, _ = r.Data["model"].(string)
-		lc.Effort, _ = r.Data["effort"].(string)
+		if provider == lc.Provider {
+			lc.Model, _ = r.Data["model"].(string)
+			lc.Effort, _ = r.Data["effort"].(string)
+		}
 		break
 	}
 	if ladder, err := tiers.LoadLayered(roots.TierLoadOptions()); err == nil {
+		if harnessName == config.WorkerHarnessAgy && harness.AgyFamily(lc.Provider) == "" {
+			// No agy provider journalled: the agy pane runs on the
+			// ladder's default family, so LOTAN_AGY_FAMILY is still set.
+			if family := ladder.AgyDefaultFamily(); family != "" {
+				lc.Provider = "agy-" + family
+			}
+		}
 		if lc.Provider == "" {
 			lc.Provider = ladder.DefaultProvider()
 		}
@@ -419,7 +494,7 @@ func workerHarnessEnv(cfg config.Config, roots assetroots.Roots, records []event
 			lc.ProviderConfig = &pc
 		}
 	}
-	env, err := harness.LaunchEnv(cfg.Worker.Harness, lc)
+	env, err := harness.LaunchEnv(harnessName, lc)
 	if err != nil {
 		return nil
 	}
@@ -484,7 +559,7 @@ func stripDashDash(argv []string) []string {
 // workerUsage writes the `worker` subcommand's own usage to w.
 func workerUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "usage: %s [options] worker [--run RUN] [--spawn SPAWN] [--linger] "+
-		"[--reserve-extra N] [--spawn-budget N] [--target-branch B] "+
+		"[--harness H] [--oneshot] [--reserve-extra N] [--spawn-budget N] [--target-branch B] "+
 		"[--vault-token-file F [--vault-addr A] [--vault-namespace N]] -- agent-argv\n\n", config.Program); err != nil {
 		return
 	}
@@ -559,6 +634,14 @@ func workerUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "  --vault-namespace string\n"+
 		"                        internal: the Vault namespace of that token, exported as $%s\n",
 		worker.EnvVaultNamespace); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  --harness string      internal: the [worker] harnesses entry this pane runs\n"+
+		"                        (default: [worker] harness); agy drives the agent over ACP\n"); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  --oneshot             internal: run one agy ACP session with no --run journal\n"+
+		"                        or run directory, exiting when its turn completes\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "\nThe global options ([--repo], [--config], [--state-dir], [--json]) go\n"); err != nil {

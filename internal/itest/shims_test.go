@@ -1145,6 +1145,11 @@ type AgyState struct {
 	// UsedTokens is the context size each prompt's usage_update reports
 	// (default 1000).
 	UsedTokens int `json:"used_tokens,omitempty"`
+	// HoldOn, when set, holds every session/prompt whose text contains it
+	// ("*" holds every prompt): the reply chunk streams but the response
+	// waits for a session/cancel naming its session (then stopReason
+	// "cancelled"), so the turn, and the process, stay live.
+	HoldOn string `json:"hold_on,omitempty"`
 	// Sessions counts session/new calls, naming the sessions itest-session-N;
 	// Open holds the ones not yet closed.
 	Sessions int      `json:"sessions,omitempty"`
@@ -1250,7 +1255,8 @@ func agyACP(s *shimIO) int {
 	enc := json.NewEncoder(s.stdout)
 	enc.SetEscapeHTML(false)
 	emit := func(v any) { _ = enc.Encode(v) }
-	var mcpServers json.RawMessage // of the latest session/new
+	var mcpServers json.RawMessage       // of the latest session/new
+	held := map[string]json.RawMessage{} // session id -> id of its held prompt
 	for in.Scan() {
 		var req acpRequest
 		if json.Unmarshal(in.Bytes(), &req) != nil || req.Method == "" {
@@ -1272,7 +1278,7 @@ func agyACP(s *shimIO) int {
 		}
 		var result any
 		var rpcErr string
-		var reply, escalateBin string
+		var reply, escalateBin, holdOn string
 		var used int
 		crash := false
 		if code := runLocked(s, func(st *AgyState) int {
@@ -1280,7 +1286,7 @@ func agyACP(s *shimIO) int {
 			if req.Method == "session/prompt" && st.CrashOn != "" && strings.Contains(cmd.Text, st.CrashOn) {
 				st.CrashOn, crash = "", true
 			}
-			reply, escalateBin, used = st.reply(), st.EscalateTriage, cmp.Or(st.UsedTokens, 1000)
+			reply, escalateBin, used, holdOn = st.reply(), st.EscalateTriage, cmp.Or(st.UsedTokens, 1000), st.HoldOn
 			isOpen := slices.Contains(st.Open, req.Params.SessionID)
 			switch req.Method {
 			case "initialize":
@@ -1326,7 +1332,12 @@ func agyACP(s *shimIO) int {
 			return 1
 		}
 		if !hasID {
-			continue // session/cancel is a notification
+			// session/cancel is a notification; it releases a held prompt.
+			if id, ok := held[req.Params.SessionID]; ok && req.Method == "session/cancel" {
+				delete(held, req.Params.SessionID)
+				emit(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"stopReason": "cancelled"}})
+			}
+			continue
 		}
 		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
 		switch {
@@ -1343,6 +1354,10 @@ func agyACP(s *shimIO) int {
 			}
 			update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": reply}})
 			update(map[string]any{"sessionUpdate": "usage_update", "used": used, "size": 1000000})
+			if holdOn == "*" || (holdOn != "" && strings.Contains(cmd.Text, holdOn)) {
+				held[req.Params.SessionID] = req.ID
+				continue
+			}
 			resp["result"] = map[string]any{"stopReason": "end_turn"}
 		case rpcErr == "method not found":
 			resp["error"] = map[string]any{"code": -32601, "message": rpcErr + ": " + req.Method}

@@ -698,6 +698,7 @@ func (s *Scheduler) launchClaimed(
 		"spawn_env": spawnToken != "",
 	}
 	pm.journalAttachmentInto(spawned, true)
+	pm.journalHarnessInto(spawned, s.Config.Worker)
 	budget.journalInto(spawned)
 	budget.journalTierInto(spawned)
 	journalProvenanceInto(spawned, cwd)

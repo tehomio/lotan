@@ -1,0 +1,110 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/harness"
+)
+
+// ACPLaunch is what an ACPSessionFactory starts: the full subprocess argv
+// (limits prefix, sandbox wrapper, then the real `agy acp ...` command, with
+// no model and no prompt), the environment the agent runs in (the same one
+// a non-ACP agent gets) and the model applied over session/set_model.
+type ACPLaunch struct {
+	Argv  []string
+	Env   []string
+	Model string
+}
+
+// ACPSessionFactory builds one unstarted ACPSession for launch. The worker
+// subcommand supplies the production factory; Run calls it once per
+// RunACPWithRetry attempt.
+type ACPSessionFactory func(ctx context.Context, launch ACPLaunch) (ACPSession, error)
+
+// acp reports whether this pane drives its agent over ACP.
+func (opts Options) acp() bool {
+	return opts.Harness == config.WorkerHarnessAgy
+}
+
+// acpChildArgv is the argv Run wraps: for an ACP pane the real `agy acp`
+// subprocess argv harness.ParseAgyACPWorkerArgv splits out of argv (with the
+// model and initial prompt in the returned spec), otherwise argv itself.
+func acpChildArgv(opts Options, argv []string) ([]string, harness.AgyACPLaunchSpec, error) {
+	if !opts.acp() {
+		return argv, harness.AgyACPLaunchSpec{}, nil
+	}
+	spec, err := harness.ParseAgyACPWorkerArgv(argv)
+	if err != nil {
+		return nil, harness.AgyACPLaunchSpec{}, err
+	}
+	return spec.SubprocessArgv, spec, nil
+}
+
+// runACPPane drives one ACP agent through RunACPWithRetry and returns its
+// exit code (-int(sig) when a terminating signal stopped it) and the error
+// that ended it. The run
+// directory is the journal's (empty for a oneshot), so worker-acp.json,
+// worker-heartbeat.json, worker-stream.jsonl and steer-*.json live beside
+// journal.jsonl, where the scheduler's steering and stall checks read them.
+func runACPPane(
+	opts Options, spec harness.AgyACPLaunchSpec, launch, env []string, out, diagnostics io.Writer,
+	signals <-chan os.Signal,
+) (int, error) {
+	runDir := ""
+	if opts.JournalFile != "" {
+		runDir = filepath.Dir(filepath.Clean(opts.JournalFile))
+	}
+	if out == nil {
+		out = os.Stdout
+	}
+	factory := func(ctx context.Context, _ int) (ACPSession, error) {
+		if opts.NewACPSession == nil {
+			return nil, errors.New("acp session factory is nil")
+		}
+		return opts.NewACPSession(ctx, ACPLaunch{Argv: slices.Clone(launch), Env: env, Model: spec.Model})
+	}
+	return RunACPWithRetry(context.Background(), factory, ACPRunOptions{
+		RunDir:        runDir,
+		SpawnToken:    opts.SpawnToken,
+		Harness:       opts.Harness,
+		Model:         spec.Model,
+		InitialPrompt: spec.InitialPrompt,
+		Output:        out,
+		Diagnostics:   diagnostics,
+		Signals:       signals,
+		Retry:         opts.acpRetry,
+	})
+}
+
+// runOneshot is Run for Options.Oneshot: one ACP session with no journal,
+// no run directory (so no worker-acp.json, heartbeat or steering), no
+// sandbox and no limits, matching the bare agent main-sync launched before
+// it ran on agy. The environment is childEnv's minus the per-run keys a
+// oneshot has no value for. It returns the session's exit code.
+func runOneshot(opts Options) int {
+	errw, childOut, _ := childStdio(opts)
+	if !opts.acp() {
+		_, _ = fmt.Fprintf(errw, "worker: --oneshot needs the %s harness, not %q\n", config.WorkerHarnessAgy, opts.Harness)
+		return exitCouldNotStart
+	}
+	spec, err := harness.ParseAgyACPWorkerArgv(opts.Argv)
+	if err != nil {
+		_, _ = fmt.Fprintf(errw, "worker: could not start %s acp: %v\n", opts.Harness, err)
+		return exitCouldNotStart
+	}
+	opts.JournalFile = ""
+	env := withoutKeys(childEnv(opts), func(name string) bool {
+		return name == EnvRun || name == EnvJournal || name == EnvUsageFile || name == EnvSpawn
+	})
+	term := installTerminating()
+	defer term.release()
+	code, _ := runACPPane(opts, spec, spec.SubprocessArgv, env, childOut, errw, term.notify)
+	return code
+}

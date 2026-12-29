@@ -2787,13 +2787,16 @@ grace_seconds = 1
 	})
 	w.InstallShim("agy", &AgyState{
 		UsageJSON: agyUsageEnvelope(0.90, 0.95, 0.90, 0.95, time.Now().Add(time.Hour)),
+		Reply:     "working on ACP seam",
+		// The brief starts a turn agy never ends on its own, so the ACP
+		// worker stays live for the queued steer and the stall check below.
+		HoldOn: "focus on the ACP seam",
 	})
 
-	// 2. Spawn the agy worker pane, seed its run-dir worker-acp.json,
-	// worker-stream.jsonl, and fresh worker-heartbeat.json (exercising the
-	// scheduler/CLI consuming side), then verify `lotan brief --run`,
-	// `lotan attach --run`, and `lotan attach --run --steer` deliver 0600
-	// steer-*.json files.
+	// 2. Spawn the agy worker pane, wait for the live worker's own
+	// worker-acp.json, worker-heartbeat.json and worker-stream.jsonl, then
+	// verify `lotan brief --run`, `lotan attach --run`, and
+	// `lotan attach --run --steer` deliver 0600 steer-*.json files.
 	w.must(t, 0, "drain", "add", "acp-1")
 	w.must(t, 0, "tick")
 	WaitFor(t, condTickTimeout, "acp-1 worker.started", func() bool {
@@ -2811,86 +2814,66 @@ grace_seconds = 1
 	spawnToken := condStr(spawned, "spawn")
 	runDir := filepath.Join(w.StateDir, "runs", "acp-1")
 
-	now := time.Now().UTC()
-	if err := worker.WriteACPMarker(runDir, worker.ACPMarker{
-		PID:       workerPID,
-		Spawn:     spawnToken,
-		Harness:   "agy",
-		Model:     "gemini-4-neon-high",
-		StartedAt: now.Format(time.RFC3339),
-	}); err != nil {
-		t.Fatalf("WriteACPMarker: %v", err)
-	}
-	if err := worker.WriteACPHeartbeat(runDir, worker.ACPHeartbeat{
-		Spawn:         spawnToken,
-		EventSeq:      1,
-		LastEventAt:   now.Format(time.RFC3339),
-		TurnActive:    true,
-		LastEventKind: "agent_message",
-		StateDigest:   "digest-1",
-	}); err != nil {
-		t.Fatalf("WriteACPHeartbeat: %v", err)
-	}
-	streamLine, err := json.Marshal(worker.ACPStreamRecord{
-		Seq:       1,
-		Timestamp: now.Format(time.RFC3339),
-		Kind:      "agent_message",
-		Text:      "working on ACP seam",
+	// The live `lotan worker --harness agy` marks its own ACP session.
+	WaitFor(t, condTickTimeout, "acp-1 worker-acp.json from the live worker", func() bool {
+		m, err := worker.ReadACPMarker(runDir)
+		return err == nil && m.Spawn == spawnToken && m.Harness == "agy" && m.PID > 0
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, worker.ACPStreamPath(runDir), string(streamLine)+"\n", 0o600)
 	// Report a worker phase after run.spawned so WorkerStarted is true even if
 	// worker.started raced ahead of run.spawned on the headless pane.
 	w.must(t, 0, "report", "--run", "acp-1", "--phase", "working")
 
+	// The brief starts a turn: the agent's reply streams into the worker's
+	// own worker-stream.jsonl and heartbeat, which `lotan attach --run` shows.
 	w.must(t, 0, "brief", "--run", "acp-1", "focus on the ACP seam")
+	WaitFor(t, condTickTimeout, "acp-1 heartbeat and streamed reply from the live worker", func() bool {
+		hb, err := worker.ReadACPHeartbeat(runDir)
+		if err != nil || hb.Spawn != spawnToken || hb.EventSeq == 0 {
+			return false
+		}
+		stream, err := os.ReadFile(worker.ACPStreamPath(runDir))
+		return err == nil && strings.Contains(string(stream), "working on ACP seam")
+	})
 	viewRes := w.must(t, 0, "attach", "--run", "acp-1")
 	if !strings.Contains(viewRes.Stdout, "working on ACP seam") {
-		t.Errorf("lotan attach --run stdout = %q, want streamed worker-stream.jsonl line", viewRes.Stdout)
+		t.Errorf("lotan attach --run stdout = %q, want the worker-streamed reply", viewRes.Stdout)
 	}
 	w.must(t, 0, "attach", "--run", "acp-1", "--steer", "operator nudge")
 
-	claimed, err := worker.ClaimSteerFiles(runDir)
-	if err != nil {
-		t.Fatalf("ClaimSteerFiles: %v", err)
-	}
-	if len(claimed) != 2 {
-		t.Fatalf("claimed %d steer files, want 2 (brief + attach --steer)", len(claimed))
-	}
-	var gotKinds, gotTexts []string
-	for _, c := range claimed {
-		// ClaimSteerFiles enforces private 0600 mode via fspath.CheckPrivateFile.
-		if c.Err != nil {
-			t.Fatalf("claimed steer %s invalid: %v", c.ID, c.Err)
+	// The live `lotan worker --harness agy` ACP runner claims both 0600
+	// steer-*.json files and steers them into its ACP session: the brief
+	// starts a turn (a session/prompt agy holds open) and the operator's
+	// steer queues behind it; each delivery is recorded in
+	// worker-stream.jsonl.
+	WaitFor(t, condTickTimeout, "brief and attach --steer delivered over ACP", func() bool {
+		var st AgyState
+		w.ReadShimState("agy", &st)
+		prompted := slices.ContainsFunc(st.Commands, func(c AgyCommand) bool {
+			return c.Method == "session/prompt" && c.Text == "focus on the ACP seam"
+		})
+		stream, err := os.ReadFile(worker.ACPStreamPath(runDir))
+		if err != nil || !prompted {
+			return false
 		}
-		gotKinds = append(gotKinds, c.Message.Kind)
-		gotTexts = append(gotTexts, c.Message.Text)
-		c.Remove()
-	}
-	if !slices.Contains(gotKinds, "brief") || !slices.Contains(gotTexts, "focus on the ACP seam") {
-		t.Errorf("steer files missing brief: kinds=%v texts=%v", gotKinds, gotTexts)
-	}
-	if !slices.Contains(gotKinds, "operator") || !slices.Contains(gotTexts, "operator nudge") {
-		t.Errorf("steer files missing attach steer: kinds=%v texts=%v", gotKinds, gotTexts)
+		var kinds []string
+		for line := range strings.SplitSeq(strings.TrimSpace(string(stream)), "\n") {
+			var rec worker.ACPStreamRecord
+			if json.Unmarshal([]byte(line), &rec) == nil && rec.Kind == "steer" {
+				kinds = append(kinds, rec.SteerKind+":"+rec.Text)
+			}
+		}
+		return slices.Contains(kinds, "brief:focus on the ACP seam") && slices.Contains(kinds, "operator:operator nudge")
+	})
+	if worker.HasPendingSteerFiles(runDir) {
+		t.Errorf("steer files still pending in %s after ACP delivery", runDir)
 	}
 
-	// 3. Watchdog heartbeat stall check: freeze worker-heartbeat.json past
-	// stall.grace_seconds so the watchdog ends the unresponsive pane and
-	// journals run.respawned (by "watchdog"), then the next tick revives it
-	// with a fresh spawn token, and closing the bead cleanly reaps the run.
-	staleAt := time.Now().UTC().Add(-10 * time.Second)
-	if err := worker.WriteACPHeartbeat(runDir, worker.ACPHeartbeat{
-		Spawn:         spawnToken,
-		EventSeq:      1,
-		LastEventAt:   staleAt.Format(time.RFC3339),
-		TurnActive:    true,
-		LastEventKind: "agent_message",
-		StateDigest:   "digest-1",
-	}); err != nil {
-		t.Fatalf("WriteACPHeartbeat stale: %v", err)
-	}
+	// 3. Watchdog heartbeat stall check: the held turn leaves the live
+	// worker silent, so its own worker-heartbeat.json stops advancing; once
+	// it is older than stall.grace_seconds the watchdog ends the
+	// unresponsive pane and journals run.respawned (by "watchdog"), then the
+	// next tick revives it with a fresh spawn token, and closing the bead
+	// cleanly reaps the run.
 	WaitFor(t, condTickTimeout, "watchdog to respawn acp-1 after stale heartbeat", func() bool {
 		w.must(t, 0, "tick")
 		return condCount(w.journal(t, "acp-1"), "run.respawned") == 1

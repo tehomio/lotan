@@ -1576,8 +1576,11 @@ provider_weights = { agy-gemini = 1, agy-claude = 1 }
 	// lower utilization than agy-gemini (40% used), drain agy-c1 and run one
 	// full conductor rotation (`lotan loop --no-reload --max-ticks 1`).
 	resetAt := time.Now().UTC().Add(2 * time.Hour)
+	// Every ACP turn is held open, so the live agy-c1 ACP worker (whose
+	// command carries no initial prompt) stays up for the steers below.
 	w.InstallShim("agy", &AgyState{
 		UsageJSON: agyUsageEnvelope(0.60, 0.90, 0.95, 0.95, resetAt),
+		HoldOn:    "*",
 	})
 	w.must(t, 0, "drain", "add", "agy-c1")
 	w.must(t, 0, "loop", "--no-reload", "--max-ticks", "1")
@@ -1588,49 +1591,66 @@ provider_weights = { agy-gemini = 1, agy-claude = 1 }
 	if !ok || condStr(spawnedC1, "provider") != "agy-claude" {
 		t.Fatalf("agy-c1 run.spawned provider = %q, want agy-claude (events=%v)", condStr(spawnedC1, "provider"), condNames(w.journal(t, "agy-c1")))
 	}
-	startedC1, _ := condFind(w.journal(t, "agy-c1"), "worker.started")
-	c1PID := int(startedC1.Data["pid"].(float64))
 	c1Spawn := condStr(spawnedC1, "spawn")
 	c1RunDir := filepath.Join(w.StateDir, "runs", "agy-c1")
-	// Seed worker-acp.json in the run directory so the scheduler delivers the
-	// forced handoff through steer-*.json.
-	if err := worker.WriteACPMarker(c1RunDir, worker.ACPMarker{
-		PID:       c1PID,
-		Spawn:     c1Spawn,
-		Harness:   "agy",
-		Model:     "itest-claude-capable",
-		StartedAt: time.Now().UTC().Format(time.RFC3339),
-	}); err != nil {
-		t.Fatalf("WriteACPMarker agy-c1: %v", err)
-	}
+	// The live agy-c1 ACP worker marks its session in worker-acp.json, so the
+	// scheduler delivers the forced handoff through steer-*.json.
+	WaitFor(t, condTickTimeout, "agy-c1 worker-acp.json from the live worker", func() bool {
+		m, err := worker.ReadACPMarker(c1RunDir)
+		return err == nil && m.Spawn == c1Spawn && m.Harness == "agy" && m.Model == "itest-claude-capable"
+	})
 
 	// 2. 95% 3p-5h forced handoff via steer-*.json while agy-gemini stays open:
 	// push 3p-5h to 95% used (remaining 0.05) and keep gemini-5h at 10% used
 	// (remaining 0.90). Drain agy-g1 and rotate.
-	w.InstallShim("agy", &AgyState{
-		UsageJSON: agyUsageEnvelope(0.90, 0.95, 0.05, 0.90, resetAt),
+	// The live agy-c1 ACP session is the only one open so far; capture its
+	// id so the handoff prompt can be pinned to it.
+	var c1Session string
+	WaitFor(t, condTickTimeout, "agy-c1 ACP session open", func() bool {
+		var st AgyState
+		w.ReadShimState("agy", &st)
+		if len(st.Open) != 1 {
+			return false
+		}
+		c1Session = st.Open[0]
+		return true
+	})
+	// Update only the usage feed: the shim's live session state (Open,
+	// Sessions, Commands) must survive so agy-c1's session keeps answering
+	// and agy-g1 gets a fresh session id.
+	UpdateShimState(w.Env, "agy", func(st *AgyState) {
+		st.UsageJSON = agyUsageEnvelope(0.90, 0.95, 0.05, 0.90, resetAt)
 	})
 	w.must(t, 0, "drain", "add", "agy-g1")
 	w.must(t, 0, "loop", "--no-reload", "--max-ticks", "1")
 
-	// agy-c1 must receive a forced handoff via a 0600 steer-*.json file.
-	claimed, err := worker.ClaimSteerFiles(c1RunDir)
-	if err != nil {
-		t.Fatalf("ClaimSteerFiles(agy-c1): %v", err)
-	}
-	foundHandoff := false
-	for _, c := range claimed {
-		// ClaimSteerFiles enforces private 0600 mode via fspath.CheckPrivateFile.
-		if c.Err != nil {
-			t.Fatalf("claimed steer %s invalid: %v", c.ID, c.Err)
+	// agy-c1 must receive a forced handoff via a 0600 steer-*.json file,
+	// which its live ACP worker claims and steers into the session,
+	// recording it in worker-stream.jsonl.
+	WaitFor(t, condTickTimeout, "agy-c1 handoff steer delivered over ACP", func() bool {
+		stream, err := os.ReadFile(worker.ACPStreamPath(c1RunDir))
+		if err != nil {
+			return false
 		}
-		if c.Message.Kind == "handoff" {
-			foundHandoff = true
+		for line := range strings.SplitSeq(strings.TrimSpace(string(stream)), "\n") {
+			var rec worker.ACPStreamRecord
+			if json.Unmarshal([]byte(line), &rec) == nil && rec.Kind == "steer" && rec.SteerKind == "handoff" {
+				return true
+			}
 		}
-		c.Remove()
-	}
-	if !foundHandoff {
-		t.Fatalf("agy-c1 received no handoff steer file after 95%% 3p-5h; journal=%v", condNames(w.journal(t, "agy-c1")))
+		return false
+	})
+	// The handoff reached agy-c1's own live session as a session/prompt the
+	// shim accepted (the session is still open), and no steer file is left.
+	WaitFor(t, condTickTimeout, "agy-c1 handoff session/prompt on its own ACP session", func() bool {
+		var st AgyState
+		w.ReadShimState("agy", &st)
+		return slices.Contains(st.Open, c1Session) && slices.ContainsFunc(st.Commands, func(c AgyCommand) bool {
+			return c.Method == "session/prompt" && c.SessionID == c1Session && strings.Contains(c.Text, "agy-c1")
+		})
+	})
+	if worker.HasPendingSteerFiles(c1RunDir) {
+		t.Errorf("steer files still pending in %s after the ACP handoff delivery", c1RunDir)
 	}
 
 	// agy-g1 must still be admitted on agy-gemini independently of agy-claude's halt.
