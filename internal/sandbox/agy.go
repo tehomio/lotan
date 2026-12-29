@@ -58,11 +58,12 @@ type agyEntry struct {
 
 // agyPlan is the validated confinement plan for a Spec with Harness == "agy".
 type agyPlan struct {
-	geminiRoot string
-	appDataDir string
-	entries    []agyEntry
-	piRoot     string
-	piAuth     string
+	geminiRoot       string
+	appDataDir       string
+	appDataCanonical string
+	entries          []agyEntry
+	piRoot           string
+	piAuth           string
 }
 
 func isAgyHarness(harness string) bool {
@@ -83,14 +84,15 @@ func buildAgyPlan(spec Spec) (agyPlan, error) {
 	if err != nil {
 		return agyPlan{}, err
 	}
-	appDataDir, err := validateAgyAppDataDir(spec, geminiRoot, tokens)
+	appDataDir, appDataCanonical, err := validateAgyAppDataDir(spec, geminiRoot, tokens)
 	if err != nil {
 		return agyPlan{}, err
 	}
 
 	plan := agyPlan{
-		geminiRoot: geminiRoot,
-		appDataDir: appDataDir,
+		geminiRoot:       geminiRoot,
+		appDataDir:       appDataDir,
+		appDataCanonical: appDataCanonical,
 	}
 
 	rels := make([]string, 0, len(agyAppDataROEntries)+len(agyConfigROEntries))
@@ -149,16 +151,16 @@ func validateAgyGeminiRoot(rawGemini string, privRoots, tokens []string) (string
 	return canonical(rawGemini), nil
 }
 
-func validateAgyAppDataDir(spec Spec, geminiRoot string, tokens []string) (string, error) {
+func validateAgyAppDataDir(spec Spec, geminiRoot string, tokens []string) (string, string, error) {
 	raw := spec.AgyAppDataDir
 	if strings.TrimSpace(raw) == "" {
-		return "", errs.Configf("[worker.sandbox] agy harness requires an absolute AgyAppDataDir; refusing to run unconfined")
+		return "", "", errs.Configf("[worker.sandbox] agy harness requires an absolute AgyAppDataDir; refusing to run unconfined")
 	}
 	if hasControl(raw) {
-		return "", errs.Configf("[worker.sandbox] AgyAppDataDir %q contains control characters", raw)
+		return "", "", errs.Configf("[worker.sandbox] AgyAppDataDir %q contains control characters", raw)
 	}
 	if !filepath.IsAbs(raw) {
-		return "", errs.Configf("[worker.sandbox] AgyAppDataDir %q must be absolute", raw)
+		return "", "", errs.Configf("[worker.sandbox] AgyAppDataDir %q must be absolute", raw)
 	}
 	appDataDir := filepath.Clean(raw)
 
@@ -169,34 +171,34 @@ func validateAgyAppDataDir(spec Spec, geminiRoot string, tokens []string) (strin
 	stateRuns := withResolved([]string{spec.StateRunDir})
 	for _, v := range withResolved([]string{appDataDir}) {
 		if v == string(filepath.Separator) {
-			return "", errs.Configf("[worker.sandbox] AgyAppDataDir %q cannot be the filesystem root", raw)
+			return "", "", errs.Configf("[worker.sandbox] AgyAppDataDir %q cannot be the filesystem root", raw)
 		}
 		for _, h := range homes {
 			if within(h, v) {
-				return "", errs.Configf("[worker.sandbox] AgyAppDataDir %q cannot be or enclose HomeDir", raw)
+				return "", "", errs.Configf("[worker.sandbox] AgyAppDataDir %q cannot be or enclose HomeDir", raw)
 			}
 		}
 		for _, g := range geminiForms {
 			if within(v, g) || within(g, v) {
-				return "", errs.Configf("[worker.sandbox] AgyAppDataDir %q must be isolated from host ~/.gemini", raw)
+				return "", "", errs.Configf("[worker.sandbox] AgyAppDataDir %q must be isolated from host ~/.gemini", raw)
 			}
 		}
 		for _, s := range sensPaths {
 			if within(v, s) || within(s, v) {
-				return "", errs.Configf("[worker.sandbox] AgyAppDataDir %q overlaps sensitive path %s; refusing", raw, s)
+				return "", "", errs.Configf("[worker.sandbox] AgyAppDataDir %q overlaps sensitive path %s; refusing", raw, s)
 			}
 		}
 		for _, pr := range privRoots {
 			if within(pr, v) {
-				return "", errs.Configf("[worker.sandbox] AgyAppDataDir %q cannot be or enclose private app root %s", raw, pr)
+				return "", "", errs.Configf("[worker.sandbox] AgyAppDataDir %q cannot be or enclose private app root %s", raw, pr)
 			}
 			if within(v, pr) && (len(stateRuns) == 0 || !insideAny(v, stateRuns)) {
-				return "", errs.Configf("[worker.sandbox] AgyAppDataDir %q inside private app root %s must stay within StateRunDir", raw, pr)
+				return "", "", errs.Configf("[worker.sandbox] AgyAppDataDir %q inside private app root %s must stay within StateRunDir", raw, pr)
 			}
 		}
 		for _, t := range tokens {
 			if within(v, t) || within(t, v) {
-				return "", errs.Configf("[worker.sandbox] AgyAppDataDir %q would expose a server token; refusing", raw)
+				return "", "", errs.Configf("[worker.sandbox] AgyAppDataDir %q would expose a server token; refusing", raw)
 			}
 		}
 	}
@@ -205,19 +207,24 @@ func validateAgyAppDataDir(spec Spec, geminiRoot string, tokens []string) (strin
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			if mkErr := os.MkdirAll(appDataDir, 0o700); mkErr != nil {
-				return "", errs.Configf("[worker.sandbox] cannot create AgyAppDataDir %q: %v", appDataDir, mkErr)
+				return "", "", errs.Configf("[worker.sandbox] cannot create AgyAppDataDir %q: %v", appDataDir, mkErr)
 			}
-			return appDataDir, nil
+		} else {
+			return "", "", errs.Configf("[worker.sandbox] cannot inspect AgyAppDataDir %q: %v", appDataDir, err)
 		}
-		return "", errs.Configf("[worker.sandbox] cannot inspect AgyAppDataDir %q: %v", appDataDir, err)
+	} else {
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return "", "", errs.Configf("[worker.sandbox] AgyAppDataDir %q must not be a symlink", appDataDir)
+		}
+		if !info.IsDir() {
+			return "", "", errs.Configf("[worker.sandbox] AgyAppDataDir %q is not a directory", appDataDir)
+		}
 	}
-	if info.Mode()&fs.ModeSymlink != 0 {
-		return "", errs.Configf("[worker.sandbox] AgyAppDataDir %q must not be a symlink", appDataDir)
+	resolved, err := filepath.EvalSymlinks(appDataDir)
+	if err != nil {
+		return "", "", errs.Configf("[worker.sandbox] cannot resolve AgyAppDataDir %q: %v", appDataDir, err)
 	}
-	if !info.IsDir() {
-		return "", errs.Configf("[worker.sandbox] AgyAppDataDir %q is not a directory", appDataDir)
-	}
-	return appDataDir, nil
+	return appDataDir, resolved, nil
 }
 
 func validateAgyStagedEntry(rawPath, rel, geminiRoot string, privRoots, tokens []string) (agyEntry, bool, error) {
@@ -326,17 +333,24 @@ func appendBwrapAgy(args []string, plan agyPlan) []string {
 }
 
 // stageSeatbeltAgy creates a fresh per-Wrap 0700 Seatbelt symlink staging root
-// under StateRunDir (or host.TempDir when StateRunDir is empty), pointing only
-// at the validated read-only host allowlist entries with zero secret bytes
-// copied. The staging root is never reused across spawns and is torn down only
-// via os.RemoveAll, which unlinks without following symlinks.
+// under StateRunDir (already rw+privateRW) or host.TempDir (already rw),
+// pointing only at the validated read-only host allowlist entries with zero
+// secret bytes copied. The staging root is never reused across spawns and is
+// torn down only via os.RemoveAll, which unlinks without following symlinks.
+// If neither parent is available, it fails closed rather than adding an
+// explicit Seatbelt grant for an agent-writable path.
 func stageSeatbeltAgy(spec Spec, host Host, plan agyPlan) (geminiDir, appDataDir string, cleanup func(), err error) {
-	parent := host.TempDir
-	if spec.StateRunDir != "" {
+	var parent string
+	switch {
+	case spec.StateRunDir != "":
 		parent = filepath.Clean(spec.StateRunDir)
 		if err := os.MkdirAll(parent, 0o700); err != nil {
 			return "", "", noop, errs.Configf("[worker.sandbox] cannot create agy staging parent %q: %v", parent, err)
 		}
+	case host.TempDir != "":
+		parent = filepath.Clean(host.TempDir)
+	default:
+		return "", "", noop, errs.Configf("[worker.sandbox] cannot stage agy sandbox-exec directory: neither StateRunDir nor host TempDir is available")
 	}
 	geminiDir, err = os.MkdirTemp(parent, agySeatbeltStageDirPrefix)
 	if err != nil {

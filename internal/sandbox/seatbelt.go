@@ -70,8 +70,6 @@ func (s seatbelt) Wrap(argv []string, spec Spec) (WrapResult, error) {
 			return failed(err)
 		}
 		agy = &plan
-		ps.rw = append(ps.rw, plan.appDataDir)
-		ps.privateRW = append(ps.privateRW, plan.appDataDir)
 	}
 	ps.rw = append(ps.rw, s.host.TempDir, "/tmp", "/private/tmp")
 	var relay *ProxyRelay
@@ -95,8 +93,6 @@ func (s seatbelt) Wrap(argv []string, spec Spec) (WrapResult, error) {
 			closeRelay()
 			return failed(err)
 		}
-		ps.rw = append(ps.rw, agyAppDataDir)
-		ps.privateRW = append(ps.privateRW, agyAppDataDir)
 	}
 	port := 0
 	if relay != nil {
@@ -189,8 +185,14 @@ func seatbeltProfile(spec Spec, ps pathSet, agy *agyPlan, proxyPort int) (string
 	// [1], [2]
 	b.WriteString("(deny file-write*)\n")
 	b.WriteString("(allow file-write*\n")
-	for _, p := range withResolved(ps.rw) {
+	rwPaths := withResolved(ps.rw)
+	for _, p := range rwPaths {
 		fmt.Fprintf(&b, "  (subpath %s)\n", sbString(p))
+	}
+	// Grant Spec.AgyAppDataDir using the canonical path already validated by
+	// buildAgyPlan rather than re-resolving an agent-writable path.
+	if agy != nil && agy.appDataCanonical != "" && !slices.Contains(rwPaths, agy.appDataCanonical) {
+		fmt.Fprintf(&b, "  (subpath %s)\n", sbString(agy.appDataCanonical))
 	}
 	// The device nodes every process writes to; denying them breaks the shell.
 	b.WriteString("  (literal \"/dev/null\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\")\n")

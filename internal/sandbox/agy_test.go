@@ -96,23 +96,28 @@ func TestSandboxAgyRequiresValidAppDataDir(t *testing.T) {
 	}
 
 	cases := []struct {
-		name string
-		dir  string
+		name        string
+		dir         string
+		stateRunDir string
 	}{
-		{"empty", ""},
-		{"relative", "agy-data"},
-		{"control char", "/tmp/agy\ndata"},
-		{"root", "/"},
-		{"home", home},
-		{"inside host gemini", filepath.Join(home, ".gemini/antigravity-cli")},
-		{"regular file", regFile},
-		{"symlink", symLink},
+		{"empty", "", ""},
+		{"relative", "agy-data", ""},
+		{"control char", "/tmp/agy\ndata", ""},
+		{"root", "/", ""},
+		{"home", home, ""},
+		{"inside host gemini", filepath.Join(home, ".gemini/antigravity-cli"), ""},
+		{"overlaps sensitive path", filepath.Join(home, ".ssh"), ""},
+		{"private app root", filepath.Join(home, ".lotan"), ""},
+		{"inside private app root outside StateRunDir", filepath.Join(home, ".lotan/repos/k/other"), filepath.Join(home, ".lotan/repos/k/state/runs/run-1")},
+		{"regular file", regFile, ""},
+		{"symlink", symLink, ""},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := Spec{
 				WorktreeDir:   t.TempDir(),
+				StateRunDir:   tc.stateRunDir,
 				HomeDir:       home,
 				Harness:       config.WorkerHarnessAgy,
 				AgyAppDataDir: tc.dir,
@@ -382,6 +387,9 @@ func TestSandboxAgySeatbeltConfinement(t *testing.T) {
 		t.Fatal(err)
 	}
 	prof := string(rawProf)
+	if strings.Contains(prof, filepath.Base(gotGeminiDir)) {
+		t.Errorf("seatbelt profile must not add an explicit grant for the agent-writable stage path %s:\n%s", gotGeminiDir, prof)
+	}
 	gemini := real(t, filepath.Join(home, ".gemini"))
 	denyIdx := strings.LastIndex(prof, "(deny file-read* file-write*\n  (subpath "+sbString(gemini)+")")
 	if denyIdx < 0 {
@@ -538,6 +546,10 @@ func TestSandboxAgyRefusesEscapingSymlinks(t *testing.T) {
 		setup           func(t *testing.T, home string)
 		allowPiFailover bool
 	}{
+		{
+			name:  "host ~/.gemini absent",
+			setup: func(t *testing.T, home string) {},
+		},
 		{
 			name: "gemini token escapes ~/.gemini",
 			setup: func(t *testing.T, home string) {
