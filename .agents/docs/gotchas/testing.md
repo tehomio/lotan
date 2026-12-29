@@ -148,3 +148,10 @@
   `lotan-904fs`. Retrying on the same slow runner repeats the same slowness
   (lotan-drz2g, lotan-7ns3e, lotan-lnyvm). The `Cloud:` line of "Set up job"
   and `Tier-1 runner identity:` in the gate step name the runner's host.
+- A Tier-1 pane on `[worker] harnesses` with `agy` runs a real ACP worker
+  (`lotan worker --harness agy`) against the `agy` shim: it claims every
+  `steer-*.json` within ~200ms and exits (removing `worker-acp.json`) as soon
+  as a turn ends with no steer pending. Assert delivery through the shim's
+  `Commands` or `worker-stream.jsonl` `steer` records, never by claiming the
+  files yourself, and set `AgyState.HoldOn` (`"*"` for every prompt) when the
+  worker must stay live for later legs.

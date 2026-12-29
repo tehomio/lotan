@@ -59,6 +59,12 @@ type AgyACPConfig struct {
 	// headers_from values are read from Start's environment at each start
 	// and redacted from the captured stderr.
 	MCPServers []config.SupervisorMCPServer
+	// PassEnv, when set, launches the child with Start's env exactly as
+	// given: no Hub/Vault credential is removed and no supervisor runtime
+	// variable is added. A lotan worker pane sets it, because its wrapper has
+	// already built the agent's environment (the same one a non-ACP agent
+	// gets) and the child is a worker, not the supervisor.
+	PassEnv bool
 }
 
 // AgyACPConfigFromRuntime is the driver configuration for [supervisor.runtime]
@@ -209,6 +215,9 @@ func (d *AgyACPDriver) launch(env []string) (*acpProc, error) {
 		argv = append(argv, config.DefaultSupervisorCommandFor(config.SupervisorHarnessAgy)...)
 	}
 	childEnv, secrets := harnessEnv(env, d.cfg.StateFile, d.cfg.TrimHighTokens, d.cfg.TrimTargetTokens)
+	if d.cfg.PassEnv && env != nil {
+		childEnv, secrets = slices.Clone(env), nil
+	}
 	mcpServers, mcpSecrets := acpMCPServers(d.cfg.MCPServers, env)
 	secrets = append(secrets, mcpSecrets...)
 

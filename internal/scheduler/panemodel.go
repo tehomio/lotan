@@ -53,6 +53,9 @@ const (
 // {effort}); the route is set for every pane.
 type paneModel struct {
 	Persona, Model, Effort string
+	// Harness is the listed harness the pane launches on: the one
+	// harness.Select chose for the route's provider from [worker] harnesses.
+	Harness string
 	paneRoute
 	// source is the run.spawned persona_source of a resolved persona.
 	source string
@@ -93,6 +96,16 @@ func (pm paneModel) journalAttachmentInto(data map[string]any, fresh bool) {
 	pm.journalRouteInto(data)
 }
 
+// journalHarnessInto records the selected harness as worker_harness on a
+// run.spawned/run.revived payload when the fleet lists more than one
+// harness, so a single-harness fleet's journal keeps its shape (its harness
+// is [worker] harness, see effectiveHarness).
+func (pm paneModel) journalHarnessInto(data map[string]any, w config.Worker) {
+	if pm.Harness != "" && len(w.HarnessList()) > 1 {
+		data[events.WorkerHarnessKey] = pm.Harness
+	}
+}
+
 // assetRoots is where this repository's assets live: Roots when the
 // scheduler was given them, else assetroots.Resolve over no home layout (an
 // unresolvable layout), which keeps every root in the checkout.
@@ -112,9 +125,10 @@ func (s *Scheduler) harnessSettingsPath() string {
 	return filepath.Join(s.assetRoots().RenderedRoot, ".pi", "settings.json")
 }
 
-// piHarness reports whether [worker] harness reads Pi's activated settings.
-func (s *Scheduler) piHarness() bool {
-	h, err := harness.For(s.Config.Worker.Harness)
+// harnessIsPi reports whether the harness name reads Pi's activated
+// settings (an unknown name reads as Pi, as harness.For's default does).
+func harnessIsPi(name string) bool {
+	h, err := harness.For(name)
 	return err != nil || h.Kind() == harness.KindPi
 }
 
@@ -176,13 +190,37 @@ func usesPlaceholder(command []string, name string) bool {
 // session runs Claude), takes its model, effort and floor from the anthropic
 // entries, and takes CrossFamily from anthropic's availability.
 func (s *Scheduler) buildPaneModel(workflow, runID string) (paneModel, error) {
-	role := s.paneRoleFor(workflow)
+	return s.buildPaneModelOn(workflow, runID, "")
+}
+
+// buildPaneModelOn is buildPaneModel, pinned to the listed harness pinned
+// when it is not "" (main-sync runs on the first listed harness).
+//
+// The route is decided over the first listed (or the pinned) harness's
+// command and binding, counting only providers some allowed harness can
+// serve (config.ProviderHarnessCompatible). harness.Select then picks the
+// pane's harness for the launch provider — or, when the command uses no
+// {model} and so the scheduler chose no provider, the first allowed one —
+// and a harness other than the one the route was decided on re-reads its own
+// profile command and binding before the model, effort and floor are
+// resolved. A harness Select cannot find is a KindConfig refusal.
+func (s *Scheduler) buildPaneModelOn(workflow, runID, pinned string) (paneModel, error) {
+	allowed := s.Config.Worker.HarnessList()
+	var required []string
+	if pinned != "" {
+		allowed, required = []string{pinned}, []string{pinned}
+	}
+	role := s.paneRoleOn(workflow, pinned)
 	usesModel := usesPlaceholder(role.command, modelPlaceholder)
 	usesEffort := usesPlaceholder(role.command, effortPlaceholder)
 	if !usesModel && !usesEffort {
-		return paneModel{paneRoute: paneRoute{Provider: events.ProviderAnthropic, CrossFamily: s.crossFamily(events.ProviderAnthropic, nil)}}, nil
+		sel, err := s.selectPaneHarness("", required)
+		if err != nil {
+			return paneModel{}, err
+		}
+		return paneModel{Harness: sel, paneRoute: paneRoute{Provider: events.ProviderAnthropic, CrossFamily: s.crossFamily(events.ProviderAnthropic, nil)}}, nil
 	}
-	b, err := s.orchestratorBinding(role, usesModel)
+	b, err := s.orchestratorBinding(role, usesModel, allowed)
 	if err != nil {
 		return paneModel{}, err
 	}
@@ -222,6 +260,21 @@ func (s *Scheduler) buildPaneModel(workflow, runID string) (paneModel, error) {
 		}
 	}
 	provider := route.launchProvider()
+	selProvider := ""
+	if usesModel {
+		selProvider = provider
+	}
+	sel, err := s.selectPaneHarness(selProvider, required)
+	if err != nil {
+		return paneModel{}, err
+	}
+	if sel != role.harness {
+		role = s.paneRoleOn(workflow, sel)
+		usesEffort = usesPlaceholder(role.command, effortPlaceholder)
+		if b, err = s.orchestratorBinding(role, usesModel, allowed); err != nil {
+			return paneModel{}, err
+		}
+	}
 	// The floor below checks the provider-merged entries, so the model and
 	// effort the pane starts on come from the same merged entry, anthropic
 	// included: the floor never approves a binding other than the launched one.
@@ -231,9 +284,21 @@ func (s *Scheduler) buildPaneModel(workflow, runID string) (paneModel, error) {
 	if err := b.orchestratorFloor(provider); err != nil {
 		return paneModel{}, err
 	}
+	pm.Harness = sel
 	pm.paneRoute = route
 	pm.drift = drift
 	return pm, nil
+}
+
+// selectPaneHarness is harness.Select over [worker] harnesses for provider
+// ("" for any) and required, as the harness name; a failure is a KindConfig
+// refusal.
+func (s *Scheduler) selectPaneHarness(provider string, required []string) (string, error) {
+	sel, err := harness.Select(s.Config.Worker, provider, required)
+	if err != nil {
+		return "", errs.Configf("[worker] harnesses: %v", err)
+	}
+	return sel.Harness, nil
 }
 
 // agyFallbackOn reports whether this tick's orders carry the effective
@@ -301,8 +366,12 @@ func (s *Scheduler) apiPaneChooseRoute(
 // refuse the pane.
 func (b paneBinding) routable(persona string, needEffort bool) func(string) bool {
 	return func(p string) bool {
+		if !b.servable(p) {
+			return false
+		}
 		model, ok, err := b.model(p, persona)
-		if err != nil || !ok || (b.ladder == nil && !strings.HasPrefix(model, p+"/")) {
+		agy := harness.AgyFamily(p) != ""
+		if err != nil || !ok || (b.ladder == nil && !agy && !strings.HasPrefix(model, p+"/")) {
 			return false
 		}
 		if needEffort && p != events.ProviderAnthropic {
@@ -453,6 +522,12 @@ func (s *Scheduler) chooseProvider(runID string, b paneBinding, persona string, 
 // and the floor read, and which placeholder ({model}, or {effort} when
 // {model} is unused) the refusals name.
 type paneBinding struct {
+	// harnesses is the harnesses the pane may launch on (nil: any); a
+	// provider none of them serves is never routable.
+	harnesses []string
+	// agy, when set, is the tier ladder whose agy-tiers.toml companion binds
+	// the agy-gemini and agy-claude providers (bare agy model ids).
+	agy *tiers.Ladder
 	raw []byte
 	// ladder, when set, is read instead of raw. bare is true when the
 	// harness takes the provider-local model id (claude, codex, generic);
@@ -472,6 +547,13 @@ var ladderModelRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@-]*$`)
 // model is the persona's model for provider (a pi provider), reading the
 // settings' merged entry or the ladder's binding.
 func (b paneBinding) model(provider, persona string) (string, bool, error) {
+	if family := harness.AgyFamily(provider); family != "" {
+		bind, ok := b.agyBinding(family, persona)
+		if !ok || !ladderModelRe.MatchString(bind.Model) {
+			return "", false, nil
+		}
+		return bind.Model, true, nil
+	}
 	if b.ladder == nil {
 		return adapters.PersonaModelFor(b.raw, provider, persona)
 	}
@@ -488,11 +570,38 @@ func (b paneBinding) model(provider, persona string) (string, bool, error) {
 // effort is the persona's thinking level for provider, from the settings' merged
 // entry or the ladder's binding.
 func (b paneBinding) effort(provider, persona string) (string, bool, error) {
+	if family := harness.AgyFamily(provider); family != "" {
+		bind, ok := b.agyBinding(family, persona)
+		return bind.Effort, ok && bind.Effort != "", nil
+	}
 	if b.ladder == nil {
 		return adapters.PersonaEffortFor(b.raw, provider, persona)
 	}
 	bind, ok := b.ladderBinding(provider, persona)
 	return bind.Effort, ok && bind.Effort != "", nil
+}
+
+// servable reports whether some harness the pane may launch on can serve
+// provider.
+func (b paneBinding) servable(provider string) bool {
+	if b.harnesses == nil {
+		return true
+	}
+	for _, h := range b.harnesses {
+		if config.ProviderHarnessCompatible(provider, h) {
+			return true
+		}
+	}
+	return false
+}
+
+// agyBinding is persona's agy-tiers.toml binding for family; false when no
+// agy ladder was loaded.
+func (b paneBinding) agyBinding(family, persona string) (tiers.Binding, bool) {
+	if b.agy == nil {
+		return tiers.Binding{}, false
+	}
+	return b.agy.AgyBinding(persona, family)
 }
 
 func (b paneBinding) ladderBinding(provider, persona string) (tiers.Binding, bool) {
@@ -508,7 +617,7 @@ func (b paneBinding) ladderBinding(provider, persona string) (tiers.Binding, boo
 // such provider while it does on its default provider (an enterprise ladder
 // with no anthropic binding), in which case the pane starts there.
 func (b paneBinding) ladderRoute(s *Scheduler, route paneRoute, reviewable func(string) bool) paneRoute {
-	if b.ladder == nil {
+	if b.ladder == nil || harness.AgyFamily(route.Provider) != "" {
 		return route
 	}
 	if _, ok := b.ladderBinding(route.Provider, b.persona); ok {

@@ -26,6 +26,7 @@ import (
 	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/refresh"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 const (
@@ -158,8 +159,10 @@ func mainSyncCircuitBreakerReason(ms *model.MainSyncState, headSHA string, now t
 // mainSyncArgv is the agent argv of a `main-sync` pane: the repo's [worker]
 // command — its executable, flags and resolved {model}/{effort} — with its
 // LAST argument, the workflow prompt by convention, replaced by the bounded
-// merge-only prompt. A one-word command gets the prompt appended. The argv
-// is not wrapped: no bead or run belongs to the pane.
+// merge-only prompt. A one-word command gets the prompt appended. It runs on
+// the first listed harness ([worker] harnesses[0]) and its profile command.
+// The argv is not wrapped (no bead or run belongs to the pane), except on
+// agy, where `worker --oneshot` drives the ACP session (mainSyncOneshotArgv).
 func (s *Scheduler) mainSyncArgv(outcome refresh.Outcome) ([]string, error) {
 	command, err := s.Config.RequireWorkerCommand()
 	if err != nil {
@@ -172,7 +175,8 @@ func (s *Scheduler) mainSyncArgv(outcome refresh.Outcome) ([]string, error) {
 	} else {
 		tmpl = append(tmpl, prompt)
 	}
-	pm, err := s.buildPaneModel(events.WorkflowBuild, "")
+	first := s.Config.Worker.HarnessList()[0]
+	pm, err := s.buildPaneModelOn(events.WorkflowBuild, "", first)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +187,7 @@ func (s *Scheduler) mainSyncArgv(outcome refresh.Outcome) ([]string, error) {
 	}
 	fields["external_ref"] = ""
 	fields["base_branch"] = refresh.BranchOf(s.Config.Worktree.BaseRef)
-	adapter, err := harness.For(s.Config.Worker.Harness)
+	adapter, err := harness.For(first)
 	if err != nil {
 		return nil, errs.Configf("[worker] harness: %v", err)
 	}
@@ -192,7 +196,35 @@ func (s *Scheduler) mainSyncArgv(outcome refresh.Outcome) ([]string, error) {
 	}
 	lc.Model, lc.Effort = pm.Model, pm.Effort
 	agent, _, err := adapter.BuildLaunch(tmpl, lc)
-	return agent, err
+	if err != nil || adapter.Kind() != harness.KindAgy {
+		return agent, err
+	}
+	// `agy acp` speaks ACP on stdio, so on agy the pane runs it through
+	// `worker --oneshot`, which drives one ACP session and exits with it.
+	return s.mainSyncOneshotArgv(first, agent)
+}
+
+// mainSyncOneshotArgv wraps agent in `<wrapper> --repo R --state-dir S worker
+// --oneshot --harness h -- agent...` (no --run: main-sync has no bead run).
+func (s *Scheduler) mainSyncOneshotArgv(harnessName string, agent []string) ([]string, error) {
+	wrapper := s.Config.Worker.Wrapper
+	if len(wrapper) == 0 {
+		exe, err := spawnExePath()
+		if err != nil {
+			return nil, err
+		}
+		wrapper = []string{exe}
+	}
+	argv := slices.Clone([]string(wrapper))
+	argv = append(argv,
+		"--repo", s.Config.RepoRoot,
+		"--state-dir", s.Config.StateDir,
+		"worker",
+		"--"+worker.FlagOneshot,
+		"--"+worker.FlagHarness, harnessName,
+		"--",
+	)
+	return append(argv, agent...), nil
 }
 
 // templateLiteral escapes text for the [worker] command template grammar,

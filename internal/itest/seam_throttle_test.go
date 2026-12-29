@@ -1576,8 +1576,11 @@ provider_weights = { agy-gemini = 1, agy-claude = 1 }
 	// lower utilization than agy-gemini (40% used), drain agy-c1 and run one
 	// full conductor rotation (`lotan loop --no-reload --max-ticks 1`).
 	resetAt := time.Now().UTC().Add(2 * time.Hour)
+	// Every ACP turn is held open, so the live agy-c1 ACP worker (whose
+	// command carries no initial prompt) stays up for the steers below.
 	w.InstallShim("agy", &AgyState{
 		UsageJSON: agyUsageEnvelope(0.60, 0.90, 0.95, 0.95, resetAt),
+		HoldOn:    "*",
 	})
 	w.must(t, 0, "drain", "add", "agy-c1")
 	w.must(t, 0, "loop", "--no-reload", "--max-ticks", "1")
@@ -1609,29 +1612,27 @@ provider_weights = { agy-gemini = 1, agy-claude = 1 }
 	// (remaining 0.90). Drain agy-g1 and rotate.
 	w.InstallShim("agy", &AgyState{
 		UsageJSON: agyUsageEnvelope(0.90, 0.95, 0.05, 0.90, resetAt),
+		HoldOn:    "*",
 	})
 	w.must(t, 0, "drain", "add", "agy-g1")
 	w.must(t, 0, "loop", "--no-reload", "--max-ticks", "1")
 
-	// agy-c1 must receive a forced handoff via a 0600 steer-*.json file.
-	claimed, err := worker.ClaimSteerFiles(c1RunDir)
-	if err != nil {
-		t.Fatalf("ClaimSteerFiles(agy-c1): %v", err)
-	}
-	foundHandoff := false
-	for _, c := range claimed {
-		// ClaimSteerFiles enforces private 0600 mode via fspath.CheckPrivateFile.
-		if c.Err != nil {
-			t.Fatalf("claimed steer %s invalid: %v", c.ID, c.Err)
+	// agy-c1 must receive a forced handoff via a 0600 steer-*.json file,
+	// which its live ACP worker claims and steers into the session,
+	// recording it in worker-stream.jsonl.
+	WaitFor(t, condTickTimeout, "agy-c1 handoff steer delivered over ACP", func() bool {
+		stream, err := os.ReadFile(worker.ACPStreamPath(c1RunDir))
+		if err != nil {
+			return false
 		}
-		if c.Message.Kind == "handoff" {
-			foundHandoff = true
+		for line := range strings.SplitSeq(strings.TrimSpace(string(stream)), "\n") {
+			var rec worker.ACPStreamRecord
+			if json.Unmarshal([]byte(line), &rec) == nil && rec.Kind == "steer" && rec.SteerKind == "handoff" {
+				return true
+			}
 		}
-		c.Remove()
-	}
-	if !foundHandoff {
-		t.Fatalf("agy-c1 received no handoff steer file after 95%% 3p-5h; journal=%v", condNames(w.journal(t, "agy-c1")))
-	}
+		return false
+	})
 
 	// agy-g1 must still be admitted on agy-gemini independently of agy-claude's halt.
 	WaitFor(t, condTickTimeout, "agy-g1 worker.started", func() bool {

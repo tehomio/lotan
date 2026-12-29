@@ -2787,6 +2787,9 @@ grace_seconds = 1
 	})
 	w.InstallShim("agy", &AgyState{
 		UsageJSON: agyUsageEnvelope(0.90, 0.95, 0.90, 0.95, time.Now().Add(time.Hour)),
+		// The brief starts a turn agy never ends on its own, so the ACP
+		// worker stays live for the queued steer and the stall check below.
+		HoldOn: "focus on the ACP seam",
 	})
 
 	// 2. Spawn the agy worker pane, seed its run-dir worker-acp.json,
@@ -2852,28 +2855,32 @@ grace_seconds = 1
 	}
 	w.must(t, 0, "attach", "--run", "acp-1", "--steer", "operator nudge")
 
-	claimed, err := worker.ClaimSteerFiles(runDir)
-	if err != nil {
-		t.Fatalf("ClaimSteerFiles: %v", err)
-	}
-	if len(claimed) != 2 {
-		t.Fatalf("claimed %d steer files, want 2 (brief + attach --steer)", len(claimed))
-	}
-	var gotKinds, gotTexts []string
-	for _, c := range claimed {
-		// ClaimSteerFiles enforces private 0600 mode via fspath.CheckPrivateFile.
-		if c.Err != nil {
-			t.Fatalf("claimed steer %s invalid: %v", c.ID, c.Err)
+	// The live `lotan worker --harness agy` ACP runner claims both 0600
+	// steer-*.json files and steers them into its ACP session: the brief
+	// starts a turn (a session/prompt agy holds open) and the operator's
+	// steer queues behind it; each delivery is recorded in
+	// worker-stream.jsonl.
+	WaitFor(t, condTickTimeout, "brief and attach --steer delivered over ACP", func() bool {
+		var st AgyState
+		w.ReadShimState("agy", &st)
+		prompted := slices.ContainsFunc(st.Commands, func(c AgyCommand) bool {
+			return c.Method == "session/prompt" && c.Text == "focus on the ACP seam"
+		})
+		stream, err := os.ReadFile(worker.ACPStreamPath(runDir))
+		if err != nil || !prompted {
+			return false
 		}
-		gotKinds = append(gotKinds, c.Message.Kind)
-		gotTexts = append(gotTexts, c.Message.Text)
-		c.Remove()
-	}
-	if !slices.Contains(gotKinds, "brief") || !slices.Contains(gotTexts, "focus on the ACP seam") {
-		t.Errorf("steer files missing brief: kinds=%v texts=%v", gotKinds, gotTexts)
-	}
-	if !slices.Contains(gotKinds, "operator") || !slices.Contains(gotTexts, "operator nudge") {
-		t.Errorf("steer files missing attach steer: kinds=%v texts=%v", gotKinds, gotTexts)
+		var kinds []string
+		for line := range strings.SplitSeq(strings.TrimSpace(string(stream)), "\n") {
+			var rec worker.ACPStreamRecord
+			if json.Unmarshal([]byte(line), &rec) == nil && rec.Kind == "steer" {
+				kinds = append(kinds, rec.SteerKind+":"+rec.Text)
+			}
+		}
+		return slices.Contains(kinds, "brief:focus on the ACP seam") && slices.Contains(kinds, "operator:operator nudge")
+	})
+	if worker.HasPendingSteerFiles(runDir) {
+		t.Errorf("steer files still pending in %s after ACP delivery", runDir)
 	}
 
 	// 3. Watchdog heartbeat stall check: freeze worker-heartbeat.json past

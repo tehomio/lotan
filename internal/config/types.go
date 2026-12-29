@@ -1490,6 +1490,49 @@ func (c Config) RequireAcceptanceCommand() ([]string, error) {
 	return requireHarnessCommand(c.Worker.HarnessList()[0], command, "acceptance_command")
 }
 
+// RequireWorkerCommandFor is RequireWorkerCommand for the listed harness
+// name: the first harness is exactly RequireWorkerCommand, and a later one
+// reads its own [worker.profiles.<name>] command (it never inherits the
+// top-level argvs), refused when unset.
+func (c Config) RequireWorkerCommandFor(name string) ([]string, error) {
+	if name == "" || name == c.Worker.HarnessList()[0] {
+		return c.RequireWorkerCommand()
+	}
+	return requireProfileCommand(name, c.Worker.CommandsFor(name).Command, "command")
+}
+
+// RequireResearchCommandFor is RequireResearchCommand for the listed
+// harness name, as RequireWorkerCommandFor.
+func (c Config) RequireResearchCommandFor(name string) ([]string, error) {
+	if name == "" || name == c.Worker.HarnessList()[0] {
+		return c.RequireResearchCommand()
+	}
+	return requireProfileCommand(name, c.Worker.CommandsFor(name).ResearchCommand, "research_command")
+}
+
+// RequireAcceptanceCommandFor is RequireAcceptanceCommand for the listed
+// harness name, as RequireWorkerCommandFor; a later harness with no
+// acceptance_command falls back to its own command.
+func (c Config) RequireAcceptanceCommandFor(name string) ([]string, error) {
+	if name == "" || name == c.Worker.HarnessList()[0] {
+		return c.RequireAcceptanceCommand()
+	}
+	if command := c.Worker.CommandsFor(name).AcceptanceCommand; len(command) > 0 {
+		return requireProfileCommand(name, command, "acceptance_command")
+	}
+	return c.RequireWorkerCommandFor(name)
+}
+
+// requireProfileCommand checks a later harness's [worker.profiles.<name>]
+// key argv, refusing it when unset.
+func requireProfileCommand(name string, command []string, key string) ([]string, error) {
+	if len(command) == 0 {
+		return nil, errs.Configf("[worker.profiles.%s] %s is unset — the scheduler has no %s agent to run in a pane. Set it in %s.",
+			name, key, name, LocalLayerName)
+	}
+	return requireHarnessCommand(name, command, fmt.Sprintf("profiles.%s.%s", name, key))
+}
+
 // requireHarnessCommand is the cycle-free leaf check of an agent argv for
 // harness (WorkerHarnessPi, Claude, Codex, Agy or Generic; "" reads as pi):
 // pi, claude and codex require argv[0] to be that executable's

@@ -49,23 +49,23 @@ func TestWorkerHarnessEnvMapsTheSpawnedProvider(t *testing.T) {
 	spawned := []events.Event{{Event: events.RunSpawned, Data: map[string]any{"provider": "bedrock", "model": "claude-x"}}}
 
 	cfg.Worker.Harness = config.WorkerHarnessClaude
-	got := workerHarnessEnv(cfg, roots, spawned)
+	got := workerHarnessEnv(cfg, cfg.Worker.Harness, roots, spawned)
 	if got["AWS_REGION"] != "eu-west-1" || got["CLAUDE_CODE_USE_BEDROCK"] != "1" || got["ANTHROPIC_MODEL"] != "claude-x" {
 		t.Errorf("claude env = %v, want the bedrock provider selected with region eu-west-1 and model claude-x", got)
 	}
 	// Before run.spawned is journalled the ladder's default provider is used.
-	if got := workerHarnessEnv(cfg, roots, nil); got["AWS_REGION"] != "eu-west-1" || got["CLAUDE_CODE_USE_BEDROCK"] != "1" {
+	if got := workerHarnessEnv(cfg, cfg.Worker.Harness, roots, nil); got["AWS_REGION"] != "eu-west-1" || got["CLAUDE_CODE_USE_BEDROCK"] != "1" {
 		t.Errorf("default-provider env = %v", got)
 	}
 	// A colliding local [worker] env key never clobbers the provider binding;
 	// a key of its own still reaches the worker.
 	cfg.Worker.Env = config.EnvVars{"AWS_REGION": "us-west-2", "OPERATOR_VAR": "kept"}
-	if got := workerExtraEnv(cfg, spawned); got["AWS_REGION"] != "eu-west-1" || got["OPERATOR_VAR"] != "kept" {
+	if got := workerExtraEnv(cfg, cfg.Worker.Harness, spawned); got["AWS_REGION"] != "eu-west-1" || got["OPERATOR_VAR"] != "kept" {
 		t.Errorf("worker extra env = %v, want the provider's AWS_REGION over [worker] env and OPERATOR_VAR kept", got)
 	}
 	cfg.Worker.Env = nil
 	cfg.Worker.Harness = config.WorkerHarnessGeneric
-	if got := workerHarnessEnv(cfg, roots, spawned); len(got) != 0 {
+	if got := workerHarnessEnv(cfg, cfg.Worker.Harness, roots, spawned); len(got) != 0 {
 		t.Errorf("generic env = %v, want none", got)
 	}
 }

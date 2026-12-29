@@ -11,7 +11,12 @@ troubleshooting of multi-harness and Antigravity (`agy`) worker fleets in
 The following capabilities are implemented on this branch and documented below:
 
 - Multi-harness `[worker] harnesses`, `[worker.profiles.<name>]`, the `agy`
-  ACP adapter (`internal/harness/agy.go`), and `harness.Select`.
+  ACP adapter (`internal/harness/agy.go`), and per-pane `harness.Select` in the
+  scheduler (each pane's harness follows its routed provider, see
+  [Per-pane harness selection](#per-pane-harness-selection)).
+- `lotan worker --harness <name>` and `--oneshot`: an `agy` pane's wrapper
+  drives `agy acp` over ACP through the ACP worker loop, and `main-sync` on an
+  `agy`-first fleet runs through `lotan worker --oneshot`.
 - Unified ACP worker execution loop (`internal/worker/acp_runner.go`), run-dir
   steering IPC (`steer-*.json`), heartbeat (`worker-heartbeat.json`), rolling
   stream log (`worker-stream.jsonl`), and error classification with bounded
@@ -30,10 +35,12 @@ The following capabilities are implemented on this branch and documented below:
 The following sibling capabilities are **pending** and not wired into
 production paths yet:
 
-- Per-pane `harness.Select` wiring in `internal/scheduler` and the
-  `lotan worker --harness` / `--oneshot` flags (today the scheduler launches
-  every pane with `harnesses[0]`).
-- The in-pane subagent broker (`internal/subagent`) and `lotan subagent run|mcp`.
+- The in-pane subagent broker (`internal/subagent`) and `lotan subagent run|mcp`
+  (an `agy` worker's `session/new` carries no `lotan subagent mcp` server yet).
+- The shared `internal/agyacp` client: `lotan worker` drives `agy acp` through a
+  thin adapter over the supervisor's `AgyACPDriver` until it is extracted.
+- `adapters.OrchestratorFloorForAgy`: the scheduler applies the same floor rule
+  to `agy-tiers.toml` bindings with a scheduler-local stand-in until it lands.
 - First-class `agy` OS sandbox staging in `internal/sandbox`.
 - Heartbeat-backed Hub `PaneDigest` for pane-less `headless` runs (today
   `PaneDigest` reads `worker-heartbeat.json` for live runs that hold a pane and
@@ -92,6 +99,42 @@ The `agy` adapter (`internal/harness/agy.go`) enforces:
   rendered root exists.
 - `LOTAN_AGY_FAMILY` is exported as `"gemini"` or `"claude"` when the routed
   provider is `agy-gemini` or `agy-claude` (including account slots).
+
+### Per-pane harness selection
+
+Each Build, Research and Acceptance pane is routed to a provider first (the
+headroom choice over `[usage] auth_keys`, counting only providers some listed
+harness can serve), then `harness.Select` picks the first harness in
+`[worker] harnesses` that serves that provider: `agy-gemini` and `agy-claude`
+run on `agy`, every other provider on the first non-`agy` harness listed. A
+command that uses neither `{model}` nor `{effort}` (so the scheduler chooses no
+provider) runs on `harnesses[0]`.
+
+- The pane launches the selected harness's `[worker.profiles.<name>]` command
+  (`harnesses[0]` falls back to the top-level `[worker]` commands).
+- An `agy` pane resolves `{model}` and `{effort}` from the persona's
+  `agy-tiers.toml` binding for the provider's family (`gemini` or `claude`),
+  and a Build pane is held to the orchestrator floor over those bindings
+  (its orchestrator must not share a model with `workflow-mechanic` or
+  `release-mechanic`).
+- When `[worker] harnesses` lists more than one harness, the wrapper argv
+  carries `worker --harness <selected>` and `run.spawned` / `run.revived`
+  record `worker_harness`; a single-harness fleet's argv and journal are
+  unchanged.
+- No listed harness serving the provider refuses the pane as a configuration
+  error naming the provider and the configured harnesses.
+
+`lotan worker --harness agy` runs the agent through the ACP worker loop
+instead of exec'ing it on the pane: the wrapper splits `agy acp ...` into the
+subprocess argv, the model (`session/set_model`) and the trailing prompt
+(`session/prompt`), wraps the subprocess in the sandbox and limits as before,
+and writes the run-directory files below. It exits when the turn ends with no
+steer pending, and journals `worker.finished` like any agent.
+
+`main-sync` always runs on `harnesses[0]`. On `agy` its pane runs
+`lotan worker --oneshot --harness agy -- agy acp ... <merge prompt>`: one ACP
+session with no `--run`, no run directory (so no steering or heartbeat), and,
+like the bare main-sync agent on other harnesses, no sandbox or limits.
 
 ---
 
@@ -197,8 +240,8 @@ closed sets with zero run, bead, or session IDs):
 | Metric | Kind | Unit | Purpose |
 |---|---|---|---|
 | `lotan.fleet.operations` | Counter | `{operation}` | Fleet lifecycle operations (`spawn`, `reap`, `revive`, `release`, handoffs, etc.) |
-| `lotan.fleet.harness.selections` | Counter | `{selection}` | Harness selection outcomes (`selected`, `failed`). Emitted by `harness.Select`; recorded only once per-pane harness selection is wired into the scheduler (no scheduler caller yet) |
-| `lotan.fleet.harness.failovers` | Counter | `{failover}` | Transitions from `harnesses[0]` to a secondary harness. Emitted today on the agy-fallback path (a Build pane routed to `google-ai-ultra` with a run ID records `agy` → the effective harness, `reason=agy_fallback`, plus a `harness.failover` audit event); the `harness.Select` path records it once per-pane selection is wired |
+| `lotan.fleet.harness.selections` | Counter | `{selection}` | Harness selection outcomes (`selected`, `failed`). Emitted by `harness.Select` on every pane spawn, revive and main-sync launch |
+| `lotan.fleet.harness.failovers` | Counter | `{failover}` | Transitions from `harnesses[0]` to a secondary harness: `harness.Select` choosing a later harness for the pane's provider, and the agy-fallback path (a Build pane routed to `google-ai-ultra` with a run ID records `agy` → the effective harness, `reason=agy_fallback`, plus a `harness.failover` audit event) |
 | `lotan.fleet.scale.target` | Gauge | `{slot}` | Per-provider slot target |
 | `lotan.fleet.scale.decisions` | Counter | `{decision}` | Throttle and scaling decisions (`allow`, `throttle`, `halt`, etc.) |
 | `lotan.fleet.worker.retries` | Counter | `{retry}` | Error classification and retry decisions |
