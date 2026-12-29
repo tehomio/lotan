@@ -135,6 +135,7 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 			"openspec/specs/lotan/testing/spec.md#Security integration journeys and sealed manifests",
 			"openspec/specs/lotan/testing/spec.md#Closed-loop QA, defect ingest, and rollback integration journeys",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Durable incident ledger (migration v15) and subscriber-based DefectsFlow integration",
 			// The drain-deploy-authorization change's hub_deploy_auth
 			// requirements have no canonical heading until it is archived,
 			// so itaudit cannot resolve a ref to them yet; the persistent
@@ -927,5 +928,119 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	}
 	if kept, err := stores[0].ListSecurityFindings(ctx, hubstore.SecurityFindingFilter{HubRepoID: secOther}); err != nil || len(kept) != 1 {
 		t.Fatalf("other repo security findings after DeleteRepo = %+v, %v; want 1 kept", kept, err)
+	}
+
+	// Incident ledger tables (migration v15: hub_incidents, hub_incident_events,
+	// hub_incident_checks, hub_incident_actions, hub_notification_log):
+	// (hub_repo_id, fingerprint) uniqueness across both connections, parent/child
+	// linkage, PruneIncidents retention, and DeleteRepo cleanup.
+	var migratedV15 int
+	if err := raw.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE version = 15").Scan(&migratedV15); err != nil || migratedV15 != 1 {
+		t.Fatalf("schema_migrations rows for version 15 = %d (%v), want 1", migratedV15, err)
+	}
+	const incRepo, incOther = "org/live-inc", "org/live-inc-other"
+	for _, id := range []string{incRepo, incOther} {
+		if err := stores[0].UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: id, DoltHost: "127.0.0.1", DoltPort: 1, DoltDatabase: "app"}); err != nil {
+			t.Fatalf("UpsertRepo %s: %v", id, err)
+		}
+	}
+	up1, err := stores[0].UpsertIncident(ctx, hubstore.Incident{
+		HubRepoID: incRepo, Fingerprint: "fp-inc-root", Source: "watcher", SourceKind: "check",
+		Service: "postgres", CheckName: "pg_health", Severity: "sev1", Status: "open",
+		Title: "postgres down", Summary: "connection refused", FirstSeenAt: fresh, LastSeenAt: fresh, UpdatedAt: fresh, EvidenceJSON: "{}",
+	})
+	if err != nil || !up1.Created {
+		t.Fatalf("UpsertIncident root = %+v, %v; want created", up1, err)
+	}
+	// Same (hub_repo_id, fingerprint) on the other connection folds into the existing row.
+	up1Again, err := stores[1].UpsertIncident(ctx, hubstore.Incident{
+		HubRepoID: incRepo, Fingerprint: "fp-inc-root", Source: "watcher", SourceKind: "check",
+		Service: "postgres", CheckName: "pg_health", Severity: "sev1", Status: "open",
+		Title: "postgres down", Summary: "still refused", FirstSeenAt: now, LastSeenAt: now, UpdatedAt: now, EvidenceJSON: "{}",
+	})
+	if err != nil || up1Again.Created || up1Again.Reopened || up1Again.Incident.IncidentID != up1.Incident.IncidentID || up1Again.Incident.OccurrenceCount != 2 {
+		t.Fatalf("UpsertIncident same (repo, fp) on other connection = %+v, %v; want same id %s with occurrence_count=2", up1Again, err, up1.Incident.IncidentID)
+	}
+	// Same fingerprint in another repo creates a distinct row.
+	upOther, err := stores[1].UpsertIncident(ctx, hubstore.Incident{
+		HubRepoID: incOther, Fingerprint: "fp-inc-root", Source: "watcher", SourceKind: "check",
+		Service: "postgres", CheckName: "pg_health", Severity: "sev1", Status: "open",
+		Title: "other postgres down", FirstSeenAt: fresh, LastSeenAt: fresh, UpdatedAt: fresh, EvidenceJSON: "{}",
+	})
+	if err != nil || !upOther.Created || upOther.Incident.IncidentID == up1.Incident.IncidentID {
+		t.Fatalf("UpsertIncident other repo = %+v, %v; want distinct created row", upOther, err)
+	}
+	// Child incident linked to root across connections.
+	upChild, err := stores[0].UpsertIncident(ctx, hubstore.Incident{
+		HubRepoID: incRepo, Fingerprint: "fp-inc-child", Source: "watcher", SourceKind: "check",
+		Service: "prowlarr", CheckName: "arr_health", Severity: "sev2", Status: "open",
+		Title: "prowlarr down", FirstSeenAt: fresh, LastSeenAt: fresh, UpdatedAt: fresh, EvidenceJSON: "{}",
+	})
+	if err != nil || !upChild.Created {
+		t.Fatalf("UpsertIncident child = %+v, %v", upChild, err)
+	}
+	if err := stores[1].LinkIncidentParent(ctx, upChild.Incident.IncidentID, up1.Incident.IncidentID, "watcher", "depends_on postgres", now); err != nil {
+		t.Fatalf("LinkIncidentParent: %v", err)
+	}
+	if kids, err := stores[0].ListChildIncidents(ctx, up1.Incident.IncidentID); err != nil || len(kids) != 1 || kids[0].IncidentID != upChild.Incident.IncidentID {
+		t.Fatalf("ListChildIncidents = %+v, %v; want child", kids, err)
+	}
+	// Aged resolved incident, aged check (plus fresh check so latest is kept), aged sent notification.
+	upOld, err := stores[0].UpsertIncident(ctx, hubstore.Incident{
+		HubRepoID: incRepo, Fingerprint: "fp-inc-old", Source: "watcher", SourceKind: "check",
+		Service: "cache", CheckName: "cache_health", Severity: "sev3", Status: "open",
+		Title: "cache slow", FirstSeenAt: old, LastSeenAt: old, UpdatedAt: old, EvidenceJSON: "{}",
+	})
+	if err != nil {
+		t.Fatalf("UpsertIncident old: %v", err)
+	}
+	if _, err := stores[1].ResolveIncident(ctx, upOld.Incident.IncidentID, "operator", "fixed", old); err != nil {
+		t.Fatalf("ResolveIncident old: %v", err)
+	}
+	for _, chk := range []hubstore.IncidentCheck{
+		{CheckRunID: "chk-old", HubRepoID: incRepo, CheckName: "pg_health", Plugin: "http", Status: "ok", CheckedAt: old, EvidenceJSON: "{}"},
+		{CheckRunID: "chk-new", HubRepoID: incRepo, CheckName: "pg_health", Plugin: "http", Status: "failing", IncidentID: up1.Incident.IncidentID, CheckedAt: fresh, EvidenceJSON: "{}"},
+	} {
+		if err := stores[0].AppendIncidentCheck(ctx, chk); err != nil {
+			t.Fatalf("AppendIncidentCheck %s: %v", chk.CheckRunID, err)
+		}
+	}
+	if err := stores[0].UpsertIncidentAction(ctx, hubstore.IncidentAction{
+		ActionID: "act-live-1", IncidentID: up1.Incident.IncidentID, HubRepoID: incRepo,
+		Playbook: "pg_restart", Plugin: "http", TargetRef: "postgres", Tier: 1, Status: "pending_approval",
+		ParamsJSON: "{}", ResultJSON: "{}", StartedAt: fresh,
+	}); err != nil {
+		t.Fatalf("UpsertIncidentAction: %v", err)
+	}
+	if _, ok, err := stores[0].EnqueueNotification(ctx, hubstore.NotificationLog{
+		NotificationID: "notif-old", HubRepoID: incRepo, Notifier: "discord", EventKind: "incident_opened",
+		DedupKey: "old-key", Severity: "sev2", Status: hubstore.NotificationSent, PayloadJSON: "{}",
+		CreatedAt: old, SentAt: &old,
+	}, time.Hour); err != nil || !ok {
+		t.Fatalf("EnqueueNotification old = %v, %v", ok, err)
+	}
+	if _, ok, err := stores[1].EnqueueNotification(ctx, hubstore.NotificationLog{
+		NotificationID: "notif-new", HubRepoID: incRepo, Notifier: "discord", EventKind: "incident_opened",
+		DedupKey: "new-key", Severity: "sev1", Status: hubstore.NotificationPending, PayloadJSON: "{}",
+		CreatedAt: fresh,
+	}, time.Hour); err != nil || !ok {
+		t.Fatalf("EnqueueNotification new = %v, %v", ok, err)
+	}
+	incPruned, err := stores[0].PruneIncidents(ctx, now, hubstore.IncidentRetention{})
+	if err != nil || incPruned.Incidents != 1 || incPruned.Checks != 1 || incPruned.Notifications != 1 {
+		t.Fatalf("PruneIncidents = %+v, %v; want 1 incident, 1 check, 1 notification pruned", incPruned, err)
+	}
+	if err := stores[1].DeleteRepo(ctx, incRepo); err != nil {
+		t.Fatalf("DeleteRepo %s: %v", incRepo, err)
+	}
+	remInc, ierr := stores[0].ListIncidents(ctx, hubstore.IncidentFilter{HubRepoID: incRepo})
+	remChk, cerr := stores[0].ListIncidentChecks(ctx, incRepo, "", 10)
+	remAct, aerr2 := stores[0].ListIncidentActions(ctx, hubstore.IncidentActionFilter{HubRepoID: incRepo})
+	remNotif, nerr := stores[0].ListNotifications(ctx, hubstore.NotificationFilter{HubRepoID: incRepo})
+	if err := errors.Join(ierr, cerr, aerr2, nerr); err != nil || len(remInc)+len(remChk)+len(remAct)+len(remNotif) != 0 {
+		t.Fatalf("after DeleteRepo(%s): %d incidents, %d checks, %d actions, %d notifications (%v); want 0", incRepo, len(remInc), len(remChk), len(remAct), len(remNotif), err)
+	}
+	if kept, err := stores[0].ListIncidents(ctx, hubstore.IncidentFilter{HubRepoID: incOther}); err != nil || len(kept) != 1 {
+		t.Fatalf("other repo incidents after DeleteRepo = %+v, %v; want 1 kept", kept, err)
 	}
 }
