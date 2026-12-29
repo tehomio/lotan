@@ -669,3 +669,59 @@ func TestWorkerSandboxLiveIsolatedReapsDescendants(t *testing.T) {
 		<-tick.C
 	}
 }
+
+func TestWrapSandboxEmptyJournalAndAgyAppDataDir(t *testing.T) {
+	host := sandbox.Host{
+		GOOS:     "linux",
+		LookPath: func(string) (string, error) { return "/usr/bin/bwrap", nil },
+	}
+	t.Run("empty journal does not default StateRunDir to dot", func(t *testing.T) {
+		res, w, err := wrapSandbox(Options{
+			Sandbox:     &config.Sandbox{Backend: sandbox.BackendBwrap, Network: sandbox.NetworkFull},
+			SandboxSpec: sandbox.Spec{HomeDir: t.TempDir(), WorktreeDir: t.TempDir()},
+			SandboxHost: host,
+		}, []string{"true"}, nil)
+		if err != nil || w == nil {
+			t.Fatalf("wrapSandbox: w=%v err=%v", w, err)
+		}
+		defer res.Cleanup()
+		for i := 0; i+2 < len(res.Argv); i++ {
+			if res.Argv[i] == "--bind" && (res.Argv[i+1] == "." || res.Argv[i+2] == ".") {
+				t.Fatalf("wrapSandbox with empty JournalFile bound dot: %v", res.Argv)
+			}
+		}
+	})
+
+	t.Run("agy with absolute StateRunDir defaults AgyAppDataDir", func(t *testing.T) {
+		home := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(home, ".gemini"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		runDir := filepath.Join(t.TempDir(), "runs", "run-agy")
+		if err := os.MkdirAll(runDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		res, w, err := wrapSandbox(Options{
+			JournalFile: filepath.Join(runDir, "journal.jsonl"),
+			Sandbox:     &config.Sandbox{Backend: sandbox.BackendBwrap, Network: sandbox.NetworkFull},
+			SandboxSpec: sandbox.Spec{HomeDir: home, WorktreeDir: t.TempDir(), Harness: config.WorkerHarnessAgy},
+			SandboxHost: host,
+		}, []string{"agy", "acp"}, nil)
+		if err != nil || w == nil {
+			t.Fatalf("wrapSandbox(agy): w=%v err=%v", w, err)
+		}
+		defer res.Cleanup()
+		wantSrc := filepath.Join(runDir, "agy-data")
+		wantDst := filepath.Join(home, ".gemini", "antigravity-cli")
+		found := false
+		for i := 0; i+2 < len(res.Argv); i++ {
+			if res.Argv[i] == "--bind" && res.Argv[i+1] == wantSrc && res.Argv[i+2] == wantDst {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("wrapSandbox(agy) argv missing --bind %s %s:\n%v", wantSrc, wantDst, res.Argv)
+		}
+	})
+}

@@ -26,6 +26,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1153,8 +1154,37 @@ claude_review_order = ["agy", "pi"]
 		t.Errorf("host oauth token = %q after run, want untouched", b)
 	}
 	stateDir := liveStateDir(t, e)
-	if leaked, err := os.ReadFile(filepath.Join(stateDir, "runs", run, "agy-data", "antigravity-oauth-token-unified")); err == nil && len(leaked) > 0 {
-		t.Errorf("oauth token bytes leaked into StateRunDir/agy-data: %q", leaked)
+	seededSecrets := []string{
+		"agy-oauth-secret",
+		"host-chat-secret",
+		"host-mcp-oauth-secret",
+		"host-mcp-config-secret",
+		"pi-auth-secret",
+	}
+	runDir := filepath.Join(stateDir, "runs", run)
+	if err := filepath.WalkDir(runDir, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		for _, secret := range seededSecrets {
+			if bytes.Contains(raw, []byte(secret)) {
+				t.Errorf("seeded secret %q leaked into %s", secret, p)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Errorf("walk %s for leaked secrets: %v", runDir, err)
 	}
 
 	j := runJournal(t, e, run)

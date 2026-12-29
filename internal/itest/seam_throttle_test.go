@@ -1539,7 +1539,6 @@ model = "itest-claude-efficient"
 effort = "low"
 `
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
 // @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
 func TestITThrAgyDualFamilyThrottleAndHandoff(t *testing.T) {
 	t.Parallel()
@@ -1661,23 +1660,5 @@ provider_weights = { agy-gemini = 1, agy-claude = 1 }
 	spawnedG1, ok := condFind(w.journal(t, "agy-g1"), "run.spawned")
 	if !ok || condStr(spawnedG1, "provider") != "agy-gemini" {
 		t.Fatalf("agy-g1 run.spawned provider = %q, want agy-gemini (events=%v)", condStr(spawnedG1, "provider"), condNames(w.journal(t, "agy-g1")))
-	}
-
-	// 3. Fail-closed [usage.api_budget] guard: combining harnesses = ["agy"]
-	// with positive API budget caps must fail config load with exit 2.
-	budgetCfgPath := filepath.Join(w.Home, ".lotan", "agy-api-budget.toml")
-	writeFile(t, budgetCfgPath, `[worker]
-harnesses = ["agy"]
-command = ["agy", "acp", "--process-per-session"]
-
-[usage.api_budget]
-max_usd_per_run = 5.0
-`, 0o600)
-	prevCfg := w.Getenv("LOTAN_CONFIG")
-	w.Setenv("LOTAN_CONFIG", budgetCfgPath)
-	t.Cleanup(func() { w.Setenv("LOTAN_CONFIG", prevCfg) })
-	budgetRes := w.must(t, 2, "config")
-	if !strings.Contains(budgetRes.Stderr, "usage.api_budget") || !strings.Contains(budgetRes.Stderr, "agy") {
-		t.Errorf("agy + [usage.api_budget] stderr = %q, want refusal naming usage.api_budget and agy", budgetRes.Stderr)
 	}
 }

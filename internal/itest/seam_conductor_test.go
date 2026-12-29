@@ -3044,10 +3044,11 @@ grace_seconds = 1
 		t.Fatalf("expected run.revived with fresh spawn token (old=%q), journal=%v", spawnToken, condNames(evs))
 	}
 
-	// Close acp-1 and res-1 and verify clean reap and archive.
+	// Close acp-1 and verify clean reap and archive (research run res-1 stays
+	// live until its worker exits, per scheduler completion rules).
 	UpdateShimState(w.Env, "bd", func(st *BdState) {
 		for i := range st.Beads {
-			if st.Beads[i].ID == "acp-1" || st.Beads[i].ID == "res-1" {
+			if st.Beads[i].ID == "acp-1" {
 				st.Beads[i].Status = beads.StatusClosed
 			}
 		}
