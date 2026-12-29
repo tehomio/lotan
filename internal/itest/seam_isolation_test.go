@@ -1021,7 +1021,8 @@ type isoPayloadReport struct {
 // reaches the rendered adapter alone, never the bundled core workflow.
 func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=lotan-3yyzy.19
+	// itaudit:drift-reviewed=spec-standard-suite
+	// @spec-drift-reviewed: spec-standard-suite
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-ISO-06",
 		Boundary: "isolation",
@@ -1036,6 +1037,7 @@ func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
 			"openspec/specs/lotan/payload/install-and-rendering/spec.md#Installed core references are absolute outside the source repository",
 			"openspec/specs/lotan/payload/install-and-rendering/spec.md#User-level overlays with opt-in `append` and `override` modes",
 			"openspec/specs/lotan/payload/bundled-suites/spec.md#The payload and user renders carry the `context-*` suite and `frontier-research-update`",
+			"openspec/specs/lotan/payload/bundled-suites/spec.md#The payload and renders carry the `lotan-spec-*` suite and standalone `spec_check.py`",
 		},
 	})
 	e := NewEnv(t)

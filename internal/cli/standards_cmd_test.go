@@ -6,6 +6,7 @@ import (
 	"time"
 )
 
+// @spec-drift-reviewed: spec-standard-suite
 // @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan standards` cross-suite integrity and staleness subcommand family
 func TestStandardsCheckCleanOnBuiltinManifests(t *testing.T) {
 	if code, out, errs := runCapture(t, "standards", "check"); code != exitOK || errs != "" || !strings.Contains(out, "0 errors") {

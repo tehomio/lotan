@@ -584,6 +584,7 @@ func TestTier1IntegrationBuildTagIsolation(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/testing/spec.md#Every integration scenario declares a verified spec or invariant binding
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Arbitrary-depth nested spec support in `internal/itaudit` and `tehomio/lotan`
 func TestAuditResolvesNestedSpecRefsAndRejectsInvalidPaths(t *testing.T) {
 	scenarioFile := func(ref string) map[string]string {
 		return map[string]string{
@@ -625,6 +626,7 @@ func TestAuditResolvesNestedSpecRefsAndRejectsInvalidPaths(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/testing/spec.md#Spec deltas surface bound integration scenarios for update or retirement
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Arbitrary-depth nested spec support in `internal/itaudit` and `tehomio/lotan`
 func TestAuditDetectsSpecDriftOnNestedSpecs(t *testing.T) {
 	const nestedSpecPath = "openspec/specs/lotan/a/b/c/spec.md"
 	const nestedSpec = "# a/b/c\n\n### Requirement: Deep req\nOriginal behavior.\n"

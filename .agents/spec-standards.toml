@@ -21,3 +21,18 @@ reason = "Every tehomio/lotan requirement must state normative obligation with a
 id = "taxonomy-leaf-only"
 action = "error"
 reason = "Capabilities under openspec/specs/lotan/ must be leaf-only; a directory holding spec.md must not also contain nested descendant spec.md files."
+
+[[overrides]]
+id = "scenario-markers-bold"
+action = "error"
+reason = "Scenario step bullets must use bold - **GIVEN**/- **WHEN**/- **THEN**/- **AND** markers."
+
+[[overrides]]
+id = "readme-bloat"
+action = "error"
+reason = "Domain README.md files under openspec/specs/ must stay concise indices without append-only Later delta: changelogs."
+
+[[overrides]]
+id = "waiver-category"
+action = "error"
+reason = "Every spec waiver reason must begin with one of tehomio/lotan's five allowlisted waiver categories."

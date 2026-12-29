@@ -16,6 +16,7 @@ import (
 // skill and workflow, the
 // inlined persona agents and the user render, every core reference absolute
 // under the user core root, and its formulas land in FormulasDir.
+// @spec-drift-reviewed: spec-standard-suite
 // @spec-ref: openspec/specs/lotan/payload/bundled-suites/spec.md#The payload and user renders carry the `context-*` suite and `frontier-research-update`
 // @spec-ref: openspec/specs/lotan/payload/install-and-rendering/spec.md#The payload carries the default tier ladder
 // @spec-ref: openspec/specs/lotan/cli/core/spec.md#User-scope installs publish inlined `agy` and Pi persona agents with absolute references

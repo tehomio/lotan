@@ -152,17 +152,17 @@ When the harness catalog shows that a bound model does not support thinking and 
 
 ### Requirement: `lotan standards` cross-suite integrity and staleness subcommand family
 
-`lotan` SHALL provide an offline `standards` subcommand family (`status` and `check`) backed by the shared compiled research registry (`internal/researchstd`), emitting `lotan.standards.<action>/v1` JSON when `--json` is passed.
+`lotan` SHALL provide an offline `standards` subcommand family (`status` and `check`) backed by the shared compiled research registry (`internal/researchstd`) across all four embedded domain suites (`skill`, `persona`, `context`, and `spec`), emitting `lotan.standards.<action>/v1` JSON when `--json` is passed.
 
 #### Scenario: `lotan standards check` verifies cross-suite citation integrity
 
 - **WHEN** `lotan standards check --json` runs
-- **THEN** it verifies that every rule across `skill`, `persona`, and `context` standards cites an active source in the shared registry and that no active source is orphaned, exiting `0` when valid and `1` on any integrity violation
+- **THEN** it verifies that every rule across `skill`, `persona`, `context`, and `spec` standards cites an active source in the shared registry and that no active source is orphaned, exiting `0` when valid and `1` on any integrity violation
 
 #### Scenario: `lotan standards status` reports review freshness and domain coverage
 
 - **WHEN** `lotan standards status --stale-days 180 --json` runs
-- **THEN** it reports each source's `id`, `reviewed_at`, `status`, citing rule counts per domain, and staleness flag, and exits `0`
+- **THEN** it reports each source's `id`, `reviewed_at`, `status`, citing rule counts per domain (`skill`, `persona`, `context`, `spec`), and staleness flag, and exits `0`
 
 ### Requirement: Fallback management subcommand
 The `lotan` CLI SHALL provide a `fallback` subcommand with verbs `status` (default when omitted), `on`, `off`, and `clear` (alias of `off`), supporting `--note TEXT` (on `on`) and global `--json`. `lotan fallback on` SHALL persist a manual latch in `~/.lotan/agy-fallback.json`; `lotan fallback off` and `lotan fallback clear` SHALL clear any active auto or manual latch; `lotan fallback status` SHALL report effective state, config mode, `agy` availability, latch source/reason/timestamps, and recent 429 count without mutating state.
@@ -295,7 +295,7 @@ Whenever fallback is active or forced (`active || forced`) and `effective` is `f
 
 ### Requirement: `lotan spec check` enforces cross-language bidirectional spec-to-test traceability
 
-`lotan` SHALL expose the offline `spec check [--diff-base <ref>] [--all] [--require-every-spec] [--json]` subcommand. It SHALL resolve lifecycle `[spec_tests]`, skip cleanly with exit `0` when `[spec_tests]` is disabled and no explicit strict flag is set, and otherwise run bidirectional Spec <-> Test verification (`lotan.spec.check/v1` JSON schema), exiting `0` when clean, `1` on coverage/dangling/drift findings, and `2` on invalid flags, configuration, or git errors.
+`lotan` SHALL expose offline `spec check` with `--diff-base`, `--all`, `--require-every-spec`, `--spec-glob`, repeatable `--test-glob`, `--waiver-file`, and `--json`. CLI overrides SHALL take precedence over `[spec_tests]`; disabled `[spec_tests]` without strict or override flags SHALL skip cleanly (exit `0`). Duplicate `### Requirement:` titles in one file SHALL emit `duplicate-requirement` (exit `1`). Output SHALL use `lotan.spec.check/v1`, exiting `0` clean, `1` findings, or `2` error.
 
 #### Scenario: `lotan spec check` passes on covered requirements and fails on uncovered or dangling references
 
@@ -307,6 +307,32 @@ Whenever fallback is active or forced (`active || forced`) and `effective` is `f
 
 - **WHEN** `lotan spec check --json` runs in a repository whose resolved `[spec_tests] enabled` is `false` without `--all` or `--require-every-spec`
 - **THEN** it emits `lotan.spec.check/v1` with `enabled: false`, `skipped: true`, and exits `0`
+
+#### Scenario: Standalone CLI overrides run `lotan spec check` without `.agents/lifecycle.toml`
+
+- **WHEN** `lotan spec check --spec-glob 'openspec/specs/**/spec.md' --test-glob 'tests/**/*.py' --all --json` runs in a repository without `[spec_tests]` enabled
+- **THEN** it executes bidirectional traceability against the supplied globs and emits `lotan.spec.check/v1` without requiring `.agents/lifecycle.toml`
+
+#### Scenario: Duplicate requirement titles in one spec file fail closed
+
+- **WHEN** a canonical spec file defines two `### Requirement:` headings with the same normalized title
+- **THEN** `lotan spec check --json` reports a `duplicate-requirement` error finding naming the file and line and exits `1`
+
+### Requirement: `lotan spec` standards, lint, audit, and export-checker subcommands
+
+`lotan` SHALL expose offline `spec standards`, `spec lint`, `spec audit`, and `spec export-checker` subcommands alongside `spec check`, installing no telemetry and exiting `0` when clean (or warnings only), `1` on error findings or checker drift, and `2` on usage, invalid overlay, or operational errors.
+
+#### Scenario: `lotan spec standards` and `audit` inspect specifications against resolved standards
+
+- **WHEN** `lotan spec standards --json` and `lotan spec audit --rubric --json <path>` run against a repository
+- **THEN** `standards` emits `lotan.spec.standards/v1` with hydrated `researchstd` sources and resolved limits, rules, and waiver categories
+- **AND** `audit` emits `lotan.spec.audit/v1` with machine findings, counts, and rubric criteria, exiting `1` on any error finding
+
+#### Scenario: `lotan spec export-checker` scaffolds and drift-checks the standalone Python script
+
+- **WHEN** `lotan spec export-checker --init-config --json` runs in a repository
+- **THEN** it writes the embedded zero-dependency Python checker to `scripts/spec_check.py` (refusing overwrite without `--force`) and writes `openspec/spec-check.toml` without modifying `.github/`
+- **AND** `lotan spec export-checker --check` exits `0` when the exported file matches the bundled script and `1` when missing or modified
 
 ### Requirement: Offline `lotan tiers resolve` resolves the detected scope's ladder
 

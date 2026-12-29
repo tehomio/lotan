@@ -2528,16 +2528,20 @@ bd close "$LOTAN_RUN"
 // and the lifecycle `[acceptance]` and `[spec_tests]` policy that drives it.
 func TestITCond11PolicyAndTracker(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=user-scope-default-install
+	// itaudit:drift-reviewed=spec-standard-suite
+	// @spec-drift-reviewed: spec-standard-suite
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-COND-11",
 		Boundary: "conductor",
 		SpecRefs: []string{
 			"openspec/specs/lotan/cli/suites/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability",
+			"openspec/specs/lotan/cli/suites/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands",
 			"openspec/specs/lotan/cli/core/spec.md#`status` surfaces resolved lifecycle `[acceptance]` and `[spec_tests]` policy",
 			"openspec/specs/lotan/configuration/lifecycle/spec.md#Lifecycle `[acceptance]` table fields, defaults, and layering",
 			"openspec/specs/lotan/configuration/lifecycle/spec.md#Lifecycle `[spec_tests]` table fields, validation, and layering",
 			"openspec/specs/lotan/testing/spec.md#Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor",
+			"openspec/specs/lotan/testing/spec.md#OpenSpec storage taxonomy and structural quality standard",
+			"openspec/specs/lotan/testing/spec.md#Zero-dependency Python standalone checker parity",
 			"openspec/specs/lotan/cli/drains/spec.md#The tracker commit follows the user-level tracker identity and the bd metadata database",
 			"openspec/specs/lotan/cli/drains/spec.md#A failed or contradicting tracker probe halts a claim under the resolved identity",
 			"openspec/specs/lotan/configuration/core-and-layers/spec.md#Tracker identity comes from user-level layers and bd metadata",
