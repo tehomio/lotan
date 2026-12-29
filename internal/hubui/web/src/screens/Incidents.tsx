@@ -34,7 +34,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { IncidentSeverityPill, RunbookRef } from "../components/IncidentFacts";
 import { useHub } from "../hub";
 import { Link } from "../router";
-import { Ago, Button, cx, ErrorText, LoadError, Skeleton, useAction, useLoad } from "../ui";
+import { Ago, Button, cx, ErrorText, LoadError, Skeleton, Until, useAction, useLoad, useNow } from "../ui";
 import { Pill, type Tone } from "./Dependencies";
 import type {
   IncidentActionView,
@@ -120,35 +120,69 @@ const ACTION_STATUSES: Record<string, { tone: Tone; label: string }> = {
 const meta = (table: Record<string, { tone: Tone; label: string }>, key: string) =>
   table[key] ?? { tone: "neutral" as Tone, label: key || "Unknown" };
 
+/**
+ * Whether a Tier 1 circuit is open at now (the wall clock by default): the hub
+ * opens it until circuit_open_until and never clears the field, so a past
+ * value means the circuit has closed again.
+ */
+export const circuitOpen = (until: string | undefined, now = Date.now()) => {
+  const t = until ? Date.parse(until) : NaN;
+  return !Number.isNaN(t) && t > now;
+};
+
 /** Whether an incident is still in play: neither resolved nor suppressed. */
 export const isIncidentActive = (i: Pick<IncidentView, "status">) => i.status !== "resolved" && i.status !== "suppressed";
 
-/** A root incident and the blast-radius children listed with it. */
+/** A root incident and every blast-radius descendant listed with it. */
 export interface IncidentGroup {
   root: IncidentView;
   children: IncidentView[];
 }
 
 /**
- * Groups a list by blast radius, keeping its order: a child whose root is in
- * the list sits under it; any other incident (a root, or a child whose root
- * the filter left out) leads its own group.
+ * Groups a list by blast radius, keeping its order. Each incident follows its
+ * parentIncidentId chain (sonarr -> prowlarr -> postgres) to the top-most
+ * ancestor in the list and sits under that group, so a grandchild is never
+ * dropped; an incident whose parent the filter left out leads its own group.
+ * A parent cycle is led by its member listed first.
  */
 export function groupIncidents(list: readonly IncidentView[]): IncidentGroup[] {
-  const ids = new Set(list.map((i) => i.incidentId));
+  const byId = new Map<string, IncidentView>();
+  const order = new Map<string, number>();
+  list.forEach((i, n) => {
+    if (!byId.has(i.incidentId)) {
+      byId.set(i.incidentId, i);
+      order.set(i.incidentId, n);
+    }
+  });
+  const top = (i: IncidentView): IncidentView => {
+    const path = [i];
+    const seen = new Set([i.incidentId]);
+    let cur = i;
+    for (;;) {
+      const parentId = cur.parentIncidentId;
+      const parent = parentId ? byId.get(parentId) : undefined;
+      if (!parent) return cur;
+      if (seen.has(parent.incidentId)) {
+        const cycle = path.slice(path.findIndex((p) => p.incidentId === parent.incidentId));
+        return cycle.reduce((a, b) => (order.get(b.incidentId)! < order.get(a.incidentId)! ? b : a));
+      }
+      seen.add(parent.incidentId);
+      path.push(parent);
+      cur = parent;
+    }
+  };
   const groups = new Map<string, IncidentGroup>();
-  const out: IncidentGroup[] = [];
-  for (const i of list) {
-    if (i.parentIncidentId && ids.has(i.parentIncidentId) && i.parentIncidentId !== i.incidentId) continue;
-    const g = { root: i, children: [] };
-    groups.set(i.incidentId, g);
-    out.push(g);
+  const tops = list.map((i) => [i, top(i)] as const);
+  for (const [i, t] of tops) {
+    if (t.incidentId !== i.incidentId || groups.has(i.incidentId)) continue;
+    groups.set(i.incidentId, { root: i, children: [] });
   }
-  for (const i of list) {
-    if (!i.parentIncidentId || i.parentIncidentId === i.incidentId) continue;
-    groups.get(i.parentIncidentId)?.children.push(i);
+  for (const [i, t] of tops) {
+    const g = groups.get(t.incidentId)!;
+    if (g.root !== i) g.children.push(i);
   }
-  return out;
+  return [...groups.values()];
 }
 
 /** The correlated recent changes of an incident's evidence, newest first, well-formed entries only. */
@@ -510,6 +544,8 @@ function IncidentRow({
   onOpen: (i: IncidentView, trigger: HTMLElement) => void;
 }) {
   const source = SOURCE_KINDS[i.sourceKind] ?? i.sourceKind;
+  // Subscribing re-renders on each tick, so the Circuit open pill leaves once the circuit closes.
+  useNow();
   return (
     <div className={cx("flex min-w-0 flex-col gap-1.5", nested ? "py-2.5" : "py-3")}>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -533,9 +569,9 @@ function IncidentRow({
             Suppressed
           </Pill>
         )}
-        {i.circuitOpenUntil && (
+        {circuitOpen(i.circuitOpenUntil) && (
           <Pill tone="danger">
-            Circuit open
+            Circuit open, closes <Until iso={i.circuitOpenUntil!} />
           </Pill>
         )}
       </div>
@@ -699,6 +735,8 @@ function IncidentDrawer({
   returnFocusTo: RefObject<HTMLElement | null>;
 }) {
   const { incidentsVersion, reconnectVersion } = useHub();
+  // Subscribing re-renders on each tick, so a closed circuit leaves the facts.
+  useNow();
   const version = incidentsVersion[hubRepoId] ?? 0;
   const [detail, setDetail] = useState<IncidentDetail | null>(null);
   const { error, loading, reload } = useLoad(
@@ -907,7 +945,10 @@ function IncidentDrawer({
                       label="Remediation attempts"
                       value={incident.remediationAttempts > 0 ? String(incident.remediationAttempts) : ""}
                     />
-                    <DetailRow label="Circuit open until" value={incident.circuitOpenUntil ? <Ago iso={incident.circuitOpenUntil} /> : ""} />
+                    <DetailRow
+                      label="Circuit closes"
+                      value={circuitOpen(incident.circuitOpenUntil) ? <Until iso={incident.circuitOpenUntil!} /> : ""}
+                    />
                     <DetailRow label="Suppressed by" value={incident.suppressedBy} />
                     <DetailRow label="First seen" value={<Ago iso={incident.firstSeenAt} />} />
                     <DetailRow label="Last seen" value={<Ago iso={incident.lastSeenAt} />} />

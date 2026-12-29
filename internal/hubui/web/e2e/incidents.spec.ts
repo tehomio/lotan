@@ -61,7 +61,8 @@ function incident(over: Partial<IncidentView>): IncidentView {
   };
 }
 
-const ROOT = incident({});
+// The Tier 1 circuit of the root stays open for 12 hours; the child's has closed again.
+const ROOT = incident({ circuitOpenUntil: before(-43_200) });
 const CHILD = incident({
   incidentId: "inc-sonarr",
   fingerprint: "probe:sonarr_queue",
@@ -73,6 +74,23 @@ const CHILD = incident({
   approvalId: "",
   title: "Sonarr import queue is stalled",
   summary: "12 downloads wait on indexers",
+  occurrenceCount: 1,
+  resolvedCount: 0,
+  remediationAttempts: 0,
+  circuitOpenUntil: before(3_600),
+});
+// A grandchild: overseerr -> sonarr -> prowlarr, listed under the top-most root.
+const GRANDCHILD = incident({
+  incidentId: "inc-overseerr",
+  fingerprint: "probe:overseerr_requests",
+  parentIncidentId: "inc-sonarr",
+  service: "overseerr",
+  checkName: "overseerr_requests",
+  severity: "info",
+  status: "open",
+  approvalId: "",
+  title: "Overseerr requests are not fulfilled",
+  summary: "4 requests wait on the Sonarr queue",
   occurrenceCount: 1,
   resolvedCount: 0,
   remediationAttempts: 0,
@@ -232,7 +250,7 @@ const DETAIL: IncidentDetail = {
 
 /** A worker loop on REPO with the incident ledger above; returns the mutable state and what was sent. */
 function incidentsHub(hub: HubMock) {
-  const state = { incidents: [ROOT, CHILD, TUNNEL], self: [OFFLINE], checks: CHECKS };
+  const state = { incidents: [ROOT, CHILD, GRANDCHILD, TUNNEL], self: [OFFLINE], checks: CHECKS };
   const sent: Sent = {};
   hub.clients = [client({ clientId: "c01", mode: "worker", hubRepoId: REPO, repoName: REPO })];
   hub.states = { c01: repoState() };
@@ -291,6 +309,11 @@ test.describe("incidents", () => {
     const list = page.getByRole("list", { name: "Incidents" });
     const radius = list.getByRole("list", { name: "Blast radius of Prowlarr indexers are failing" });
     await expect(radius).toContainText("Sonarr import queue is stalled");
+    await expect(radius).toContainText("Overseerr requests are not fulfilled");
+    await expect(list).toContainText("Root of 2 linked");
+    // Only the circuit still open is pilled, with when it closes.
+    await expect(list.getByText(/Circuit open/)).toHaveCount(1);
+    await expect(list.getByText(/Circuit open/)).toHaveText("Circuit open, closes in 12h 0m");
     await expect(list).toContainText("A Tier 1 remediation waits on a person under Pending approvals.");
     await expect(list).toContainText("tevel-vpn9");
 
@@ -305,6 +328,8 @@ test.describe("incidents", () => {
     await expect(drawer.getByRole("list", { name: "Correlated recent changes" }).getByRole("listitem")).toHaveCount(2);
     await expect(drawer).toContainText("media/prowlarr-indexer-keys");
     await expect(drawer).toContainText("tevel-pm42");
+    await expect(drawer.getByText("Circuit closes")).toBeVisible();
+    await expect(drawer.getByText("in 12h 0m")).toBeVisible();
     await expect(drawer.getByRole("list", { name: "Incident timeline" }).getByRole("listitem")).toHaveCount(6);
     await expect(drawer).toContainText("post-verify: 2 indexers still failing");
     await expect(drawer.getByRole("list", { name: "Linked incidents" })).toContainText("Sonarr import queue is stalled");
@@ -424,6 +449,7 @@ test.describe("incidents", () => {
       );
     await page.goto("/repos/c01/incidents");
     await expect(page.getByRole("button", { name: "Retry loading incidents" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Retry loading patrol checks" })).toBeVisible();
     await expectAccessible(page, testInfo, "incidents-error");
     fail = false;
     await page.getByRole("button", { name: "Retry loading incidents" }).click();

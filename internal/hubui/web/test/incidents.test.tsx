@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { retryPolicy } from "../src/api";
 import { HubContext, hubReducer, initialHubState, type HubState } from "../src/hub";
-import { Incidents } from "../src/screens/Incidents";
+import { groupIncidents, Incidents } from "../src/screens/Incidents";
 import { RepoPage } from "../src/screens/RepoPage";
 import { ServerApprovals } from "../src/screens/Supervisors";
 import { client, repoState } from "./fixtures";
@@ -292,8 +292,38 @@ describe("Incidents tab", () => {
     // Another repository's incidents event changes nothing.
     const calls = fetchMock.mock.calls.length;
     view.rerenderHub({ incidentsVersion: { "org/app": 1, "org/other": 4 } });
-    await new Promise((r) => setTimeout(r, 10));
     expect(fetchMock.mock.calls.length).toBe(calls);
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
+  it("keeps a grandchild of a multi-level blast radius under its top-most root and pills only a circuit still open", async () => {
+    const hour = 3_600_000;
+    stubIncidentHub({
+      incidents: [
+        incident({ incidentId: "inc-pg", title: "Postgres is down", service: "postgres", checkName: "postgres_up" }),
+        incident({ parentIncidentId: "inc-pg", circuitOpenUntil: new Date(Date.now() + 12 * hour).toISOString() }),
+        { ...childIncident(), circuitOpenUntil: new Date(Date.now() - hour).toISOString() },
+      ],
+    });
+    renderIncidents();
+    const list = await screen.findByRole("list", { name: "Incidents" });
+    const radius = within(list).getByRole("list", { name: "Blast radius of Postgres is down" });
+    // sonarr -> prowlarr -> postgres: the grandchild is listed, not dropped.
+    expect(within(radius).getByText("Prowlarr indexers are failing")).toBeTruthy();
+    expect(within(radius).getByText("Sonarr queue is stalled")).toBeTruthy();
+    expect(list.textContent).toContain("Root of 2 linked");
+    // The open circuit says when it closes; the expired one is not shown as open.
+    const pills = within(list).getAllByText(/Circuit open/);
+    expect(pills).toHaveLength(1);
+    expect(pills[0].textContent).toMatch(/^Circuit open, closes in 1[12]h \d+m$/);
+    expect(pills[0].closest("li")!.textContent).toContain("Prowlarr indexers are failing");
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
+  it("groups a parent cycle once, under the member listed first", () => {
+    const a = incident({ incidentId: "a", parentIncidentId: "b" });
+    const b = incident({ incidentId: "b", parentIncidentId: "a" });
+    expect(groupIncidents([a, b])).toEqual([{ root: a, children: [b] }]);
   });
 
   it("filters incidents through the hub's query parameters and clears the filters", async () => {
@@ -472,7 +502,7 @@ describe("Incidents tab", () => {
     );
     renderIncidents();
     const retry = await screen.findByRole("button", { name: "Retry loading incidents" });
-    expect(screen.getByRole("button", { name: "Retry loading patrol checks" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Retry loading patrol checks" })).toBeTruthy();
     down = false;
     fireEvent.click(retry);
     fireEvent.click(screen.getByRole("button", { name: "Retry loading patrol checks" }));
@@ -616,7 +646,8 @@ describe("incident-remediate approval cards", () => {
       </HubContext.Provider>,
     );
     const card = (await screen.findByText(/Run Tier 1 prowlarr_sync/)).closest("article")!;
-    expect(card.querySelector("dl")).toBeNull();
+    expect(within(card).queryByText("Playbook")).toBeNull();
+    expect(within(card).queryByText("The playbook runs without parameters.")).toBeNull();
     expect(within(card).getByRole("button", { name: "Approve" })).toBeTruthy();
   });
 });

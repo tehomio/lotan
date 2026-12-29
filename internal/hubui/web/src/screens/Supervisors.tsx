@@ -3129,6 +3129,11 @@ export const AUDIT_ACTIONS = [
   "release_run.cancel",
   "release_run.unfreeze",
   "release_run.confirm",
+  "incident.resolve",
+  "incident.suppress",
+  "incident.run_check",
+  "incident.remediate",
+  "incident.remediate.request",
 ] as const;
 
 function auditOutcomeTone(outcome: string): string {
