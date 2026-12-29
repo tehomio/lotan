@@ -140,10 +140,11 @@ Every scenario is registered with `itest.Register(t, itest.Scenario{...})`
 
 - a unique `ID` (`IT-<SEAM>-<NN>`) and a `Boundary` (`conductor`, `hub`,
   `supervisor`, `isolation`, `trust`, `throttle`, or `live` for Tier 2);
-- **`SpecRefs`** (`openspec/specs/lotan/<cap>/spec.md#<Requirement Title>`) naming
-  the exact `### Requirement:` heading it protects, **or** an **`Invariant`**
-  (`wiring:`, `concurrency:`, `isolation:`, `resilience:`, `compat:` plus a name)
-  when no requirement fits. One of the two is mandatory;
+- **`SpecRefs`** (`openspec/specs/lotan/<path>/spec.md#<Requirement Title>`,
+  where `<path>` is one or more `/`-separated kebab-case segments, e.g.
+  `cli/release`) naming the exact `### Requirement:` heading it protects, **or**
+  an **`Invariant`** (`wiring:`, `concurrency:`, `isolation:`, `resilience:`,
+  `compat:` plus a name) when no requirement fits. One of the two is mandatory;
 - optionally a `RegressionBead` and a `MaxDuration`.
 
 Keep the `Scenario` literal a plain composite literal: `mise run go:it:audit`
