@@ -60,7 +60,7 @@ func (s *agyWorkerSession) pump() {
 }
 
 // workerACPEvent maps an agyacp.Event onto the worker's event shape; both
-// use the same kind strings.
+// use the same kind strings. ExitCode is intentionally left at 0 (see ExitCode).
 func workerACPEvent(ev agyacp.Event) worker.ACPEvent {
 	return worker.ACPEvent{
 		Kind:              worker.ACPEventKind(ev.Kind),
@@ -71,20 +71,7 @@ func workerACPEvent(ev agyacp.Event) worker.ACPEvent {
 		SubagentStatus:    ev.SubagentStatus,
 		ContextUsedTokens: ev.ContextUsedTokens,
 		Err:               ev.Err,
-		ExitCode:          workerExitCode(ev.ExitCode),
 	}
-}
-
-// workerExitCode maps an agyacp exit code onto worker.ACPSession's
-// convention, where negative codes are reserved by worker.RunACP for
-// termination signals received by the wrapper itself. A child killed by a
-// signal (negative code) maps to 1 so RunACPWithRetry still classifies and
-// retries the crash instead of treating it as a wrapper signal.
-func workerExitCode(code int) int {
-	if code < 0 {
-		return 1
-	}
-	return code
 }
 
 func (s *agyWorkerSession) Start(ctx context.Context) error { return s.client.Start(ctx) }
@@ -113,4 +100,8 @@ func (s *agyWorkerSession) Events() <-chan worker.ACPEvent { return s.events }
 // the process the scheduler checks for liveness and signals.
 func (s *agyWorkerSession) PID() int { return 0 }
 
-func (s *agyWorkerSession) ExitCode() int { return workerExitCode(s.client.ExitCode()) }
+// ExitCode is 0 (unknown); RunACP then reports any child crash after handshake
+// as exit 1 (matching base semantics: signalled children cannot masquerade as
+// wrapper signals and positive child codes like 127 cannot collide with
+// worker's exitCouldNotStart).
+func (s *agyWorkerSession) ExitCode() int { return 0 }

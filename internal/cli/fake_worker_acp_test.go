@@ -18,6 +18,8 @@ const (
 // FAKE_WORKER_ACP_MODE is set. Modes:
 //   - "sigkill-429": completes handshake, writes a 429 rate-limit error to
 //     stderr on session/prompt, then SIGKILLs itself.
+//   - "exit-127": completes handshake, writes a fatal error to stderr on
+//     session/prompt, then exits with code 127.
 //   - "gate": completes handshake, notifies FAKE_WORKER_ACP_READY with its pid
 //     on session/prompt, waits for FAKE_WORKER_ACP_GATE, then ends the turn.
 func runAsFakeWorkerACPChild() (int, bool) {
@@ -58,6 +60,9 @@ func runAsFakeWorkerACPChild() (int, bool) {
 						_, _ = fmt.Fprintln(os.Stderr, "error: 429 Too Many Requests: rate limit exceeded")
 						_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 						return 137, true
+					case "exit-127":
+						_, _ = fmt.Fprintln(os.Stderr, "fatal: something broke")
+						return 127, true
 					case "gate":
 						if ready := os.Getenv(fakeWorkerACPReadyEnv); ready != "" {
 							if f, oerr := os.OpenFile(ready, os.O_WRONLY, 0); oerr == nil {
