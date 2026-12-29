@@ -496,9 +496,20 @@ func shortenSignInAuditTimeout(t *testing.T, d time.Duration) {
 // shortenSignInStoreTimeout sets signInStoreTimeout to d for one test.
 func shortenSignInStoreTimeout(t *testing.T, d time.Duration) {
 	t.Helper()
+	armSignInStoreTimeout(t, d)()
+}
+
+// armSignInStoreTimeout registers the restore of signInStoreTimeout for the
+// end of the test and returns the func that sets it to d. Call it before the
+// hub starts, so the restore runs after the hub has shut down, and call the
+// returned func once the test's setup is done: a setup write on a loaded
+// machine can outlast a short timeout, which only the stalled operation under
+// test should hit.
+func armSignInStoreTimeout(t *testing.T, d time.Duration) (arm func()) {
+	t.Helper()
 	prev := signInStoreTimeout
-	signInStoreTimeout = d
 	t.Cleanup(func() { signInStoreTimeout = prev })
+	return func() { signInStoreTimeout = d }
 }
 
 // logRecorder is a slog handler keeping the messages logged.

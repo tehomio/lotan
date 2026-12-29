@@ -25,6 +25,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/herdrcore"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/itest"
 	"github.com/tehomio/lotan/internal/supervisorrun"
@@ -1412,11 +1413,36 @@ func hubSupervisorCounts(t testing.TB, s *Server, id string) (open, triaging int
 	return 0, 0, false
 }
 
+type hubEscalation struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	Target      string `json:"target"`
+	Disposition string `json:"disposition"`
+	NeedsYou    bool   `json:"needsYou"`
+}
+
+func hubSupervisorEscalations(t testing.TB, s *Server, id string) ([]hubEscalation, bool) {
+	t.Helper()
+	code, body := hubRequest(t, s, http.MethodGet, "/api/v1/supervisors/"+id+"/runtime", "")
+	if code != http.StatusOK {
+		return nil, false
+	}
+	var rt struct {
+		Escalations []hubEscalation `json:"escalations"`
+	}
+	if err := json.Unmarshal([]byte(body), &rt); err != nil {
+		t.Fatalf("GET /api/v1/supervisors/%s/runtime: %v\n%s", id, err, body)
+	}
+	return rt.Escalations, true
+}
+
 // TestITSup14ThinTriageLifecycleAndMCP: a committed .agents/lotan.toml that
 // sets a supervisor triage timeout or an MCP server stops `supervisor run`
 // with exit 2. A thin (headless) `lotan supervisor run` connected to a
-// lotan-server whose UnblockFlow reports two wedged epics opens both
-// escalations "triaging": the Hub counts them as triaging, never as open.
+// lotan-server whose UnblockFlow reports two wedged epics (whose blocked
+// needs-human children also emit parked-needs-human escalations) opens both
+// epic-wedged escalations "triaging" (counted as triaging, never as open) and
+// both parked-needs-human escalations open + needs_you.
 // `supervisor triage extend` extends one exactly once, `escalation update
 // --escalate` promotes the other to needs_decision, and a worker's `lotan
 // ask` pushed by the Hub is triaged by the LLM (the agy shim), which escalates
@@ -1506,9 +1532,44 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 		t.Fatalf("triaging escalations target %s and %s, want %s and %s", es[0].Target, es[1].Target, epicA, epicB)
 	}
 	extendID, escalateID := es[0].ID, es[1].ID
-	WaitFor(t, supStepTimeout, "the hub to count 2 triaging and 0 open escalations", func() bool {
+	parked := func(e supervisorrun.EscalationRecord) bool { return e.Kind == "parked-needs-human" }
+	st = w.waitState(supStepTimeout, "both parked-needs-human wakes to open needs_decision escalations", func(s supervisorrun.RuntimeState) bool {
+		ps := escalationsOf(s, parked)
+		return len(ps) == 2 && !slices.ContainsFunc(ps, func(e supervisorrun.EscalationRecord) bool {
+			return !e.NeedsDecision()
+		})
+	})
+	ps := escalationsOf(st, parked)
+	slices.SortFunc(ps, func(a, b supervisorrun.EscalationRecord) int { return strings.Compare(a.Target, b.Target) })
+	if ps[0].Target != epicA+".1" || ps[1].Target != epicB+".1" {
+		t.Fatalf("parked-needs-human escalations target %s and %s, want %s and %s", ps[0].Target, ps[1].Target, epicA+".1", epicB+".1")
+	}
+	WaitFor(t, hubserver.EscalationCheckGrace+supStepTimeout, "the hub to count 2 triaging epic-wedged and 2 open needs_you parked-needs-human escalations", func() bool {
 		open, triaging, ok := hubSupervisorCounts(t, s, id)
-		return ok && open == 0 && triaging == 2
+		if !ok || open != 2 || triaging != 2 {
+			return false
+		}
+		hubEscs, ok := hubSupervisorEscalations(t, s, id)
+		if !ok {
+			return false
+		}
+		var wedgedTriaging, wedgedOpen, parkedNeedsYou int
+		for _, e := range hubEscs {
+			switch e.Kind {
+			case "epic-wedged":
+				switch e.Disposition {
+				case "triaging":
+					wedgedTriaging++
+				case "", "needs_decision":
+					wedgedOpen++
+				}
+			case "parked-needs-human":
+				if (e.Disposition == "" || e.Disposition == "needs_decision") && e.NeedsYou {
+					parkedNeedsYou++
+				}
+			}
+		}
+		return wedgedTriaging == 2 && wedgedOpen == 0 && parkedNeedsYou == 2
 	})
 	res := w.lotan(w.Repo, "supervisor", "escalation", "list", "--disposition", "triaging", "--json")
 	if res.Code != 0 || !strings.Contains(res.Stdout, extendID) || !strings.Contains(res.Stdout, escalateID) {
@@ -1562,9 +1623,9 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 	if res := w.lotan(w.Repo, "supervisor", "escalation", "update", "--escalate", "--diagnosis", "the rack needs hands", escalateID); res.Code != 0 {
 		t.Fatalf("escalation update --escalate %s: exit %d\n%s%s", escalateID, res.Code, res.Stdout, res.Stderr)
 	}
-	WaitFor(t, supStepTimeout, "the hub to count 1 open and 1 triaging escalation", func() bool {
+	WaitFor(t, supStepTimeout, "the hub to count 3 open (1 epic-wedged + 2 parked-needs-human) and 1 triaging escalation", func() bool {
 		open, triaging, ok := hubSupervisorCounts(t, s, id)
-		return ok && open == 1 && triaging == 1
+		return ok && open == 3 && triaging == 1
 	})
 
 	// ---- a Hub-pushed worker question, triaged headless ----
@@ -1606,7 +1667,7 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 	}
 	WaitFor(t, supStepTimeout, "the hub to count every escalation open", func() bool {
 		open, triaging, ok := hubSupervisorCounts(t, s, id)
-		return ok && open == 3 && triaging == 0
+		return ok && open == 5 && triaging == 0
 	})
 	p.terminate()
 }

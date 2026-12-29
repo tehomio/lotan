@@ -44,6 +44,13 @@ func renderedWrapperPath(name string) string {
 	return "rendered/" + wrapperPath(name)
 }
 
+// geminiWrapperPath is the slot of a skill's or workflow's user-scope
+// Gemini/Antigravity plugin wrapper (adapters.UserGeminiSkillWrapperPath as
+// installed), relative to the Gemini config directory (~/.gemini/config).
+func geminiWrapperPath(name string) string {
+	return "plugins/lotan/skills/" + name + "/" + skillFile
+}
+
 func (p ownedPair) wrapperRel() string {
 	if p.wrapper != "" {
 		return p.wrapper

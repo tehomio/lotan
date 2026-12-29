@@ -364,7 +364,7 @@ After each confirmed escaped-defect fix deploys, `DefectsFlow` SHALL trigger a b
 
 ### Requirement: Renovate merge approvals and server-side execution
 
-`sensitivePath` (shared by `RenovateFlow` and `DeployFlow` via `guardrailHit`) SHALL match dedicated `secret` or `secrets` path segments or secret-material basenames (containing `secret`, `.sops.`, or ending in `.sops`, `.pem`, or `.key`), and MUST NOT treat arbitrary component directory names containing `"secret"` (such as `vault-secrets-operator/values.yaml`) as secrets paths. When `RenovateFlow` blocks a PR on `renovate-guardrail` or a green PR on `renovate-major-approval` and `RenovateApprovals` is wired, it SHALL ensure a deterministic `renovate-merge` approval card in `hub_approvals` pinned to repository, PR number, `head_sha`, `merge_method`, and gate, and SHALL withdraw pending `renovate-merge` cards when a PR closes, merges, or moves to a new head SHA without reopening decided cards for the same SHA. When a human (`RoleAdmin`) approves a `renovate-merge` card via `POST /api/v1/approvals/{approvalId}/decide`, `lotan-server` SHALL validate all merge preconditions (forge availability, payload/card match, open PR, matching `head_sha`, merge readiness, and `release_hold`) before resolving the card so any refusal leaves the card `pending` and retryable, then resolve the card and execute `PullRequests.MergePR` pinned to the approved `head_sha` and `merge_method`, auditing both `approval.decide` and `pr.merge` in `hub_action_audit`; rejecting a `renovate-merge` card SHALL skip merge execution.
+`sensitivePath` (shared by `RenovateFlow` and `DeployFlow` via `guardrailHit`) SHALL match dedicated `secret` or `secrets` path segments or secret-material basenames (containing `secret`, `.sops.`, or ending in `.sops`, `.pem`, or `.key`), and MUST NOT treat arbitrary component directory names containing `"secret"` (such as `vault-secrets-operator/values.yaml`) as secrets paths. `RenovateFlow` SHALL file `renovate-fix` beads with `gate:ready-pr` and explicit instructions not to merge; `POST /api/v1/repos/{repoId}/beads` SHALL automatically add `gate:ready-pr` when `renovate-fix` is present without a `gate:*` label and refuse `gate:merged-pr` on `renovate-fix` beads; workers, `CloseoutFlow`, and non-override `POST /api/v1/repos/{repoId}/prs/{number}/merge` calls naming a `renovate-fix` bead MUST NOT merge the Renovate PR. Under `auto_merge_majors = true`, a major Renovate update MAY auto-merge only when the repository does not deploy on merge (neither `continuous-gitops`, `staged-monorepo`, deploy-enabled/adapter-configured via global or per-repo config, nor a `release_control.rollout_repo` target), every changed file is a recognised library-dependency manifest/lockfile (or toolchain version / `.github/workflows/*` file), and no stateful/live component token matches; any other major update (including unavailable or unreadable changed files) SHALL require a human `renovate-merge` approval card, and non-admin direct merges of those PRs SHALL be refused with `409 major-approval-required`. When `RenovateFlow` blocks a PR on `renovate-guardrail` or a green PR on `renovate-major-approval` and `RenovateApprovals` is wired, it SHALL ensure a deterministic `renovate-merge` approval card in `hub_approvals` pinned to repository, PR number, `head_sha`, `merge_method`, and gate, and SHALL withdraw pending `renovate-merge` cards when a PR closes, merges, or moves to a new head SHA without reopening decided cards for the same SHA. Renovate merges (both `RenovateFlow` auto-merges and approved `renovate-merge` card executions) SHALL be held while `release_hold`, `deploy_hold`, an active deploy soak, or any non-terminal post-merge release run (`rolling_out`, `soaking`, `updating_fleet`, `rolling_back`, `needs_human`, `fixing`, `retrying`) affecting the repository (including upstream runs targeting the repository as their rollout repository) is active, failing closed when that state is unreadable. When a human (`RoleAdmin`) approves a `renovate-merge` card via `POST /api/v1/approvals/{approvalId}/decide`, `lotan-server` SHALL validate all merge preconditions (forge availability, payload/card match, open PR, matching `head_sha`, merge readiness, `release_hold`, `deploy_hold`, active deploy soaks, and non-terminal post-merge release runs) before resolving the card so any refusal leaves the card `pending` and retryable, then resolve the card and execute `PullRequests.MergePR` pinned to the approved `head_sha` and `merge_method`, auditing both `approval.decide` and `pr.merge` in `hub_action_audit`; rejecting a `renovate-merge` card SHALL skip merge execution.
 
 #### Scenario: Component path containing `secret` substring is not blocked by secrets guardrail
 
@@ -1252,16 +1252,20 @@ A card the flow settled under a grant SHALL NOT be a dead end for a person: when
 
 `lotan-server` SHALL count as "needs you" (`SupervisorInfo.needs_you_escalations`,
 `SupervisorEscalation.needs_you`) only an open supervisor escalation that is
-`needs_decision`, `sev1` (or has the empty severity of an older runner) and not
-answered, and only once the hub checked that its cause still holds or
+`needs_decision` and not answered, and is either a `sev1` alert (or has the
+empty severity of an older runner) OR an owner-only decision
+(`supervisorflows.IsOwnerDecisionKind`: worker questions, parked runs needing a
+human, held blockers, or `owner-decision` action) whatever its severity — shown
+once with the question's own text and removed when answered, while severity
+stays for alerts — and only once the hub checked that its cause still holds or
 `hubserver.EscalationCheckGrace` (15 s) passed since it appeared or worsened, so
-the check never hides a sev1; when the grace or a late check changes that
-state with no runtime push, the hub SHALL still publish `ChangeSupervisors`
-and the stamped runtime state. Every other open escalation that is not triaging,
-plus the recently closed ones, SHALL count only in the neutral
-`digest_escalations`. A new or worsened sev1 SHALL be checked at once
-(`StaleReconciler.CheckOne`), and every escalation SHALL be re-checked on the
-stale reconciler's one-minute tick, which stamps `checked_at`. An escalation
+the check never hides a needs-you escalation; when the grace or a late check
+changes that state with no runtime push, the hub SHALL still publish
+`ChangeSupervisors` and the stamped runtime state. Every other open escalation
+that is not triaging, plus the recently closed ones, SHALL count only in the
+neutral `digest_escalations`. A new or worsened needs-you candidate SHALL be
+checked at once (`StaleReconciler.CheckOne`), and every escalation SHALL be
+re-checked on the stale reconciler's one-minute tick, which stamps `checked_at`. An escalation
 SHALL close by itself, with a reason, when its cause is gone: its bead closed,
 its pull request merged or closed, its `workflow:<name>` cause's latest
 default-branch run of that same workflow (no two workflows sharing the name)
@@ -1271,10 +1275,11 @@ one whose repository and pull request a pending hub approval card already covers
 SHALL be resolved as a duplicate. When the hub is not sure, it SHALL show the
 card: a sev1 (or an escalation with the empty severity of an older runner)
 SHALL NOT be closed because its alert only went quiet past the quiet window
-(`supervisorflows.QuietCleared`), nor closed because a pending approval card
-mentions its pull request, nor parked for any open bead (one naming its pull
-request or closeout epic, or a child of that epic); a quiet clear that leaves
-a sev1 open SHALL keep the operator's answer to it. Level pruning SHALL keep
+(`supervisorflows.QuietCleared`), and neither a sev1 nor an owner-only decision
+SHALL be closed because a pending approval card mentions its pull request, nor
+parked for any open bead (one naming its pull request or closeout epic, or a
+child of that epic); a quiet clear that leaves a sev1 open SHALL keep the
+operator's answer to it. Level pruning SHALL keep
 an escalation while the flow still emits its dedup key or any key merged into
 it (`SupervisorEscalation.merged_keys`), and while it holds a key merged from
 another flow, whose run alone can tell that condition is gone. A hub flow
@@ -1384,3 +1389,18 @@ resolve SHALL close that card.
 - **WHEN** a connected worker sends `VaultProbeRequest` with its live `(lease_id, fencing_token)` for an allowlisted secret in `lease.HubRepoID`
 - **THEN** `lotan-server` executes the probe under `probe_policy`, audits `vault.probe` for the worker, and returns `VaultProbeResponse` with the verdict and zero secret values
 - **AND** a `VaultProbeRequest` presenting an expired, aborted, foreign, or stale-fencing-token `lease_id` is refused with `ERROR_CODE_REFUSED` and a `denied` audit row
+
+### Requirement: Server-backed PR ready action and `gate:draft-pr` approval flow
+
+`lotan-server` SHALL expose `POST /api/v1/repos/{repoId}/prs/{number}/ready` (audit action `pr.ready`), admitted for a repo-scoped supervisor token or human admin. The JSON request body (`DisallowUnknownFields`) SHALL require `headSha` and a trimmed `reason` of at most `maxActionReasonBytes` bytes, and SHALL accept optional `beadId` and `approvalId`. The handler SHALL enforce release ownership (`409 release-owned-by-other`), head pinning (`409 head-moved`), release-PR refusal (`409 release-pr-refused` for Release Please and `release-bump/` PRs), `needs-human` label refusal on the PR or any candidate bead the branch maps to (`409 pr-needs-human`), and fail-closed bead resolution (`epic/<id>` and `sched/<slug>[-g<N>]`, refusing with `409 bead-mismatch`, `409 bead-required`, `409 bead-ambiguous`, or `409 bead-lookup-truncated` if any tracker listing reaches its limit; on `sched/<raw>`, candidates are the union of beads across all statuses matching `<raw>` and, when `<raw>` ends with a generation suffix `-g<N>` (`N >= 2`, no leading zeros), the stripped slug, and `needs-human` and `gate:draft-pr` apply if any candidate in that union carries them, even when `beadId` is passed explicitly). When either the PR or any candidate bead the branch maps to carries `gate:draft-pr`, the route SHALL require a human-approved `hub_approvals` card of kind `pr-ready` pinned to `(hubRepoId, prNumber, headSha)` (deterministic ID `pr-ready-<sha256[:16]>`, decided by a human admin via the dashboard or `POST /api/v1/approvals/{id}/decide`), opening a pending card and returning `409 approval-required` when absent and returning `409 approval-mismatch` on mismatched or cross-repo `approvalId`. On success it SHALL invoke `MarkPRReady`, publish `ChangeReleaseTrain`, audit `pr.ready` with the caller's `reason`, and return `200` with `{ready: true, number, headSha, alreadyReady, beadId?, approvalId?, warnings?}`.
+
+#### Scenario: Gated draft PR opens a human-only approval card and succeeds once approved
+
+- **WHEN** a repo-scoped supervisor calls `POST /api/v1/repos/{repoId}/prs/{number}/ready` for a draft PR whose bead carries `gate:draft-pr` without a human-approved card for its current head SHA
+- **THEN** `lotan-server` opens a pending `pr-ready` approval card pinned to `(repoId, number, headSha)`, returns HTTP `409 approval-required` with `approvalId` and `approval: "pending"`, audits `pr.ready` as `denied` with the caller's `reason` and `refusalCode`, and makes no GraphQL mutation
+- **AND** once a human admin approves that card via `POST /api/v1/approvals/{id}/decide`, retrying `POST /api/v1/repos/{repoId}/prs/{number}/ready` at the same `headSha` marks the PR ready over GraphQL, audits `pr.ready` as `ok`, and returns HTTP `200` with `ready: true` and `approvalId`
+
+#### Scenario: Moved head, release PR, and needs-human PRs are refused before touching the forge
+
+- **WHEN** `POST /api/v1/repos/{repoId}/prs/{number}/ready` targets a PR whose head differs from `headSha`, a Release Please or `release-bump/` PR, or a PR or resolved bead carrying `needs-human`
+- **THEN** `lotan-server` returns HTTP `409` (`head-moved`, `release-pr-refused`, or `pr-needs-human`), audits `pr.ready` as `denied` with the caller's `reason`, and does not invoke `MarkPRReady`

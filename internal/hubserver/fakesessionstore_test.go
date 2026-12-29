@@ -14,6 +14,9 @@ type stalledSessionStore struct {
 	stallLookup     bool
 	stallRevokeHash bool
 	stallGet        bool
+	// getTimedOut, when non-nil, gets a value each time a stalled GetSession
+	// returns on its ctx ending. Give it a buffer, the send never blocks.
+	getTimedOut chan struct{}
 }
 
 func (s *stalledSessionStore) CreateSession(ctx context.Context, in hubstore.NewSession) (hubstore.Session, error) {
@@ -43,6 +46,10 @@ func (s *stalledSessionStore) RevokeSessionByHash(ctx context.Context, hash stri
 func (s *stalledSessionStore) GetSession(ctx context.Context, sessionID string) (hubstore.Session, error) {
 	if s.stallGet {
 		<-ctx.Done()
+		select {
+		case s.getTimedOut <- struct{}{}:
+		default:
+		}
 		return hubstore.Session{}, ctx.Err()
 	}
 	return s.Store.GetSession(ctx, sessionID)

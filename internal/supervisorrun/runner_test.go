@@ -863,6 +863,25 @@ func TestServerWakeReachesTheLLMFramedAndOpensAnEscalation(t *testing.T) {
 	if n := len(g.state().Escalations); n != 1 {
 		t.Fatalf("escalations = %d after an actionable wake, want still 1", n)
 	}
+
+	// When prompt panes are off, a Hub-pushed worker-question wake does not
+	// seed an unclosable escalation and still reaches the LLM as a wake.
+	g.settle()
+	qWake := supervisorflows.WakeException{
+		Kind: QuestionWakeKind, Severity: supervisorflows.WakeActionable,
+		Repo: "tehomio/lotan", Target: "q-off-1", Summary: "Approve spend?",
+	}.Normalize(QuestionWakeFlow, g.clock.Now())
+	if err := g.runner.Send(context.Background(), Input{Kind: InputWake, Exception: &qWake}); err != nil {
+		t.Fatal(err)
+	}
+	g.sync()
+	g.settle()
+	if wake := g.prompt(); !strings.Contains(wake, "[flow:question]") || strings.Contains(wake, "[escalation") {
+		t.Errorf("worker-question wake with prompt panes off = %q, want [flow:question] without [escalation", wake)
+	}
+	if n := len(g.state().Escalations); n != 1 {
+		t.Fatalf("escalations = %d after worker-question wake with prompt panes off, want still 1", n)
+	}
 }
 
 // TestApprovalDecidedWakeClosesItsEscalationsAndOpensNone pins that an

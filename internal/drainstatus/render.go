@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
+
+	"github.com/tehomio/lotan/internal/term"
 )
 
 // Text renders the report in its fixed human format.
@@ -66,8 +69,39 @@ func (r Report) Text() string {
 			fmt.Fprintf(&b, "  note: %s\n", e.Note)
 		}
 	}
+	b.WriteString(FleetIdleLine(r.IdleWaitingFor))
 	b.WriteString(r.DeployAuth.Line())
 	return b.String()
+}
+
+// FleetIdleLine renders the fleet-idle waiting summary line with a trailing
+// newline, or "" when reasons has no non-empty entries. Each reason is folded
+// onto one line and control-scrubbed so multi-line or escape-bearing text
+// cannot forge extra lines or terminal controls.
+func FleetIdleLine(reasons []string) string {
+	var clean []string
+	for _, r := range reasons {
+		if s := foldIdleReason(r); s != "" {
+			clean = append(clean, s)
+		}
+	}
+	if len(clean) == 0 {
+		return ""
+	}
+	return "the fleet is idle, it waits for: " + strings.Join(clean, "; ") + "\n"
+}
+
+// foldIdleReason collapses line breaks and other whitespace into single spaces
+// and strips terminal/bidi control characters so an idle reason stays on one
+// scrubbed line.
+func foldIdleReason(text string) string {
+	collapsed := strings.Join(strings.FieldsFunc(text, isIdleReasonBreak), " ")
+	scrubbed := term.ScrubName(collapsed)
+	return strings.Join(strings.FieldsFunc(scrubbed, isIdleReasonBreak), " ")
+}
+
+func isIdleReasonBreak(r rune) bool {
+	return unicode.IsSpace(r) || term.IsLineBreak(r)
 }
 
 // Line renders the deploy authorization as one `deploy-auth: ...` line with a

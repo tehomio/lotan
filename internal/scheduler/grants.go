@@ -8,6 +8,7 @@ package scheduler
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/config"
@@ -49,9 +50,49 @@ func (s *Scheduler) resolveLifecycle(labels []string) (lifecycleconfig.Effective
 	return eff, true, nil
 }
 
+// renovateFixLabel marks a bead the Renovate flow files to repair a Renovate
+// PR's checks. Such a bead ends with green checks: the Renovate flow, under
+// its own rules and approval card, is the only one that merges the PR.
+const renovateFixLabel = "renovate-fix"
+
+// renovateFixGate keeps a renovate-fix bead short of a merge whoever filed
+// it: one with no canonical gate:* label is claimed under gate:ready-pr, and
+// one carrying any case/space variant of gate:merged-pr is refused. Other
+// beads' labels pass unchanged.
+func renovateFixGate(labels []string) ([]string, error) {
+	var hasRenovateFix, gated, hasMergedPR bool
+	for _, label := range labels {
+		norm := strings.ToLower(strings.TrimSpace(label))
+		if norm == renovateFixLabel {
+			hasRenovateFix = true
+			continue
+		}
+		if token, ok := strings.CutPrefix(norm, "gate:"); ok && strings.TrimSpace(token) == "merged-pr" {
+			hasMergedPR = true
+		}
+		if _, ok := lifecycleconfig.GateLabel(label); ok {
+			gated = true
+		}
+	}
+	if !hasRenovateFix {
+		return labels, nil
+	}
+	if hasMergedPR {
+		return nil, errs.Configf("a %s bead never merges (the Renovate flow does): drop its gate:merged-pr label", renovateFixLabel)
+	}
+	if gated {
+		return labels, nil
+	}
+	return append(slices.Clone(labels), "gate:ready-pr"), nil
+}
+
 // claimGate is the terminal gate a Build claim for a bead with labels is
 // recorded under; "" when no lifecycle is wired.
 func (s *Scheduler) claimGate(labels []string) (string, error) {
+	labels, err := renovateFixGate(labels)
+	if err != nil {
+		return "", err
+	}
 	eff, ok, err := s.resolveLifecycle(labels)
 	if err != nil || !ok {
 		return "", err
