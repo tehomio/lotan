@@ -18,6 +18,14 @@ secret_file = "/var/run/lotan-secrets/app-api-key"
 [secrets.alertmanager_token]
 secret_file = "/var/run/lotan-secrets/alertmanager-token"
 
+# Runner-local stdio MCP servers (static absolute binary path, zero shell,
+# scrubbed env + explicit env_allow; never configured on lotan-server).
+[mcp_servers.ops_mcp]
+command = "/usr/local/bin/ops-mcp-server"
+args = ["--stdio"]
+env_allow = ["OPS_MCP_PROFILE"]
+timeout = "15s"
+
 [watcher]
 enabled = true
 repo = "org/homelab"
@@ -49,6 +57,12 @@ tag_prefix = "[maint:"
 plugin = "promql"
 endpoint = "http://prometheus:9090"
 
+[watcher.providers.ops_mcp]
+plugin = "external-mcp"
+server = "ops_mcp"
+default_tool = "check_health"
+allowed_tools = ["check_health"]
+
 [watcher.checks.app_health]
 enabled = true
 service = "app_api"
@@ -78,6 +92,17 @@ severity = "sev3"
 query = "count(predict_linear(node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay\"}[24h], 7*86400) < 0) or vector(0)"
 operator = "gt"
 threshold = 0.0
+
+[watcher.checks.ops_mcp_health]
+enabled = false
+service = "ops_mcp_svc"
+provider = "ops_mcp"
+interval = "5m"
+failure_threshold = 2
+severity = "sev3"
+
+[watcher.checks.ops_mcp_health.params]
+tool = "check_health"
 
 # Tier 1 remediation playbooks default to require_approval = true.
 # In standalone mode, pending approvals are stored in hub_incident_actions and decided via:

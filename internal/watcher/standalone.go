@@ -3,7 +3,6 @@ package watcher
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -348,6 +347,22 @@ func (e *StandaloneEngine) runCheck(
 			evJSON = string(b)
 		}
 	}
+	if probeRes.FingerprintHint != "" {
+		var evMap map[string]any
+		if evJSON == "" {
+			evMap = make(map[string]any, 1)
+		} else if json.Unmarshal([]byte(evJSON), &evMap) != nil {
+			evMap = nil
+		}
+		if evMap != nil {
+			if _, exists := evMap["fingerprint_hint"]; !exists {
+				evMap["fingerprint_hint"] = probeRes.FingerprintHint
+				if b, mErr := json.Marshal(evMap); mErr == nil {
+					evJSON = string(b)
+				}
+			}
+		}
+	}
 	if probeErr != nil {
 		status = errStatus(pctx, probeErr)
 		summary = probeErr.Error()
@@ -384,7 +399,7 @@ func (e *StandaloneEngine) runCheck(
 		}
 	}
 
-	fp := standaloneFingerprint(name, chk.Service, probeRes.FingerprintHint)
+	fp := "check:" + name
 	checkRow := hubstore.IncidentCheck{
 		CheckRunID:          newWatcherID("chk"),
 		HubRepoID:           repoID,
@@ -631,9 +646,8 @@ func (e *StandaloneEngine) evaluateRemediation(
 
 func (e *StandaloneEngine) runApprovedActions(ctx context.Context, now time.Time) {
 	approved, err := e.store.ListIncidentActions(ctx, hubstore.IncidentActionFilter{
-		HubRepoID: e.cfg.HubRepoID,
-		Status:    "approved",
-		Limit:     50,
+		Status: "approved",
+		Limit:  50,
 	})
 	if err != nil {
 		return
@@ -1217,11 +1231,6 @@ func normalizeCheckStatus(s string) string {
 	default:
 		return string(StatusError)
 	}
-}
-
-func standaloneFingerprint(checkName, service, hint string) string {
-	h := sha256.Sum256([]byte(checkName + "|" + service + "|" + hint))
-	return "fp-" + hex.EncodeToString(h[:8])
 }
 
 func newWatcherID(prefix string) string {

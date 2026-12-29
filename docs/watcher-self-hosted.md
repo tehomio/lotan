@@ -2,7 +2,7 @@
 
 `lotan watcher` provides a pluggable incident-response watcher that runs in two modes:
 
-1. **Standalone mode (`lotan watcher run`)** — single-process, no `lotan-server` required. Executes built-in (`http`, `promql`, `loki`, `alertmanager`, `k8s`, `discord`, `slack`, `webhook`) and external (`external-http`, `external-exec`) plugins directly against a local SQLite database reusing hub migration `v15`.
+1. **Standalone mode (`lotan watcher run`)** — single-process, no `lotan-server` required. Executes built-in (`http`, `promql`, `loki`, `alertmanager`, `k8s`, `discord`, `slack`, `webhook`) and external (`external-http`, `external-exec`, `external-mcp`) plugins directly against a local SQLite database reusing hub migration `v15`.
 2. **Hub + Runner mode (`lotan watcher runner`)** — lightweight gRPC data-plane runner (`mode = "watcher-runner"`) connecting to `lotan-server` with a repo-scoped `RoleWorker` token. `lotan-server` stays control-plane-only while runners execute `WatchJob`s with local `secret_ref` resolution.
 
 ## Quick Start: Standalone (No Server)
@@ -46,11 +46,36 @@ docker compose -f deploy/docker-compose.watcher.yml --profile standalone up -d
 
 ### Hub + Runner Profile
 
+`lotan-server` and `watcher-runner` intentionally use separate configs:
+- `lotan-server` mounts [`deploy/supervisor.watcher.example.toml`](../deploy/supervisor.watcher.example.toml) (override via `HUB_SUPERVISOR_CONFIG`) with `[flows.alerts]`, `[watcher]`, and `[notifiers.*]`. Runner-only tables (`[runner]`, `[secrets]`, `[mcp_servers]`) and runner-only plugins (`external-exec`, `external-mcp`) are rejected by `lotan-server` with exit `2`.
+- `watcher-runner` mounts [`deploy/watcher.example.toml`](../deploy/watcher.example.toml) (override via `WATCHER_CONFIG_FILE`) with `[runner]`, `[secrets.*]`, `[mcp_servers.*]`, and any `external-exec` / `external-mcp` providers.
+
 Mint a repo-scoped `RoleWorker` token on `lotan-server`, place it in `./secrets/worker-token`, and start both services:
 
 ```sh
 docker compose -f deploy/docker-compose.watcher.yml --profile hub up -d
 ```
+
+## Runner-Local `external-mcp` Plugins
+
+Both `lotan watcher run` and `lotan watcher runner` support runner-local stdio MCP servers declared under `[mcp_servers.<name>]` and referenced by `[watcher.providers.<provider>]` (`plugin = "external-mcp"`):
+
+```toml
+[mcp_servers.ops_mcp]
+command = "/usr/local/bin/ops-mcp-server"
+args = ["--stdio"]
+env_allow = ["OPS_MCP_PROFILE"]
+timeout = "15s"
+
+[watcher.providers.ops_mcp]
+plugin = "external-mcp"
+server = "ops_mcp"
+default_tool = "check_health"
+allowed_tools = ["check_health"]
+```
+
+- Servers are launched directly via `exec.CommandContext` (zero shell, scrubbed env + explicit `env_allow`, bounded 64 KiB tool output, context timeouts) using JSON-RPC 2.0 (`initialize` -> `notifications/initialized` -> `tools/call`).
+- Startup validation fails closed with exit `2` on unknown server names, non-absolute `command` paths, or any `default_tool` / check `tool` outside `allowed_tools`.
 
 ## Hub-Connected Runner Daemon
 

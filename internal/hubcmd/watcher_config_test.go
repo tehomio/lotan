@@ -368,3 +368,23 @@ func TestParseSupervisorConfigWatcherFailClosed(t *testing.T) {
 func quoteTOML(s string) string {
 	return `"` + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `"`, `\"`) + `"`
 }
+
+func TestDeploySupervisorWatcherExampleValid(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "supervisor.watcher.example.toml"))
+	if err != nil {
+		t.Fatalf("read deploy/supervisor.watcher.example.toml: %v", err)
+	}
+	cfg, err := ParseSupervisorConfig(string(raw))
+	if err != nil {
+		t.Fatalf("ParseSupervisorConfig(deploy/supervisor.watcher.example.toml): %v", err)
+	}
+	if !cfg.AlertsFlow {
+		t.Fatal("expected AlertsFlow=true")
+	}
+	if !cfg.Watcher.Enabled {
+		t.Fatal("expected Watcher.Enabled=true")
+	}
+	if len(cfg.Watcher.Checks) == 0 {
+		t.Fatal("expected at least one watcher check in supervisor example")
+	}
+}

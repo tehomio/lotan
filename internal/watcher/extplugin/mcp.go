@@ -69,11 +69,15 @@ func NewMCPPlugin(cfg MCPConfig) (*MCPPlugin, error) {
 		}
 	}
 	defaultTool := strings.TrimSpace(cfg.DefaultTool)
-	if defaultTool != "" {
-		allowed[defaultTool] = struct{}{}
-	}
 	if len(allowed) == 0 {
-		return nil, errors.New("extplugin/mcp: at least one allowed tool is required")
+		if defaultTool == "" {
+			return nil, errors.New("extplugin/mcp: at least one allowed tool is required")
+		}
+		allowed[defaultTool] = struct{}{}
+	} else if defaultTool != "" {
+		if _, ok := allowed[defaultTool]; !ok {
+			return nil, fmt.Errorf("extplugin/mcp: default_tool %q is not in allowed_tools", defaultTool)
+		}
 	}
 	return &MCPPlugin{
 		name:         name,

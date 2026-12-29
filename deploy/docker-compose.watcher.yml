@@ -58,7 +58,7 @@ services:
     ports:
       - "${LOTAN_SERVER_PORT:-7420}:7420"
     volumes:
-      - ${HUB_SUPERVISOR_CONFIG:-./watcher.example.toml}:/etc/lotan/supervisor.toml:ro
+      - ${HUB_SUPERVISOR_CONFIG:-./supervisor.watcher.example.toml}:/etc/lotan/supervisor.toml:ro
       - ${HUB_NOTIFIER_SECRETS_DIR:-./secrets}:/var/run/lotan-notifiers:ro
       - lotan-server-data:/var/lib/lotan-server
     restart: unless-stopped

@@ -111,11 +111,19 @@ func runWatcherSubcommand(argv []string, opts options, stdout, stderr io.Writer)
 // ---- watcher TOML config (standalone & runner) ----
 
 type watcherFileConfig struct {
-	Flows     *watcherFlowsTable              `toml:"flows"`
-	Runner    *watcherRunnerTable             `toml:"runner"`
-	Watcher   *watcherFileWatcherTable        `toml:"watcher"`
-	Notifiers map[string]watcherFileNotifier  `toml:"notifiers"`
-	Secrets   map[string]watcher.SecretSource `toml:"secrets"`
+	Flows      *watcherFlowsTable              `toml:"flows"`
+	Runner     *watcherRunnerTable             `toml:"runner"`
+	Watcher    *watcherFileWatcherTable        `toml:"watcher"`
+	Notifiers  map[string]watcherFileNotifier  `toml:"notifiers"`
+	Secrets    map[string]watcher.SecretSource `toml:"secrets"`
+	MCPServers map[string]watcherFileMCPServer `toml:"mcp_servers"`
+}
+
+type watcherFileMCPServer struct {
+	Command  string   `toml:"command"`
+	Args     []string `toml:"args"`
+	EnvAllow []string `toml:"env_allow"`
+	Timeout  string   `toml:"timeout"`
 }
 
 type watcherFlowsTable struct {
@@ -282,6 +290,29 @@ func loadWatcherConfig(path string) (*loadedWatcherConfig, error) {
 		}
 		secretSources[ref] = src
 	}
+
+	mcpServers := make(map[string]extplugin.MCPServerConfig, len(raw.MCPServers))
+	for name, srv := range raw.MCPServers {
+		var timeout time.Duration
+		if srv.Timeout != "" {
+			d, err := parsePositiveDuration("mcp_servers."+name+".timeout", srv.Timeout)
+			if err != nil {
+				return nil, err
+			}
+			timeout = d
+		}
+		mcpServers[name] = extplugin.MCPServerConfig{
+			Command:  srv.Command,
+			Args:     srv.Args,
+			EnvAllow: srv.EnvAllow,
+			Timeout:  timeout,
+		}
+	}
+	mcpCaller, err := extplugin.NewStdioMCPCaller(mcpServers)
+	if err != nil {
+		return nil, err
+	}
+	mcpAllowedTools := make(map[string]map[string]struct{})
 
 	sc := watcher.StandaloneConfig{
 		HubRepoID:            watcher.DefaultStandaloneRepoID,
@@ -454,6 +485,52 @@ func loadWatcherConfig(path string) (*loadedWatcherConfig, error) {
 				if err := reg.Register(ep); err != nil {
 					return nil, fmt.Errorf("watcher.providers.%s: %w", name, err)
 				}
+			case "external-mcp":
+				server := strings.TrimSpace(p.Server)
+				if server == "" {
+					if v, ok := p.Params["server"].(string); ok {
+						server = strings.TrimSpace(v)
+					}
+				}
+				if server == "" {
+					return nil, fmt.Errorf("watcher.providers.%s: server is required for external-mcp", name)
+				}
+				if !mcpCaller.HasServer(server) {
+					return nil, fmt.Errorf("watcher.providers.%s: unknown mcp server %q (define [mcp_servers.%s])", name, server, server)
+				}
+				defaultTool := strings.TrimSpace(p.DefaultTool)
+				if defaultTool == "" {
+					if v, ok := p.Params["default_tool"].(string); ok {
+						defaultTool = strings.TrimSpace(v)
+					}
+				}
+				allowedTools := p.AllowedTools
+				if len(allowedTools) == 0 {
+					allowedTools = anyToStrings(p.Params["allowed_tools"])
+				}
+				ep, err := extplugin.NewMCPPlugin(extplugin.MCPConfig{
+					Name:         name,
+					Server:       server,
+					DefaultTool:  defaultTool,
+					AllowedTools: allowedTools,
+					Caller:       mcpCaller,
+				})
+				if err != nil {
+					return nil, fmt.Errorf("watcher.providers.%s: %w", name, err)
+				}
+				if err := reg.Register(ep); err != nil {
+					return nil, fmt.Errorf("watcher.providers.%s: %w", name, err)
+				}
+				allowSet := make(map[string]struct{}, len(allowedTools)+1)
+				for _, t := range allowedTools {
+					if t = strings.TrimSpace(t); t != "" {
+						allowSet[t] = struct{}{}
+					}
+				}
+				if len(allowSet) == 0 && defaultTool != "" {
+					allowSet[defaultTool] = struct{}{}
+				}
+				mcpAllowedTools[name] = allowSet
 			}
 		}
 
@@ -603,6 +680,14 @@ func loadWatcherConfig(path string) (*loadedWatcherConfig, error) {
 			if _, ok := reg.Probe(pluginName); !ok {
 				return nil, fmt.Errorf("watcher.checks.%s: probe plugin %q is not registered", name, pluginName)
 			}
+			if allowSet, isMCP := mcpAllowedTools[chk.Provider]; isMCP {
+				if rawTool, ok := chk.Params["tool"].(string); ok && strings.TrimSpace(rawTool) != "" {
+					tool := strings.TrimSpace(rawTool)
+					if _, allowed := allowSet[tool]; !allowed {
+						return nil, fmt.Errorf("watcher.checks.%s: tool %q is not in provider %q allowed_tools", name, tool, chk.Provider)
+					}
+				}
+			}
 		}
 
 		for name, rem := range sc.Remediations {
@@ -625,6 +710,14 @@ func loadWatcherConfig(path string) (*loadedWatcherConfig, error) {
 			}
 			if _, ok := reg.Remediation(pluginName); !ok {
 				return nil, fmt.Errorf("watcher.remediations.%s: remediation plugin %q is not registered", name, pluginName)
+			}
+			if allowSet, isMCP := mcpAllowedTools[rem.Provider]; isMCP {
+				if rawTool, ok := rem.FixedParams["tool"].(string); ok && strings.TrimSpace(rawTool) != "" {
+					tool := strings.TrimSpace(rawTool)
+					if _, allowed := allowSet[tool]; !allowed {
+						return nil, fmt.Errorf("watcher.remediations.%s: tool %q is not in provider %q allowed_tools", name, tool, rem.Provider)
+					}
+				}
 			}
 		}
 	}

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"database/sql"
@@ -459,6 +460,18 @@ func TestWatcherConfigValidationExit2(t *testing.T) {
 			name: "undefined_check_provider",
 			toml: "[watcher.checks.c]\nprovider = \"nosuchprov\"\n",
 		},
+		{
+			name: "external_mcp_unknown_server",
+			toml: "[watcher.providers.p]\nplugin = \"external-mcp\"\nserver = \"missing\"\nallowed_tools = [\"check\"]\n",
+		},
+		{
+			name: "external_mcp_relative_command",
+			toml: "[mcp_servers.s]\ncommand = \"relative/mcp-bin\"\n[watcher.providers.p]\nplugin = \"external-mcp\"\nserver = \"s\"\nallowed_tools = [\"check\"]\n",
+		},
+		{
+			name: "external_mcp_tool_not_allowed",
+			toml: "[mcp_servers.s]\ncommand = \"/usr/bin/env\"\n[watcher.providers.p]\nplugin = \"external-mcp\"\nserver = \"s\"\ndefault_tool = \"check\"\nallowed_tools = [\"check\"]\n[watcher.checks.c]\nprovider = \"p\"\n[watcher.checks.c.params]\ntool = \"forbidden\"\n",
+		},
 	}
 
 	for _, tc := range cases {
@@ -775,5 +788,246 @@ func TestWatcherHubModeVerbs(t *testing.T) {
 	code := runWatcherSubcommand([]string{"status", "--hub", ts.URL, "--token-file", badTokFile, "--hub-repo", repoID, "--json"}, options{}, &stdout, &stderr)
 	if code != exitHubRefused {
 		t.Fatalf("expected exit %d on hub auth refusal, got %d (stderr=%s)", exitHubRefused, code, stderr.String())
+	}
+}
+
+func TestWatcherStandaloneFailThenRecover(t *testing.T) {
+	var statusCode atomic.Int32
+	statusCode.Store(http.StatusServiceUnavailable)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(int(statusCode.Load()))
+		_, _ = w.Write([]byte("status"))
+	}))
+	t.Cleanup(srv.Close)
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "watcher.sqlite")
+	cfgPath := filepath.Join(dir, "watcher.toml")
+	cfgTOML := fmt.Sprintf(`
+[watcher]
+enabled = true
+default_check_interval = "5m"
+job_timeout = "10s"
+
+[watcher.checks.api_health]
+enabled = true
+service = "api"
+plugin = "http"
+failure_threshold = 1
+severity = "sev2"
+
+[watcher.checks.api_health.params]
+url = %q
+expect_status = 200
+`, srv.URL)
+	if err := os.WriteFile(cfgPath, []byte(cfgTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runOnce := func() watcher.StandaloneRunReport {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := runWatcherSubcommand([]string{"run", "--config", cfgPath, "--db", dbPath, "--once", "--json"}, options{}, &stdout, &stderr)
+		if code != exitOK {
+			t.Fatalf("watcher run exited %d: stderr=%s stdout=%s", code, stderr.String(), stdout.String())
+		}
+		var rep watcher.StandaloneRunReport
+		if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+			t.Fatalf("decode run report: %v (raw=%s)", err, stdout.String())
+		}
+		return rep
+	}
+
+	// 1. First failure (HTTP 503) opens one incident.
+	rep1 := runOnce()
+	if rep1.IncidentsOpened != 1 || rep1.IncidentsUpdated != 0 || rep1.Resolved != 0 {
+		t.Fatalf("run 1: want opened=1 updated=0 resolved=0, got %+v", rep1)
+	}
+	incID := rep1.Checks[0].IncidentID
+	if incID == "" {
+		t.Fatal("run 1: expected non-empty IncidentID")
+	}
+
+	// 2. Different failure code (HTTP 500 -> different FingerprintHint) updates
+	// the SAME incident without opening a duplicate.
+	statusCode.Store(http.StatusInternalServerError)
+	rep2 := runOnce()
+	if rep2.IncidentsOpened != 0 || rep2.IncidentsUpdated != 1 || rep2.Resolved != 0 {
+		t.Fatalf("run 2: want opened=0 updated=1 resolved=0, got %+v", rep2)
+	}
+	if rep2.Checks[0].IncidentID != incID {
+		t.Fatalf("run 2: expected same incident %q, got %q", incID, rep2.Checks[0].IncidentID)
+	}
+
+	// 3. Recovery (HTTP 200) resolves the incident automatically.
+	statusCode.Store(http.StatusOK)
+	rep3 := runOnce()
+	if rep3.IncidentsOpened != 0 || rep3.Resolved != 1 {
+		t.Fatalf("run 3: want opened=0 resolved=1, got %+v", rep3)
+	}
+	if rep3.Checks[0].IncidentID != incID {
+		t.Fatalf("run 3: expected resolved incident %q, got %q", incID, rep3.Checks[0].IncidentID)
+	}
+
+	// Verify 0 active incidents remain and total incident count is 1.
+	var stdout, stderr bytes.Buffer
+	if code := runWatcherSubcommand([]string{"incidents", "--local", dbPath, "--json"}, options{}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("watcher incidents exited %d: %s", code, stderr.String())
+	}
+	var incDoc struct {
+		Incidents []struct {
+			IncidentID string `json:"incident_id"`
+			Status     string `json:"status"`
+		} `json:"incidents"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &incDoc); err != nil {
+		t.Fatal(err)
+	}
+	if len(incDoc.Incidents) != 1 || incDoc.Incidents[0].IncidentID != incID || incDoc.Incidents[0].Status != "resolved" {
+		t.Fatalf("expected single resolved incident %q, got %+v", incID, incDoc.Incidents)
+	}
+}
+
+// TestWatcherMCPServerHelper is invoked as a subprocess stdio MCP server by
+// TestWatcherExternalMCPAndExampleConfig.
+func TestWatcherMCPServerHelper(t *testing.T) {
+	if os.Getenv("LOTAN_WATCHER_MCP_HELPER") != "1" {
+		return
+	}
+	scanner := bufio.NewScanner(os.Stdin)
+	enc := json.NewEncoder(os.Stdout)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			} `json:"params"`
+		}
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			os.Exit(2)
+		}
+		switch req.Method {
+		case "initialize":
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion": "2024-11-05",
+					"capabilities":    map[string]any{"tools": map[string]any{}},
+					"serverInfo":      map[string]any{"name": "test-mcp", "version": "1"},
+				},
+			})
+		case "notifications/initialized":
+			// notification: no response
+		case "tools/call":
+			leaked := os.Getenv("LOTAN_TEST_UNALLOWED_SECRET")
+			resp := extplugin.PluginResponse{
+				Schema:  extplugin.ResponseSchema,
+				Status:  watcher.StatusOK,
+				Summary: fmt.Sprintf("mcp ok tool=%s leaked=%q", req.Params.Name, leaked),
+				Evidence: map[string]any{
+					"tool":       req.Params.Name,
+					"leaked_env": leaked,
+				},
+			}
+			if leaked != "" {
+				resp.Status = watcher.StatusFailing
+				resp.Summary = "env leak detected"
+			}
+			payload, _ := json.Marshal(resp)
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{
+						{"type": "text", "text": string(payload)},
+					},
+					"isError": false,
+				},
+			})
+		}
+	}
+	os.Exit(0)
+}
+
+func TestWatcherExternalMCPAndExampleConfig(t *testing.T) {
+	// 1. Verify deploy/watcher.example.toml loads cleanly through the CLI loader.
+	examplePath := filepath.Join("..", "..", "deploy", "watcher.example.toml")
+	loaded, err := loadWatcherConfig(examplePath)
+	if err != nil {
+		t.Fatalf("loadWatcherConfig(deploy/watcher.example.toml): %v", err)
+	}
+	if _, ok := loaded.registry.Probe("ops_mcp"); !ok {
+		t.Fatal("expected ops_mcp external-mcp provider to be registered from deploy/watcher.example.toml")
+	}
+
+	// 2. End-to-end external-mcp probe via `lotan watcher run --once --json`.
+	t.Setenv("LOTAN_TEST_UNALLOWED_SECRET", "must-not-leak-into-mcp")
+	t.Setenv("LOTAN_WATCHER_MCP_HELPER", "1")
+
+	testBin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "mcp.sqlite")
+	cfgPath := filepath.Join(dir, "mcp.toml")
+	cfgTOML := fmt.Sprintf(`
+[mcp_servers.helper_mcp]
+command = %q
+args = ["-test.run=^TestWatcherMCPServerHelper$"]
+env_allow = ["LOTAN_WATCHER_MCP_HELPER"]
+timeout = "15s"
+
+[watcher]
+enabled = true
+default_check_interval = "5m"
+job_timeout = "15s"
+
+[watcher.providers.ext_mcp]
+plugin = "external-mcp"
+server = "helper_mcp"
+default_tool = "check_health"
+allowed_tools = ["check_health"]
+
+[watcher.checks.mcp_health]
+enabled = true
+service = "mcp_svc"
+provider = "ext_mcp"
+severity = "sev3"
+
+[watcher.checks.mcp_health.params]
+tool = "check_health"
+target = "demo"
+`, testBin)
+	if err := os.WriteFile(cfgPath, []byte(cfgTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runWatcherSubcommand([]string{"run", "--config", cfgPath, "--db", dbPath, "--once", "--json"}, options{}, &stdout, &stderr)
+	if code != exitOK {
+		t.Fatalf("watcher run exited %d: stderr=%s stdout=%s", code, stderr.String(), stdout.String())
+	}
+	var rep watcher.StandaloneRunReport
+	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+		t.Fatalf("decode run json: %v (raw=%s)", err, stdout.String())
+	}
+	if rep.ChecksRun != 1 || rep.IncidentsOpened != 0 {
+		t.Fatalf("unexpected mcp run report: %+v", rep)
+	}
+	if len(rep.Checks) != 1 || rep.Checks[0].CheckName != "mcp_health" || rep.Checks[0].Status != "ok" {
+		t.Fatalf("expected mcp_health ok, got %+v", rep.Checks)
+	}
+	if !strings.Contains(rep.Checks[0].Summary, "mcp ok tool=check_health") {
+		t.Fatalf("unexpected mcp summary: %q", rep.Checks[0].Summary)
 	}
 }
