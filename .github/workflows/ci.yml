@@ -678,6 +678,32 @@ jobs:
           docker run --rm --read-only --cap-drop=ALL \
             --tmpfs /tmp:rw,noexec,nosuid,mode=1777 \
             -e HOME= lotan-watcher-runner:ci-smoke watcher --help
+      - name: Bring up hub profile lotan-server and poll /healthz
+        run: |
+          docker compose -f deploy/docker-compose.watcher.yml --profile hub up -d --build lotan-server
+          ok=0
+          for _ in $(seq 1 30); do
+            if [ "$(curl -sf http://127.0.0.1:7420/healthz || true)" = ok ]; then
+              ok=1
+              break
+            fi
+            exited=$(docker compose -f deploy/docker-compose.watcher.yml --profile hub ps --status exited --services || true)
+            if grep -qx lotan-server <<< "$exited"; then
+              echo "::error::hub compose lotan-server exited before /healthz returned ok"
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::error::hub compose lotan-server /healthz did not return ok"
+            docker compose -f deploy/docker-compose.watcher.yml --profile hub ps -a || true
+            docker compose -f deploy/docker-compose.watcher.yml --profile hub logs lotan-server || true
+            exit 1
+          fi
+          echo "hub compose lotan-server healthz ok"
+      - name: Tear down hub compose smoke
+        if: ${{ always() }}
+        run: docker compose -f deploy/docker-compose.watcher.yml --profile hub down -v --remove-orphans || true
 
   pr-title:
     # Conventional Commits PR titles feed Release Please on main; epic/* PRs are exempt.

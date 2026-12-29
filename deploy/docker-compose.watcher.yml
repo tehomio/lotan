@@ -6,10 +6,12 @@
 #   - hub: lotan-server control plane + dedicated lotan-watcher-runner data-plane container
 #       docker compose -f deploy/docker-compose.watcher.yml --profile hub up -d
 #
-# Both profiles build cmd/lotan/Dockerfile.watcher-runner directly from a clean checkout
-# (harness bundle, hub protobuf code, and embedded payload.tar.gz are generated in the
-# multi-stage builder; no host `mise run go:generate` pre-step is required). Pass `--build`
-# after pulling source changes to rebuild the local image.
+# Both profiles build directly from a clean checkout (cmd/lotan/Dockerfile.watcher-runner
+# for watcher-standalone / watcher-runner, and cmd/lotan-server/Dockerfile.local for
+# lotan-server; harness bundle, hub UI, hub protobuf code, and embedded payload.tar.gz are
+# generated inside the multi-stage builders with no host `mise run go:generate` pre-step).
+# Pass `--build` after pulling source changes to rebuild the local images, or set
+# LOTAN_SERVER_IMAGE / LOTAN_WATCHER_IMAGE to use prebuilt registry images.
 #
 # See docs/watcher-self-hosted.md for configuration, secret mounts, and CLI approval workflows.
 
@@ -43,13 +45,20 @@ services:
 
   lotan-server:
     profiles: ["hub"]
-    image: ${LOTAN_SERVER_IMAGE:-ghcr.io/tehomio/lotan-server:latest}
+    build:
+      context: ..
+      dockerfile: cmd/lotan-server/Dockerfile.local
+    image: ${LOTAN_SERVER_IMAGE:-lotan-server:local}
     command:
       - serve
       - --listen
       - 0.0.0.0:7420
+      - --db-dsn
+      - /var/lib/lotan-server/hub.sqlite
+      - --token-file
+      - /var/lib/lotan-server/server.token
       - --workspace-dir
-      - /var/lib/lotan-server
+      - /var/lib/lotan-server/workspaces
       - --supervisor-config
       - /etc/lotan/supervisor.toml
     user: "65532:65532"
