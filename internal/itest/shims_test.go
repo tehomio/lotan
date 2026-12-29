@@ -1003,6 +1003,9 @@ type PiCommand struct {
 type PiState struct {
 	// Reply is the assistant text every prompt gets (default "ok").
 	Reply string `json:"reply"`
+	// PromptFail429, when true, makes one-shot prompt-mode `pi -p ...` calls
+	// fail with HTTP 429 on stderr and exit 1.
+	PromptFail429 bool `json:"prompt_fail_429,omitempty"`
 	// EscalateTriage, when set to a lotan binary path, causes the RPC shim to
 	// run `lotan supervisor question escalate <id>` for every triage wake.
 	EscalateTriage string `json:"escalate_triage,omitempty"`
@@ -1025,6 +1028,7 @@ func (st *PiState) reply() string {
 // events on stdout) or, with any other argv, prompt mode: print the reply.
 func piShim(s *shimIO) int {
 	var reply string
+	var promptFail429 bool
 	code := runLocked(s, func(st *PiState) int {
 		call := s.call()
 		call.Env = map[string]string{}
@@ -1035,12 +1039,17 @@ func piShim(s *shimIO) int {
 		}
 		st.Calls = append(st.Calls, call)
 		reply = st.reply()
+		promptFail429 = st.PromptFail429
 		return 0
 	})
 	if code != 0 {
 		return code
 	}
 	if i := slices.Index(s.args, "--mode"); i < 0 || i+1 >= len(s.args) || s.args[i+1] != "rpc" {
+		if promptFail429 {
+			_, _ = fmt.Fprintln(s.stderr, "HTTP 429 Too Many Requests: rate_limit exceeded")
+			return 1
+		}
 		_, _ = fmt.Fprintln(s.stdout, reply)
 		return 0
 	}
@@ -1122,16 +1131,33 @@ type AgyCommand struct {
 	MCPServers json.RawMessage `json:"mcp_servers,omitempty"`
 }
 
+// AgySubagentCall records one one-shot `agy --no-server` subagent invocation
+// (prompt passed on stdin or via -p/--print).
+type AgySubagentCall struct {
+	Args   []string `json:"args"`
+	Agent  string   `json:"agent,omitempty"`
+	Model  string   `json:"model,omitempty"`
+	Effort string   `json:"effort,omitempty"`
+	Prompt string   `json:"prompt,omitempty"`
+}
+
 // AgyState is the agy shim. Invoked as `agy acp ...` it is an ACP agent
 // (JSON-RPC 2.0, one message per line): Reply, EscalateTriage, CrashOn,
 // UsedTokens and Commands apply. Invoked as `agy usage --json` it prints
-// UsageJSON (when set) and exits 0. With any other argv it prints Output and
-// exits ExitCode.
+// UsageJSON (when set) and exits 0. Invoked with `--no-server` (one-shot
+// subagent mode, prompt on stdin or -p) it checks Fail429Families and prints
+// JSON or plain Reply. With any other argv it prints Output and exits ExitCode.
 type AgyState struct {
 	Output   string `json:"output"`
 	ExitCode int    `json:"exit_code"`
 	// UsageJSON, when set, is printed verbatim for `agy usage --json`.
 	UsageJSON string `json:"usage_json,omitempty"`
+	// Fail429Families lists model families ("claude", "gemini") or exact model
+	// IDs for which one-shot `agy --no-server` calls fail with HTTP 429 on
+	// stderr and exit 1.
+	Fail429Families []string `json:"fail_429_families,omitempty"`
+	// SubagentCalls records each one-shot `agy --no-server` invocation.
+	SubagentCalls []AgySubagentCall `json:"subagent_calls,omitempty"`
 	// Reply is the assistant text every ACP prompt gets (default "ok").
 	Reply string `json:"reply,omitempty"`
 	// EscalateTriage, when set to a lotan binary path, causes the ACP shim to
@@ -1167,9 +1193,33 @@ func (st *AgyState) reply() string {
 	return st.Reply
 }
 
+func agyModelFamily(model string) string {
+	lower := strings.ToLower(model)
+	switch {
+	case strings.Contains(lower, "claude"):
+		return "claude"
+	case strings.Contains(lower, "gemini"):
+		return "gemini"
+	default:
+		return ""
+	}
+}
+
 func agyShim(s *shimIO) int {
 	acp := len(s.args) > 0 && s.args[0] == "acp"
 	usageReq := slices.Equal(s.args, []string{"usage", "--json"})
+	oneShot := !acp && !usageReq && slices.Contains(s.args, "--no-server")
+	var oneShotPrompt string
+	var oneShotFlags map[string]string
+	if oneShot {
+		oneShotFlags, _ = splitArgv(s.args, "agent", "model", "effort", "output-format", "gemini-dir", "app-data-dir", "p", "print")
+		oneShotPrompt = cmp.Or(oneShotFlags["p"], oneShotFlags["print"])
+		if oneShotPrompt == "" && s.stdin != nil {
+			if raw, err := io.ReadAll(s.stdin); err == nil {
+				oneShotPrompt = strings.TrimSpace(string(raw))
+			}
+		}
+	}
 	code := runLocked(s, func(st *AgyState) int {
 		st.Calls = append(st.Calls, s.call())
 		if acp {
@@ -1177,6 +1227,30 @@ func agyShim(s *shimIO) int {
 		}
 		if usageReq && st.UsageJSON != "" {
 			_, _ = fmt.Fprintln(s.stdout, st.UsageJSON)
+			return 0
+		}
+		if oneShot {
+			model := oneShotFlags["model"]
+			st.SubagentCalls = append(st.SubagentCalls, AgySubagentCall{
+				Args:   slices.Clone(s.args),
+				Agent:  oneShotFlags["agent"],
+				Model:  model,
+				Effort: oneShotFlags["effort"],
+				Prompt: oneShotPrompt,
+			})
+			fam := agyModelFamily(model)
+			if (fam != "" && slices.Contains(st.Fail429Families, fam)) || (model != "" && slices.Contains(st.Fail429Families, model)) {
+				_, _ = fmt.Fprintf(s.stderr, "HTTP 429 Too Many Requests: RESOURCE_EXHAUSTED quota exceeded for %s\n", model)
+				return 1
+			}
+			if oneShotFlags["output-format"] == "json" {
+				return s.printJSON(map[string]any{
+					"output": st.reply(),
+					"model":  model,
+					"agent":  oneShotFlags["agent"],
+				})
+			}
+			_, _ = fmt.Fprintln(s.stdout, st.reply())
 			return 0
 		}
 		if st.Output != "" {

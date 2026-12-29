@@ -374,6 +374,9 @@ func workerSandboxSpec(cfg config.Config, harnessName string, sb config.Sandbox)
 		return spec
 	}
 	spec.Harness = harnessName
+	if harnessName == config.WorkerHarnessAgy {
+		spec.AllowPiFailover = cfg.Antigravity.AllowsPiReviewFailover()
+	}
 	spec.XDGConfigHome = os.Getenv("XDG_CONFIG_HOME")
 	spec.Proxy = sb.Proxy
 	spec.AllowCredentialPaths = slices.Clone(sb.AllowCredentialPaths)

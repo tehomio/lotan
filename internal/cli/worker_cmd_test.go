@@ -1266,6 +1266,29 @@ func TestWorkerSandboxSpecForwardsHostPortsAndLoopbackTracker(t *testing.T) {
 	}
 }
 
+func TestWorkerSandboxSpecAgyAllowPiFailover(t *testing.T) {
+	sb := config.Sandbox{Backend: "bwrap", Network: "full"}
+	for _, tc := range []struct {
+		name  string
+		order []string
+		want  bool
+	}{
+		{"agy with pi failover", []string{"agy", "pi"}, true},
+		{"agy without pi failover", []string{"agy"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{
+				RepoRoot:    t.TempDir(),
+				Antigravity: config.Antigravity{ClaudeReviewOrder: tc.order},
+			}
+			spec := workerSandboxSpec(cfg, config.WorkerHarnessAgy, sb)
+			if spec.AllowPiFailover != tc.want {
+				t.Fatalf("AllowPiFailover = %v, want %v", spec.AllowPiFailover, tc.want)
+			}
+		})
+	}
+}
+
 func TestWorkerCommandPassesHubLeaseIDFromLatestClaim(t *testing.T) {
 	cases := []struct {
 		name  string

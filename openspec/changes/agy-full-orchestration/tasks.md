@@ -134,7 +134,7 @@
   - **Acceptance:**
     - Extends `agyShim` (`shims_test.go`) for one-shot `agy --no-server -p` subagent calls with per-family 429 fault injection and `agy usage --json`.
     - Adds `IT-COND-12` (dynamic multi-harness `harnesses = ["agy", "pi"]` spawning `agy` ACP Build/Research panes + dynamic `pi` failover when `agy-gemini` halts, `lotan subagent run` cross-family failover under both `["pi", "agy"]` and `["agy", "pi"]` orders + `agy-gemini` degradation, run-dir steering brief + `lotan attach --run --steer`, heartbeat stall check, clean reap; zero `time.Sleep`).
-    - Adds `IT-THR-05` (dual-family `agy-gemini` + `agy-claude` admission, 95% `3p-5h` forced handoff via `steer-*.json`, and `[usage.api_budget]` fail-closed exit `2`).
+    - Adds `IT-THR-05` (dual-family `agy-gemini` + `agy-claude` admission and 95% `3p-5h` forced handoff via `steer-*.json`; `[usage.api_budget]` fail-closed guard is covered at the unit tier).
     - Adds `agy` sandbox confinement leg to `IT-LIVE-03` (`seam_sandbox_live_test.go`).
     - `mise run go:test:it`, `mise run go:it:audit` (total Tier-1 count = 48 < 50), and `mise run go:lint` pass.
 
