@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -101,9 +103,27 @@ func (c SupervisorConfig) watcherSettings() hubsupervisor.WatcherSettings {
 // and one SSRF-guarded external-http plugin per external notifier are
 // registered; secrets are read from their files or environment variables on
 // every delivery.
-func (c SupervisorConfig) notifierHub(store hubstore.Store, metrics *telemetry.IncidentRecorder, log *slog.Logger) (*hubsupervisor.NotifierHub, error) {
+func notifierHTTPClient(allowAddr string) *http.Client {
+	if allowAddr == "" {
+		return nil
+	}
+	c := watcher.NewSSRFGuardedHTTPClient(10 * time.Second)
+	tr := c.Transport.(*http.Transport)
+	ssrfDial := tr.DialContext
+	baseDialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == allowAddr {
+			return baseDialer.DialContext(ctx, network, addr)
+		}
+		return ssrfDial(ctx, network, addr)
+	}
+	return c
+}
+
+func (c SupervisorConfig) notifierHub(store hubstore.Store, metrics *telemetry.IncidentRecorder, allowAddr string, log *slog.Logger) (*hubsupervisor.NotifierHub, error) {
 	reg := watcher.NewRegistry()
-	for _, p := range []watcher.Plugin{builtin.NewDiscordNotifier(nil), builtin.NewSlackNotifier(nil), builtin.NewWebhookNotifier(nil)} {
+	hc := notifierHTTPClient(allowAddr)
+	for _, p := range []watcher.Plugin{builtin.NewDiscordNotifier(hc), builtin.NewSlackNotifier(hc), builtin.NewWebhookNotifier(hc)} {
 		if err := reg.Register(p); err != nil {
 			return nil, err
 		}
@@ -185,13 +205,13 @@ func incidentBeadTracker(trackers hubdispatch.TrackerFunc) func(hubstore.Repo) (
 // an `incidents` SSE event), Tier 2 and postmortem beads are filed through
 // trackers. onApprovals publishes the `approvals` SSE event of an incident
 // card the engine opens or withdraws.
-func (c SupervisorConfig) incidentEngine(store hubstore.Store, dispatcher *hubsupervisor.WatchDispatcher, trackers hubdispatch.TrackerFunc, metrics *telemetry.IncidentRecorder, onApprovals func(hubRepoID string), log *slog.Logger) (*hubsupervisor.WatcherCoordinator, error) {
-	notifier, err := c.notifierHub(store, metrics, log)
+func (c SupervisorConfig) incidentEngine(store hubstore.Store, dispatcher *hubsupervisor.WatchDispatcher, trackers hubdispatch.TrackerFunc, metrics *telemetry.IncidentRecorder, onApprovals func(hubRepoID string), seam options, log *slog.Logger) (*hubsupervisor.WatcherCoordinator, error) {
+	notifier, err := c.notifierHub(store, metrics, seam.notifierAllowAddr, log)
 	if err != nil {
 		return nil, err
 	}
 	o := hubsupervisor.WatcherCoordinatorOptions{
-		Settings: c.watcherSettings(), Store: store, Notifier: notifier, Metrics: metrics, OnApprovalsChange: onApprovals, Log: log,
+		Settings: c.watcherSettings(), Store: store, Notifier: notifier, Metrics: metrics, OnApprovalsChange: onApprovals, Tick: seam.watcherTickInterval, Log: log,
 	}
 	if dispatcher != nil {
 		o.Dispatcher = dispatcher

@@ -3304,6 +3304,7 @@ func TestITHub09FlowsAndAlerts(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Renovate merge approvals and server-side execution",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted deterministic DevOps flow and migration v10 time-series store",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Scoped DevOps telemetry ingestion and read-only query API",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Durable incident ledger (migration v15) and subscriber-based DefectsFlow integration",
 			"openspec/specs/lotan/observability/spec.md#Server-side OTLP telemetry and bounded-cardinality DevOps velocity metrics",
 			"openspec/specs/lotan/configuration/spec.md#Committable numeric-only lifecycle devops SLOs and local-only supervisor devops policy",
 		},
@@ -3319,6 +3320,94 @@ func TestITHub09FlowsAndAlerts(t *testing.T) {
 	t.Run("devops", func(t *testing.T) {
 		runITHub14DevOpsVelocityFlowIngestAndMetrics(t, ctx)
 	})
+	t.Run("alerts_defects_subscriber", func(t *testing.T) {
+		runITHub09AlertsDefectsSubscriber(t)
+	})
+}
+
+// runITHub09AlertsDefectsSubscriber verifies the unified AlertsFlow ->
+// DefectsFlow IncidentSubscriber path: a push alert webhook persists one open
+// alert-sourced hub_incidents row visible on GET /incidents, and a repeat fire
+// reuses that row with no extra bead.
+func runITHub09AlertsDefectsSubscriber(t *testing.T) {
+	e := NewEnv(t)
+	dolt := StartDolt(t)
+	repos := forgeHubRepos(e, dolt, e.Origin)
+	whSecret := filepath.Join(e.Root, "grafana-secret")
+	writeFile(t, whSecret, "itest-sub-webhook-secret\n", 0o600)
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf(`[flows.alerts]
+enabled = true
+
+[flows.defects]
+enabled = true
+
+[defects]
+drain_mode = "bead-only"
+max_open_defects_per_repo = 4
+storm_threshold = 10
+storm_window = "1h"
+storm_cooldown = "24h"
+
+[alerts.webhooks.grafana]
+secret_file = %q
+target_repo = %q
+`, whSecret, hubRepoName), 0o600)
+
+	s := e.StartServer("--strict-worker-auth", "--repos-config", repos, "--supervisor-config", supCfg)
+	waitHubRepo(t, s)
+
+	const hook = "/api/v1/alerts/webhook/grafana"
+	fire := func(fp, summary string) {
+		t.Helper()
+		code, out := hubCall(t, s, http.MethodPost, hook, "itest-sub-webhook-secret", grafanaPayload("firing", fp, summary))
+		if code != http.StatusOK {
+			t.Fatalf("POST %s (%s) = %d %s, want 200", hook, fp, code, out)
+		}
+	}
+
+	type incidentRow struct {
+		IncidentID      string `json:"incidentId"`
+		Source          string `json:"source"`
+		SourceKind      string `json:"sourceKind"`
+		Status          string `json:"status"`
+		OccurrenceCount int    `json:"occurrenceCount"`
+	}
+	type incidentList struct {
+		Incidents []incidentRow `json:"incidents"`
+	}
+	listIncidents := func() []incidentRow {
+		code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/incidents", s.Token, nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET incidents = %d %s", code, body)
+		}
+		var doc incidentList
+		if err := json.Unmarshal(body, &doc); err != nil {
+			t.Fatalf("decode incidents: %v (%s)", err, body)
+		}
+		return doc.Incidents
+	}
+
+	// First fire: creates one open alert-sourced hub_incidents row and one bead.
+	fire("fp-fresh-sub", "Fresh checkout latency spike")
+	incs := listIncidents()
+	if len(incs) != 1 || incs[0].Status != "open" || incs[0].SourceKind != "webhook" {
+		t.Fatalf("incidents after first fire = %+v, want 1 open webhook-sourced hub_incidents row", incs)
+	}
+	firstID := incs[0].IncidentID
+	if created := dolt.Created(); len(created) != 1 {
+		t.Fatalf("Dolt created beads after first fire = %+v, want 1", created)
+	}
+
+	// Repeat fire: reuses the same hub_incidents row with no extra bead.
+	fire("fp-fresh-sub", "Fresh checkout latency spike")
+	incs = listIncidents()
+	if len(incs) != 1 || incs[0].IncidentID != firstID {
+		t.Fatalf("incidents after repeat fire = %+v, want same row %s reused", incs, firstID)
+	}
+	if created := dolt.Created(); len(created) != 1 {
+		t.Fatalf("Dolt created beads after repeat fire = %+v, want 1 (no extra bead)", created)
+	}
 }
 
 func runITHub09ServerFlowsFailClosedAndCoexist(t *testing.T, ctx context.Context) {

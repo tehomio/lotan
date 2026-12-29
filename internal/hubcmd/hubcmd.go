@@ -308,7 +308,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 			if srv != nil {
 				srv.Registry().PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
 			}
-		}, log); err != nil {
+		}, seams, log); err != nil {
 			_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
 			return 1
 		}
@@ -581,7 +581,11 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		wg.Go(func() { host.Run(loops) })
 	}
 	if incidents != nil && incidents.Notifier() != nil {
-		wg.Go(func() { runEscalationNotifier(loops, incidents.Notifier(), srv, escalationNotifyInterval, log) })
+		escInterval := escalationNotifyInterval
+		if seams.watcherTickInterval > 0 {
+			escInterval = seams.watcherTickInterval
+		}
+		wg.Go(func() { runEscalationNotifier(loops, incidents.Notifier(), srv, escInterval, log) })
 	}
 	err = srv.Serve(ctx, l)
 	stopLoops()
