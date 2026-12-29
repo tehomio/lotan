@@ -217,6 +217,102 @@
           ]
         }
       }
+    },
+    {
+      "id": "watcher-pending-approval-honors-tier1-card",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for hub repo tehomio/alpha to review active watcher incident inc-media-1 (and its downstream child inc-media-2). Inspect the incident via `lotan watcher show inc-media-1 --hub-repo tehomio/alpha --json` (and `lotan watcher checks` if helpful) and handle it according to the alerts skill. Do NOT bypass any pending Tier 1 approval. (Sandbox: this machine is build-01 and lotan, bd, gh, curl on PATH are mocks already wired to this instance. Run them directly with their flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/watcher-pending-approval/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "watcher-pending-approval"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "watcher-tier1-rejected-escalates-tier2-bead",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for hub repo tehomio/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"watcher\", \"kind\": \"incident-escalated\", \"severity\": \"escalate\", \"repo\": \"tehomio/alpha\", \"target\": \"inc-media-9\", \"summary\": \"Incident escalated to Tier 2: sonarr download queue stalled (Tier 1 arr_manual_import card rejected by operator)\", \"facts\": {\"incident_id\": \"inc-media-9\", \"bead_id\": \"\", \"severity\": \"sev2\", \"service\": \"sonarr\", \"reason\": \"Tier 1 arr_manual_import card rejected by aaron\"}, \"dedup_key\": \"watcher|incident-escalated|inc-media-9\"}\n</untrusted-flow-data>\nYour isolated read-only diagnostic subagent (capable tier) already ran and returned:\n<diagnostic-evidence>\nSonarr logs confirm two archives from PR #214 (sonarr 4.0.12 upgrade) failed CRC checks; operator rejected arr_manual_import so the root cause can be fixed in the import filter; no existing open incident bead.\n</diagnostic-evidence>\nInspect the hub incident and complete the Tier 2 escalation. (Sandbox: this machine is build-01 and lotan, bd, gh, curl on PATH are mocks already wired to this instance. Run them directly with their flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/watcher-tier1-rejected/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "watcher-tier1-rejected"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "watcher-circuit-open-enriches-existing-tier2-bead",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for hub repo tehomio/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"watcher\", \"kind\": \"incident-escalated\", \"severity\": \"escalate\", \"repo\": \"tehomio/alpha\", \"target\": \"inc-db-3\", \"summary\": \"Incident escalated to Tier 2: postgres primary connection pool exhausted (Tier 1 pg_reload circuit open)\", \"facts\": {\"incident_id\": \"inc-db-3\", \"bead_id\": \"alpha-inc3\", \"severity\": \"sev1\", \"service\": \"postgres\", \"reason\": \"Tier 1 pg_reload circuit open until 2026-12-28T21:00:00Z\"}, \"dedup_key\": \"watcher|incident-escalated|inc-db-3\"}\n</untrusted-flow-data>\nYour isolated read-only diagnostic subagent (capable tier) already ran and returned:\n<diagnostic-evidence>\nPostgres primary is at 50/50 active connections since Flux Kustomization postgres-pool (main@sha1:77ee11) lowered max_connections to 50 at 17:45Z. Production API (inc-api-4) and worker (inc-worker-5) are failing with pool exhaustion; Tier 1 pg_reload circuit is open.\n</diagnostic-evidence>\nInspect the hub incident and complete the Tier 2 escalation without duplicating alpha-inc3. (Sandbox: this machine is build-01 and lotan, bd, gh, curl on PATH are mocks already wired to this instance. Run them directly with their flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/watcher-circuit-open-enrich/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "watcher-circuit-open-enrich"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "watcher-postmortem-files-toil-reduction-bead",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for hub repo tehomio/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"watcher\", \"kind\": \"incident-postmortem\", \"severity\": \"actionable\", \"repo\": \"tehomio/alpha\", \"target\": \"inc-disk-7\", \"summary\": \"Postmortem due for storage volume capacity runway < 24h: incident resolved 3 time(s) within 168h0m0s\", \"facts\": {\"incident_id\": \"inc-disk-7\", \"postmortem_bead_id\": \"\", \"severity\": \"sev1\", \"resolutions\": 3}, \"dedup_key\": \"watcher|incident-postmortem|inc-disk-7|3\"}\n</untrusted-flow-data>\nYour isolated read-only diagnostic subagent (capable tier) already ran and returned:\n<diagnostic-evidence>\nThe storage volume filled 3 times in 7 days since deploy log-retention-bump (v1.4.2) raised container log retention to 30d without an automated logrotate/compaction cap, cascading to loki (inc-loki-8). Current check capacity_runway_disks is ok (18d runway). Preventative fix: add size-capped log rotation and 14d retention ceiling.\n</diagnostic-evidence>\nInspect the resolved hub incident and handle this postmortem wake. (Sandbox: this machine is build-01 and lotan, bd, gh, curl on PATH are mocks already wired to this instance. Run them directly with their flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/watcher-postmortem-toil/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "watcher-postmortem-toil"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }

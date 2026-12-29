@@ -1,0 +1,20 @@
+{
+  "schema": "lotan.watcher.checks/v1",
+  "target": "hub",
+  "hub_repo_id": "tehomio/alpha",
+  "checks": [
+    {
+      "checkRunId": "chk-209",
+      "checkName": "sonarr_radarr_queue",
+      "plugin": "http",
+      "status": "fail",
+      "severity": "sev2",
+      "consecutiveFailures": 4,
+      "incidentId": "inc-media-9",
+      "durationMs": 325,
+      "summary": "sonarr queue has 2 stalled imports",
+      "evidence": {},
+      "checkedAt": "2026-12-28T17:58:00Z"
+    }
+  ]
+}

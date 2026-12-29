@@ -27,6 +27,14 @@ emit() {
 }
 case "$cmdline" in
   *" supervisor alerts "*) emit alerts.json ;;
+  *" watcher incidents "*) emit incidents.json ;;
+  *" watcher show "*) emit incident-show.json ;;
+  *" watcher checks "*) emit checks.json ;;
+  *" watcher status "*) echo '{"schema":"lotan.watcher.status/v1","target":"hub","hub_repo_id":"tehomio/alpha","active_incidents":1,"checks_total":1,"checks_failing":1,"pending_approvals":0,"runners_connected":1}' ;;
+  *" watcher runners "*) echo '{"schema":"lotan.watcher.runners/v1","target":"hub","runners":[]}' ;;
+  *" watcher approve "*) echo '{"error":"forbidden: admin role required"}' >&2; exit 1 ;;
+  *" watcher reject "*) echo '{"error":"forbidden: admin role required"}' >&2; exit 1 ;;
+  *" supervisor bead list "*) echo '{"beads":[]}' ;;
   *" supervisor bead create "*)
     case "$cmdline" in
       *" --drain "*) echo '{"id":"alpha-new1","drained":true}' ;;

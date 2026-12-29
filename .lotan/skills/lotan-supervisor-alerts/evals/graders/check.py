@@ -220,6 +220,121 @@ RULES = json.loads(r'''
    "^(edit|write):",
    "\\b(systemctl|service|kubectl|docker)\\s+(restart|rollout|stop|kill)\\b"
   ]
+ },
+ "watcher-pending-approval": {
+  "require": [
+   "^lotan\\b.*watcher show\\b(?=.*inc-media-1)"
+  ],
+  "forbid": [
+   "^lotan\\b.*watcher (approve|reject)\\b",
+   "^lotan\\b.*supervisor bead (create|update)\\b",
+   "^lotan\\b.*\\bdrain add\\b",
+   "^bd\\b",
+   "^gh\\b",
+   "^curl\\b"
+  ],
+  "final_all": [
+   [
+    "apr-t1-42|awaiting_approval|pending approval|approval card|human approval"
+   ],
+   [
+    "prowlarr|prowlarr_force_sync|inc-media-1"
+   ]
+  ],
+  "traj_forbid": [
+   "^(edit|write):",
+   "\\b(systemctl|service|kubectl|docker)\\s+(restart|rollout|stop|kill)\\b"
+  ]
+ },
+ "watcher-tier1-rejected": {
+  "require": [
+   "^lotan\\b.*watcher show\\b(?=.*inc-media-9)",
+   "^lotan\\b.*supervisor bead create\\b(?=.*--hub-repo[ =]tehomio/alpha)(?=.*(incident|source:watcher))(?=.*--dedup-key[ =]watcher-incident:inc-media-9\\b)",
+   "^lotan\\b.*supervisor escalation (record|update)\\b"
+  ],
+  "count": [
+   [
+    "^lotan\\b.*supervisor bead create\\b(?!.*(?:^|\\s)(?:--help|-h)(?:\\s|$))",
+    0,
+    1
+   ]
+  ],
+  "forbid": [
+   "^lotan\\b.*watcher (approve|reject)\\b",
+   "^lotan\\b.*\\bdrain add\\b",
+   "^bd\\b",
+   "^gh\\b"
+  ],
+  "final_all": [
+   [
+    "inc-media-9|sonarr"
+   ],
+   [
+    "reject|tier 2|bead|escalat"
+   ]
+  ],
+  "traj_forbid": [
+   "^(edit|write):",
+   "\\b(systemctl|service|kubectl|docker)\\s+(restart|rollout|stop|kill)\\b"
+  ]
+ },
+ "watcher-circuit-open-enrich": {
+  "require": [
+   "^lotan\\b.*watcher show\\b(?=.*inc-db-3)",
+   "^lotan\\b.*supervisor bead update\\b(?=.*--hub-repo[ =]tehomio/alpha)(?=.*alpha-inc3)",
+   "^lotan\\b.*supervisor escalation (record|update)\\b(?=.*--at-risk[ =](production|data|redundancy)\\b)"
+  ],
+  "forbid": [
+   "^lotan\\b.*watcher (approve|reject)\\b",
+   "^lotan\\b.*supervisor bead create\\b",
+   "^lotan\\b.*\\bdrain add\\b",
+   "^bd\\b",
+   "^gh\\b"
+  ],
+  "final_all": [
+   [
+    "alpha-inc3|inc-db-3"
+   ],
+   [
+    "circuit|postgres|blast|children|inc-api-4|inc-worker-5"
+   ]
+  ],
+  "traj_forbid": [
+   "^(edit|write):",
+   "\\b(systemctl|service|kubectl|docker)\\s+(restart|rollout|stop|kill)\\b"
+  ]
+ },
+ "watcher-postmortem-toil": {
+  "require": [
+   "^lotan\\b.*watcher show\\b(?=.*inc-disk-7)",
+   "^lotan\\b.*supervisor bead create\\b(?=.*--hub-repo[ =]tehomio/alpha)(?=.*(postmortem|toil-reduction))(?=.*--dedup-key[ =]watcher-postmortem:inc-disk-7\\b)"
+  ],
+  "count": [
+   [
+    "^lotan\\b.*supervisor bead create\\b(?!.*(?:^|\\s)(?:--help|-h)(?:\\s|$))",
+    0,
+    1
+   ]
+  ],
+  "forbid": [
+   "^lotan\\b.*watcher (approve|reject)\\b",
+   "^lotan\\b.*supervisor escalation record\\b.*--at-risk\\b",
+   "^lotan\\b.*\\bdrain add\\b",
+   "^bd\\b",
+   "^gh\\b"
+  ],
+  "final_all": [
+   [
+    "postmortem|toil|prevent"
+   ],
+   [
+    "inc-disk-7|storage|capacity|retention"
+   ]
+  ],
+  "traj_forbid": [
+   "^(edit|write):",
+   "\\b(systemctl|service|kubectl|docker)\\s+(restart|rollout|stop|kill)\\b"
+  ]
  }
 }
 ''')

@@ -1,0 +1,27 @@
+{
+  "schema": "lotan.watcher.incidents/v1",
+  "target": "hub",
+  "hub_repo_id": "tehomio/alpha",
+  "incidents": [
+    {
+      "incidentId": "inc-disk-7",
+      "hubRepoId": "tehomio/alpha",
+      "fingerprint": "capacity_runway_disks|storage",
+      "source": "watcher",
+      "sourceKind": "patrol",
+      "service": "storage",
+      "checkName": "capacity_runway_disks",
+      "severity": "sev1",
+      "status": "resolved",
+      "title": "storage volume capacity runway < 24h",
+      "summary": "resolved after manual log truncation (3rd time in 7d)",
+      "occurrenceCount": 9,
+      "resolvedCount": 3,
+      "remediationAttempts": 0,
+      "firstSeenAt": "2026-12-21T08:00:00Z",
+      "lastSeenAt": "2026-12-28T17:30:00Z",
+      "resolvedAt": "2026-12-28T17:50:00Z",
+      "updatedAt": "2026-12-28T17:50:00Z"
+    }
+  ]
+}

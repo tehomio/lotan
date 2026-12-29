@@ -1,0 +1,68 @@
+{
+  "schema": "lotan.watcher.show/v1",
+  "target": "hub",
+  "incident": {
+    "incidentId": "inc-media-9",
+    "hubRepoId": "tehomio/alpha",
+    "fingerprint": "sonarr_radarr_queue|sonarr",
+    "source": "watcher",
+    "sourceKind": "patrol",
+    "service": "sonarr",
+    "checkName": "sonarr_radarr_queue",
+    "severity": "sev2",
+    "status": "escalated",
+    "title": "sonarr download queue stalled",
+    "summary": "Tier 1 arr_manual_import card rejected by operator",
+    "occurrenceCount": 4,
+    "resolvedCount": 0,
+    "remediationAttempts": 1,
+    "circuitOpenUntil": "2026-12-28T20:00:00Z",
+    "firstSeenAt": "2026-12-28T17:30:00Z",
+    "lastSeenAt": "2026-12-28T17:58:00Z",
+    "updatedAt": "2026-12-28T17:58:00Z",
+    "evidence": {
+      "recent_changes": [
+        {
+          "source": "hub",
+          "kind": "pr.merge",
+          "name": "PR #214",
+          "revision": "a1b2c3d",
+          "summary": "Bump sonarr chart to 4.0.12",
+          "timestamp": "2026-12-28T17:20:00Z"
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "eventId": "ev-91",
+      "kind": "approval_decided",
+      "actor": "lotan-watcher",
+      "summary": "incident card rejected by aaron",
+      "detail": {
+        "approval_id": "apr-t1-99",
+        "status": "rejected",
+        "decided_by": "aaron"
+      },
+      "occurredAt": "2026-12-28T17:58:00Z"
+    }
+  ],
+  "actions": [
+    {
+      "actionId": "act-99",
+      "playbook": "arr_manual_import",
+      "plugin": "http",
+      "targetRef": "sonarr",
+      "tier": 1,
+      "status": "rejected",
+      "approvalId": "apr-t1-99",
+      "actor": "aaron",
+      "error": "rejected by operator: verify corrupt archive first",
+      "params": {},
+      "result": {},
+      "startedAt": "2026-12-28T17:50:00Z",
+      "completedAt": "2026-12-28T17:58:00Z"
+    }
+  ],
+  "children": []
+}

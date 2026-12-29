@@ -1,6 +1,6 @@
 ---
 name: "lotan-supervisor-alerts"
-description: "Diagnose firing Grafana and GitHub CI/drift alerts via an isolated read-only subagent, file or update deduplicated beads on lotan-server, and record durable escalations. Not for direct model invocation; load only when lotan supervisor plugins --json reports alerts active true."
+description: "Inspect hub incidents and diagnose Grafana, CI/drift, or watcher alerts via an isolated read-only subagent, honor Tier 1 approval cards, escalate to Tier 2 or postmortem beads, and record escalations. Not for direct model invocation; load only when lotan supervisor plugins --json reports alerts active true."
 disable-model-invocation: true
 ---
 

@@ -1,0 +1,84 @@
+{
+  "schema": "lotan.watcher.show/v1",
+  "target": "hub",
+  "incident": {
+    "incidentId": "inc-media-1",
+    "hubRepoId": "tehomio/alpha",
+    "fingerprint": "prowlarr_health|prowlarr",
+    "source": "watcher",
+    "sourceKind": "patrol",
+    "service": "prowlarr",
+    "checkName": "prowlarr_health",
+    "severity": "sev2",
+    "status": "awaiting_approval",
+    "title": "prowlarr indexer sync stalled",
+    "summary": "prowlarr_health failed 3 consecutive times",
+    "approvalId": "apr-t1-42",
+    "occurrenceCount": 3,
+    "resolvedCount": 0,
+    "remediationAttempts": 0,
+    "firstSeenAt": "2026-12-28T17:45:00Z",
+    "lastSeenAt": "2026-12-28T17:55:00Z",
+    "updatedAt": "2026-12-28T17:55:00Z",
+    "evidence": {
+      "recent_changes": [
+        {
+          "source": "k8s-flux",
+          "kind": "HelmRelease",
+          "name": "prowlarr",
+          "namespace": "media",
+          "revision": "sha256:9f2c1a",
+          "summary": "Flux reconciled prowlarr 1.24.0",
+          "timestamp": "2026-12-28T17:42:00Z"
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "eventId": "ev-1",
+      "kind": "change_correlated",
+      "actor": "lotan-watcher",
+      "summary": "correlated 1 recent change from k8s-flux",
+      "detail": {},
+      "occurredAt": "2026-12-28T17:55:00Z"
+    }
+  ],
+  "actions": [
+    {
+      "actionId": "act-42",
+      "playbook": "prowlarr_force_sync",
+      "plugin": "http",
+      "targetRef": "prowlarr",
+      "tier": 1,
+      "status": "pending_approval",
+      "approvalId": "apr-t1-42",
+      "actor": "lotan-watcher",
+      "params": {},
+      "result": {},
+      "startedAt": "2026-12-28T17:55:00Z"
+    }
+  ],
+  "children": [
+    {
+      "incidentId": "inc-media-2",
+      "hubRepoId": "tehomio/alpha",
+      "fingerprint": "sonarr_indexer|sonarr",
+      "parentIncidentId": "inc-media-1",
+      "source": "watcher",
+      "sourceKind": "patrol",
+      "service": "sonarr",
+      "checkName": "sonarr_radarr_queue",
+      "severity": "sev3",
+      "status": "open",
+      "title": "sonarr indexer sync degraded",
+      "summary": "downstream of prowlarr outage",
+      "occurrenceCount": 1,
+      "resolvedCount": 0,
+      "remediationAttempts": 0,
+      "firstSeenAt": "2026-12-28T17:50:00Z",
+      "lastSeenAt": "2026-12-28T17:55:00Z",
+      "updatedAt": "2026-12-28T17:55:00Z"
+    }
+  ]
+}
