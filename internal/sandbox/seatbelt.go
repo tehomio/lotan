@@ -58,6 +58,19 @@ func (s seatbelt) Wrap(argv []string, spec Spec) (WrapResult, error) {
 	if err != nil {
 		return failed(err)
 	}
+	var (
+		agy           *agyPlan
+		agyGeminiDir  string
+		agyAppDataDir string
+		agyCleanup    = noop
+	)
+	if isAgyHarness(spec.Harness) {
+		plan, err := buildAgyPlan(spec)
+		if err != nil {
+			return failed(err)
+		}
+		agy = &plan
+	}
 	ps.rw = append(ps.rw, s.host.TempDir, "/tmp", "/private/tmp")
 	var relay *ProxyRelay
 	if spec.Network == NetworkProxyOnly {
@@ -74,12 +87,20 @@ func (s seatbelt) Wrap(argv []string, spec Spec) (WrapResult, error) {
 			_ = relay.Close()
 		}
 	}
+	if agy != nil {
+		agyGeminiDir, agyAppDataDir, agyCleanup, err = stageSeatbeltAgy(spec, s.host, *agy)
+		if err != nil {
+			closeRelay()
+			return failed(err)
+		}
+	}
 	port := 0
 	if relay != nil {
 		port = relay.Port()
 	}
-	profile, err := seatbeltProfile(spec, ps, port)
+	profile, err := seatbeltProfile(spec, ps, agy, port)
 	if err != nil {
+		agyCleanup()
 		closeRelay()
 		return failed(err)
 	}
@@ -87,11 +108,13 @@ func (s seatbelt) Wrap(argv []string, spec Spec) (WrapResult, error) {
 	// the creation mode ever changes.
 	f, err := os.CreateTemp(s.host.TempDir, "lotan-sandbox-*.sb")
 	if err != nil {
+		agyCleanup()
 		closeRelay()
 		return failed(errs.Configf("[worker.sandbox] cannot create the sandbox-exec profile: %v", err))
 	}
 	cleanup := once(func() {
 		_ = os.Remove(f.Name())
+		agyCleanup()
 		closeRelay()
 	})
 	err = f.Chmod(0o600)
@@ -109,6 +132,13 @@ func (s seatbelt) Wrap(argv []string, spec Spec) (WrapResult, error) {
 	if relay != nil {
 		res.EnvOverrides = relay.EnvOverrides()
 		res.EnvUnset = relay.EnvUnset()
+	}
+	if agy != nil {
+		if res.EnvOverrides == nil {
+			res.EnvOverrides = map[string]string{}
+		}
+		res.EnvOverrides[AgyGeminiDirEnv] = agyGeminiDir
+		res.EnvOverrides[AgyAppDataDirEnv] = agyAppDataDir
 	}
 	return res, nil
 }
@@ -149,14 +179,20 @@ func writeGroup(b *strings.Builder, action string, filters []sbRule) {
 
 // seatbeltProfile renders the .sb profile; proxyPort is the relay port under
 // network "proxy-only".
-func seatbeltProfile(spec Spec, ps pathSet, proxyPort int) (string, error) {
+func seatbeltProfile(spec Spec, ps pathSet, agy *agyPlan, proxyPort int) (string, error) {
 	var b strings.Builder
 	b.WriteString("(version 1)\n(allow default)\n")
 	// [1], [2]
 	b.WriteString("(deny file-write*)\n")
 	b.WriteString("(allow file-write*\n")
-	for _, p := range withResolved(ps.rw) {
+	rwPaths := withResolved(ps.rw)
+	for _, p := range rwPaths {
 		fmt.Fprintf(&b, "  (subpath %s)\n", sbString(p))
+	}
+	// Grant Spec.AgyAppDataDir using the canonical path already validated by
+	// buildAgyPlan rather than re-resolving an agent-writable path.
+	if agy != nil && agy.appDataCanonical != "" && !slices.Contains(rwPaths, agy.appDataCanonical) {
+		fmt.Fprintf(&b, "  (subpath %s)\n", sbString(agy.appDataCanonical))
 	}
 	// The device nodes every process writes to; denying them breaks the shell.
 	b.WriteString("  (literal \"/dev/null\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\")\n")
@@ -189,6 +225,9 @@ func seatbeltProfile(spec Spec, ps pathSet, proxyPort int) (string, error) {
 	writeGroup(&b, "allow file-read* file-write*", rules("subpath", inRoots(withResolved(ps.privateRW))))
 	// [5], [6]
 	writeGroup(&b, "deny file-read* file-write*", subpaths(sensitivePaths(spec)))
+	if agy != nil {
+		writeSeatbeltAgyRules(&b, spec, *agy)
+	}
 	writeGroup(&b, "allow file-read*", subpaths(ps.creds))
 	// [7]
 	gitRules, err := seatbeltGitRules(ps.git)

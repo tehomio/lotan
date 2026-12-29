@@ -871,7 +871,20 @@ as `LOTAN_AGY_FAMILY`.
   forwarded DNS address. `lotan init` in a consumer repository
   (`install.InstallRepoRender`) sets `isolated` by default in that
   repository's private `config.toml` when both bubblewrap and `pasta` are
-  present. `lotan worker` starts
+  present. For `Spec.Harness == "agy"` (`internal/sandbox/agy.go`), the sandbox
+  masks host `~/.gemini` and exposes only a read-only allowlist of credential
+  and runtime entries. The allowlist covers `antigravity-oauth-token-unified`,
+  `installation_id`, `bin`, and `builtin` under `antigravity-cli`, plus
+  `plugins/lotan`, `config.json`, and `skills.json` under `config`. Non-`agy`
+  harnesses keep `~/.gemini` fully masked. Linux bubblewrap mounts a `0700`
+  tmpfs over `~/.gemini`, binds the writable `Spec.AgyAppDataDir` at
+  `~/.gemini/antigravity-cli`, and overlays the allowlist read-only. macOS
+  Seatbelt stages allowlist symlinks in a fresh per-spawn `0700` directory under
+  `<StateRunDir>` (torn down via `os.RemoveAll`) and exports
+  `LOTAN_AGY_GEMINI_DIR` and `LOTAN_AGY_APP_DATA_DIR` through
+  `WrapResult.EnvOverrides`. When `Spec.AllowPiFailover` is true, the sandbox
+  exposes `~/.pi/agent/auth.json` read-only and keeps the rest of `~/.pi`
+  masked. `lotan worker` starts
   that wrapper in its own process group and signals the whole group, so no
   agent outlives its pane.
 - **Worker Vault token guard.** `internal/worker`
@@ -1390,7 +1403,11 @@ unavailable instead of running the agent unsandboxed.
   or macOS is refused.
 - A requested sandbox that cannot be provided is an error. Network
   `isolated` is refused on macOS Seatbelt, which has no per-process network
-  namespace, and on Linux when `pasta` is missing.
+  namespace, and on Linux when `pasta` is missing. For `Spec.Harness == "agy"`,
+  `internal/sandbox` refuses to start when `Spec.AgyAppDataDir` is missing,
+  relative, symlinked, or overlaps `~/.gemini`. It also refuses any allowlist
+  entry or `~/.pi/agent/auth.json` whose symlink dangles, escapes its root, or
+  targets a private app root or server token.
 - While a monitored mount stays below the disk hard floor after reclaim, the
   scheduler starts no new spawn and accepts no hub-worker lease. It never
   kills, signals, or parks a running worker. The hold lifts only when free

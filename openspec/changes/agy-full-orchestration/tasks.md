@@ -59,7 +59,7 @@
     - `ParseAgyACPWorkerArgv` cleanly separates real `agy acp` flags from `--model`, `--effort`, and trailing initial prompt argument(s).
     - `harness.LaunchEnv(config.WorkerHarnessAgy, lc)` succeeds without requiring full `agy acp` argv validation and exports `LOTAN_AGY_FAMILY`; unit tests cover `LaunchEnv("agy", ...)` and bind `@spec-ref:`; `mise run go:test` and `mise run go:lint` pass.
 
-- [ ] **T6: First-class `agy` OS sandbox confinement on Linux `bwrap` (`pasta`/`proxy-only`) and macOS `sandbox-exec`**
+- [x] **T6: First-class `agy` OS sandbox confinement on Linux `bwrap` (`pasta`/`proxy-only`) and macOS `sandbox-exec`**
   - **Owner:** `senior-engineer`
   - **Depends on:** T4
   - **Files:** `internal/sandbox/sandbox.go`, `internal/sandbox/bwrap.go`, `internal/sandbox/seatbelt.go`, `internal/sandbox/agy.go`, `internal/sandbox/sandbox_test.go`, `internal/sandbox/agy_test.go`, `internal/sandbox/integration_test.go`
