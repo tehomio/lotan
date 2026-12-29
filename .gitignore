@@ -22,6 +22,7 @@ vendor/
 
 # Local environment & caches
 /.env
+/deploy/secrets/
 /tmp
 .cache/
 __pycache__/
