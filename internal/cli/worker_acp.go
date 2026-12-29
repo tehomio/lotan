@@ -23,6 +23,9 @@ var newWorkerACPSession worker.ACPSessionFactory = func(_ context.Context, launc
 	if len(launch.Argv) == 0 {
 		return nil, errors.New("acp launch has an empty argv")
 	}
+	if launch.Env == nil {
+		return nil, errors.New("acp launch has a nil env")
+	}
 	c := agyacp.New(agyacp.Config{
 		Argv:          launch.Argv,
 		Env:           launch.Env,

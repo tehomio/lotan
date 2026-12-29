@@ -77,11 +77,12 @@ type AgyACPDriver struct {
 	pump     *eventPump
 	forwards sync.WaitGroup
 
-	mu         sync.Mutex
-	closed     bool
-	starting   bool
-	client     *agyacp.Client
-	lastClient *agyacp.Client
+	mu            sync.Mutex
+	closed        bool
+	starting      bool
+	pendingClient *agyacp.Client
+	client        *agyacp.Client
+	lastClient    *agyacp.Client
 }
 
 // NewAgyACPDriver returns an unstarted driver.
@@ -171,16 +172,36 @@ func (d *AgyACPDriver) Start(ctx context.Context, env []string) error {
 		WaitDelay:          harnessWaitDelay,
 	})
 
+	d.mu.Lock()
+	if d.closed {
+		d.starting = false
+		d.mu.Unlock()
+		_ = c.Close(context.Background())
+		return ErrDriverClosed
+	}
+	d.pendingClient = c
+	d.mu.Unlock()
+
 	if err := c.Start(ctx); err != nil {
 		_ = c.Close(context.Background())
 		d.mu.Lock()
+		if d.pendingClient == c {
+			d.pendingClient = nil
+		}
 		d.lastClient = c
 		d.starting = false
+		closed := d.closed
 		d.mu.Unlock()
+		if closed {
+			return ErrDriverClosed
+		}
 		return fmt.Errorf("supervisor harness handshake: %w", mapACPError(err))
 	}
 
 	d.mu.Lock()
+	if d.pendingClient == c {
+		d.pendingClient = nil
+	}
 	if d.closed {
 		d.starting = false
 		d.mu.Unlock()
@@ -326,11 +347,18 @@ func (d *AgyACPDriver) Close(ctx context.Context) error {
 	d.pump.halt()
 	c := d.client
 	d.client = nil
+	pending := d.pendingClient
+	d.pendingClient = nil
 	d.mu.Unlock()
 
 	var err error
 	if c != nil {
 		err = c.Close(ctx)
+	}
+	if pending != nil && pending != c {
+		if perr := pending.Close(ctx); err == nil {
+			err = perr
+		}
 	}
 	d.forwards.Wait()
 	d.pump.finish()
