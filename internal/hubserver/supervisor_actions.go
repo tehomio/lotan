@@ -20,6 +20,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/defects"
 	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/hubcloseout"
@@ -28,6 +29,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubrotate"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/releaseplan"
@@ -152,6 +154,15 @@ type PullRequests interface {
 // *hubforge.PullRequestsAdapter implements it.
 type OpenPRSummaryLister interface {
 	ListOpenPRSummaries(ctx context.Context, repo hubstore.Repo) ([]supervisorforge.PRSummary, error)
+}
+
+// PRFileLister is an optional PullRequests capability: it lists the
+// repo-relative paths changed by pull request number so handlePRMerge can
+// classify major Renovate updates against changed paths. When absent,
+// handlePRMerge fails closed on non-admin major Renovate merges.
+// *hubforge.PullRequestsAdapter implements it.
+type PRFileLister interface {
+	PRFiles(ctx context.Context, repo hubstore.Repo, number int) ([]string, error)
 }
 
 // MergeBlockerExplainer is an optional PullRequests capability: it names, one
@@ -637,18 +648,20 @@ type drainView struct {
 }
 
 type releaseTrainView struct {
-	HubRepoID        string   `json:"hubRepoId"`
-	Mode             string   `json:"mode"`
-	LastMajorTag     string   `json:"lastMajorTag"`
-	DeployHold       bool     `json:"deployHold"`
-	ReleaseHold      bool     `json:"releaseHold"`
-	HoldReason       string   `json:"holdReason"`
-	PromptApprovalID string   `json:"promptApprovalId"`
-	UpdatedBy        string   `json:"updatedBy"`
-	UpdatedAt        string   `json:"updatedAt"`
-	ForgeConfigured  bool     `json:"forgeConfigured"`
-	HeldPRs          []prView `json:"heldPrs,omitempty"`
-	DependencyPRs    []prView `json:"dependencyPrs,omitempty"`
+	HubRepoID                 string   `json:"hubRepoId"`
+	Mode                      string   `json:"mode"`
+	LastMajorTag              string   `json:"lastMajorTag"`
+	DeployHold                bool     `json:"deployHold"`
+	ReleaseHold               bool     `json:"releaseHold"`
+	HoldReason                string   `json:"holdReason"`
+	RenovateRolloutHold       *bool    `json:"renovateRolloutHold,omitempty"`
+	RenovateRolloutHoldReason string   `json:"renovateRolloutHoldReason,omitempty"`
+	PromptApprovalID          string   `json:"promptApprovalId"`
+	UpdatedBy                 string   `json:"updatedBy"`
+	UpdatedAt                 string   `json:"updatedAt"`
+	ForgeConfigured           bool     `json:"forgeConfigured"`
+	HeldPRs                   []prView `json:"heldPrs,omitempty"`
+	DependencyPRs             []prView `json:"dependencyPrs,omitempty"`
 	// PRsError reports why open pull requests could not be listed.
 	PRsError string `json:"prsError,omitempty"`
 }
@@ -821,6 +834,37 @@ type beadCreateResponse struct {
 // dedupLabelPrefix marks a fix bead's dedup key.
 const dedupLabelPrefix = "dedup:"
 
+// enforceRenovateFixGateLabels keeps hand-filed renovate-fix beads
+// non-merging: it refuses any case/space variant of gate:merged-pr and adds
+// gate:ready-pr automatically whenever no canonical gate:<token> label is
+// supplied.
+func enforceRenovateFixGateLabels(labels []string) ([]string, error) {
+	var hasRenovateFix, hasGate, hasMergedPR bool
+	for _, l := range labels {
+		norm := strings.ToLower(strings.TrimSpace(l))
+		if norm == supervisorflows.RenovateFixLabel {
+			hasRenovateFix = true
+			continue
+		}
+		if token, ok := strings.CutPrefix(norm, "gate:"); ok && strings.TrimSpace(token) == "merged-pr" {
+			hasMergedPR = true
+		}
+		if _, ok := lifecycleconfig.GateLabel(l); ok {
+			hasGate = true
+		}
+	}
+	if !hasRenovateFix {
+		return labels, nil
+	}
+	if hasMergedPR {
+		return nil, errors.New("renovate-fix beads cannot carry gate:merged-pr; they end at green checks (gate:ready-pr)")
+	}
+	if !hasGate {
+		labels = append(labels, defects.LabelGateReadyPR)
+	}
+	return labels, nil
+}
+
 // maxDedupKeyBytes bounds a dedupKey.
 const maxDedupKeyBytes = 200
 
@@ -928,6 +972,12 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.DedupKey != "" && !slices.Contains(labels, dedupLabelPrefix+body.DedupKey) {
 		labels = append(labels, dedupLabelPrefix+body.DedupKey)
+	}
+	var errRenovateGate error
+	labels, errRenovateGate = enforceRenovateFixGateLabels(labels)
+	if errRenovateGate != nil {
+		writeError(w, http.StatusBadRequest, "bad-request", errRenovateGate.Error())
+		return
 	}
 	bw := s.beadWriterOr503(w, repo)
 	if bw == nil {
@@ -1996,6 +2046,41 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, ev, status, code, err.Error())
 		return
 	}
+	if !body.Override && hasNormalizedLabel(req.BeadLabels, supervisorflows.RenovateFixLabel) {
+		s.deny(w, r, ev, http.StatusConflict, "renovate-fix-no-merge",
+			"renovate-fix beads end with green checks and never merge; the Renovate flow merges under its own rules")
+		return
+	}
+	if isRenovatePR(pr, s.depMatcher()) {
+		if !isAdmin(r) {
+			if major, _ := supervisorflows.ClassifyMajorRenovatePR(pr); major {
+				var files []string
+				if fl, ok := s.opts.PullRequests.(PRFileLister); ok {
+					var ferr error
+					files, ferr = fl.PRFiles(r.Context(), repo, pr.Number)
+					if ferr != nil {
+						s.deny(w, r, ev, http.StatusConflict, "major-approval-required",
+							fmt.Sprintf("#%d is a major Renovate update whose changed files could not be read (%v) and requires a human renovate-merge approval", pr.Number, ferr))
+						return
+					}
+				}
+				if statefulOrLive, liveReason := supervisorflows.ClassifyStatefulOrLiveMajor(pr, files, s.repoDeploysOnMerge(repo)); statefulOrLive {
+					s.deny(w, r, ev, http.StatusConflict, "major-approval-required",
+						fmt.Sprintf("#%d is a major update of a stateful or live target (%s) and requires a human renovate-merge approval", pr.Number, liveReason))
+					return
+				}
+			}
+		}
+		held, reason, herr := s.checkRenovateRolloutHold(r.Context(), st, repo, rt)
+		if herr != nil {
+			s.failInternal(w, r, ev, herr)
+			return
+		}
+		if held {
+			s.deny(w, r, ev, http.StatusConflict, "rollout-in-progress", reason)
+			return
+		}
+	}
 	// The epic acceptance gate applies to this direct merge only: the
 	// closeout route must still archive and sync an epic PR before its
 	// acceptance runs.
@@ -2790,6 +2875,20 @@ func (s *Server) handleReleaseTrain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := s.newReleaseTrainView(rt)
+	renovateHeld, renovateHoldReason, err := s.checkRenovateRolloutHold(r.Context(), st, repo, rt)
+	if err != nil {
+		s.writeInternal(w, err)
+		return
+	}
+	if rt.ReleaseHold && !renovateHeld {
+		renovateHeld = true
+		renovateHoldReason = "release hold is active"
+		if reason := strings.TrimSpace(rt.HoldReason); reason != "" {
+			renovateHoldReason += " (" + reason + ")"
+		}
+	}
+	out.RenovateRolloutHold = &renovateHeld
+	out.RenovateRolloutHoldReason = renovateHoldReason
 	if s.opts.PullRequests != nil {
 		syncStates, err := syncStatesByPR(r.Context(), st, repo.HubRepoID)
 		if err != nil {
@@ -4054,6 +4153,80 @@ type prMergeApprovalSpec struct {
 	// CheckReleaseOwner applies release ownership (checkReleaseOwner) to the
 	// merge, as the release-pr-merge approval does.
 	CheckReleaseOwner bool
+	// CheckRolloutHold refuses the merge while a deploy hold, deploy soak, or
+	// release rollout/soak is active for the repository (leaving the approval
+	// card pending and retryable).
+	CheckRolloutHold bool
+}
+
+func (s *Server) repoDeploysOnMerge(repo hubstore.Repo) bool {
+	return s.opts.DeploysOnMerge != nil && s.opts.DeploysOnMerge(repo)
+}
+
+func isRenovatePR(pr supervisorforge.PRSummary, deps releasetrain.DepMatcher) bool {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(pr.HeadRef)), "renovate/") {
+		return true
+	}
+	return deps.Matches(pr.Author, pr.Labels)
+}
+
+func hubRepoMatchesRef(ref string, repo hubstore.Repo) bool {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return false
+	}
+	return strings.EqualFold(ref, repo.HubRepoID) || (repo.RepoName != "" && strings.EqualFold(ref, repo.RepoName))
+}
+
+func hasNormalizedLabel(labels []string, want string) bool {
+	for _, l := range labels {
+		if strings.ToLower(strings.TrimSpace(l)) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// checkRenovateRolloutHold reports whether a Renovate merge in repo must be
+// held because a deploy hold, active deploy soak, or active rolling_out/soaking
+// release run (for repo or targeting repo as its rollout repository) is
+// present. Unreadable state returns an error so callers fail closed.
+func (s *Server) checkRenovateRolloutHold(ctx context.Context, st hubstore.Store, repo hubstore.Repo, rt hubstore.ReleaseTrain) (bool, string, error) {
+	if rt.DeployHold {
+		msg := "cannot merge Renovate PR while deploy_hold is active"
+		if r := strings.TrimSpace(rt.HoldReason); r != "" {
+			msg += " (" + r + ")"
+		}
+		return true, msg, nil
+	}
+	soak, active, err := st.ActiveDeploySoak(ctx, repo.HubRepoID)
+	if err != nil {
+		return false, "", fmt.Errorf("checking active deploy soak for %s: %w", repo.HubRepoID, err)
+	}
+	if active {
+		return true, fmt.Sprintf("cannot merge Renovate PR while deploy soak %s is %s", soak.SoakID, soak.Status), nil
+	}
+	runs, err := st.ListReleaseRuns(ctx, hubstore.ReleaseRunFilter{
+		States: hubstore.RenovateHoldReleaseRunStates(),
+	})
+	if err != nil {
+		return false, "", fmt.Errorf("checking active release runs for %s: %w", repo.HubRepoID, err)
+	}
+	for _, run := range runs {
+		if hubRepoMatchesRef(run.HubRepoID, repo) || (s.opts.RolloutRepoFor != nil && hubRepoMatchesRef(s.opts.RolloutRepoFor(run.HubRepoID), repo)) {
+			return true, fmt.Sprintf("cannot merge Renovate PR while release run %s (%s) is %s", run.RunID, run.HubRepoID, run.State), nil
+		}
+		steps, err := st.ListReleaseSteps(ctx, run.RunID, run.Attempt)
+		if err != nil {
+			return false, "", fmt.Errorf("checking release steps for run %s: %w", run.RunID, err)
+		}
+		for _, step := range steps {
+			if hubRepoMatchesRef(step.TargetRepo, repo) {
+				return true, fmt.Sprintf("cannot merge Renovate PR while release run %s (%s) is %s in %s", run.RunID, run.HubRepoID, run.State, repo.HubRepoID), nil
+			}
+		}
+	}
+	return false, "", nil
 }
 
 // decideRenovateMergeApproval executes an operator approval of a renovate-merge
@@ -4076,11 +4249,12 @@ func (s *Server) decideRenovateMergeApproval(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.executePRMergeApproval(w, r, st, a, prMergeApprovalSpec{
-		Repo:        details.Repo,
-		PRNumber:    details.PRNumber,
-		HeadSHA:     details.HeadSHA,
-		MergeMethod: details.MergeMethod,
-		Gate:        details.Gate,
+		Repo:             details.Repo,
+		PRNumber:         details.PRNumber,
+		HeadSHA:          details.HeadSHA,
+		MergeMethod:      details.MergeMethod,
+		Gate:             details.Gate,
+		CheckRolloutHold: true,
 	}, note, decideEv)
 }
 
@@ -4218,6 +4392,17 @@ func (s *Server) executePRMergeApproval(w http.ResponseWriter, r *http.Request, 
 	if err := hubcloseout.CheckMerge(req); err != nil {
 		s.gateRefusal(w, r, mergeEv, err)
 		return
+	}
+	if spec.CheckRolloutHold {
+		held, reason, herr := s.checkRenovateRolloutHold(r.Context(), st, repo, rt)
+		if herr != nil {
+			s.failInternal(w, r, mergeEv, herr)
+			return
+		}
+		if held {
+			s.deny(w, r, mergeEv, http.StatusConflict, "rollout-in-progress", reason)
+			return
+		}
 	}
 
 	err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{

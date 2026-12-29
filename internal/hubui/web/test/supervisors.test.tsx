@@ -919,7 +919,7 @@ describe("Needs you", () => {
   });
 
   // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
-  it("shows a sev2 worker-question in Needs you with Decision needed badge and its own text alongside a sev1 alert", () => {
+  it("shows a sev2 owner-decision in Needs you with Decision needed badge alongside a sev1 alert", () => {
     const { push } = renderScreen();
     const questionEsc = ownerDecisionEscalation();
     const legacyEsc = sev1Escalation({ id: "esc-legacy000001", summary: "Legacy escalation without severity", severity: "", impact: "", atRisk: [] });
@@ -942,6 +942,29 @@ describe("Needs you", () => {
     const legacyCard = within(section).getByRole("article", { name: "Legacy escalation without severity" });
     expect(within(legacyCard).getByText("sev1")).toBeTruthy();
     expect(within(legacyCard).getByText("Not stated yet.")).toBeTruthy();
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("shows the At risk row on a non-sev1 owner decision when impact or atRisk is stated", () => {
+    const { push } = renderScreen();
+    const esc = ownerDecisionEscalation({
+      summary: "Release run run-7 stopped at qualification: staging failed",
+      impact: "Release v0.20 is blocked until staging checks pass.",
+      atRisk: ["release"],
+    });
+    push("snapshot", runtime({ escalations: [esc] }));
+
+    const section = screen.getByRole("heading", { name: /^Needs you/ }).closest("section")!;
+    const card = within(section).getByRole("article", { name: "Release run run-7 stopped at qualification: staging failed" });
+    expect(within(card).getByText("Decision needed")).toBeTruthy();
+    expect(within(card).queryByText(/^sev1$/i)).toBeNull();
+    expect(within(card).getByText("At risk")).toBeTruthy();
+    expect(within(card).getByText("Release v0.20 is blocked until staging checks pass.")).toBeTruthy();
+    expect(
+      within(within(card).getByRole("list", { name: "Classes at risk" }))
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["release"]);
   });
 
   // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
