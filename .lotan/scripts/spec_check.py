@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# spec-checker-version: 1.0.0
+# spec-checker-version: 1.0.1
 """Standalone zero-dependency OpenSpec traceability and structural linter.
 
 Requires Python 3.11+ (uses stdlib tomllib).
@@ -1216,6 +1216,52 @@ def _skip_code_span(s: str, i: int) -> tuple[int, bool]:
     return i + tick_len, False
 
 
+_INLINE_HTML_DECL_RE = re.compile(r"<![A-Za-z][^>]*>")
+_INLINE_HTML_OPEN_TAG_RE = re.compile(
+    r"<[A-Za-z][A-Za-z0-9-]*"
+    r"(?:[ \t\n\r]+[A-Za-z_:][A-Za-z0-9_.:-]*"
+    r"(?:[ \t\n\r]*=[ \t\n\r]*(?:[^\s\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*"
+    r"[ \t\n\r]*/?>"
+)
+_INLINE_HTML_CLOSE_TAG_RE = re.compile(r"</[A-Za-z][A-Za-z0-9-]*[ \t\n\r]*>")
+_INLINE_URI_AUTOLINK_RE = re.compile(
+    r"<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20<>]*>"
+)
+_INLINE_EMAIL_AUTOLINK_RE = re.compile(
+    r"<[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*>"
+)
+
+
+def _skip_html_or_autolink(s: str, i: int) -> int | None:
+    """If s[i:] starts a CommonMark raw HTML construct or autolink, return end index."""
+    if s.startswith("<!--", i):
+        if s.startswith("<!-->", i):
+            return i + 5
+        if s.startswith("<!--->", i):
+            return i + 6
+        end = s.find("-->", i + 4)
+        return end + 3 if end != -1 else None
+    if s.startswith("<?", i):
+        end = s.find("?>", i + 2)
+        return end + 2 if end != -1 else None
+    if s.startswith("<![CDATA[", i):
+        end = s.find("]]>", i + 9)
+        return end + 3 if end != -1 else None
+    for pat in (
+        _INLINE_HTML_DECL_RE,
+        _INLINE_HTML_OPEN_TAG_RE,
+        _INLINE_HTML_CLOSE_TAG_RE,
+        _INLINE_URI_AUTOLINK_RE,
+        _INLINE_EMAIL_AUTOLINK_RE,
+    ):
+        m = pat.match(s, i)
+        if m is not None:
+            return m.end()
+    return None
+
+
 def _find_matching_bracket(s: str, open_idx: int) -> int:
     n = len(s)
     depth = 1
@@ -1228,6 +1274,11 @@ def _find_matching_bracket(s: str, open_idx: int) -> int:
         if ch == "`":
             j, _ = _skip_code_span(s, j)
             continue
+        if ch == "<":
+            end = _skip_html_or_autolink(s, j)
+            if end is not None:
+                j = end
+                continue
         if ch == "[":
             depth += 1
         elif ch == "]":
@@ -1351,11 +1402,13 @@ def _parse_inline_link_tail(s: str, i: int) -> tuple[str, int] | None:
     return None
 
 
-_ATX_HEADING_RE = re.compile(r"^#{1,6}(?:[ \t]|$)")
+_ATX_HEADING_RE = re.compile(r"^(#{1,6})(?:[ \t]+(.*)|[ \t]*)$")
 _THEMATIC_BREAK_RE = re.compile(
     r"^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$"
 )
 _SETEXT_UNDERLINE_RE = re.compile(r"^(?:=+|-+)[ \t]*$")
+_BULLET_LIST_RE = re.compile(r"^([-+*])(?:[ \t]|$)")
+_ORDERED_LIST_RE = re.compile(r"^([0-9]{1,9})([.)])(?:[ \t]|$)")
 _HTML_BLOCK_TYPE1_START_RE = re.compile(
     r"^<(?:pre|script|style|textarea)(?:[ \t>]|$)", re.IGNORECASE
 )
@@ -1367,111 +1420,234 @@ _HTML_BLOCK_TYPE3_END_RE = re.compile(r"\?>")
 _HTML_BLOCK_TYPE4_START_RE = re.compile(r"^<![A-Za-z]")
 _HTML_BLOCK_TYPE4_END_RE = re.compile(r">")
 _HTML_BLOCK_TYPE5_END_RE = re.compile(r"\]\]>")
+_HTML_BLOCK_TYPE6_START_RE = re.compile(
+    r"^</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|"
+    r"col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|"
+    r"footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|"
+    r"link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|"
+    r"section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)"
+    r"(?:[ \t]|$|/?>)",
+    re.IGNORECASE,
+)
+_HTML_BLOCK_TYPE7_START_RE = re.compile(
+    r"^(?:"
+    r"<[A-Za-z][A-Za-z0-9-]*"
+    r"(?:[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*"
+    r"(?:[ \t]*=[ \t]*(?:[^\s\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*"
+    r"[ \t]*/?>"
+    r"|"
+    r"</[A-Za-z][A-Za-z0-9-]*[ \t]*>"
+    r")[ \t]*$"
+)
 
 
-def _html_block_end_re(raw: str) -> re.Pattern[str] | None:
-    """Return the CommonMark end-marker regex if raw starts an HTML block of types 1-5."""
-    lead = 0
-    while lead < len(raw) and raw[lead] == " ":
-        lead += 1
-    if lead > 3:
+class _LineCursor:
+    """CommonMark line cursor tracking virtual columns with 4-column tab stops."""
+
+    __slots__ = ("line", "pos", "col", "partial_spaces")
+
+    def __init__(self, line: str) -> None:
+        self.line = line
+        self.pos = 0
+        self.col = 0
+        self.partial_spaces = 0
+
+    def indent_cols(self) -> int:
+        cols = self.partial_spaces
+        c = self.col + cols
+        p = self.pos
+        line = self.line
+        n = len(line)
+        while p < n:
+            ch = line[p]
+            if ch == " ":
+                cols += 1
+                c += 1
+                p += 1
+            elif ch == "\t":
+                adv = 4 - (c % 4)
+                cols += adv
+                c += adv
+                p += 1
+            else:
+                break
+        return cols
+
+    def is_blank(self) -> bool:
+        p = self.pos
+        line = self.line
+        n = len(line)
+        while p < n:
+            if line[p] not in (" ", "\t"):
+                return False
+            p += 1
+        return True
+
+    def consume_cols(self, count: int) -> None:
+        if self.partial_spaces:
+            take = min(self.partial_spaces, count)
+            self.partial_spaces -= take
+            self.col += take
+            count -= take
+        line = self.line
+        n = len(line)
+        while count > 0 and self.pos < n:
+            ch = line[self.pos]
+            if ch == " ":
+                self.pos += 1
+                self.col += 1
+                count -= 1
+            elif ch == "\t":
+                adv = 4 - (self.col % 4)
+                self.pos += 1
+                if adv <= count:
+                    self.col += adv
+                    count -= adv
+                else:
+                    self.col += count
+                    self.partial_spaces = adv - count
+                    count = 0
+            else:
+                break
+
+    def advance_past_indent(self) -> None:
+        if self.partial_spaces:
+            self.col += self.partial_spaces
+            self.partial_spaces = 0
+        line = self.line
+        n = len(line)
+        while self.pos < n:
+            ch = line[self.pos]
+            if ch == " ":
+                self.pos += 1
+                self.col += 1
+            elif ch == "\t":
+                self.col += 4 - (self.col % 4)
+                self.pos += 1
+            else:
+                break
+
+    def advance_chars(self, count: int) -> None:
+        self.pos += count
+        self.col += count
+
+    def rest(self) -> str:
+        if self.partial_spaces:
+            return (" " * self.partial_spaces) + self.line[self.pos :]
+        return self.line[self.pos :]
+
+    def rest_after_indent(self) -> str:
+        p = self.pos
+        line = self.line
+        n = len(line)
+        while p < n and line[p] in (" ", "\t"):
+            p += 1
+        return line[p:]
+
+
+@dataclass
+class _CMBlock:
+    kind: str
+    content_col: int = 0
+    empty_first_line: bool = False
+    has_children: bool = False
+    fence_char: str = ""
+    fence_len: int = 0
+    html_type: int = 0
+    end_re: re.Pattern[str] | None = None
+    lines: list[tuple[str, int]] = field(default_factory=list)
+
+
+def _match_fence_open(rest: str) -> tuple[str, int] | None:
+    if len(rest) < 3:
         return None
-    rest = raw[lead:]
+    ch = rest[0]
+    if ch not in ("`", "~"):
+        return None
+    n = 0
+    while n < len(rest) and rest[n] == ch:
+        n += 1
+    if n < 3:
+        return None
+    if ch == "`" and "`" in rest[n:]:
+        return None
+    return ch, n
+
+
+def _is_fence_close(rest: str, fence_char: str, fence_len: int) -> bool:
+    if len(rest) < fence_len or rest[0] != fence_char:
+        return False
+    n = 0
+    while n < len(rest) and rest[n] == fence_char:
+        n += 1
+    if n < fence_len:
+        return False
+    return rest[n:].strip(" \t") == ""
+
+
+def _match_html_block_start(
+    rest: str, *, can_interrupt: bool
+) -> tuple[int, re.Pattern[str] | None] | None:
+    if not rest.startswith("<"):
+        return None
     if _HTML_BLOCK_TYPE1_START_RE.match(rest):
-        return _HTML_BLOCK_TYPE1_END_RE
+        return 1, _HTML_BLOCK_TYPE1_END_RE
     if rest.startswith("<!--"):
-        return _HTML_BLOCK_TYPE2_END_RE
+        return 2, _HTML_BLOCK_TYPE2_END_RE
     if rest.startswith("<?"):
-        return _HTML_BLOCK_TYPE3_END_RE
+        return 3, _HTML_BLOCK_TYPE3_END_RE
     if _HTML_BLOCK_TYPE4_START_RE.match(rest):
-        return _HTML_BLOCK_TYPE4_END_RE
+        return 4, _HTML_BLOCK_TYPE4_END_RE
     if rest.startswith("<![CDATA["):
-        return _HTML_BLOCK_TYPE5_END_RE
+        return 5, _HTML_BLOCK_TYPE5_END_RE
+    if _HTML_BLOCK_TYPE6_START_RE.match(rest):
+        return 6, None
+    if not can_interrupt and _HTML_BLOCK_TYPE7_START_RE.match(rest):
+        return 7, None
     return None
 
 
-def _is_non_paragraph_block_line(raw: str, at_block_start: bool) -> bool:
-    """Return True if raw ends a non-paragraph block so the next line starts a block."""
-    if at_block_start:
-        cols = 0
-        for ch in raw:
-            if ch == " ":
-                cols += 1
-            elif ch == "\t":
-                cols += 4 - (cols % 4)
-            else:
-                break
-        if cols >= 4:
-            return True
-    lead = 0
-    while lead < len(raw) and raw[lead] == " ":
-        lead += 1
-    if lead > 3:
-        return False
-    rest = raw[lead:]
-    if _ATX_HEADING_RE.match(rest) or _THEMATIC_BREAK_RE.match(rest):
-        return True
-    if not at_block_start and _SETEXT_UNDERLINE_RE.match(rest):
-        return True
-    return False
+def _strip_atx_heading(rest: str) -> str:
+    m = _ATX_HEADING_RE.match(rest)
+    if m is None:
+        return ""
+    body = (m.group(2) or "").strip(" \t")
+    if not body:
+        return ""
+    # Strip optional closing sequence of `#` preceded by space/tab (or whole body).
+    i = len(body) - 1
+    while i >= 0 and body[i] == "#":
+        i -= 1
+    if i < 0:
+        return ""
+    if i < len(body) - 1 and body[i] in (" ", "\t"):
+        body = body[:i].rstrip(" \t")
+    return body
 
 
-def _parse_ref_defs(
-    lines: list[str], in_fence: list[bool]
-) -> tuple[dict[str, str], list[bool]]:
-    """Collect CommonMark link reference definitions `[label]: dest [title]`."""
-    ref_defs: dict[str, str] = {}
-    consumed = [False] * len(lines)
-    total = len(lines)
-    at_block_start = True
+def _consume_leading_ref_defs(
+    para_lines: list[tuple[str, int]],
+    ref_defs: dict[str, str],
+) -> list[tuple[str, int]]:
+    """Parse zero or more CommonMark link reference definitions at the start of a paragraph."""
     idx = 0
+    total = len(para_lines)
     while idx < total:
-        if in_fence[idx] or not _go_trim_space(lines[idx]):
-            at_block_start = True
-            idx += 1
-            continue
-        raw = lines[idx]
-        html_end = _html_block_end_re(raw)
-        if html_end is not None:
-            while idx < total and not html_end.search(lines[idx]):
-                idx += 1
-            if idx < total:
-                idx += 1
-            at_block_start = True
-            continue
-        if not at_block_start:
-            at_block_start = _is_non_paragraph_block_line(raw, False)
-            idx += 1
-            continue
+        raw = para_lines[idx][0]
         lead = 0
         while lead < len(raw) and raw[lead] == " ":
             lead += 1
         if lead > 3 or lead >= len(raw) or raw[lead] != "[":
-            at_block_start = _is_non_paragraph_block_line(raw, True)
-            idx += 1
-            continue
+            break
 
-        # Collect contiguous non-fenced, non-blank lines as a candidate chunk.
-        chunk_end = idx + 1
-        while (
-            chunk_end < total
-            and not in_fence[chunk_end]
-            and _go_trim_space(lines[chunk_end]) != ""
-        ):
-            chunk_end += 1
-        chunk = "\n".join(lines[idx:chunk_end])
+        chunk = "\n".join(text for text, _ in para_lines[idx:])
         cn = len(chunk)
-
         lbl_res = _parse_ref_label_bracket(chunk, lead)
         if lbl_res is None:
-            at_block_start = False
-            idx += 1
-            continue
+            break
         raw_label, pos = lbl_res
         if pos >= cn or chunk[pos] != ":" or not _is_valid_link_label(raw_label):
-            at_block_start = False
-            idx += 1
-            continue
+            break
         pos += 1  # consume ':'
 
         while pos < cn and chunk[pos] in (" ", "\t"):
@@ -1483,9 +1659,7 @@ def _parse_ref_defs(
 
         dest_res = _parse_link_destination(chunk, pos, allow_empty=False)
         if dest_res is None:
-            at_block_start = False
-            idx += 1
-            continue
+            break
         dest, pos = dest_res
 
         ws_start = pos
@@ -1515,25 +1689,20 @@ def _parse_ref_defs(
                     valid_end = tend
 
         if valid_end is None:
-            at_block_start = False
-            idx += 1
-            continue
+            break
 
         norm = _normalize_link_label(raw_label)
         if norm not in ref_defs:
             ref_defs[norm] = dest
         lines_consumed = 1 + chunk.count("\n", 0, valid_end)
-        for k in range(idx, idx + lines_consumed):
-            consumed[k] = True
-        at_block_start = True
         idx += lines_consumed
 
-    return ref_defs, consumed
+    return para_lines[idx:]
 
 
 def _scan_inline_links(
     text: str,
-    start_line: int,
+    line_nos: list[int],
     ref_defs: dict[str, str],
     out: list[tuple[str, int]],
 ) -> None:
@@ -1547,6 +1716,11 @@ def _scan_inline_links(
         if ch == "`":
             i, _ = _skip_code_span(text, i)
             continue
+        if ch == "<":
+            end = _skip_html_or_autolink(text, i)
+            if end is not None:
+                i = end
+                continue
         is_image = ch == "!" and i + 1 < n and text[i + 1] == "["
         if ch == "[" or is_image:
             open_bracket = i + 1 if is_image else i
@@ -1555,7 +1729,10 @@ def _scan_inline_links(
                 i = open_bracket + 1
                 continue
             inner = text[open_bracket + 1 : close_bracket]
-            link_line = start_line + text.count("\n", 0, open_bracket)
+            line_idx = text.count("\n", 0, open_bracket)
+            link_line = line_nos[min(line_idx, len(line_nos) - 1)]
+            inner_end_idx = line_idx + inner.count("\n")
+            inner_lines = line_nos[line_idx : inner_end_idx + 1] or [link_line]
             after = close_bracket + 1
 
             # 1. Inline link/image: [text](dest "title")
@@ -1565,7 +1742,7 @@ def _scan_inline_links(
                     dest, end_pos = tail
                     out.append((dest, link_line))
                     if "![" in inner:
-                        _scan_inline_links(inner, link_line, ref_defs, out)
+                        _scan_inline_links(inner, inner_lines, ref_defs, out)
                     i = end_pos
                     continue
 
@@ -1580,7 +1757,7 @@ def _scan_inline_links(
                         if key in ref_defs:
                             out.append((ref_defs[key], link_line))
                             if "![" in inner:
-                                _scan_inline_links(inner, link_line, ref_defs, out)
+                                _scan_inline_links(inner, inner_lines, ref_defs, out)
                             i = end_pos
                             continue
                     # Per CommonMark §6.5, `[text][undef]` does not fall back to shortcut.
@@ -1593,7 +1770,7 @@ def _scan_inline_links(
                 if key in ref_defs:
                     out.append((ref_defs[key], link_line))
                     if "![" in inner:
-                        _scan_inline_links(inner, link_line, ref_defs, out)
+                        _scan_inline_links(inner, inner_lines, ref_defs, out)
                     i = close_bracket + 1
                     continue
 
@@ -1603,33 +1780,255 @@ def _scan_inline_links(
 
 
 def _extract_markdown_links(lines: list[str]) -> list[tuple[str, int]]:
-    """Extract (destination, 1-based line) for CommonMark links/images outside code."""
-    fence = _FenceTracker()
-    in_fence: list[bool] = []
-    for raw in lines:
-        if fence.update(raw) or fence.in_fence:
-            in_fence.append(True)
-        else:
-            in_fence.append(False)
+    """Extract (destination, 1-based line) for CommonMark links/images outside code/HTML."""
+    ref_defs: dict[str, str] = {}
+    scannable: list[list[tuple[str, int]]] = []
+    stack: list[_CMBlock] = [_CMBlock(kind="doc")]
+    container_kinds = ("doc", "blockquote", "list_item")
 
-    ref_defs, consumed_def = _parse_ref_defs(lines, in_fence)
-    out: list[tuple[str, int]] = []
-    total = len(lines)
-    idx = 0
-    while idx < total:
-        if in_fence[idx] or consumed_def[idx] or not _go_trim_space(lines[idx]):
-            idx += 1
+    def finalize_block(blk: _CMBlock) -> bool:
+        """Close blk; return True if a paragraph had non-refdef content remaining."""
+        if blk.kind == "paragraph":
+            rem = _consume_leading_ref_defs(blk.lines, ref_defs)
+            if rem:
+                scannable.append(rem)
+                return True
+        return False
+
+    def close_to(idx: int) -> None:
+        while len(stack) - 1 > idx:
+            finalize_block(stack.pop())
+
+    def mark_parent_has_children() -> None:
+        if stack[-1].kind == "list_item":
+            stack[-1].has_children = True
+
+    for line_no, raw in enumerate(lines, start=1):
+        cursor = _LineCursor(raw)
+
+        # Step 1: Match open container blocks.
+        last_container = len(stack) - 1
+        while last_container > 0 and stack[last_container].kind not in container_kinds:
+            last_container -= 1
+
+        matched = 0
+        for idx in range(1, last_container + 1):
+            blk = stack[idx]
+            if blk.kind == "blockquote":
+                if cursor.indent_cols() <= 3 and cursor.rest_after_indent().startswith(">"):
+                    cursor.advance_past_indent()
+                    cursor.advance_chars(1)
+                    if cursor.pos < len(cursor.line) and cursor.line[cursor.pos] in (" ", "\t"):
+                        cursor.consume_cols(1)
+                    matched = idx
+                else:
+                    break
+            elif blk.kind == "list_item":
+                if cursor.is_blank():
+                    if blk.empty_first_line and not blk.has_children:
+                        break
+                    matched = idx
+                elif cursor.indent_cols() >= blk.content_col:
+                    cursor.consume_cols(blk.content_col)
+                    matched = idx
+                else:
+                    break
+
+        all_containers_matched = matched == last_container
+        tip = stack[-1]
+
+        # Step 2: Continue or close an open non-paragraph leaf block.
+        if tip.kind not in container_kinds and tip.kind != "paragraph":
+            if not all_containers_matched:
+                close_to(matched)
+            elif tip.kind == "fenced_code":
+                if cursor.indent_cols() <= 3 and _is_fence_close(
+                    cursor.rest_after_indent(), tip.fence_char, tip.fence_len
+                ):
+                    stack.pop()
+                continue
+            elif tip.kind == "indented_code":
+                if cursor.is_blank():
+                    continue
+                if cursor.indent_cols() >= 4:
+                    cursor.consume_cols(4)
+                    continue
+                stack.pop()
+            elif tip.kind == "html_block":
+                if tip.html_type in (6, 7):
+                    if cursor.is_blank():
+                        stack.pop()
+                    continue
+                line_text = cursor.rest()
+                if tip.end_re is not None and tip.end_re.search(line_text):
+                    stack.pop()
+                continue
+
+        # Blank line closes unmatched containers and any open paragraph.
+        if cursor.is_blank():
+            close_to(matched)
+            if stack[-1].kind == "paragraph":
+                finalize_block(stack.pop())
             continue
-        para_start = idx
-        while (
-            idx < total
-            and not in_fence[idx]
-            and not consumed_def[idx]
-            and _go_trim_space(lines[idx]) != ""
-        ):
-            idx += 1
-        para_text = "\n".join(lines[para_start:idx])
-        _scan_inline_links(para_text, para_start + 1, ref_defs, out)
+
+        # Step 3: Open new container or leaf blocks.
+        line_consumed = False
+        while True:
+            in_para = stack[-1].kind == "paragraph"
+            indent = cursor.indent_cols()
+
+            if indent >= 4:
+                if not in_para and not cursor.is_blank():
+                    close_to(matched)
+                    mark_parent_has_children()
+                    stack.append(_CMBlock(kind="indented_code"))
+                    line_consumed = True
+                break
+
+            rest = cursor.rest_after_indent()
+            if not rest:
+                line_consumed = True
+                break
+
+            # Blockquote
+            if rest.startswith(">"):
+                close_to(matched)
+                if stack[-1].kind == "paragraph":
+                    finalize_block(stack.pop())
+                mark_parent_has_children()
+                cursor.advance_past_indent()
+                cursor.advance_chars(1)
+                if cursor.pos < len(cursor.line) and cursor.line[cursor.pos] in (" ", "\t"):
+                    cursor.consume_cols(1)
+                stack.append(_CMBlock(kind="blockquote"))
+                matched = len(stack) - 1
+                all_containers_matched = True
+                continue
+
+            # ATX heading
+            if _ATX_HEADING_RE.match(rest):
+                close_to(matched)
+                if stack[-1].kind == "paragraph":
+                    finalize_block(stack.pop())
+                mark_parent_has_children()
+                heading_body = _strip_atx_heading(rest)
+                if heading_body:
+                    scannable.append([(heading_body, line_no)])
+                line_consumed = True
+                break
+
+            # Fenced code block (0-3 spaces only)
+            fence_open = _match_fence_open(rest)
+            if fence_open is not None:
+                close_to(matched)
+                if stack[-1].kind == "paragraph":
+                    finalize_block(stack.pop())
+                mark_parent_has_children()
+                stack.append(
+                    _CMBlock(
+                        kind="fenced_code",
+                        fence_char=fence_open[0],
+                        fence_len=fence_open[1],
+                    )
+                )
+                line_consumed = True
+                break
+
+            # HTML block (types 1-7; type 7 cannot interrupt a paragraph)
+            html_start = _match_html_block_start(rest, can_interrupt=in_para)
+            if html_start is not None:
+                close_to(matched)
+                if stack[-1].kind == "paragraph":
+                    finalize_block(stack.pop())
+                mark_parent_has_children()
+                htype, end_re = html_start
+                if not (htype <= 5 and end_re is not None and end_re.search(rest)):
+                    stack.append(
+                        _CMBlock(kind="html_block", html_type=htype, end_re=end_re)
+                    )
+                line_consumed = True
+                break
+
+            # Setext heading underline (only if paragraph is open in matched container)
+            if in_para and all_containers_matched and _SETEXT_UNDERLINE_RE.match(rest):
+                had_text = finalize_block(stack.pop())
+                if had_text:
+                    line_consumed = True
+                    break
+                # Paragraph was only refdefs; re-evaluate rest as thematic break / paragraph.
+                in_para = False
+
+            # Thematic break (checked before bullet list item)
+            if _THEMATIC_BREAK_RE.match(rest):
+                close_to(matched)
+                if stack[-1].kind == "paragraph":
+                    finalize_block(stack.pop())
+                mark_parent_has_children()
+                line_consumed = True
+                break
+
+            # List item (bullet or ordered)
+            bm = _BULLET_LIST_RE.match(rest)
+            om = _ORDERED_LIST_RE.match(rest) if bm is None else None
+            if bm is not None or om is not None:
+                marker_len = len(bm.group(1)) if bm is not None else len(om.group(1)) + 1
+                after_marker = rest[marker_len:]
+                is_empty_item = after_marker.strip(" \t") == ""
+                can_open = True
+                if in_para:
+                    if is_empty_item:
+                        can_open = False
+                    elif om is not None and int(om.group(1)) != 1:
+                        can_open = False
+                if can_open:
+                    close_to(matched)
+                    if stack[-1].kind == "paragraph":
+                        finalize_block(stack.pop())
+                    mark_parent_has_children()
+                    cursor.advance_past_indent()
+                    cursor.advance_chars(marker_len)
+                    if cursor.is_blank():
+                        padding = 1
+                        empty_first = True
+                    else:
+                        spaces_after = cursor.indent_cols()
+                        padding = 1 if spaces_after >= 5 else spaces_after
+                        cursor.consume_cols(padding)
+                        empty_first = False
+                    content_col = indent + marker_len + padding
+                    stack.append(
+                        _CMBlock(
+                            kind="list_item",
+                            content_col=content_col,
+                            empty_first_line=empty_first,
+                        )
+                    )
+                    matched = len(stack) - 1
+                    all_containers_matched = True
+                    if empty_first:
+                        line_consumed = True
+                        break
+                    continue
+
+            break
+
+        if line_consumed or cursor.is_blank():
+            continue
+
+        if stack[-1].kind == "paragraph":
+            stack[-1].lines.append((cursor.rest(), line_no))
+        else:
+            close_to(matched)
+            mark_parent_has_children()
+            stack.append(_CMBlock(kind="paragraph", lines=[(cursor.rest(), line_no)]))
+
+    close_to(0)
+
+    out: list[tuple[str, int]] = []
+    for block_lines in scannable:
+        para_text = "\n".join(text for text, _ in block_lines)
+        line_nos = [ln for _, ln in block_lines]
+        _scan_inline_links(para_text, line_nos, ref_defs, out)
     return out
 
 
