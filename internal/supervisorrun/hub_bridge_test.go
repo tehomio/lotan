@@ -486,6 +486,37 @@ func TestBridgeParksAndUnparksEscalationCommands(t *testing.T) {
 			t.Fatalf("unpark blank id %q reply = %v, want INVALID", id, rep)
 		}
 	}
+	t.Run("sev1 park refused", func(t *testing.T) {
+		sev1Rec, _, err := NewEscalationStore(store, nil).Record(context.Background(), EscalationFields{
+			Kind:    "disk-failing",
+			Target:  "pve01",
+			Summary: "ProxmoxSmartWarning on pve01",
+			AtRisk:  []string{supervisorflows.AtRiskRedundancy},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep := send("p-sev1", &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationPark{
+			EscalationPark: &hubpb.SupervisorEscalationPark{EscalationId: sev1Rec.ID, Reason: "deferred", ResumeCondition: "later"},
+		}}); rep.GetError().GetCode() != hubpb.ErrorCode_ERROR_CODE_REFUSED {
+			t.Fatalf("sev1 park reply = %v, want REFUSED", rep)
+		}
+		open, err := NewEscalationStore(store, nil).List(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var found *EscalationRecord
+		for i := range open {
+			if open[i].ID == sev1Rec.ID {
+				found = &open[i]
+				break
+			}
+		}
+		if found == nil || !found.NeedsDecision() || found.IsParked() {
+			t.Fatalf("sev1 record after refused hub park = %+v, want unchanged needs_decision", found)
+		}
+	})
+
 	select {
 	case in := <-r.sink.got:
 		t.Fatalf("park/unpark sent the runner %+v, want no input", in)

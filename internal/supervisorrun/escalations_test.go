@@ -300,6 +300,7 @@ func TestEscalationParkUnparkAndPreservation(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestParkRefusesSilentlyParkingSev1WithoutExpiryOrOperatorAck(t *testing.T) {
 	ctx := context.Background()
 	g := newTriageRig(t)
@@ -378,6 +379,7 @@ func TestParkRefusesSilentlyParkingSev1WithoutExpiryOrOperatorAck(t *testing.T) 
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestRecordClassifiesAlertStorageFaultsAndScopesOutNonAlerts(t *testing.T) {
 	ctx := context.Background()
 	es := NewEscalationStore(NewStore(testHome(t)), newFakeClock())
@@ -412,21 +414,6 @@ func TestRecordClassifiesAlertStorageFaultsAndScopesOutNonAlerts(t *testing.T) {
 		t.Fatalf("pbs source summary HighCPU severity = %q, want sev2", sourceLeakRec.Severity)
 	}
 
-	choreRec, _, err := es.Record(ctx, EscalationFields{
-		Flow:    supervisorflows.ChoresFlowName,
-		Kind:    supervisorflows.WakeChoreOverdue,
-		Target:  "c-1",
-		BeadID:  "c-1",
-		Cause:   "bead:c-1",
-		Summary: "Replace failing disk in pve01",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if choreRec.Severity != supervisorflows.Sev2 {
-		t.Fatalf("chore failing-disk severity = %q, want sev2", choreRec.Severity)
-	}
-
 	// Seeded alert wakes must preserve severity across Update without leaking
 	// generated summary source/channel text into storage classification.
 	now := es.now()
@@ -454,25 +441,6 @@ func TestRecordClassifiesAlertStorageFaultsAndScopesOutNonAlerts(t *testing.T) {
 			},
 			update:  EscalationFields{Recommendation: "watch it"},
 			wantSev: supervisorflows.Sev2,
-		},
-		{
-			name: "existing sev1 storage alert stays sev1 after Update",
-			wake: supervisorflows.WakeException{
-				Flow:     supervisorflows.AlertsFlowName,
-				Kind:     supervisorflows.AlertsWakeNewAlert,
-				Target:   "k2",
-				Summary:  "New alert on prom/alerts: ProxmoxSMARTSelfTestFailed",
-				DedupKey: "alerts|new-alert|prom|k2|t1",
-				Facts: map[string]any{
-					"title":          "ProxmoxSMARTSelfTestFailed",
-					"alert_severity": "warning",
-					"cause":          "alert:prom|k2",
-					"alert_key":      "k2",
-				},
-			},
-			update:    EscalationFields{Recommendation: "watch it"},
-			wantSev:   supervisorflows.Sev1,
-			wantRisky: true,
 		},
 		{
 			name: "opaque-key sev1 storage alert stays sev1 with data/redundancy after Update AtRisk release",

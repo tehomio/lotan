@@ -1315,13 +1315,22 @@ SHALL name only the release (sev2). The server's Vault token needing a person
 to sign in again (`reauth-required`) and a rollback that left no verified
 runtime (`rollback-failed`) SHALL carry `at_risk` production and an impact
 (sev1); a closeout `release-failed` and a `release-soak-freeze` SHALL carry
-`at_risk` release and `blocking` (sev1). An alert naming a storage or backup
+`at_risk` release and `blocking` (sev1). An alert wake naming a storage or backup
 fault (a failing disk or its SMART errors or self-test, a degraded pool, scrub
-errors, a stale or failed backup or backup verification, for example
-`ProxmoxSmartSectorErrors`, `TruenasScrubErrors`, `PbsBackupStale`,
-`PbsVerifyFailed`), judged on its title and body and never its channel's name,
-SHALL carry `at_risk` redundancy and data (sev1) whatever severity word it carries, a missing or unknown one included, so its actionable
-`new-alert` wake opens a card. With the defects flow hosted, a webhook alert
+errors, a stale or failed backup or backup verification, named families
+`ProxmoxSmart*`, `Truenas`/`TrueNAS` pool/scrub/critical alerts, `PbsBackupStale`,
+and `PbsVerifyFailed`, or `at_risk` `redundancy`/`data` tokens), judged on its
+name, title, body and `at_risk` tokens and never its source or channel name,
+SHALL carry `at_risk` redundancy and data (sev1) whatever severity word it
+carries, a missing or unknown one included, so its actionable `new-alert` wake
+opens a card; only alert wakes are promoted by storage/backup fault rules, and
+that sev1 verdict and `at_risk` `redundancy`/`data` persist across
+reclassification and updates. Parking a sev1 escalation SHALL require either a
+future expiry (reopening as `needs_decision` with `what_changed` `"park expired"`
+once elapsed) or an explicit operator acknowledgement; without either, parking
+SHALL be refused leaving the escalation untouched, and the Hub park route SHALL
+answer `409` refused (`ERROR_CODE_REFUSED`) for a sev1 because its park message
+carries neither expiry nor operator acknowledgement. With the defects flow hosted, a webhook alert
 that is a sev1 SHALL still wake the supervisor with a sev1 alert wake, and its
 resolve SHALL close that card.
 
@@ -1348,6 +1357,12 @@ resolve SHALL close that card.
 
 - **WHEN** a caller posts to `.../escalations/{escalationId}/answer` with a blank or oversized text, or a malformed id
 - **THEN** the hub answers `400` or `413` without relaying, a scoped token that does not cover the supervisor gets `403`, and a valid answer is relayed and answered `204`
+
+#### Scenario: Parking a sev1 requires a future expiry or operator acknowledgement
+
+- **WHEN** a caller attempts to park an open sev1 escalation without a future expiry or an operator acknowledgement, including through the Hub park route (`SupervisorEscalationPark`)
+- **THEN** the park is refused (`ERROR_CODE_REFUSED` / HTTP `409`) and the escalation stays open as `needs_decision`
+- **AND** parking a sev1 with a future expiry succeeds and reopens as `needs_decision` with `what_changed` `"park expired"` once the expiry passes, while parking with an explicit operator acknowledgement succeeds until unparked
 
 ### Requirement: Server-mediated Vault diagnostics and ephemeral policy tokens
 

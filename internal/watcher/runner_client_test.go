@@ -309,3 +309,101 @@ func TestRunnerClientReconnectAndWatchJobExecution(t *testing.T) {
 	}
 	stopHub2()
 }
+
+func TestRunnerClientPromotesStorageFaultProbeToSev1(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	st, err := hubstore.Open(ctx, hubstore.Config{
+		Driver: hubstore.DriverSQLite,
+		DSN:    filepath.Join(t.TempDir(), "hub.sqlite"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	workerToken, _, err := hubserver.MintToken(ctx, st, "watcher-runner-sev1", hubserver.RoleWorker, []string{"tehomio/lotan"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	router := newRecordingWatchRouter()
+	addr, stopHub := startRealWatcherHub(t, hubserver.Options{
+		Store:             st,
+		StrictWorkerAuth:  true,
+		Watch:             router,
+		HeartbeatInterval: 100 * time.Millisecond,
+	})
+	defer stopHub()
+
+	reg := watcher.NewRegistry()
+	if err := reg.Register(&fakeProbePlugin{
+		name:   "pbs-probe",
+		status: watcher.StatusFailing,
+		result: &watcher.ProbeResult{
+			Status:   watcher.StatusFailing,
+			Severity: watcher.SeveritySev3,
+			Summary:  "backup stale",
+			Evidence: map[string]any{"alertname": "PbsBackupStale"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	client, err := watcher.NewRunnerClient(watcher.RunnerClientOptions{
+		Address:           addr,
+		RepoName:          "tehomio/lotan",
+		Host:              "runner-sev1-host",
+		MaxConcurrent:     2,
+		Registry:          reg,
+		Token:             func() string { return workerToken },
+		BackoffMin:        20 * time.Millisecond,
+		BackoffMax:        50 * time.Millisecond,
+		HeartbeatInterval: 100 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+
+	runner := waitRecv(t, router.attached, 5*time.Second, "AttachRunner")
+	spec, err := (watcher.JobSpec{Check: "pbs_backup", Service: "pbs"}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Send(&hubpb.ConnectResponse{
+		Body: &hubpb.ConnectResponse_DispatchWatchJob{
+			DispatchWatchJob: &hubpb.WatchJob{
+				JobId:      "job-pbs-stale",
+				Attempt:    1,
+				HubRepoId:  "repo-1",
+				Kind:       watcher.JobKindProbe,
+				Plugin:     "pbs-probe",
+				TargetName: "pbs",
+				SpecJson:   spec,
+				Timeout:    "5s",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send probe job: %v", err)
+	}
+
+	ack := waitRecv(t, router.acks, 3*time.Second, "WatchJobAck")
+	if !ack.GetAccepted() || ack.GetJobId() != "job-pbs-stale" {
+		t.Fatalf("unexpected ack: %+v", ack)
+	}
+	res := waitRecv(t, router.results, 3*time.Second, "WatchJobResult")
+	if res.GetJobId() != "job-pbs-stale" || res.GetSeverity() != string(watcher.SeveritySev1) {
+		t.Fatalf("probe result = %+v, want severity %q", res, watcher.SeveritySev1)
+	}
+
+	cancel()
+	if err := waitRecv(t, done, 3*time.Second, "RunnerClient.Run shutdown"); err != nil {
+		t.Fatalf("RunnerClient.Run returned error on cancel: %v", err)
+	}
+}
