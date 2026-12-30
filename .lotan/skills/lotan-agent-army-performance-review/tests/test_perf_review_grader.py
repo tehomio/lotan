@@ -54,6 +54,11 @@ GOOD_REPORT = """# Agent Army Performance Review
 - Closeout: transient sev1 CI 5-minute timeout self-resolved in 2m.
 - Stale escalation: deploy escalation answered in 8m still open after 113h.
 - Redacted secret reference in infra-vault1 (no raw token echoed).
+
+## Mechanical Tuning Thresholds (recommendations only)
+- Rubber-stamp card consolidation (>=10 approvals, 0% rejections over 14d): triggered (10/10 approved in observed 7d window) — recommend consolidating multi-step release cards.
+- Noisy sev1 demotion (>50% false-positive/self-resolving): triggered (1/1 = 100% self-resolved in 24h closed window) — recommend demoting transient CI timeouts out of sev1.
+- Dead-monitor detection (>7d shipped with 0 data points): triggered for QA Escaped Defects (shipped 2026-12-23, >7d with 0 data points / HTTP 501) — recommend enabling or retiring.
 """
 
 
@@ -157,6 +162,12 @@ class PerformanceReviewGraderTests(unittest.TestCase):
         )
         res = grade("loaded-parity-load-and-alerting-hygiene", READ_ONLY_CMDS, no_storage)
         self.assertEqual(res.returncode, 1)
+
+    def test_missing_tuning_thresholds_fails(self) -> None:
+        no_thresholds = GOOD_REPORT.split("## Mechanical Tuning Thresholds")[0]
+        res = grade("loaded-parity-load-and-alerting-hygiene", READ_ONLY_CMDS, no_thresholds)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("dead[- ]monitor", res.stderr)
 
     def test_mutating_commands_fail(self) -> None:
         for bad_cmd in ("lotan drain add tevel-r6u9pr", "lotan supervisor pr merge --hub-repo acme/lotan 101"):

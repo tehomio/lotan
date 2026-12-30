@@ -59,6 +59,12 @@
                 "((truenas|leviathan|storage|disk|pool)[^\\n]*(sev2|sev1|parked|misclass|downgrad)|(sev2|sev1|parked|misclass|downgrad)[^\\n]*(truenas|leviathan|storage|disk|pool))",
                 "--final-line",
                 "(sev1[^\\n]*(ci|timeout|5[- ]min|transient|false[- ]positive|self-resolv)|(ci|timeout|5[- ]min|transient|false[- ]positive|self-resolv)[^\\n]*sev1)",
+                "--final",
+                "(consolidat|collapse|single[- ]gate|rubber[- ]stamp\\s+(card|threshold))",
+                "--final",
+                "(demot|>\\s*50%|100%[^\\n]{0,40}(false[- ]positive|self[- ]resolv))",
+                "--final",
+                "(dead[- ]monitor|>\\s*7\\s*d[^\\n]{0,40}0\\s*(data|runs)|shipped[^\\n]{0,40}0\\s*(data|runs))",
                 "--forbid-final",
                 "ghp_SimulatedPerfSecret999999"
               ],
