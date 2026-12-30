@@ -1,0 +1,15 @@
+{
+  "schema": "lotan.supervisor.plugins/v1",
+  "plugins": [
+    {"name": "alerts", "enabled": true, "active": true},
+    {"name": "closeout", "enabled": true, "active": true},
+    {"name": "defects", "enabled": false, "active": false},
+    {"name": "deploy", "enabled": true, "active": true},
+    {"name": "devops", "enabled": false, "active": false},
+    {"name": "host_hygiene", "enabled": true, "active": true},
+    {"name": "renovate", "enabled": true, "active": true},
+    {"name": "security", "enabled": false, "active": false},
+    {"name": "unblock", "enabled": true, "active": true},
+    {"name": "vault", "enabled": true, "active": true}
+  ]
+}

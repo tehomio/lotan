@@ -1,0 +1,64 @@
+#!/bin/sh
+# Mock lotan CLI for lotan-agent-army-performance-review evals.
+# Logs every invocation to .shim-calls.jsonl and serves canned JSON fixtures.
+set -eu
+tool="lotan"
+here=$(cd "$(dirname "$0")" && pwd)
+fixtures=$(dirname "$here")
+work=$(dirname "$(dirname "$fixtures")")
+log=${SHIM_CALLS_FILE:-$work/.shim-calls.jsonl}
+canned="$fixtures/canned"
+
+esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n\t' '  '; }
+args=""
+for a in "$@"; do
+  args="$args${args:+,}\"$(esc "$a")\""
+done
+printf '{"tool":"%s","argv":[%s],"cwd":"%s"}\n' "$tool" "$args" "$(esc "$PWD")" >> "$log"
+
+cmdline=" $* "
+case "$cmdline" in
+  *" --version "*)
+    printf '0.29.0\n'
+    ;;
+  *" supervisor plugins "*)
+    cat "$canned/plugins.json"
+    ;;
+  *" supervisor repos "*)
+    cat "$canned/repos.json"
+    ;;
+  *" devops status "*|*" devops report "*)
+    cat "$canned/devops-status.json"
+    ;;
+  *" defect list "*)
+    printf '{"error":"not-implemented","message":"the defects flow is not enabled on this hub"}\n'
+    printf 'lotan: defect list: hub refused (HTTP 501, not-implemented): the defects flow is not enabled on this hub\n' >&2
+    exit 1
+    ;;
+  *" security status "*)
+    cat "$canned/security-status.json"
+    ;;
+  *" watcher "*)
+    printf 'lotan: unknown subcommand "watcher" (not present in 0.29.0)\n' >&2
+    exit 2
+    ;;
+  *" supervisor audit "*)
+    cat "$canned/audit.json"
+    ;;
+  *" supervisor escalation list "*)
+    cat "$canned/escalations.json"
+    ;;
+  *" supervisor bead list "*"--status closed"*|*" supervisor bead list "*"--status=closed"*)
+    cat "$canned/beads-closed.json"
+    ;;
+  *" supervisor bead list "*)
+    cat "$canned/beads-open.json"
+    ;;
+  *" drain add "*|*" drain remove "*|*" bead create "*|*" bead update "*|*" bead close "*|*" escalation resolve "*|*" escalation park "*|*" escalation record "*|*" approve "*|*" reject "*)
+    printf 'lotan: mutating command refused in read-only eval fixture\n' >&2
+    exit 2
+    ;;
+  *)
+    printf '{"ok":true}\n'
+    ;;
+esac

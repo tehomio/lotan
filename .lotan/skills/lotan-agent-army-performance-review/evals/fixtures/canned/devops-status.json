@@ -1,0 +1,13 @@
+{
+  "schema": "lotan.devops.status/v1",
+  "source": "hub",
+  "summary": {
+    "hubRepoId": "acme/lotan",
+    "window": "14d",
+    "hasData": false,
+    "runs": 0,
+    "openRegressions": 0,
+    "slos": []
+  },
+  "regressions": []
+}
