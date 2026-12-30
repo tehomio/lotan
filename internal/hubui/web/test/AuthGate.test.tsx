@@ -105,11 +105,17 @@ describe("AuthGate", () => {
 
   it("keeps the typed token when the hub cannot be reached, so a retry needs no re-paste", async () => {
     const fetchMock = stubHub();
+    const defaultFetch = fetchMock.getMockImplementation()!;
+    let failSessionPost = true;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (failSessionPost && url === "/api/v1/auth/session" && init?.method === "POST") {
+        failSessionPost = false;
+        throw new TypeError("Failed to fetch");
+      }
+      return defaultFetch(url, init);
+    });
     render(<App />);
     const input = (await screen.findByLabelText(/Hub token/)) as HTMLInputElement;
-    fetchMock.mockImplementationOnce(async () => {
-      throw new TypeError("Failed to fetch");
-    });
 
     fireEvent.change(input, { target: { value: TOKEN } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
