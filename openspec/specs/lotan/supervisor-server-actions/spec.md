@@ -819,7 +819,7 @@ A plan SHALL declare for every item whether settings must ship with it, and SHAL
 #### Scenario: Single-gate plan approval authorizes a controlled run end to end
 
 - **WHEN** `[repos."<id>".release_control]` sets `approval_mode = "single_gate"` and a person approves the release plan card (`relplan-*`) for a non-major release
-- **THEN** the hub persists an attempt-1 `approval_grant` bound to the control digest and head SHAs, and automatically authorizes `relctl-*`, `relprom-*`, and non-major `release-pr-merge` without opening extra approval cards, recording grant provenance in `hub_action_audit` (an unpinned `relplan-*` approval auto-binds only contents limited to the plan's listed items with no companions, operator steps, host settings, or `needs-human` / `claim-replication-halted` labels, falling back to `relctl-*` otherwise)
+- **THEN** the hub persists an attempt-1 `approval_grant` bound to the control digest and head SHAs, and automatically authorizes `relctl-*`, `relprom-*`, and non-major `release-pr-merge` without opening extra approval cards, recording grant provenance in `hub_action_audit` (an unpinned `relplan-*` approval auto-binds only contents limited to the plan's listed items with no companions, operator steps, host settings, early host group, or `needs-human` / `claim-replication-halted` labels, falling back to `relctl-*` otherwise)
 
 #### Scenario: Single-gate mode still gates major Release Please pull requests on a person
 
@@ -829,7 +829,7 @@ A plan SHALL declare for every item whether settings must ship with it, and SHAL
 #### Scenario: Single-gate grant fails closed on SHA drift, RC failure, soak breach, or digest mutation
 
 - **WHEN** a controlled run with `approval_mode = "single_gate"` encounters an RC qualification failure, a soak breach, a new commit invalidating an approved planned-PR or default-branch head SHA, a control digest mutation, or a rejected approval card (`relctl-*`, `relprom-*`, or `release-pr-merge`)
-- **THEN** the hub atomically revokes the grant (`succeeded -> cancelled`), audits `release_run.grant_revoked`, requires explicit human approval cards for all subsequent gates including every Release Please pull request for the plan (even when `release_pr_merge = "auto"`), and never re-binds a rejected digest or plan via `single_gate` on a new run
+- **THEN** the hub atomically revokes the grant (`succeeded -> cancelled`), audits `release_run.grant_revoked`, requires explicit human approval cards for all subsequent gates including every Release Please pull request for the plan (even when `release_pr_merge = "auto"`), and never re-binds via `single_gate` on any later run of that plan (including after a revoked grant or undecided digest-change `relctl-*` card)
 
 ### Requirement: The release control document is attached to a plan through the hub
 

@@ -100,18 +100,20 @@ A release run carries the plan's `lotan.release.control/v1` document:
   end (each auto-approval is audited with the grant's `plan_approval_id` and
   `approved_by`). When `relplan-*` was approved before control contents were
   attached (unpinned), `single_gate` auto-binds only contents limited to the
-  plan's listed items with no companions, operator steps, host settings, or
-  `needs-human` / `claim-replication-halted` labels; anything beyond what the
-  person saw falls back to an explicit `relctl-*` card. Major Release Please PRs
-  still require an explicit human `release-pr-merge` card. The grant fails
-  closed (atomically transitioning `succeeded -> cancelled`, audited as
-  `release_run.grant_revoked`) and never self-heals if RC qualification fails,
-  soak breaches, a new commit invalidates an approved planned-PR or
-  default-branch head SHA, the control digest mutates, or a human rejects a
-  `relctl-*`, `relprom-*`, or `release-pr-merge` card; after invalidation, all
-  subsequent gates — including every Release Please PR for the plan, even when
-  `release_pr_merge = "auto"` — open explicit human approval cards, and a
-  rejected digest or plan never re-binds via `single_gate` on a new run.
+  plan's listed items with no companions, operator steps, host settings, early
+  host group, or `needs-human` / `claim-replication-halted` labels; anything
+  beyond what the person saw falls back to an explicit `relctl-*` card. Major
+  Release Please PRs still require an explicit human `release-pr-merge` card.
+  The grant fails closed (atomically transitioning `succeeded -> cancelled`,
+  audited as `release_run.grant_revoked`) and never self-heals if RC
+  qualification fails, soak breaches, a new commit invalidates an approved
+  planned-PR or default-branch head SHA, the control digest mutates, or a human
+  rejects a `relctl-*`, `relprom-*`, or `release-pr-merge` card; after
+  invalidation, all subsequent gates — including every Release Please PR for the
+  plan, even when `release_pr_merge = "auto"` — open explicit human approval
+  cards, and a revoked grant, rejected card, or undecided digest-change
+  `relctl-*` card blocks `single_gate` from re-binding on any later run of that
+  plan.
   Auto-admitted patch plans without a human `relplan-*` card do not receive a
   single-gate grant.
 

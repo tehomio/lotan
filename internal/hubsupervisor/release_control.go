@@ -1565,45 +1565,48 @@ func (r *rcRun) bindApproval() {
 	by := ""
 	singleGateAuto := false
 	var grantInfo *rcSingleGateGrant
-	switch card, err := r.c.o.Store.GetApproval(r.ctx, planApprovalID(r.plan)); {
-	case err == nil && r.c.personDecided(card):
-		pinned := parseControlCard(card.DetailsJSON).ControlDigest
-		switch {
-		case pinned == digest:
-			by = card.DecidedBy
-			if r.pol.SingleGate() {
-				ok, err := r.singleGateBindablePreconditions(digest)
-				if err != nil {
-					r.fail("run %s: %w", r.run.RunID, err)
-					return
-				}
-				if ok {
-					grant, err := r.createSingleGateGrant(card, digest)
-					if err != nil {
-						r.fail("run %s: creating single-gate grant: %w", r.run.RunID, err)
-						return
-					}
-					grantInfo = grant
-				}
-			}
-		case pinned == "" && r.pol.SingleGate():
+	card, err := r.c.o.Store.GetApproval(r.ctx, planApprovalID(r.plan))
+	pinned := ""
+	if err == nil {
+		pinned = parseControlCard(card.DetailsJSON).ControlDigest
+	}
+	switch {
+	case err == nil && r.c.personDecided(card) && pinned == digest:
+		by = card.DecidedBy
+		if r.pol.SingleGate() {
 			ok, err := r.singleGateBindablePreconditions(digest)
 			if err != nil {
 				r.fail("run %s: %w", r.run.RunID, err)
 				return
 			}
 			if ok {
-				covered, err := r.planCoversControlItems()
+				grant, err := r.createSingleGateGrant(card, digest)
 				if err != nil {
-					r.fail("run %s: %w", r.run.RunID, err)
+					r.fail("run %s: creating single-gate grant: %w", r.run.RunID, err)
 					return
 				}
-				if covered {
-					grant, err := r.createSingleGateGrant(card, digest)
-					if err != nil {
-						r.fail("run %s: creating single-gate grant: %w", r.run.RunID, err)
-						return
-					}
+				grantInfo = grant
+			}
+		}
+	case err == nil && r.c.personDecided(card) && pinned == "" && r.pol.SingleGate():
+		ok, err := r.singleGateBindablePreconditions(digest)
+		if err != nil {
+			r.fail("run %s: %w", r.run.RunID, err)
+			return
+		}
+		if ok {
+			covered, err := r.planCoversControlItems()
+			if err != nil {
+				r.fail("run %s: %w", r.run.RunID, err)
+				return
+			}
+			if covered {
+				grant, err := r.createSingleGateGrant(card, digest)
+				if err != nil {
+					r.fail("run %s: creating single-gate grant: %w", r.run.RunID, err)
+					return
+				}
+				if grant != nil {
 					by = card.DecidedBy
 					singleGateAuto = true
 					grantInfo = grant
@@ -1655,7 +1658,7 @@ func (r *rcRun) bindApproval() {
 var releaseGuardedLabels = []string{"needs-human", "claim-replication-halted"}
 
 func controlHasExtraContents(c releasecontrol.Control) bool {
-	return len(c.Companions) > 0 || len(c.OperatorSteps) > 0 || len(c.HostSettings) > 0
+	return len(c.Companions) > 0 || len(c.OperatorSteps) > 0 || len(c.HostSettings) > 0 || strings.TrimSpace(c.EarlyHostGroup) != ""
 }
 
 func hasGuardedLabel(labels []string) bool {
@@ -2013,6 +2016,10 @@ func (c *ReleaseController) PromoteCarried(ctx context.Context, repo hubstore.Re
 	if strings.TrimSpace(run.ControlDigest) == "" {
 		return PromoteAuthority{}, nil
 	}
+	pol := c.policy(repo)
+	if run.Attempt <= 1 && !pol.SingleGate() {
+		return PromoteAuthority{}, nil
+	}
 	switch run.State {
 	case hubstore.ReleaseRunNeedsHuman, hubstore.ReleaseRunRollingBack, hubstore.ReleaseRunRetrying:
 		return PromoteAuthority{}, nil // the run is not going ahead: nothing carries over
@@ -2025,11 +2032,8 @@ func (c *ReleaseController) PromoteCarried(ctx context.Context, repo hubstore.Re
 	if err != nil {
 		return PromoteAuthority{}, err
 	}
-	r := &rcRun{rcRepo: c.newRepoRun(ctx, repo, c.policy(repo)), run: run, plan: plan, control: control}
+	r := &rcRun{rcRepo: c.newRepoRun(ctx, repo, pol), run: run, plan: plan, control: control}
 	if run.Attempt <= 1 {
-		if !r.pol.SingleGate() {
-			return PromoteAuthority{}, nil
-		}
 		rejected, err := c.o.Store.ListApprovals(ctx, hubstore.ApprovalFilter{
 			HubRepoID: repo.HubRepoID, Kind: releaseplan.PromoteKind, Status: hubstore.ApprovalRejected,
 		})
@@ -2173,6 +2177,39 @@ func (r *rcRun) hasRejectedReleasePRMergeCard(since time.Time) (bool, error) {
 }
 
 func (r *rcRun) singleGateBindablePreconditions(digest string) (bool, error) {
+	planRuns, err := r.c.o.Store.ListReleaseRuns(r.ctx, hubstore.ReleaseRunFilter{
+		HubRepoID: r.repo.HubRepoID, PlanID: r.plan.PlanID,
+	})
+	if err != nil {
+		return false, fmt.Errorf("listing release runs for plan %s: %w", r.plan.PlanID, err)
+	}
+	for _, pr := range planRuns {
+		step, err := r.c.o.Store.GetReleaseStep(r.ctx, approvalGrantStepID(pr.RunID))
+		if errors.Is(err, hubstore.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("reading single-gate grant for run %s: %w", pr.RunID, err)
+		}
+		if step.Status == hubstore.ReleaseStepCancelled {
+			return false, nil
+		}
+		if g := newRCStep(step).detail.Grant; g != nil && strings.TrimSpace(g.RevokedReason) != "" {
+			return false, nil
+		}
+	}
+	pendingCtl, err := r.c.o.Store.ListApprovals(r.ctx, hubstore.ApprovalFilter{
+		HubRepoID: r.repo.HubRepoID, Kind: ReleaseControlApproveKind, Status: hubstore.ApprovalPending,
+	})
+	if err != nil {
+		return false, fmt.Errorf("listing pending control cards: %w", err)
+	}
+	if slices.ContainsFunc(pendingCtl, func(a hubstore.Approval) bool {
+		d := parseControlCard(a.DetailsJSON)
+		return d.PlanID != "" && d.PlanID == r.plan.PlanID && len(d.Changes) > 0
+	}) {
+		return false, nil
+	}
 	rejected, err := r.c.o.Store.ListApprovals(r.ctx, hubstore.ApprovalFilter{
 		HubRepoID: r.repo.HubRepoID, Kind: ReleaseControlApproveKind, Status: hubstore.ApprovalRejected,
 	})
@@ -2290,6 +2327,9 @@ func (r *rcRun) createSingleGateGrant(card hubstore.Approval, digest string) (*r
 	if existing, ok, err := r.getSingleGateGrant(); err != nil {
 		return nil, err
 	} else if ok {
+		if existing.row.Status != hubstore.ReleaseStepSucceeded {
+			return nil, nil
+		}
 		return existing.detail.Grant, nil
 	}
 	approvedAt := r.now
