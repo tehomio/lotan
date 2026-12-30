@@ -18,10 +18,11 @@ import (
 // promptRig runs a Runner with prompt panes on a shared store and clock.
 type promptRig struct {
 	*rig
-	home string
-	l    *fakeLauncher
-	src  *fakeQuestions
-	stop func()
+	home     string
+	l        *fakeLauncher
+	src      *fakeQuestions
+	answerer *fakeAnswerer
+	stop     func()
 	// triage turns on the LLM's first-line question triage; off, every
 	// question opens its pane at once.
 	triage bool
@@ -55,7 +56,7 @@ func (g *promptRig) start() {
 		SupervisorID: "host:default", Runtime: config.DefaultSupervisorRuntime(),
 		Driver: g.drv, Store: g.store, Clock: g.clock,
 		Env:     []string{"PATH=/bin", "LOTAN_HUB_TOKEN=x"},
-		Prompts: PromptConfig{Launcher: g.l, Questions: g.src, Cwd: g.home, TriageTimeout: triage},
+		Prompts: PromptConfig{Launcher: g.l, Questions: g.src, Answerer: g.answerer, Cwd: g.home, TriageTimeout: triage},
 	})
 	if err != nil {
 		g.t.Fatal(err)
@@ -407,4 +408,116 @@ func TestPushedQuestionKeptWhenClientIDUnreadableUnderDifferentRepoID(t *testing
 	if _, ok := st.PromptPanes[key]; !ok {
 		t.Fatalf("pushed question %s was dropped despite unreadable client_id c9; prompt_panes=%+v", key, st.PromptPanes)
 	}
+}
+
+func TestPromptPanesDeterministicAutoAnswerAndHumanEscalation(t *testing.T) {
+	g := newPromptRig(t)
+	g.answerer = &fakeAnswerer{src: g.src}
+
+	qCI := PendingQuestion{
+		RepoID: "r1", RepoRoot: "/repo/one", RunID: "run-ci", QuestionID: "q-ci",
+		Question: "All CI checks and tests are green and verified. Proceed?",
+	}
+	qSync := PendingQuestion{
+		RepoID: "r1", RepoRoot: "/repo/one", RunID: "run-sync", QuestionID: "q-sync",
+		Question: "Branch is behind origin/main. Should I rebase or merge?",
+	}
+	qDeploy := PendingQuestion{
+		RepoID: "r1", RepoRoot: "/repo/one", RunID: "run-deploy", QuestionID: "q-deploy",
+		Question: "All CI checks are green. Should I deploy to production now?",
+	}
+	qSecret := PendingQuestion{
+		RepoID: "r1", RepoRoot: "/repo/one", RunID: "run-secret", QuestionID: "q-secret",
+		Question: "CI passed green. Should I rotate the Vault secret token?",
+	}
+	qProduct := PendingQuestion{
+		RepoID: "r1", RepoRoot: "/repo/one", RunID: "run-prod", QuestionID: "q-prod",
+		Question: "CI checks are green. Which product behavior do you prefer?",
+	}
+	qAdmin := PendingQuestion{
+		RepoID: "r1", RepoRoot: "/repo/one", RunID: "run-admin", QuestionID: "q-admin",
+		Question:  "All CI checks are green and verified. Proceed?",
+		AdminOnly: true,
+	}
+
+	g.src.set(nil, qCI, qSync, qDeploy, qSecret, qProduct, qAdmin)
+	g.start()
+
+	// Safe mechanical questions were answered deterministically with no pane or escalation.
+	answers := g.answerer.snapshot()
+	if len(answers) != 2 {
+		t.Fatalf("auto-answers = %+v, want 2 (q-ci and q-sync)", answers)
+	}
+	answeredByID := map[string]string{}
+	for _, a := range answers {
+		answeredByID[a.Question.QuestionID] = a.Answer
+	}
+	if _, ok := answeredByID["q-ci"]; !ok {
+		t.Errorf("q-ci was not auto-answered: %+v", answers)
+	}
+	if ans, ok := answeredByID["q-sync"]; !ok || !strings.Contains(strings.ToLower(ans), "merge-only") {
+		t.Errorf("q-sync auto-answer = %q (ok=%v), want merge-only policy reply", ans, ok)
+	}
+
+	// Human-only questions (deploy, secret, product choice, admin-only) escalated to operator panes.
+	wantPanes := []string{
+		QuestionPromptKey("r1", "run-admin", "q-admin"),
+		QuestionPromptKey("r1", "run-deploy", "q-deploy"),
+		QuestionPromptKey("r1", "run-prod", "q-prod"),
+		QuestionPromptKey("r1", "run-secret", "q-secret"),
+	}
+	gotPanes := g.launchKeys()
+	slices.Sort(gotPanes)
+	if !slices.Equal(gotPanes, wantPanes) {
+		t.Fatalf("launched operator panes = %v, want %v", gotPanes, wantPanes)
+	}
+}
+
+func TestPromptPanesAutoAnswerFailureAndRepeatFallThroughToOperator(t *testing.T) {
+	t.Run("answer error falls through immediately", func(t *testing.T) {
+		g := newPromptRig(t)
+		g.answerer = &fakeAnswerer{src: g.src, err: errors.New("hub refused")}
+		q := PendingQuestion{
+			RepoID: "r1", ClientID: "c1", RunID: "run-1", QuestionID: "q-err",
+			Question: "All CI checks are green and verified. Proceed?",
+		}
+		g.src.set(nil, q)
+		g.start()
+
+		if len(g.answerer.snapshot()) != 1 {
+			t.Fatalf("answer attempts = %d, want 1", len(g.answerer.snapshot()))
+		}
+		wantKey := QuestionPromptKey("r1", "run-1", "q-err")
+		if got := g.launchKeys(); !slices.Equal(got, []string{wantKey}) {
+			t.Fatalf("launched panes = %v, want [%s]", got, wantKey)
+		}
+	})
+
+	t.Run("still-pending question after auto-answer falls through on next pass without looping", func(t *testing.T) {
+		g := newPromptRig(t)
+		g.answerer = &fakeAnswerer{src: g.src, keep: true}
+		q := PendingQuestion{
+			RepoID: "r1", ClientID: "c1", RunID: "run-2", QuestionID: "q-stale",
+			Question: "All CI checks are green and verified. Proceed?",
+		}
+		g.src.set(nil, q)
+		g.start()
+
+		if len(g.answerer.snapshot()) != 1 {
+			t.Fatalf("first pass answer attempts = %d, want 1", len(g.answerer.snapshot()))
+		}
+		if len(g.launchKeys()) != 0 {
+			t.Fatalf("first pass should not launch pane, got %v", g.launchKeys())
+		}
+
+		// Question is still pending on the next pass: must not loop answering, must hand to operator.
+		g.tick()
+		if len(g.answerer.snapshot()) != 1 {
+			t.Fatalf("second pass should not retry auto-answer, got %d attempts", len(g.answerer.snapshot()))
+		}
+		wantKey := QuestionPromptKey("r1", "run-2", "q-stale")
+		if got := g.launchKeys(); !slices.Equal(got, []string{wantKey}) {
+			t.Fatalf("second pass launched panes = %v, want [%s]", got, wantKey)
+		}
+	})
 }

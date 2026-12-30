@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 const (
@@ -74,6 +76,12 @@ type PendingQuestionSource interface {
 	PendingQuestions(ctx context.Context) ([]PendingQuestion, error)
 }
 
+// QuestionAnswerer submits a deterministic supervisor answer to a pending
+// worker question before LLM triage or operator escalation.
+type QuestionAnswerer interface {
+	AnswerQuestion(ctx context.Context, q PendingQuestion, answer string) error
+}
+
 // PromptLaunch is one prompt pane to open. Argv is a short single line that
 // names PromptFile, the private file holding the full prompt.
 type PromptLaunch struct {
@@ -104,6 +112,10 @@ type PromptConfig struct {
 	Launcher PromptLauncher
 	// Questions lists the pending questions; nil means approvals only.
 	Questions PendingQuestionSource
+	// Answerer, when set, answers safe repeating mechanical worker questions
+	// deterministically (via supervisorflows.MatchMechanicalQuestion) before
+	// waking the supervisor LLM or opening an operator prompt pane.
+	Answerer QuestionAnswerer
 	// Harness names the supervisor harness ("agy" or "pi") used to pick the
 	// interactive question tool when Command[0] does not name pi or agy
 	// explicitly; NewRunner defaults it from Runtime.Harness.
@@ -186,10 +198,10 @@ type promptItem struct {
 }
 
 // promptsActive reports whether the prompt reconciler has work: it has a
-// launcher, or it triages questions headless.
+// launcher, or it triages or auto-answers questions headless.
 func (r *Runner) promptsActive() bool {
 	pc := r.cfg.Prompts
-	return pc.Launcher != nil || (pc.Questions != nil && pc.triageTimeout() > 0)
+	return pc.Launcher != nil || (pc.Questions != nil && (pc.triageTimeout() > 0 || pc.Answerer != nil))
 }
 
 // reconcilePrompts runs one bounded prompt-pane pass; it is a no-op while
@@ -353,6 +365,12 @@ func (r *Runner) promptPass(ctx context.Context) {
 		r.dropPromptRecord(tracked, key)
 	}
 
+	for key := range r.autoAnswerAttempted {
+		if _, pending := desired[key]; !pending && resolvable(key) {
+			delete(r.autoAnswerAttempted, key)
+		}
+	}
+
 	for _, key := range sortedKeys(desired) {
 		item := desired[key]
 		rec, isTracked := tracked[key]
@@ -363,6 +381,9 @@ func (r *Runner) promptPass(ctx context.Context) {
 				rec.AdminOnly = item.q.AdminOnly
 				if item.q.AdminOnly {
 					r.handToOperator(ctx, tracked, key, item, rec, "admin-only question requires an admin")
+					continue
+				}
+				if r.tryAutoAnswer(ctx, key, *item.q) {
 					continue
 				}
 				if r.triageAvailable() {
@@ -460,6 +481,28 @@ func (r *Runner) stopQuestionDeadlineTimer() {
 		r.questionDeadlineTimer = nil
 		r.questionDeadlineAt = time.Time{}
 	}
+}
+
+// tryAutoAnswer answers a safe, repeating mechanical worker question
+// deterministically before waking the supervisor LLM or opening an operator
+// prompt pane. It returns true only when an answer was accepted; any non-match,
+// admin-only flag, repeat attempt, or delivery error falls through to normal
+// triage/operator escalation.
+func (r *Runner) tryAutoAnswer(ctx context.Context, key string, q PendingQuestion) bool {
+	if r.cfg.Prompts.Answerer == nil || q.AdminOnly || r.autoAnswerAttempted[key] {
+		return false
+	}
+	ans, ok := supervisorflows.MatchMechanicalQuestion(q.Question, q.Options, q.AdminOnly)
+	if !ok {
+		return false
+	}
+	r.autoAnswerAttempted[key] = true
+	if err := r.cfg.Prompts.Answerer.AnswerQuestion(ctx, q, ans.Answer); err != nil {
+		r.cfg.Logf("prompt panes: %s: deterministic auto-answer (%s) failed: %s", key, ans.Rule, scrubbedHarnessError(err.Error()))
+		return false
+	}
+	r.cfg.Logf("prompt panes: %s: answered deterministically (%s)", key, ans.Rule)
+	return true
 }
 
 // handToOperator gives item to the operator for reason: for a question, it

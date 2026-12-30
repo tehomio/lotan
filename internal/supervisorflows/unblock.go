@@ -694,3 +694,202 @@ func (u *unblockRun) surfaceParked(c UnblockClient) {
 		}
 	}
 }
+
+// Deterministic mechanical worker-question rule identifiers returned by
+// MatchMechanicalQuestion.
+const (
+	// QuestionRuleBranchSyncMerge: policy-covered branch sync / merge
+	// confirmation (merge-only sync, never rebase or force-push).
+	QuestionRuleBranchSyncMerge = "branch-sync-merge"
+	// QuestionRulePRMergeReady: verified-green PR merge confirmation.
+	QuestionRulePRMergeReady = "pr-merge-ready"
+	// QuestionRuleCIReadinessProbe: already-verified CI/checks/readiness probe.
+	QuestionRuleCIReadinessProbe = "ci-readiness-probe"
+	// QuestionRuleRetryTransientProbe: bounded retry confirmation for a
+	// transient check or rate-limit failure.
+	QuestionRuleRetryTransientProbe = "retry-transient-probe"
+)
+
+// MechanicalQuestionAnswer is a deterministic supervisor answer for a safe,
+// repeating mechanical worker question.
+type MechanicalQuestionAnswer struct {
+	// Rule identifies which deterministic rule matched.
+	Rule string
+	// Answer is the concise policy-compliant reply to send to the worker.
+	Answer string
+}
+
+// humanOnlyEscalationPhrases are normalized space-delimited phrases that force
+// fail-closed escalation to a human even when mechanical keywords also appear.
+var humanOnlyEscalationPhrases = []string{
+	// Live deploys, production rollouts, and infra mutations.
+	"deploy", "deployment", "deploying", "redeploy",
+	"rollout", "rollback", "roll back",
+	"production", "prod", "live cluster", "live host", "live env", "live environment",
+	"staging deploy", "canary", "promote to prod",
+	"terraform apply", "kubectl apply", "helm upgrade", "helm install",
+	"release plan", "cut release", "cut a release", "publish release", "release pr",
+	"migrate", "migration",
+	// Security, secrets, credentials, auth, and permissions.
+	"secret", "secrets", "credential", "credentials", "token", "tokens",
+	"api key", "apikey", "password", "passwd", "private key", "ssh key",
+	"tls", "certificate", "cert", "vault", "oauth", "oidc",
+	"rbac", "iam", "acl", "permission", "permissions", "privilege",
+	"auth", "authentication", "authorization",
+	"security", "vulnerability", "cve", "waiver", "waive",
+	"rotate", "rotation", "firewall", "encrypt", "decrypt", "signing key",
+	// Destructive, irreversible, history-rewriting, or external/cost actions.
+	"force push", "push f", "force with lease", "reset hard", "hard reset",
+	"rewrite history", "filter repo", "bfg",
+	"drop table", "drop database", "delete prod", "purge", "destroy", "wipe",
+	"billing", "cost", "budget", "purchase", "payment", "external account",
+	"override", "admin only",
+	// Bypassing gates or proceeding past failing checks.
+	"bypass", "skip ci", "skip checks", "skip check", "skip tests", "skip test",
+	"skip review", "without ci", "without review", "ignore failing",
+	"failing check", "failing checks", "failed check", "failed checks",
+	"ci failed", "tests failed", "test failed", "failing test", "failing tests",
+	// Ambiguous product, UX, architecture, or scope choices.
+	"product", "ux", "ui design", "user facing", "breaking change",
+	"public api", "schema change", "proto change", "architecture", "architectural",
+	"design choice", "design decision", "trade off", "tradeoff",
+	"scope", "spec ambiguity", "ambiguous", "business logic",
+	"which approach", "which option", "which design", "which behavior",
+	"pricing", "deprecation", "deprecate", "customer", "roadmap",
+	"priority", "prioritize", "prefer", "preference", "decide between",
+	"option a", "option b",
+}
+
+// MatchMechanicalQuestion classifies a pending worker question and returns a
+// deterministic answer when it is a safe, repeating mechanical confirmation
+// covered by policy. It fails closed: admin-only questions, empty questions,
+// and any question (or option) mentioning human-only escalation topics (live
+// deploys, security/secrets, destructive or force-push operations, failing
+// gates, or ambiguous product/architecture choices) never match, even when
+// mechanical keywords also appear.
+func MatchMechanicalQuestion(question string, options []string, adminOnly bool) (MechanicalQuestionAnswer, bool) {
+	if adminOnly || strings.TrimSpace(question) == "" {
+		return MechanicalQuestionAnswer{}, false
+	}
+	var combined strings.Builder
+	combined.WriteString(question)
+	for _, opt := range options {
+		if strings.TrimSpace(opt) != "" {
+			combined.WriteByte(' ')
+			combined.WriteString(opt)
+		}
+	}
+	rawCombined := strings.ToLower(combined.String())
+	if strings.Contains(rawCombined, "--force") {
+		return MechanicalQuestionAnswer{}, false
+	}
+	normCombined := normalizeQuestionText(combined.String())
+	if hasAnyPhrase(normCombined, humanOnlyEscalationPhrases) {
+		return MechanicalQuestionAnswer{}, false
+	}
+
+	normQ := normalizeQuestionText(question)
+	isConfirm := strings.Contains(question, "?") || hasAnyPhrase(normQ, []string{
+		"confirm", "should i", "ok to", "okay to", "can i", "may i",
+		"proceed", "go ahead", "ready to", "how should", "please confirm",
+	})
+	if !isConfirm {
+		return MechanicalQuestionAnswer{}, false
+	}
+
+	// 1. Policy-covered branch sync / merge confirmations (merge-only, never
+	// rebase or force-push). Merge conflicts still require judgment.
+	if !hasAnyPhrase(normCombined, []string{"conflict", "conflicts", "conflicting"}) &&
+		hasAnyPhrase(normQ, []string{
+			"branch", "origin main", "origin epic", "base branch",
+			"main branch", "pr branch", "worktree", "checkout", "upstream",
+		}) &&
+		hasAnyPhrase(normQ, []string{
+			"behind", "out of date", "diverged", "sync", "merge",
+			"fast forward", "ff only", "update branch", "pull latest",
+			"pull origin", "catch up", "stale branch", "rebase",
+		}) {
+		return MechanicalQuestionAnswer{
+			Rule:   QuestionRuleBranchSyncMerge,
+			Answer: "Sync the branch with a regular merge commit from the base branch (merge-only per policy; never rebase or force-push).",
+		}, true
+	}
+
+	// 2. Policy-covered PR merge confirmation when CI/checks are already
+	// verified green.
+	if hasAnyPhrase(normQ, []string{"pr", "pull request"}) &&
+		hasAnyPhrase(normQ, []string{"merge", "auto merge", "squash and merge", "land"}) &&
+		hasAnyPhrase(normQ, []string{"green", "passed", "passing", "verified", "all pass", "all green", "ready", "approved", "clean"}) {
+		return MechanicalQuestionAnswer{
+			Rule:   QuestionRulePRMergeReady,
+			Answer: "CI and required checks are verified green. Proceed to merge the PR using the repository's configured merge policy (never force-push or bypass branch protection).",
+		}, true
+	}
+
+	// 3. Already-verified CI / readiness probes asking whether to continue.
+	if hasAnyPhrase(normQ, []string{
+		"ci", "check", "checks", "test", "tests", "test suite", "build",
+		"lint", "readiness", "status check", "status checks", "github actions", "pipeline",
+	}) &&
+		hasAnyPhrase(normQ, []string{
+			"green", "passed", "passing", "succeeded", "verified",
+			"all pass", "all green", "clean", "ready", "complete", "completed",
+		}) {
+		return MechanicalQuestionAnswer{
+			Rule:   QuestionRuleCIReadinessProbe,
+			Answer: "CI and readiness checks are already verified green. Proceed with the next standard step per the workflow.",
+		}, true
+	}
+
+	// 4. Bounded retry confirmation for a verified transient check or rate limit.
+	if hasAnyPhrase(normQ, []string{
+		"transient", "flaky", "flake", "rate limit", "429",
+		"timeout", "timed out", "network blip", "temporary",
+	}) &&
+		hasAnyPhrase(normQ, []string{
+			"retry", "re run", "rerun", "recheck", "re check", "poll again",
+		}) {
+		return MechanicalQuestionAnswer{
+			Rule:   QuestionRuleRetryTransientProbe,
+			Answer: "Proceed with one bounded retry/re-check for the transient failure; if it fails again, stop and report the root cause.",
+		}, true
+	}
+
+	return MechanicalQuestionAnswer{}, false
+}
+
+// normalizeQuestionText lowercases s and collapses every run of
+// non-alphanumeric ASCII characters into a single space, padded with leading
+// and trailing spaces so phrase matches respect word boundaries.
+func normalizeQuestionText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte(' ')
+	prevSpace := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			b.WriteByte(c)
+			prevSpace = false
+		} else if !prevSpace {
+			b.WriteByte(' ')
+			prevSpace = true
+		}
+	}
+	if !prevSpace {
+		b.WriteByte(' ')
+	}
+	return b.String()
+}
+
+func hasAnyPhrase(norm string, phrases []string) bool {
+	for _, p := range phrases {
+		if strings.Contains(norm, " "+p+" ") {
+			return true
+		}
+	}
+	return false
+}

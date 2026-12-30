@@ -8,9 +8,11 @@ import (
 	"fmt"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/supervisorrun"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 // supervisorPromptLauncher builds the multiplexer launcher of the interactive
@@ -268,6 +270,56 @@ func (s *prodPendingQuestions) questionsOf(ctx context.Context, t supervisorTarg
 		return nil, errors.New("no hub client for a remote repository")
 	}
 	return out, nil
+}
+
+// prodQuestionAnswerer is the supervisorrun.QuestionAnswerer for deterministic
+// mechanical worker question answers: local repositories write directly to the
+// run's journal with the supervisor role, and remote Hub clients relay through
+// POST /api/v1/clients/{clientId}/answers.
+type prodQuestionAnswerer struct {
+	targets targetResolver
+	hub     *hubAPIClient
+	actor   string
+}
+
+var _ supervisorrun.QuestionAnswerer = (*prodQuestionAnswerer)(nil)
+
+// AnswerQuestion implements supervisorrun.QuestionAnswerer.
+func (a *prodQuestionAnswerer) AnswerQuestion(ctx context.Context, q supervisorrun.PendingQuestion, answer string) error {
+	if q.AdminOnly {
+		return errors.New("admin-only question requires an admin")
+	}
+	runID := q.RunID
+	if runID == "" {
+		runID = config.SchedulerRunID
+	}
+	switch {
+	case q.RepoRoot != "":
+		if a.targets == nil {
+			return errors.New("no target resolver for local repository")
+		}
+		targets, err := a.targets.Resolve(ctx)
+		if err != nil {
+			return fmt.Errorf("resolve repositories: %w", err)
+		}
+		for _, t := range targets {
+			if t.Local && t.RepoRoot == q.RepoRoot {
+				st := store.New(t.Config, nil)
+				actor := a.actor
+				if actor == "" {
+					actor = events.RoleSupervisor
+				}
+				return worker.AnswerBy(st.JournalPath(runID), runID, q.QuestionID, answer, events.ActorHuman, actor, events.RoleSupervisor, nil)
+			}
+		}
+		return fmt.Errorf("local repository %s not in scope", q.RepoRoot)
+	case q.ClientID != "" && a.hub != nil:
+		hctx, cancel := context.WithTimeout(ctx, supervisorHubQueryTimeout)
+		defer cancel()
+		return a.hub.AnswerQuestion(hctx, q.ClientID, runID, q.QuestionID, answer)
+	default:
+		return errors.New("no answer path for question")
+	}
 }
 
 // promptRepoID is the repository part of a question's prompt key: the

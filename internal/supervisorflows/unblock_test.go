@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -452,5 +453,144 @@ func TestUnblockSurfacesResolvedParks(t *testing.T) {
 	if f["bead"] != needsHuman.Bead || f["run"] != needsHuman.RunID || f["client"] != "host1" ||
 		f["reason"] != needsHuman.Reason || !reflect.DeepEqual(f["labels"], []any{"needs-human"}) {
 		t.Errorf("facts = %+v", f)
+	}
+}
+
+func TestMatchMechanicalQuestionAnswersSafeMechanicalAndFailsClosed(t *testing.T) {
+	matched := []struct {
+		name       string
+		question   string
+		options    []string
+		wantRule   string
+		wantSubstr string
+	}{
+		{
+			name:       "ci readiness probe",
+			question:   "All CI checks and unit tests are green and verified. Ready to proceed?",
+			options:    []string{"Proceed", "Wait"},
+			wantRule:   QuestionRuleCIReadinessProbe,
+			wantSubstr: "verified green",
+		},
+		{
+			name:       "branch sync behind origin main",
+			question:   "Branch is 3 commits behind origin/main with no issues. Should I sync the branch?",
+			wantRule:   QuestionRuleBranchSyncMerge,
+			wantSubstr: "merge-only",
+		},
+		{
+			name:       "branch sync merge vs rebase enforces merge-only",
+			question:   "Worktree branch is out-of-date with origin/epic/lotan-antx; should I rebase or merge?",
+			options:    []string{"Merge", "Rebase"},
+			wantRule:   QuestionRuleBranchSyncMerge,
+			wantSubstr: "never rebase or force-push",
+		},
+		{
+			name:       "pr merge confirmation with green ci",
+			question:   "PR #42 has all CI checks green and passed. Confirm merge?",
+			wantRule:   QuestionRulePRMergeReady,
+			wantSubstr: "merge the PR",
+		},
+		{
+			name:       "transient rate limit retry probe",
+			question:   "CI hit a transient 429 rate limit timeout. Should I rerun the check?",
+			wantRule:   QuestionRuleRetryTransientProbe,
+			wantSubstr: "bounded retry",
+		},
+		{
+			name:       "word boundaries avoid false prod or auth match",
+			question:   "Author reproduced the flake locally and all CI tests passed green. Proceed?",
+			wantRule:   QuestionRuleCIReadinessProbe,
+			wantSubstr: "verified green",
+		},
+	}
+	for _, tc := range matched {
+		t.Run("match/"+tc.name, func(t *testing.T) {
+			ans, ok := MatchMechanicalQuestion(tc.question, tc.options, false)
+			if !ok {
+				t.Fatalf("MatchMechanicalQuestion(%q) = false, want rule %q", tc.question, tc.wantRule)
+			}
+			if ans.Rule != tc.wantRule {
+				t.Errorf("Rule = %q, want %q", ans.Rule, tc.wantRule)
+			}
+			if ans.Answer == "" || !slices.Contains([]string{ans.Rule}, tc.wantRule) {
+				t.Errorf("Answer = %q", ans.Answer)
+			}
+			if tc.wantSubstr != "" && !strings.Contains(strings.ToLower(ans.Answer), strings.ToLower(tc.wantSubstr)) {
+				t.Errorf("Answer = %q, want substring %q", ans.Answer, tc.wantSubstr)
+			}
+		})
+	}
+
+	escalated := []struct {
+		name      string
+		question  string
+		options   []string
+		adminOnly bool
+	}{
+		{
+			name:     "live deploy with green ci fails closed",
+			question: "All CI checks are green and passed. Should I deploy to production now?",
+		},
+		{
+			name:     "rollout with readiness probe fails closed",
+			question: "Readiness checks passed green. Confirm staging rollout?",
+		},
+		{
+			name:     "secret rotation with green ci fails closed",
+			question: "CI checks passed green. Should I rotate the Vault API secret before merging?",
+		},
+		{
+			name:     "credentials with branch sync fails closed",
+			question: "Branch is behind origin/main; should I update the OAuth credentials and sync?",
+		},
+		{
+			name:     "force-push with branch sync fails closed",
+			question: "Branch is behind origin/main. Should I rebase and force-push?",
+		},
+		{
+			name:     "double-dash force flag fails closed",
+			question: "Branch diverged from origin/main. Should I run git push --force?",
+		},
+		{
+			name:     "ambiguous product choice with green ci fails closed",
+			question: "CI checks are green. Which product behavior do you prefer for empty results?",
+		},
+		{
+			name:     "public api breaking change with green ci fails closed",
+			question: "Tests passed green. Confirm breaking change to public API schema?",
+		},
+		{
+			name:     "human-only keyword in options fails closed",
+			question: "All CI checks are green. Proceed?",
+			options:  []string{"Deploy to production", "Hold"},
+		},
+		{
+			name:     "failing ci skip checks fails closed",
+			question: "CI failed on one check. Should I skip checks and merge PR #12?",
+		},
+		{
+			name:     "merge conflict requires judgment",
+			question: "Branch is behind origin/main and has merge conflicts in go.mod. Should I sync?",
+		},
+		{
+			name:      "admin-only mechanical question fails closed",
+			question:  "All CI checks are green and verified. Proceed?",
+			adminOnly: true,
+		},
+		{
+			name:     "unclassified open-ended question",
+			question: "Should we add a caching layer here?",
+		},
+		{
+			name:     "empty question",
+			question: "   ",
+		},
+	}
+	for _, tc := range escalated {
+		t.Run("escalate/"+tc.name, func(t *testing.T) {
+			if ans, ok := MatchMechanicalQuestion(tc.question, tc.options, tc.adminOnly); ok {
+				t.Fatalf("MatchMechanicalQuestion(%q, %v, admin=%v) = (%+v, true), want false (fail closed)", tc.question, tc.options, tc.adminOnly, ans)
+			}
+		})
 	}
 }
