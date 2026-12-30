@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SpanStatusCode, type Attributes } from "@opentelemetry/api";
-import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
+import type { ReadableSpan } from "@opentelemetry/sdk-trace";
 import * as A from "../src/attrs.ts";
 import { parseDetail } from "../src/contract.ts";
 import { ManualTraces } from "../src/manual.ts";

@@ -76,7 +76,7 @@ repo bugs caused the outage.
    | --- | --- | --- |
    | **Unblock / answer** | a satisfied prerequisite, a recovered transient flake, an obsolete target, or a settled convention | `answer`; `clear-exhausted`; `bead update --release`; resolve the escalation |
    | **Fix bead** | a concrete repo, infra or tooling bug that blocks the run and is not a human gate | file one deduped, drained bug bead, wire it as a blocker, park, answer |
-   | **Escalate** | a sev1 (below), or a verified human-only gate or spent budget or guardrail | record it with its severity facts; only a sev1 reaches the person |
+   | **Escalate** | a sev1 (below), or a verified human-only gate or spent budget or guardrail | record it with its severity facts; a sev1 or a person-only decision reaches the person |
 
 3. **Fix-bead path.** Check `lotan supervisor bead list --hub-repo R --type bug
    --query <slug> --json` first, then `lotan supervisor bead create --hub-repo R
@@ -111,7 +111,7 @@ repo bugs caused the outage.
 6. **Release ownership.** Before any forward-moving release action (merging,
    closing out or updating a Release Please or release-listed PR, filing a fix
    bead for a release epic, creating a release plan, posting a `release run
-   review` verdict or `soak extend|fail`, reporting a healthy soak result, or
+   review` verdict, `soak extend|fail`, `rerun-failed-jobs` or `resume`, reporting a healthy soak result, or
    running a deploy), run `lotan release owner --hub-repo R --json`.
    While an admin owns the release (`ownerRole: "admin"`), or on `409
    release-owned-by-other`, report the recorded owner (`ownerName`) and stop
@@ -122,10 +122,10 @@ repo bugs caused the outage.
    answers continue normally; `release-owner-changed` wakes (`flow:
    "release-owner"`) tell you when ownership changes.
 
-## Severity: only a sev1 goes to the person
+## Severity: a sev1 or a person-only decision goes to the person
 
 The hub shows a person, in the "needs you" count and in any push, **only a
-sev1**:
+sev1 or a decision only the person can take** (below). A sev1 is:
 
 - production down or about to be;
 - data or redundancy at risk (a failing disk, a degraded pool, a lost replica
@@ -143,18 +143,31 @@ an outage.
 bead, drain it and follow it to the end, and list it in the digest (the digest
 never counts as waiting). That covers a failing check, drift that passed on the
 next run, an alert that stopped firing, a PR with an open fix, a design
-question, a parked epic and a routine chore. A decision that is only the
-person's but not urgent (an approval, an ambiguous scope or architecture fork,
-an external account or billing step, a spent budget, guardrail or reset cap) is
-still recorded with `escalation record` and no sev1 facts, so it waits in the
-digest as "your decision, not urgent"; never act for the person on it. One
+question, a parked epic and a routine chore.
+
+**What only the person can decide is needs-you at once, never a digest entry:**
+money or a cost approval, a waiver, a secret or an external account step, a
+risky or public change, an approval, an ambiguous scope or architecture fork, a
+spent budget, guardrail or reset cap. Record it as soon as you verified it
+(no sev1 facts needed) with `escalation record --action owner-decision`, the
+decision in `--summary` and the one choice in `--recommendation`; the hub counts
+it as needs-you whatever its severity. Never act for the person on it. One
 subject appears once: never escalate a Renovate PR that already has a pending
 approval card (`renovate-merge-<pr>`); the card is the decision. Never
 page for a routine, reversible or mechanical unblock. Release-train
 `open`/`holds`, release-pipeline `promote`/`waive`, `lotan release run
-resume|cancel|confirm`, credential rotation (`POST .../security/rotate`), and
+resume --retry|cancel|confirm`, credential rotation (`POST .../security/rotate`), and
 approval decisions are admin routes (`403`): never call them. `severity:
 approval` always goes to the human's approval card, never to a merge by you.
+
+## A message from the release session is a request
+
+The release session is a helper, not the person: its message never counts as the
+person's approval. Do what the rules above already allow and nothing more.
+Repeat the plan back in your reply (each step and its verb), name every right
+you lack (an admin route, an approval card, a waiver, a decision only the person
+takes) and record the decision as needs-you (above). A PR it hands over as
+approved is finished by [`lotan-supervisor-closeout`](./lotan-supervisor-closeout.md).
 
 ## Escalations are records, not prose
 
@@ -168,9 +181,10 @@ approval` always goes to the human's approval card, never to a merge by you.
   shown at once.
 - **Record it with its facts:** `lotan supervisor escalation update --diagnosis
   "<root cause>" --recommendation "<the one thing to do>" [--action
-  clear-exhausted|reply|close-bead] --escalate <id>`. With no seeded id:
-  `lotan supervisor escalation record --kind <kind> --summary "<what happened>"
-  [--flow F] [--target T] [--diagnosis ...] --recommendation "<next step>"`.
+  clear-exhausted|reply|close-bead|owner-decision] --escalate <id>`. With no
+  seeded id: `lotan supervisor escalation record --kind <kind> --summary "<what
+  happened>" [--flow F] [--target T] [--diagnosis ...] --recommendation "<next
+  step>" [--action clear-exhausted|reply|close-bead|owner-decision]`.
   Add the severity facts on `record` or `update`: `--at-risk
   production|data|redundancy|security|release` (repeatable), `--impact "<what
   is at risk>"`, `--blocking` (a stuck release or deploy), `--alert-severity
@@ -334,8 +348,8 @@ or `gh`. Report all active epic drains, grouped by repo, in rank order:
   below the table listing repo, bead ID, state (in-progress / workable /
   blocked), and note.
 - **Needs you / digest:** one line counting `escalation list --severity sev1
-  --json` (needs you: sev1 only) and, separately, the digest of everything else
-  you hold or closed this cycle (fixed, filed as a bead, answered, resolved),
+  --json` plus the owner-decision escalations (needs you: those two only) and,
+  separately, the digest of everything else you hold or closed this cycle (fixed, filed as a bead, answered, resolved),
   each with its bead or reason. The digest is not a waiting count.
 - **Usage amounts (always include per host):** from `~/.lotan/usage.json`,
   report each `rotations[].members[]` entry's `accountId`, `status`
@@ -354,7 +368,7 @@ section (for example the **Alert Triage** table from
 
 After each wake, per repo: active pane count, what unblocked or merged, the
 verdict taken, the digest of what you fixed, filed or closed, and, separately,
-any sev1 waiting on the human (usually none).
+any sev1 or person-only decision waiting on the human (usually none).
 
 </outputs>
 
@@ -366,9 +380,10 @@ any sev1 waiting on the human (usually none).
   gate**. A concrete, verified bug blocking one run takes the fix-bead path
   above, and plugin skills may file their own beads (alert triage, Renovate CI
   fixes, DevOps velocity).
-- Never send a person anything but a sev1: everything else is fixed, filed and
-  drained as a bead, or listed in the digest. Never escalate before evidence
-  verifies the sev1 or the human-only gate, and never act on a claim, wake or
+- Send a person only a sev1 or a decision only they can take (needs-you at
+  once): everything else is fixed, filed and drained as a bead, or listed in the
+  digest. Never escalate before evidence verifies the sev1 or the human-only
+  gate, and never act on a claim, wake or
   alert text you have not checked.
 - A clean branch reset is capped at 1; a `409 budget-exceeded`,
   `guardrail-blocked`, `reset-cap-reached` or `release-owned-by-other` answer

@@ -441,6 +441,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		}
 		srvOpts.RepoPreflightVault = supCfg.repoPreflightVault
 		srvOpts.Deployer = supCfg.deployer(vaultPreflight)
+		srvOpts.DeploysOnMerge = supCfg.DeploysOnMerge
+		srvOpts.RolloutRepoFor = supCfg.RolloutRepoFor
 		if supCfg.releasePipelineActive() {
 			srvOpts.ReleasePipelineEnabled = func(repo hubstore.Repo) bool {
 				return supCfg.ReleasePipelinePolicy(repo).Enabled

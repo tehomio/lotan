@@ -11,6 +11,9 @@ import (
 type VerdictInput struct {
 	// Incomplete counts invalid or missing trials.
 	Incomplete int
+	// UnwaivedRefusals counts provider-refused trials that have no verified
+	// human waiver.
+	UnwaivedRefusals int
 	// Paired is an old/new comparison where both arms carry the subject;
 	// otherwise it is an ablation against an arm without it.
 	Paired bool
@@ -36,8 +39,13 @@ type VerdictInput struct {
 // lift with a token or turn tax), run-more (zero lift at no cost), revise
 // (positive lift with regressions) or keep.
 func Decide(in VerdictInput) (string, string) {
-	if in.Incomplete > 0 {
+	switch {
+	case in.Incomplete > 0 && in.UnwaivedRefusals > 0:
+		return VerdictRunMore, fmt.Sprintf("%d invalid or missing trials and %d unwaived provider-refused trials make the comparison incomplete (inspect and waive provider-refused trials instead of re-running)", in.Incomplete, in.UnwaivedRefusals)
+	case in.Incomplete > 0:
 		return VerdictRunMore, fmt.Sprintf("%d invalid or missing trials make the comparison incomplete", in.Incomplete)
+	case in.UnwaivedRefusals > 0:
+		return VerdictRunMore, fmt.Sprintf("%d unwaived provider-refused trials require human review and waiver", in.UnwaivedRefusals)
 	}
 	if in.Paired {
 		switch {

@@ -22,15 +22,18 @@ const (
 
 // transcript is what a Pi 1.7.0+ JSON event stream says about a run.
 type transcript struct {
-	finalText  *string
-	stopReason string
-	truncated  bool
-	turns      int
-	settled    bool
-	usage      Usage
-	steps      []Step
-	skillRead  bool
-	filesRead  []string
+	finalText       *string
+	stopReason      string
+	rawStopReason   string
+	providerRefused bool
+	refusalReason   string
+	truncated       bool
+	turns           int
+	settled         bool
+	usage           Usage
+	steps           []Step
+	skillRead       bool
+	filesRead       []string
 }
 
 // piEvent is the subset of a Pi session event the transcript reads.
@@ -45,12 +48,14 @@ type piEvent struct {
 }
 
 type piMessage struct {
-	Role       string          `json:"role"`
-	Content    json.RawMessage `json:"content"`
-	StopReason string          `json:"stopReason"`
-	Usage      map[string]any  `json:"usage"`
-	Provider   string          `json:"provider"`
-	Model      string          `json:"model"`
+	Role          string          `json:"role"`
+	Content       json.RawMessage `json:"content"`
+	StopReason    string          `json:"stopReason"`
+	RawStopReason string          `json:"rawStopReason"`
+	ErrorMessage  string          `json:"errorMessage"`
+	Usage         map[string]any  `json:"usage"`
+	Provider      string          `json:"provider"`
+	Model         string          `json:"model"`
 }
 
 type textBlock struct {
@@ -120,11 +125,23 @@ func (t *transcript) assistant(m *piMessage) {
 	text := messageText(m.Content)
 	t.finalText = &text
 	t.stopReason = m.StopReason
-	switch m.StopReason {
-	case "length", "error", "aborted":
-		t.truncated = true
-	default:
+	t.rawStopReason = m.RawStopReason
+	if strings.EqualFold(m.RawStopReason, "refusal") || strings.EqualFold(m.StopReason, "refusal") {
+		t.providerRefused = true
 		t.truncated = false
+		t.refusalReason = strings.TrimSpace(m.ErrorMessage)
+		if t.refusalReason == "" {
+			t.refusalReason = "provider refusal"
+		}
+	} else {
+		t.providerRefused = false
+		t.refusalReason = ""
+		switch m.StopReason {
+		case "length", "error", "aborted":
+			t.truncated = true
+		default:
+			t.truncated = false
+		}
 	}
 	u := func(keys ...string) int64 {
 		for _, k := range keys {
