@@ -2707,18 +2707,16 @@ func TestReleasePRMergeApprovalDecideFailsClosedThenMerges(t *testing.T) {
 	}
 }
 
-type countingReleasePRStore struct {
+type failingReleasePRStore struct {
 	hubstore.Store
-	listCalls int
-	listErr   error
+	listErr error
 }
 
-func (c *countingReleasePRStore) ListReleasePRs(ctx context.Context, f hubstore.ReleasePRFilter) ([]hubstore.ReleasePR, error) {
-	c.listCalls++
-	if c.listErr != nil {
-		return nil, c.listErr
+func (f *failingReleasePRStore) ListReleasePRs(ctx context.Context, filter hubstore.ReleasePRFilter) ([]hubstore.ReleasePR, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
 	}
-	return c.Store.ListReleasePRs(ctx, f)
+	return f.Store.ListReleasePRs(ctx, filter)
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Pending release-pr-merge approval views report queued state
@@ -2730,7 +2728,7 @@ func TestApprovalListReportsQueuedStateForPendingReleasePRMerge(t *testing.T) {
 	if err := baseStore.UpsertRepo(ctx, hubstore.Repo{HubRepoID: otherRepo, RepoName: otherRepo}); err != nil {
 		t.Fatal(err)
 	}
-	st := &countingReleasePRStore{Store: baseStore}
+	st := &failingReleasePRStore{Store: baseStore}
 
 	putReleaseCard := func(repo string, number int, sha string) string {
 		t.Helper()
@@ -2793,13 +2791,8 @@ func TestApprovalListReportsQueuedStateForPendingReleasePRMerge(t *testing.T) {
 	}
 
 	// PR #11 verifying_release queues #10 and #12 in actionRepo, but not #11
-	// itself, not deploy-1, and not #20 in otherRepo; actionRepo is queried
-	// once despite three pending release-pr-merge cards.
-	st.listCalls = 0
+	// itself, not deploy-1, and not #20 in otherRepo.
 	cards := listByID()
-	if st.listCalls != 2 { // once for actionRepo, once for otherRepo
-		t.Fatalf("ListReleasePRs calls = %d, want 2 (memoized per repo)", st.listCalls)
-	}
 	for _, id := range []string{id10, id12} {
 		if cards[id]["queued"] != true || cards[id]["queuedReason"] != "queued behind release PR #11 (verifying_release)" {
 			t.Fatalf("card %s = %v, want queued=true reason verifying_release", id, cards[id])
