@@ -499,6 +499,129 @@ func TestPythonParityTraceabilityFixtures(t *testing.T) {
 			t.Fatalf("expected dangling-ref on line 4 and uncovered Beta, got %+v", goRep.Findings)
 		}
 	})
+
+	t.Run("Go trailing comments and skipped string/raw-string/rune literals (C1, C3)", func(t *testing.T) {
+		dir := t.TempDir()
+		specPath := "openspec/specs/app/go/spec.md"
+		testPath := "internal/go_syntax_test.go"
+		specSrc := "# Go Syntax Specification\n\n## Requirements\n\n" +
+			"### Requirement: Alpha\nAlpha SHALL work.\n\n" +
+			"### Requirement: Beta\nBeta SHALL work.\n\n" +
+			"### Requirement: Gamma\nGamma SHALL work.\n\n" +
+			"### Requirement: Delta\nDelta SHALL work.\n"
+		testSrc := "package go_test\n\n" +
+			"func TestGoSyntax() {\n" +
+			"\tx := 1 // @spec-ref: " + specPath + "#Alpha\n" +
+			"\ty := 2 /* @spec-ref: " + specPath + "#Beta */\n" +
+			"\tz := 3 /* note */ // @spec-ref: " + specPath + "#Gamma\n" +
+			"\tw := 4 /*\n" +
+			"\t@spec-ref: " + specPath + "#Delta\n" +
+			"\t*/\n" +
+			"\t_ = \"escaped \\\" // @spec-ref: " + specPath + "#GhostInterp\"\n" +
+			"\t_ = `raw string\n" +
+			"// @spec-ref: " + specPath + "#GhostRawLine\n" +
+			"/* @spec-ref: " + specPath + "#GhostRawBlock */\n" +
+			"`\n" +
+			"\t_, _ = '\"', '`'\n" +
+			"\t_, _, _, _ = x, y, z, w\n" +
+			"}\n"
+		parityGitInit(t, dir, map[string]string{
+			specPath: specSrc,
+			testPath: testSrc,
+		})
+
+		goRep, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			TestGlobs:        []string{"internal/**/*_test.go"},
+			CoverageMode:     spectrace.CoverageAll,
+			RequireEverySpec: true,
+		})
+		if goRep.ExitCode != spectrace.ExitClean || goRep.RequirementsCovered != 4 {
+			t.Fatalf("expected clean report with 4 covered requirements, got %+v", goRep)
+		}
+
+		// Verify line numbers after multi-line raw string and rune literals match exactly on a dangling ref.
+		danglingSrc := strings.Replace(testSrc, "\t_, _, _, _ = x, y, z, w\n",
+			"\t_, _, _, _ = x, y, z, w // @spec-ref: "+specPath+"#Missing\n", 1)
+		parityGitCommit(t, dir, map[string]string{
+			testPath: danglingSrc,
+		}, "add trailing dangling ref after raw string and runes")
+
+		goRep2, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			TestGlobs:    []string{"internal/**/*_test.go"},
+			CoverageMode: spectrace.CoverageAll,
+		})
+		if goRep2.ExitCode != spectrace.ExitFindings || len(goRep2.Findings) != 1 ||
+			goRep2.Findings[0].Rule != spectrace.RuleDanglingRef || goRep2.Findings[0].Line != 16 {
+			t.Fatalf("expected 1 dangling-ref on line 16, got %+v", goRep2.Findings)
+		}
+	})
+
+	t.Run("Go itaudit:drift-reviewed marker parity (C5)", func(t *testing.T) {
+		dir := t.TempDir()
+		specPath := "openspec/specs/app/drift/spec.md"
+		testPath := "internal/drift_test.go"
+		specSrc := "# Drift Specification\n\n## Requirements\n\n" +
+			"### Requirement: Alpha\nAlpha SHALL work.\n"
+		testSrc := "package drift_test\n\n" +
+			"func TestDrift() {\n" +
+			"\t_ = `// itaudit:drift-reviewed=fake-in-raw-string`\n" +
+			"\tx := 1 // @spec-ref: " + specPath + "#Alpha\n" +
+			"\t_ = x\n" +
+			"}\n"
+		parityGitInit(t, dir, map[string]string{
+			specPath: specSrc,
+			testPath: testSrc,
+		})
+
+		// Modifying Alpha without touching testPath must report spec-drift (fake ack in raw string ignored).
+		modSpec := strings.Replace(specSrc, "Alpha SHALL work.", "Alpha SHALL work reliably.", 1)
+		parityGitCommit(t, dir, map[string]string{
+			specPath: modSpec,
+		}, "modify Alpha")
+
+		goRep, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			TestGlobs:    []string{"internal/**/*_test.go"},
+			DiffBase:     "HEAD~1",
+			CoverageMode: spectrace.CoverageDiff,
+		})
+		if goRep.ExitCode != spectrace.ExitFindings || len(goRep.Findings) != 1 || goRep.Findings[0].Rule != spectrace.RuleSpecDrift {
+			t.Fatalf("expected 1 spec-drift finding, got %+v", goRep.Findings)
+		}
+
+		// Adding a real // itaudit:drift-reviewed=pr-42 on an unchanged-vs-HEAD~1 baseline? Commit ack first, then modify spec again.
+		ackedTest := strings.Replace(testSrc, "\t_ = x\n", "\t_ = x // itaudit:drift-reviewed=pr-42\n", 1)
+		parityGitCommit(t, dir, map[string]string{
+			testPath: ackedTest,
+		}, "add itaudit drift-reviewed ack")
+		modSpec2 := strings.Replace(modSpec, "Alpha SHALL work reliably.", "Alpha SHALL work quickly.", 1)
+		parityGitCommit(t, dir, map[string]string{
+			specPath: modSpec2,
+		}, "modify Alpha again with acked test untouched")
+
+		goRep2, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			TestGlobs:    []string{"internal/**/*_test.go"},
+			DiffBase:     "HEAD~1",
+			CoverageMode: spectrace.CoverageDiff,
+		})
+		if goRep2.ExitCode != spectrace.ExitClean || len(goRep2.Findings) != 0 {
+			t.Fatalf("expected clean report with itaudit:drift-reviewed=pr-42, got %+v", goRep2.Findings)
+		}
+
+		// Empty itaudit:drift-reviewed= must report invalid-annotation at the exact line in both Go and Python.
+		emptyAckTest := strings.Replace(ackedTest, "itaudit:drift-reviewed=pr-42", "itaudit:drift-reviewed=", 1)
+		parityGitCommit(t, dir, map[string]string{
+			testPath: emptyAckTest,
+		}, "empty itaudit drift-reviewed id")
+
+		goRep3, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			TestGlobs:    []string{"internal/**/*_test.go"},
+			CoverageMode: spectrace.CoverageAll,
+		})
+		if goRep3.ExitCode != spectrace.ExitFindings || len(goRep3.Findings) != 1 ||
+			goRep3.Findings[0].Rule != spectrace.RuleInvalidAnnotation || goRep3.Findings[0].Line != 6 {
+			t.Fatalf("expected 1 invalid-annotation on line 6, got %+v", goRep3.Findings)
+		}
+	})
 }
 
 // @spec-ref: openspec/specs/lotan/testing/spec.md#Zero-dependency Python standalone checker parity
