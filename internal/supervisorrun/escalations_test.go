@@ -429,6 +429,7 @@ func TestRecordClassifiesAlertStorageFaultsAndScopesOutNonAlerts(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		wake      supervisorflows.WakeException
+		update    EscalationFields
 		wantSev   supervisorflows.Severity
 		wantRisky bool
 	}{
@@ -447,6 +448,7 @@ func TestRecordClassifiesAlertStorageFaultsAndScopesOutNonAlerts(t *testing.T) {
 					"alert_key":      "k1",
 				},
 			},
+			update:  EscalationFields{Recommendation: "watch it"},
 			wantSev: supervisorflows.Sev2,
 		},
 		{
@@ -464,6 +466,26 @@ func TestRecordClassifiesAlertStorageFaultsAndScopesOutNonAlerts(t *testing.T) {
 					"alert_key":      "k2",
 				},
 			},
+			update:    EscalationFields{Recommendation: "watch it"},
+			wantSev:   supervisorflows.Sev1,
+			wantRisky: true,
+		},
+		{
+			name: "opaque-key sev1 storage alert stays sev1 with data/redundancy after Update AtRisk release",
+			wake: supervisorflows.WakeException{
+				Flow:     supervisorflows.AlertsFlowName,
+				Kind:     supervisorflows.AlertsWakeNewAlert,
+				Target:   "opaque1",
+				Summary:  "New alert on prom/backup-failures: TruenasCriticalAlerts",
+				DedupKey: "alerts|new-alert|prom|opaque1|t1",
+				Facts: map[string]any{
+					"title":          "TruenasCriticalAlerts",
+					"alert_severity": "warning",
+					"cause":          "alert:prom|opaque1",
+					"alert_key":      "opaque1",
+				},
+			},
+			update:    EscalationFields{AtRisk: []string{supervisorflows.AtRiskRelease}},
 			wantSev:   supervisorflows.Sev1,
 			wantRisky: true,
 		},
@@ -475,7 +497,7 @@ func TestRecordClassifiesAlertStorageFaultsAndScopesOutNonAlerts(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			updated, err := es.Update(ctx, seededID, EscalationFields{Recommendation: "watch it"})
+			updated, err := es.Update(ctx, seededID, tc.update)
 			if err != nil {
 				t.Fatal(err)
 			}

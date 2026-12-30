@@ -289,12 +289,13 @@ type EscalationRecord struct {
 	// Impact says what is at risk; AtRisk lists the classes at risk.
 	Impact string   `json:"impact,omitempty"`
 	AtRisk []string `json:"at_risk,omitempty"`
-	// Blocking, AlertSeverity, AlertState and ConditionRank are the
+	// Blocking, AlertSeverity, AlertState, AlertTitle and ConditionRank are the
 	// classification facts kept so an update or a later wake can re-derive
 	// the severity and compare states (supervisorflows.Worse).
 	Blocking      bool   `json:"blocking,omitempty"`
 	AlertSeverity string `json:"alert_severity,omitempty"`
 	AlertState    string `json:"alert_state,omitempty"`
+	AlertTitle    string `json:"alert_title,omitempty"`
 	ConditionRank int    `json:"condition_rank,omitempty"`
 	// MergedKeys are the dedup keys of later wakes on the same subject that
 	// merged into this record; a level prune keeps it while any is emitted.

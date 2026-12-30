@@ -140,6 +140,9 @@ func recordFacts(r EscalationRecord) map[string]any {
 	if r.Cause != "" {
 		f[supervisorflows.FactCause] = r.Cause
 	}
+	if r.AlertTitle != "" {
+		f["title"] = r.AlertTitle
+	}
 	return f
 }
 
@@ -177,9 +180,9 @@ func deriveRecord(r *EscalationRecord) {
 }
 
 // hasClassificationFacts reports whether r carries any fact Classify judges
-// by: at risk, blocking, alert severity or state, or a condition rank.
+// by: at risk, blocking, alert severity, state or title, or a condition rank.
 func hasClassificationFacts(r EscalationRecord) bool {
-	return len(r.AtRisk) > 0 || r.Blocking || r.AlertSeverity != "" || r.AlertState != "" || r.ConditionRank != 0
+	return len(r.AtRisk) > 0 || r.Blocking || r.AlertSeverity != "" || r.AlertState != "" || r.AlertTitle != "" || r.ConditionRank != 0
 }
 
 // deriveLegacy fills the severity and subject of a record an older binary

@@ -69,6 +69,7 @@ type EscalationFields struct {
 	Blocking      bool
 	AlertSeverity string
 	AlertState    string
+	AlertTitle    string
 	ConditionRank *int
 	// Cause overrides the derived cause ("alert:<source>|<key>", "pr:#N",
 	// "bead:<id>", "workflow:<name>", "approval:<id>").
@@ -78,7 +79,7 @@ type EscalationFields struct {
 // hasClassification reports whether f carries any classification fact.
 func (f EscalationFields) hasClassification() bool {
 	return len(f.AtRisk) > 0 || f.Impact != "" || f.Blocking || f.AlertSeverity != "" ||
-		f.AlertState != "" || f.ConditionRank != nil || f.Cause != ""
+		f.AlertState != "" || f.AlertTitle != "" || f.ConditionRank != nil || f.Cause != ""
 }
 
 // applyClassification copies f's given classification facts onto r.
@@ -97,6 +98,9 @@ func (f EscalationFields) applyClassification(r *EscalationRecord) {
 	}
 	if f.AlertState != "" {
 		r.AlertState = f.AlertState
+	}
+	if f.AlertTitle != "" {
+		r.AlertTitle = f.AlertTitle
 	}
 	if f.ConditionRank != nil {
 		r.ConditionRank = *f.ConditionRank
@@ -551,6 +555,7 @@ func (f EscalationFields) scrubbed() EscalationFields {
 	f.Impact = sc(f.Impact, maxEscalationSummaryBytes)
 	f.AlertSeverity = sc(f.AlertSeverity, maxEscalationKindBytes)
 	f.AlertState = sc(f.AlertState, maxEscalationKindBytes)
+	f.AlertTitle = sc(f.AlertTitle, maxEscalationFieldBytes)
 	f.Cause = sc(f.Cause, maxEscalationFieldBytes)
 	f.AtRisk = scrubAtRisk(f.AtRisk)
 	return f
@@ -660,6 +665,9 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 		if r.Cause == "" {
 			r.Cause = cand.Cause
 		}
+		if r.AlertTitle == "" && cand.AlertTitle != "" {
+			r.AlertTitle = cand.AlertTitle
+		}
 		if r.IsAnswered() {
 			worse, what := supervisorflows.Worse(answeredSnapshot(s, *r, r.snapshot()), cand.snapshot())
 			if !worse {
@@ -740,6 +748,29 @@ func wakeSuggestedAction(e supervisorflows.WakeException) string {
 	return strings.TrimSpace(action)
 }
 
+// isAlertsWake reports whether flow and kind identify an alert wake whose
+// Facts title is the alert's own name (rather than a source-health or non-alert
+// wake).
+func isAlertsWake(flow, kind string) bool {
+	if kind == supervisorflows.AlertsWakeSourceDown || kind == supervisorflows.AlertsWakeMCPPoll {
+		return false
+	}
+	return flow == supervisorflows.AlertsFlowName ||
+		kind == supervisorflows.AlertsWakeNewAlert ||
+		kind == supervisorflows.AlertsWakeRecurringNoise
+}
+
+// wakeAlertTitle extracts the alert's own title/name from an alert wake's
+// structured facts without ever reading the generated summary.
+func wakeAlertTitle(facts map[string]any) string {
+	for _, k := range []string{"title", "alertname", "alert_name"} {
+		if v, _ := facts[k].(string); strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
 // wakeRecord is the needs_decision escalation exception e opens, classified
 // from its facts.
 func wakeRecord(e supervisorflows.WakeException, tracked bool, now time.Time) EscalationRecord {
@@ -768,6 +799,11 @@ func wakeRecord(e supervisorflows.WakeException, tracked bool, now time.Time) Es
 	rec.AlertSeverity = scrubEscalationText(snap.AlertSeverity, maxEscalationKindBytes)
 	state, _ := facts[supervisorflows.FactAlertState].(string)
 	rec.AlertState = scrubEscalationText(strings.ToLower(strings.TrimSpace(state)), maxEscalationKindBytes)
+	if isAlertsWake(e.Flow, e.Kind) {
+		if title := wakeAlertTitle(facts); title != "" {
+			rec.AlertTitle = scrubEscalationText(title, maxEscalationFieldBytes)
+		}
+	}
 	rec.ConditionRank = snap.ConditionRank
 	withBead := facts
 	if _, ok := facts[supervisorflows.FactBead]; !ok && beadID != "" {
@@ -824,6 +860,9 @@ func takeState(r *EscalationRecord, next EscalationRecord) {
 	}
 	if next.AlertState != "" {
 		r.AlertState = next.AlertState
+	}
+	if r.AlertTitle == "" && next.AlertTitle != "" {
+		r.AlertTitle = next.AlertTitle
 	}
 	r.ConditionRank = max(r.ConditionRank, next.ConditionRank)
 	promoteSev1(r)
