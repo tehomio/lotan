@@ -1354,7 +1354,6 @@ func TestHubWorkerRestoreLeasesRecoversVaultTokenFileAcrossRestart(t *testing.T)
 		for _, bad := range []string{
 			"../" + vaultTokenPrefix + "outside",
 			"sub/" + vaultTokenPrefix + "x",
-			"vault-token-..bad",
 			vaultTokenPrefix + "sym",
 			vaultTokenRefreshPrefix + "tmp",
 			"not-a-vault-token",

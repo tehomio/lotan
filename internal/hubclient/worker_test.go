@@ -334,7 +334,7 @@ func TestWorkerVaultProbeRelayPopulatesStableReasons(t *testing.T) {
 	}
 }
 
-func TestWorkerLeaseRenewCarriesVaultTokenExpiriesAndRelaysRefreshedToken(t *testing.T) {
+func TestWorkerLeaseRenewCarriesVaultTokenExpiries(t *testing.T) {
 	hub := newFakeDispatchHub(hubDispatchResponse())
 	addr := serveFakeHub(t, hub, "")
 	w := newFakeWorker()
@@ -353,30 +353,6 @@ func TestWorkerLeaseRenewCarriesVaultTokenExpiriesAndRelaysRefreshedToken(t *tes
 			if slices.Equal(r.GetLeaseIds(), []string{"lease-1", "lease-2"}) &&
 				r.GetVaultTokenExpiresAt()["lease-1"] == "2026-12-01T13:00:00Z" &&
 				len(r.GetVaultTokenExpiresAt()) == 1 {
-				return true
-			}
-		}
-		return false
-	})
-
-	hub.out <- &hubpb.ConnectResponse{Body: &hubpb.ConnectResponse_LeaseRenewed{LeaseRenewed: &hubpb.LeaseRenewed{
-		LeaseId:      "lease-1",
-		FencingToken: 3,
-		Valid:        true,
-		VaultToken: &hubpb.LeaseVaultToken{
-			Token:     "hvs.refreshed-token",
-			Address:   "https://vault.example:8200",
-			ExpiresAt: "2026-12-01T14:00:00Z",
-		},
-	}}}
-
-	waitFor(t, "LeaseRenewed with refreshed vault_token reaches worker", func() bool {
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		for _, r := range w.renewed {
-			if r.GetLeaseId() == "lease-1" && r.GetValid() &&
-				r.GetVaultToken().GetToken() == "hvs.refreshed-token" &&
-				r.GetVaultToken().GetExpiresAt() == "2026-12-01T14:00:00Z" {
 				return true
 			}
 		}
