@@ -204,6 +204,7 @@ func TestHarnessParseUsage(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Multi-harness worker execution
+// @spec-drift-reviewed: lotan-3ou1
 func TestHarnessAgyBuildLaunch(t *testing.T) {
 	if got := adapter(t, "agy").Kind(); got != harness.KindAgy {
 		t.Fatalf("For(agy).Kind() = %q", got)

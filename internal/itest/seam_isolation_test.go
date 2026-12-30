@@ -1278,6 +1278,7 @@ func isoFrontmatterKey(fm, key string) string {
 func TestITIsoQABreakerHarnessIsolationAndQAPolicy(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=agy-full-orchestration
+	// itaudit:drift-reviewed=lotan-3ou1
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-ISO-07",
 		Boundary: "isolation",

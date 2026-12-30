@@ -11,6 +11,7 @@ import (
 )
 
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Multi-harness worker execution
+// @spec-drift-reviewed: lotan-3ou1
 func TestSelect(t *testing.T) {
 	profiles := map[string]config.WorkerProfile{
 		"agy": {Command: config.StringList{"agy", "acp"}},

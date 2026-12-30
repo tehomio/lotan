@@ -228,6 +228,7 @@ func TestAPIBudgetFailsClosedWithAgyListed(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Fleet providers are bound by the tier ladder
+// @spec-drift-reviewed: lotan-3ou1
 func TestAuthKeysDefaultAndCompatibleWithHarnesses(t *testing.T) {
 	for name, tc := range map[string]struct {
 		worker string
