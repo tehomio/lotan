@@ -399,6 +399,20 @@ def parse_ref(ref: str) -> tuple[str, bool]:
     return ref_key(file_part, title_part), True
 
 
+def _split_lines(text: str) -> list[str]:
+    """Split text on LF ('\\n') only and strip one trailing CR ('\\r') per line.
+
+    Matches Go's bufio.ScanLines and git diff line numbering, avoiding
+    str.splitlines() splits on \\x0b, \\x0c, \\x1c-\\x1e, \\x85, U+2028, U+2029.
+    """
+    if not text:
+        return []
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
 def requirement_spans(text: str) -> list[Span]:
     spans: list[Span] = []
     last_non_blank = 0
@@ -409,7 +423,7 @@ def requirement_spans(text: str) -> list[Span]:
 
     fenced = False
     op = ""
-    for line_no, raw in enumerate(text.splitlines(), start=1):
+    for line_no, raw in enumerate(_split_lines(text), start=1):
         trimmed = raw.strip()
         if trimmed.startswith("```") or trimmed.startswith("~~~"):
             fenced = not fenced
@@ -544,7 +558,7 @@ def scan_test_file(
     drift_reviewed = False
     problems: list[Problem] = []
     closer = ""
-    for line_no, raw in enumerate(text.splitlines(), start=1):
+    for line_no, raw in enumerate(_split_lines(text), start=1):
         in_block = closer != ""
         closer = block_state(raw, closer)
         if not in_block and not MARKER_LINE_RE.match(raw):
@@ -759,7 +773,7 @@ def parse_unified_zero(diff_text: str) -> dict[str, ChangedLines]:
     out: dict[str, ChangedLines] = {}
     cur: ChangedLines | None = None
     old_path = ""
-    for line in diff_text.splitlines():
+    for line in _split_lines(diff_text):
         if line.startswith("diff --git "):
             cur = None
             old_path = ""
@@ -799,7 +813,7 @@ def load_diff(root: Path, base: str, spec_glob: str) -> DiffScope:
         raise CheckerError(f"diff base {base}: {exc}") from exc
     names_out = run_git(root, "diff", "--name-only", "--no-renames", mb, "HEAD")
     scope = DiffScope()
-    for line in names_out.strip().splitlines():
+    for line in _split_lines(names_out.strip()):
         if line:
             scope.changed.add(line)
 
@@ -1178,7 +1192,7 @@ def _lint_spec_file(
     warn_sev: str,
 ) -> tuple[list[Finding], int]:
     out: list[Finding] = []
-    lines = text.splitlines()
+    lines = _split_lines(text)
 
     # 1. path-kebab-case & taxonomy-depth
     if rel.startswith(f"{CANONICAL_DIR}/"):
