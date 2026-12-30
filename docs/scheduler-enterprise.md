@@ -1409,6 +1409,15 @@ command = "grafana-mcp"              # stdio: program; also args = [...], env = 
 env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }  # stdio: child variable = host variable name
 # type = "http" | "sse": url = "https://mcp.example.com/sse" (no user info),
 # headers_from = { Authorization = "HOST_MCP_AUTH" }  # header = host variable name
+
+[supervisor.runtime.digest]          # batch non-urgent sev2/sev3 maintenance alerts into a daily ops digest
+enabled = true                       # false restores individual escalations
+interval_minutes = 1440              # 1..10080 (default daily)
+flows = ["renovate", "devops"]       # flows eligible for digest batching
+kinds = ["renovate-*", "alert-recurring-noise", "terraform_drift", "terraform-drift",
+  "ci-latency-regression", "test-latency-regression", "flaky-test-waste",
+  "cache-hit-collapse", "factory-velocity-regression", "slo-budget-breach"]
+alert_patterns = ["HostRebootRequired", "terraform_drift", "terraform-drift", "renovate hold"]
 ```
 
 **Harnesses.** The default harness is `agy`: the runner starts `agy acp` and
@@ -1486,6 +1495,19 @@ entries with `args` and `env`, `http`/`sse` entries with `headers`), resolving
 `env_from` and `headers_from` from the supervisor's environment at each harness
 start; an unset host variable is left out, and every resolved value is
 redacted from the harness stderr the runner logs.
+
+**Daily ops digest batching.** `[supervisor.runtime.digest]` (enabled by default,
+daily 1440-minute cadence) routes matching non-urgent `sev2`/`sev3` maintenance
+alerts (such as `HostRebootRequired`, non-destructive `terraform_drift`, Renovate
+holds, and low-priority DevOps regressions) into `runtime-state.json`
+(`digest_queue`) instead of opening individual `needs_decision` escalations or
+waking the LLM. Once `interval_minutes` elapses with queued items, the runner
+flushes them into a single `daily-ops-digest` summary escalation (`sev2` or
+`sev3`, never `sev1`) and one framed LLM wake, and stamps `last_digest_at`.
+`sev1` escalations, active worker questions (`question` flow) and owner-only
+decisions (`IsOwnerDecisionKind`), and destructive or production approvals
+always escalate immediately and are never batched. Worsening a queued item to
+`sev1` or clearing its cause removes it from `digest_queue`.
 
 Validation refuses, naming the dotted key, any value out of these bounds and any
 unknown key under `[supervisor.runtime]`. The runtime state file is

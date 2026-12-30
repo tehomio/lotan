@@ -889,7 +889,7 @@ func TestServerWakeReachesTheLLMFramedAndOpensAnEscalation(t *testing.T) {
 // from a hub that sends it without a severity, and that it closes the open
 // escalations about the same card, pull request or bead.
 func TestApprovalDecidedWakeClosesItsEscalationsAndOpensNone(t *testing.T) {
-	g := newRig(t, nil)
+	g := newRig(t, func(c *RunnerConfig) { c.Runtime.Digest.Enabled = false })
 	g.prompt() // bootstrap
 	// Send only enqueues on the runner's input channel, which the orchestrator
 	// selects against driver events in random order, so g.sync() is no barrier

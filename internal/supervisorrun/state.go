@@ -114,6 +114,8 @@ const (
 	maxReleaseRuns = 32
 	// maxPendingWakes bounds RuntimeState.PendingWakes.
 	maxPendingWakes = 32
+	// maxDigestEntries bounds RuntimeState.DigestQueue.
+	maxDigestEntries = 64
 )
 
 // RuntimeState is the supervisor's externalized operational state
@@ -170,6 +172,33 @@ type RuntimeState struct {
 	// PendingWakes holds undelivered wakes so they survive session recycles and
 	// runner restarts; removed only after flushWakes succeeds.
 	PendingWakes []PendingWake `json:"pending_wakes,omitempty"`
+	// DigestQueue holds non-urgent sev2/sev3 maintenance items waiting for the
+	// next scheduled daily ops digest summary instead of opening individual
+	// needs_decision escalations. Older binaries ignore the field.
+	DigestQueue []DigestEntry `json:"digest_queue,omitempty"`
+	// LastDigestAt is the UTC timestamp of the most recent emitted daily ops
+	// digest summary. Older binaries ignore the field.
+	LastDigestAt time.Time `json:"last_digest_at,omitempty"`
+}
+
+// DigestEntry is one non-urgent sev2/sev3 maintenance alert queued for the
+// next daily ops digest summary.
+type DigestEntry struct {
+	ID            string                   `json:"id"`
+	DedupKey      string                   `json:"dedup_key,omitempty"`
+	Subject       string                   `json:"subject,omitempty"`
+	Cause         string                   `json:"cause,omitempty"`
+	Flow          string                   `json:"flow,omitempty"`
+	Kind          string                   `json:"kind"`
+	Repo          string                   `json:"repo,omitempty"`
+	Target        string                   `json:"target,omitempty"`
+	Summary       string                   `json:"summary"`
+	Severity      supervisorflows.Severity `json:"severity,omitempty"`
+	AlertSeverity string                   `json:"alert_severity,omitempty"`
+	BeadID        string                   `json:"bead_id,omitempty"`
+	Count         int                      `json:"count,omitempty"`
+	FirstSeenAt   time.Time                `json:"first_seen_at"`
+	LastSeenAt    time.Time                `json:"last_seen_at"`
 }
 
 // PendingWake is an undelivered wake persisted in runtime-state.json so it

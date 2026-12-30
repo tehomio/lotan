@@ -136,8 +136,11 @@ func (r *Runner) onFlowResult(res flowResult) {
 		r.cfg.Logf("flow %s (%s): %s", res.name, res.trigger, errText)
 	}
 	now := r.clock.Now()
+	policy := r.digestPolicy()
 	var pruned, cleared []EscalationRecord
 	seeded := make([]seedResult, len(res.wakes))
+	batched := make([]bool, len(res.wakes))
+	digestResults := make([]digestEnqueueResult, len(res.wakes))
 	state := r.update(func(s *RuntimeState) {
 		if s.Flows == nil {
 			s.Flows = map[string]FlowStatus{}
@@ -152,6 +155,14 @@ func (r *Runner) onFlowResult(res flowResult) {
 			pruned = pruneEscalations(s, res.name, res.report, now)
 		}
 		for i, e := range res.wakes {
+			if e.Flow == "" {
+				e.Flow = res.name
+			}
+			if policy.ShouldBatch(e) {
+				batched[i] = true
+				digestResults[i] = enqueueDigestEntry(s, e, now)
+				continue
+			}
 			if seedsEscalation(e) {
 				seeded[i] = seedEscalation(s, e, r.flowTracks(res.name, e.Kind), now, time.Time{})
 			}
@@ -164,6 +175,14 @@ func (r *Runner) onFlowResult(res flowResult) {
 		r.cfg.Logf("flow %s: escalation %s closed: condition no longer holds", res.name, c.ID)
 	}
 	for i, e := range res.wakes {
+		if batched[i] {
+			if digestResults[i].Quiet {
+				r.cfg.Logf("flow %s: %s on an answered subject (escalation %s) did not get worse; kept quiet", res.name, e.Kind, digestResults[i].ID)
+			} else {
+				r.cfg.Logf("flow %s: %s routed to daily ops digest (%d queued)", res.name, e.Kind, digestResults[i].Count)
+			}
+			continue
+		}
 		if seeded[i].Quiet {
 			r.cfg.Logf("flow %s: %s on an answered subject (escalation %s) did not get worse; kept quiet", res.name, e.Kind, seeded[i].ID)
 			continue

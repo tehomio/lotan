@@ -811,3 +811,67 @@ func TestLoadSupervisorDevOpsReadsTheUserGlobalFile(t *testing.T) {
 		t.Fatalf("unknown key error = %v, want it to name supervisor.devops.retention_dayz", err)
 	}
 }
+
+func TestSupervisorRuntimeDigestDefaultsLayeringAndValidation(t *testing.T) {
+	def := mustLoad(t, "").Supervisor.Runtime.Digest
+	if !def.Enabled || def.IntervalMinutes != DefaultDigestIntervalMinutes || len(def.Flows) == 0 || len(def.Kinds) == 0 || len(def.AlertPatterns) == 0 {
+		t.Fatalf("digest defaults = %+v", def)
+	}
+
+	// User-global + per-repo local layering merges scalar keys and replaces lists.
+	repo := newRepo(t)
+	writeUserGlobal(t, `[supervisor.runtime.digest]
+interval_minutes = 720
+flows = ["renovate"]
+`)
+	write(t, repo, LocalConfigRelPath, `[supervisor.runtime.digest]
+enabled = false
+kinds = ["renovate-*", "custom-maint"]
+alert_patterns = ["HostRebootRequired"]
+`)
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.Supervisor.Runtime.Digest
+	if got.Enabled || got.IntervalMinutes != 720 ||
+		!reflect.DeepEqual([]string(got.Flows), []string{"renovate"}) ||
+		!reflect.DeepEqual([]string(got.Kinds), []string{"renovate-*", "custom-maint"}) ||
+		!reflect.DeepEqual([]string(got.AlertPatterns), []string{"HostRebootRequired"}) {
+		t.Fatalf("layered digest = %+v", got)
+	}
+
+	// Standalone LoadSupervisorRuntime reads [supervisor.runtime.digest].
+	home := privateTempHome(t)
+	t.Setenv("HOME", home)
+	writeUserGlobal(t, "[supervisor.runtime.digest]\ninterval_minutes = 360\nflows = []\n")
+	rt, err := LoadSupervisorRuntime(home)
+	if err != nil || !rt.Digest.Enabled || rt.Digest.IntervalMinutes != 360 || len(rt.Digest.Flows) != 0 {
+		t.Fatalf("LoadSupervisorRuntime digest = %+v, %v", rt.Digest, err)
+	}
+
+	// Invalid values and unknown keys are refused naming the key, never echoing values.
+	const secret = "s3cr3t-digest"
+	for _, tc := range []struct{ body, key string }{
+		{"[supervisor.runtime.digest]\ninterval_minutes = 0\n", "supervisor.runtime.digest.interval_minutes"},
+		{"[supervisor.runtime.digest]\ninterval_minutes = 10081\n", "supervisor.runtime.digest.interval_minutes"},
+		{"[supervisor.runtime.digest]\nflows = [\"bad flow " + secret + "\"]\n", "supervisor.runtime.digest.flows"},
+		{"[supervisor.runtime.digest]\nkinds = [\"*bad-" + secret + "\"]\n", "supervisor.runtime.digest.kinds"},
+		{"[supervisor.runtime.digest]\nalert_patterns = [\"   \"]\n", "supervisor.runtime.digest.alert_patterns"},
+		{"[supervisor.runtime.digest]\nalert_patterns = [\"a\\u0007" + secret + "\"]\n", "supervisor.runtime.digest.alert_patterns"},
+		{"[supervisor.runtime.digest]\nbogus = true\n", "supervisor.runtime.digest.bogus"},
+	} {
+		_, err := loadLocal(t, tc.body)
+		requireRefusalNaming(t, tc.body, err, tc.key)
+		if err != nil && strings.Contains(err.Error(), secret) {
+			t.Errorf("refusal for %q echoes a value: %v", tc.body, err)
+		}
+	}
+
+	// Committed layer must refuse [supervisor.runtime.digest].
+	repo2 := newRepo(t)
+	write(t, repo2, NeutralConfigRelPath, "[supervisor.runtime.digest]\nenabled = false\n")
+	if _, err := Load(repo2, ""); err == nil || !strings.Contains(err.Error(), "supervisor.runtime") {
+		t.Fatalf("committed [supervisor.runtime.digest] err = %v, want refusal naming supervisor.runtime", err)
+	}
+}

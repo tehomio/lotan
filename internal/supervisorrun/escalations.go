@@ -435,6 +435,7 @@ func clearCauses(s *RuntimeState, flow string, causes []string, now time.Time) [
 	if len(causes) == 0 {
 		return nil
 	}
+	clearDigestCauses(s, flow, causes)
 	closed := closeEscalationsWhere(s, func(x EscalationRecord) (bool, string) {
 		if x.Flow != flow && x.Flow != "" {
 			return false, ""
@@ -571,6 +572,7 @@ type seedResult struct {
 // triages.
 func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bool, now, triageDeadline time.Time) seedResult {
 	cand := wakeRecord(e, tracked, now)
+	removeDigestEntryFor(s, cand)
 	i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool {
 		return x.ID == cand.ID || sameSubject(x.Subject, cand.Subject)
 	})
@@ -772,6 +774,7 @@ func keepWorstState(r *EscalationRecord, prev EscalationRecord) {
 // targetRef: its target is the run, whose contents card is not what stopped
 // it, so deciding that card leaves the run's needs-human and freeze sev1s open.
 func resolveDecidedEscalations(s *RuntimeState, approvalID, repo, targetRef, bead string, now time.Time) []EscalationRecord {
+	resolveDecidedDigestEntries(s, approvalID, repo, targetRef, bead)
 	norm := func(t string) string { return strings.TrimPrefix(strings.TrimSpace(t), "#") }
 	targetRef = norm(targetRef)
 	return closeEscalationsWhere(s, func(x EscalationRecord) (bool, string) {

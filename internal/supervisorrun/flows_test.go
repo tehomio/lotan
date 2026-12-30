@@ -210,7 +210,7 @@ func TestFlowHandoffSeedsEscalationsAndClosesOnlyTrackedKinds(t *testing.T) {
 		Kind: "non-transient-exhaustion", Severity: supervisorflows.WakeEscalate, Repo: "r", Target: "run-1",
 		Summary: "run exhausted", DedupKey: "exh", Facts: map[string]any{"client": "c1", "bead": "b-1"},
 	}
-	once := supervisorflows.WakeException{Kind: "renovate-conflict", Severity: supervisorflows.WakeEscalate, Summary: "conflict", DedupKey: "once"}
+	once := supervisorflows.WakeException{Kind: "unblock-conflict", Severity: supervisorflows.WakeEscalate, Summary: "conflict", DedupKey: "once"}
 	appr := supervisorflows.WakeException{Kind: "release-pr-approval", Severity: supervisorflows.WakeApproval, Summary: "approve", DedupKey: "appr"}
 	act := supervisorflows.WakeException{Kind: "ci-red", Severity: supervisorflows.WakeActionable, Summary: "red", DedupKey: "act"}
 	f.Set(nil, exh, once, appr, act)
