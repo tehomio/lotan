@@ -38,20 +38,37 @@ func TestSupervisorQuestionEscalate(t *testing.T) {
 	}
 
 	// --reason is scrubbed, trimmed, and bounded at persistence and --json output.
-	dirtyReason := "  needs \x1b[31mhardware\x07\nmove " + strings.Repeat("x", 600) + "  "
-	if code, out, errOut := runCapture(t, "supervisor", "question", "escalate", "--reason", dirtyReason, "--json", "q1"); code != exitOK {
+	// A ~700-byte reason is preserved verbatim after scrubbing; >2048 bytes is bounded.
+	shortReason := "  needs \x1b[31mhardware\x07\nmove " + strings.Repeat("x", 680) + "  "
+	if code, out, errOut := runCapture(t, "supervisor", "question", "escalate", "--reason", shortReason, "--json", "q1"); code != exitOK {
 		t.Fatalf("escalate = %d out=%q stderr=%q", code, out, errOut)
 	} else {
 		var doc supervisorQuestionDocument
 		if err := json.Unmarshal([]byte(out), &doc); err != nil {
 			t.Fatalf("decode escalate json: %v (%q)", err, out)
 		}
-		if doc.QuestionID != "q1" || strings.ContainsAny(doc.Reason, "\x1b\x07\n\r") || !strings.HasPrefix(doc.Reason, "needs ") || !strings.Contains(doc.Reason, "hardware move") || len(doc.Reason) > 512 {
-			t.Fatalf("doc = %+v, want q1 with scrubbed single-line bounded reason", doc)
+		if doc.QuestionID != "q1" || strings.ContainsAny(doc.Reason, "\x1b\x07\n\r") || !strings.HasPrefix(doc.Reason, "needs ") || !strings.Contains(doc.Reason, "hardware move") || !strings.HasSuffix(doc.Reason, strings.Repeat("x", 680)) {
+			t.Fatalf("doc = %+v, want q1 with scrubbed single-line ~700-byte reason verbatim", doc)
 		}
 	}
-	if st, err := store.Load(); err != nil || !st.PromptPanes[key].Escalated || strings.ContainsAny(st.PromptPanes[key].EscalationReason, "\x1b\x07\n\r") || !strings.HasPrefix(st.PromptPanes[key].EscalationReason, "needs ") || len(st.PromptPanes[key].EscalationReason) > 512 {
-		t.Fatalf("record after escalate = %+v (err %v), want escalated with scrubbed single-line bounded reason", st.PromptPanes[key], err)
+	if st, err := store.Load(); err != nil || !st.PromptPanes[key].Escalated || strings.ContainsAny(st.PromptPanes[key].EscalationReason, "\x1b\x07\n\r") || !strings.HasSuffix(st.PromptPanes[key].EscalationReason, strings.Repeat("x", 680)) {
+		t.Fatalf("record after escalate = %+v (err %v), want escalated with scrubbed ~700-byte reason", st.PromptPanes[key], err)
+	}
+
+	overLimitReason := "  needs \x1b[31mhardware\x07\nmove " + strings.Repeat("x", 2200) + "  "
+	if code, out, errOut := runCapture(t, "supervisor", "question", "escalate", "--reason", overLimitReason, "--json", "q1"); code != exitOK {
+		t.Fatalf("escalate over-limit = %d out=%q stderr=%q", code, out, errOut)
+	} else {
+		var doc supervisorQuestionDocument
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatalf("decode over-limit escalate json: %v (%q)", err, out)
+		}
+		if doc.QuestionID != "q1" || strings.ContainsAny(doc.Reason, "\x1b\x07\n\r") || len(doc.Reason) > 2048 || !strings.HasSuffix(doc.Reason, "…") {
+			t.Fatalf("over-limit doc = %+v, want scrubbed reason <= 2048 bytes ending with ellipsis", doc)
+		}
+	}
+	if st, err := store.Load(); err != nil || !st.PromptPanes[key].Escalated || len(st.PromptPanes[key].EscalationReason) > 2048 || !strings.HasSuffix(st.PromptPanes[key].EscalationReason, "…") {
+		t.Fatalf("record after over-limit escalate = %+v (err %v), want bounded <= 2048 bytes", st.PromptPanes[key], err)
 	}
 
 	if code, _, errOut := runCapture(t, "supervisor", "question", "escalate", "q9"); code != exitError || !strings.Contains(errOut, "q9 is not pending") {

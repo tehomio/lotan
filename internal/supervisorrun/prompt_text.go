@@ -1,6 +1,7 @@
 package supervisorrun
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -60,6 +61,29 @@ func promptField(s string, max int) string {
 	return truncateUTF8(s, max)
 }
 
+// promptReasonField scrubs s to a single line and caps it at max bytes,
+// preferring a whitespace boundary in the upper half of the budget and
+// appending "…" only when truncated.
+func promptReasonField(s string, max int) string {
+	s = strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(term.ScrubTerminalText(s))
+	if max <= 0 {
+		return ""
+	}
+	if len(s) <= max {
+		return s
+	}
+	const ellipsis = "…"
+	if max <= len(ellipsis) {
+		return truncateUTF8(s, max)
+	}
+	budget := max - len(ellipsis)
+	cut := truncateUTF8(s, budget)
+	if idx := strings.LastIndexByte(cut, ' '); idx >= budget/2 {
+		cut = strings.TrimRight(cut[:idx], " ")
+	}
+	return cut + ellipsis
+}
+
 // shellArg quotes s as one POSIX shell word.
 func shellArg(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
@@ -99,16 +123,13 @@ func BuildPromptText(supervisorID string, pc PromptConfig, q *PendingQuestion, a
 	switch {
 	case q != nil:
 		fmt.Fprintf(&head, "A lotan worker is waiting on the question below. Use the %s tool to put it to the operator: offer the numbered options, and also allow a free-text answer. If a supervisor escalation reason is shown below, include it so the operator knows why the supervisor escalated it.\n\n", tool)
-		repo := q.RepoRoot
-		if repo == "" {
-			repo = q.ClientID
-		}
+		repo := cmp.Or(q.RepoName, q.RepoRoot, q.ClientID)
 		fmt.Fprintf(&item, "Repo: %s\nRun: %s\n", f(repo), f(q.RunID))
 		if q.AskedBy != "" {
 			fmt.Fprintf(&item, "Asked by: %s\n", f(q.AskedBy))
 		}
 		if q.EscalationReason != "" {
-			fmt.Fprintf(&item, "Supervisor escalation reason: %s\n", f(q.EscalationReason))
+			fmt.Fprintf(&item, "Supervisor escalation reason: %s\n", promptReasonField(q.EscalationReason, maxEscalationReasonBytes))
 		}
 		fmt.Fprintf(&item, "Question: %s\n", f(q.Question))
 		if len(q.Options) > 0 {

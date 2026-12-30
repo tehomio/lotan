@@ -186,3 +186,69 @@ func TestPromptTextUsesHarnessQuestionTool(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildPromptTextRemoteRepoNameAndReasonCap(t *testing.T) {
+	remoteWithRepo := &PendingQuestion{
+		RepoID:     "731a2a84e317aca7",
+		RepoName:   "tehomio/tevel",
+		ClientID:   "731a2a84e317aca7",
+		RunID:      "run-1",
+		QuestionID: "q-1",
+		Question:   "Proceed?",
+	}
+	text := BuildPromptText("host:default", PromptConfig{}, remoteWithRepo, nil)
+	if !strings.Contains(text, "Repo: tehomio/tevel\n") {
+		t.Fatalf("remote prompt missing RepoName:\n%s", text)
+	}
+	if !strings.Contains(text, "lotan supervisor answer --client '731a2a84e317aca7'") {
+		t.Fatalf("remote prompt missing --client command:\n%s", text)
+	}
+
+	remoteFallback := &PendingQuestion{
+		RepoID:     "731a2a84e317aca7",
+		ClientID:   "731a2a84e317aca7",
+		RunID:      "run-1",
+		QuestionID: "q-1",
+		Question:   "Proceed?",
+	}
+	fallbackText := BuildPromptText("host:default", PromptConfig{}, remoteFallback, nil)
+	if !strings.Contains(fallbackText, "Repo: 731a2a84e317aca7\n") {
+		t.Fatalf("remote fallback prompt missing ClientID Repo line:\n%s", fallbackText)
+	}
+
+	longReason := strings.Repeat("Sentence one explains the blocker clearly. ", 22) // ~902 bytes
+	q900 := &PendingQuestion{
+		RepoID:           "r1",
+		RepoName:         "tehomio/lotan",
+		ClientID:         "c1",
+		RunID:            "run-2",
+		QuestionID:       "q-2",
+		Question:         "Proceed?",
+		EscalationReason: strings.TrimSpace(longReason),
+	}
+	text900 := BuildPromptText("host:default", PromptConfig{}, q900, nil)
+	if !strings.Contains(text900, "Supervisor escalation reason: "+q900.EscalationReason+"\n") {
+		t.Fatalf("~900-byte reason was unexpectedly truncated:\n%s", text900)
+	}
+
+	over2048 := strings.Repeat("word ", 450) // 2250 bytes
+	qOver := &PendingQuestion{
+		RepoID:           "r1",
+		RepoName:         "tehomio/lotan",
+		ClientID:         "c1",
+		RunID:            "run-3",
+		QuestionID:       "q-3",
+		Question:         "Proceed?",
+		EscalationReason: strings.TrimSpace(over2048),
+	}
+	textOver := BuildPromptText("host:default", PromptConfig{}, qOver, nil)
+	if len(textOver) > 8192 {
+		t.Fatalf("prompt len = %d, want <= 8192", len(textOver))
+	}
+	if !strings.Contains(textOver, "…\nQuestion:") {
+		t.Fatalf("over-2048 reason should truncate cleanly with ellipsis:\n%s", textOver)
+	}
+	if !strings.Contains(textOver, "lotan supervisor answer --client 'c1' --run 'run-3' --question-id 'q-3' --answer '<answer>'") {
+		t.Fatalf("over-2048 prompt lost single command line:\n%s", textOver)
+	}
+}
