@@ -1,15 +1,14 @@
 package supervisorrun
 
 import (
-	"bytes"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/tehomio/lotan/internal/agyacp"
 	"github.com/tehomio/lotan/internal/config"
-	"github.com/tehomio/lotan/internal/redact"
 )
 
 // Environment every supervisor harness subprocess receives; read by the Lotan
@@ -83,42 +82,27 @@ func isCredentialEnv(name string) bool {
 	return strings.Contains(u, "TOKEN") || strings.Contains(u, "SECRET")
 }
 
-// stderrRing keeps the last max bytes written; tail scrubs secrets.
+// stderrRing keeps the last max bytes written; tail scrubs secrets via
+// agyacp.StderrRing.
 type stderrRing struct {
-	mu      sync.Mutex
 	max     int
-	buf     []byte
 	secrets []string
+	once    sync.Once
+	ring    *agyacp.StderrRing
+}
+
+func (r *stderrRing) init() *agyacp.StderrRing {
+	r.once.Do(func() {
+		r.ring = agyacp.NewStderrRing(r.max, r.secrets)
+	})
+	return r.ring
 }
 
 func (r *stderrRing) Write(b []byte) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.buf = append(r.buf, b...)
-	if over := len(r.buf) - r.max; over > 0 {
-		r.buf = append(r.buf[:0], r.buf[over:]...)
-		// Drop the cut line so a half secret never survives redaction.
-		if i := bytes.IndexByte(r.buf, '\n'); i >= 0 {
-			r.buf = append(r.buf[:0], r.buf[i+1:]...)
-		} else {
-			r.buf = r.buf[:0]
-		}
-	}
-	return len(b), nil
+	return r.init().Write(b)
 }
 
 // tail is the scrubbed last n bytes, trimmed of surrounding whitespace.
 func (r *stderrRing) tail(n int) string {
-	r.mu.Lock()
-	s := string(r.buf)
-	secrets := r.secrets
-	r.mu.Unlock()
-	for _, v := range secrets {
-		s = strings.ReplaceAll(s, v, "[REDACTED]")
-	}
-	s = redact.Secrets(s)
-	if len(s) > n {
-		s = s[len(s)-n:]
-	}
-	return strings.TrimSpace(strings.ToValidUTF8(s, ""))
+	return r.init().Tail(n)
 }

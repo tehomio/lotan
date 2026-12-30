@@ -24,8 +24,10 @@ import (
 
 	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/assetroots"
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/harness"
 	"github.com/tehomio/lotan/internal/tiers"
 )
 
@@ -47,6 +49,9 @@ const (
 // persona and the keys and pane kind a refusal names, the run.spawned
 // persona_source, and whether the orchestrator floor applies (Build only).
 type paneRole struct {
+	// harness is the listed harness whose profile the command comes from
+	// (never "": the first listed harness unless one was selected).
+	harness    string
 	command    []string
 	persona    string
 	personaKey string
@@ -56,31 +61,50 @@ type paneRole struct {
 	floor      bool
 }
 
-// paneRoleFor is the role of a pane running workflow.
+// paneRoleFor is the role of a pane running workflow on the first listed
+// harness.
 func (s *Scheduler) paneRoleFor(workflow string) paneRole {
+	return s.paneRoleOn(workflow, "")
+}
+
+// paneRoleOn is the role of a pane running workflow on the listed harness
+// harnessName ("" for the first): its command is that harness's
+// [worker.profiles.<name>] argv (config.Worker.CommandsFor, so the first
+// harness falls back to the top-level [worker] keys), and a later harness's
+// refusals name its profile key.
+func (s *Scheduler) paneRoleOn(workflow, harnessName string) paneRole {
+	first := s.Config.Worker.HarnessList()[0]
+	if harnessName == "" {
+		harnessName = first
+	}
+	cmds := s.Config.Worker.CommandsFor(harnessName)
+	keyPrefix := "[worker] "
+	if harnessName != first {
+		keyPrefix = "[worker.profiles." + harnessName + "] "
+	}
 	if workflow == events.WorkflowResearch {
 		return paneRole{
-			command: s.Config.Worker.ResearchCommand, persona: s.Config.Worker.ResearchPersona,
-			personaKey: researchPersonaKey, commandKey: "[worker] research_command", pane: "Research",
+			harness: harnessName, command: cmds.ResearchCommand, persona: s.Config.Worker.ResearchPersona,
+			personaKey: researchPersonaKey, commandKey: keyPrefix + "research_command", pane: "Research",
 			source: personaSourceResearch,
 		}
 	}
 	if workflow == events.WorkflowAcceptance {
-		cmd := s.Config.Worker.AcceptanceCommand
-		cmdKey := "[worker] acceptance_command"
+		cmd := cmds.AcceptanceCommand
+		cmdKey := keyPrefix + "acceptance_command"
 		if len(cmd) == 0 {
-			cmd = s.Config.Worker.Command
-			cmdKey = "[worker] command"
+			cmd = cmds.Command
+			cmdKey = keyPrefix + "command"
 		}
 		return paneRole{
-			command: cmd, persona: s.Config.Worker.OrchestratorPersona,
+			harness: harnessName, command: cmd, persona: s.Config.Worker.OrchestratorPersona,
 			personaKey: orchestratorKey, commandKey: cmdKey, pane: "Acceptance",
 			source: personaSourceOrchestrator,
 		}
 	}
 	return paneRole{
-		command: s.Config.Worker.Command, persona: s.Config.Worker.OrchestratorPersona,
-		personaKey: orchestratorKey, commandKey: "[worker] command", pane: "Build",
+		harness: harnessName, command: cmds.Command, persona: s.Config.Worker.OrchestratorPersona,
+		personaKey: orchestratorKey, commandKey: keyPrefix + "command", pane: "Build",
 		source: personaSourceOrchestrator, floor: true,
 	}
 }
@@ -96,12 +120,37 @@ func (s *Scheduler) paneRoleFor(workflow string) paneRole {
 // committed .pi/settings.json. Every other harness has no settings file: its binding is the tier
 // ladder (tiers.LoadLayered over the asset roots), whose models are the
 // harness's own ids. An unloadable ladder is a KindConfig refusal.
-func (s *Scheduler) orchestratorBinding(role paneRole, usesModel bool) (paneBinding, error) {
+//
+// The harness is role.harness. allowed is the harnesses the pane may be
+// launched on (routable never picks a provider none of them serves). When
+// [worker] harnesses lists agy, the binding also carries the tier ladder
+// (agy) its agy-gemini and agy-claude providers resolve through
+// (agy-tiers.toml); a ladder that cannot load leaves those providers
+// unroutable rather than refusing the pane.
+func (s *Scheduler) orchestratorBinding(role paneRole, usesModel bool, allowed []string) (paneBinding, error) {
+	b, err := s.harnessBinding(role, usesModel)
+	if err != nil {
+		return b, err
+	}
+	b.harnesses = allowed
+	if s.Config.Worker.HasHarness(config.WorkerHarnessAgy) {
+		b.agy = b.ladder
+		if b.agy == nil {
+			if ladder, err := tiers.LoadLayered(s.assetRoots().TierLoadOptions()); err == nil {
+				b.agy = ladder
+			}
+		}
+	}
+	return b, nil
+}
+
+// harnessBinding is orchestratorBinding's settings-or-ladder read.
+func (s *Scheduler) harnessBinding(role paneRole, usesModel bool) (paneBinding, error) {
 	b := paneBinding{used: "{model}", path: s.harnessSettingsPath(), persona: role.persona, role: role}
 	if !usesModel {
 		b.used = "{effort}"
 	}
-	pi := s.piHarness()
+	pi := harnessIsPi(role.harness)
 	if pi {
 		raw, err := os.ReadFile(b.path)
 		if err == nil {
@@ -164,7 +213,9 @@ func (b paneBinding) orchestratorFloor(provider string) error {
 		return nil
 	}
 	var err error
-	if b.ladder != nil {
+	if family := harness.AgyFamily(provider); family != "" {
+		err = adapters.OrchestratorFloorForAgy(b.agy, family, b.persona)
+	} else if b.ladder != nil {
 		err = adapters.OrchestratorFloorFor(b.ladder, provider, b.persona)
 	} else {
 		err = adapters.OrchestratorFloor(b.raw, provider, b.persona)

@@ -11,7 +11,7 @@ func TestWorkerHarnessConfig(t *testing.T) {
 		name, policy, local, want, refusal string
 	}{
 		{name: "default", want: WorkerHarnessPi},
-		{name: "legacy local opt-in", local: agy, want: WorkerHarnessPi},
+		{name: "agy local opt-in is first-class", local: agy, want: WorkerHarnessAgy},
 		{name: "committed opt-in refused", policy: agy, refusal: "[worker] harness is local-only"},
 		{name: "unknown harness refused", local: "[worker]\nharness = 'bogus'\n", refusal: "[worker] harness must be"},
 	} {

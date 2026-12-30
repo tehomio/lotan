@@ -2,9 +2,13 @@ package adapters
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/tehomio/lotan/internal/tiers"
 )
 
 // floorTOML builds an adapter.toml whose [persona.pi] table binds each
@@ -293,5 +297,130 @@ func TestOrchestratorFloorMalformedSettings(t *testing.T) {
 		if err := OrchestratorFloor([]byte(bad), "anthropic", "build-orchestrator"); err == nil {
 			t.Errorf("OrchestratorFloor(%q) = nil; want a parse error", bad)
 		}
+	}
+}
+
+func TestOrchestratorFloorForAgy(t *testing.T) {
+	loadAgyLadder := func(t *testing.T, personasTOML, agyTOML string) *tiers.Ladder {
+		t.Helper()
+		root := t.TempDir()
+		write := func(rel, body string) {
+			p := filepath.Join(root, rel)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var adapter strings.Builder
+		adapter.WriteString("[targets.pi]\npersonas = \".agents/agents/{name}.md\"\n")
+		for _, p := range []string{"build-orchestrator", "workflow-mechanic", "release-mechanic"} {
+			if strings.Contains(personasTOML, "[personas."+p+"]") {
+				adapter.WriteString("[persona.pi." + p + "]\n")
+			}
+		}
+		write(ConfigPath, adapter.String())
+		write(tiers.DefaultPath, "default_provider = \"p\"\n[tiers.mechanical.p]\nmodel = \"m-mech\"\neffort = \"low\"\n[tiers.capable.p]\nmodel = \"m-cap\"\neffort = \"high\"\n"+personasTOML)
+		write(tiers.AgyDefaultPath, agyTOML)
+		l, err := tiers.LoadLayered(tiers.LoadOptions{CoreRoot: root, RepoRoot: root})
+		if err != nil {
+			t.Fatalf("tiers.LoadLayered: %v", err)
+		}
+		if err := l.ValidateAgy(); err != nil {
+			t.Fatalf("l.ValidateAgy: %v", err)
+		}
+		return l
+	}
+	const basePersonas = `
+[personas.build-orchestrator]
+tier = "capable"
+[personas.workflow-mechanic]
+tier = "mechanical"
+[personas.release-mechanic]
+tier = "mechanical"
+`
+	const agyTOML = `
+default_family = "gemini"
+
+[tiers.mechanical.gemini]
+model = "gemini-2.5-flash"
+effort = "low"
+
+[tiers.mechanical.claude]
+model = "claude-haiku-4-5"
+effort = "low"
+
+[tiers.capable.gemini]
+model = "gemini-2.5-pro"
+effort = "high"
+
+[tiers.capable.claude]
+model = "claude-sonnet-4-6"
+effort = "high"
+
+[research.gemini]
+model = "gemini-2.5-pro"
+effort = "high"
+
+[research.claude]
+model = "claude-sonnet-4-6"
+effort = "high"
+`
+	distinct := loadAgyLadder(t, basePersonas, agyTOML)
+	for _, family := range []string{"gemini", "claude"} {
+		if err := OrchestratorFloorForAgy(distinct, family, "build-orchestrator"); err != nil {
+			t.Errorf("OrchestratorFloorForAgy(%q) = %v; want nil", family, err)
+		}
+	}
+
+	if err := OrchestratorFloorForAgy(nil, "gemini", "build-orchestrator"); err == nil || !strings.Contains(err.Error(), "build-orchestrator") {
+		t.Errorf("OrchestratorFloorForAgy(nil) = %v; want refusal naming build-orchestrator", err)
+	}
+
+	for _, tc := range []struct {
+		name, personas, family, persona string
+		want                            []string
+	}{
+		{
+			name:     "collides with workflow-mechanic on gemini",
+			personas: strings.Replace(basePersonas, "[personas.build-orchestrator]\ntier = \"capable\"", "[personas.build-orchestrator]\ntier = \"mechanical\"", 1),
+			family:   "gemini",
+			persona:  "build-orchestrator",
+			want:     []string{"build-orchestrator", "workflow-mechanic", "gemini-2.5-flash", "gemini"},
+		},
+		{
+			name:     "collides with release-mechanic on claude",
+			personas: strings.Replace(basePersonas, "[personas.release-mechanic]\ntier = \"mechanical\"", "[personas.release-mechanic]\ntier = \"capable\"", 1),
+			family:   "claude",
+			persona:  "build-orchestrator",
+			want:     []string{"build-orchestrator", "release-mechanic", "claude-sonnet-4-6", "claude"},
+		},
+		{
+			name:     "missing orchestrator binding",
+			personas: basePersonas,
+			family:   "gemini",
+			persona:  "unknown-orch",
+			want:     []string{"unknown-orch", "gemini"},
+		},
+		{
+			name:     "missing mechanical persona binding",
+			personas: strings.Replace(basePersonas, "[personas.release-mechanic]\ntier = \"mechanical\"", "", 1),
+			family:   "gemini",
+			persona:  "build-orchestrator",
+			want:     []string{"release-mechanic", "build-orchestrator", "gemini"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := OrchestratorFloorForAgy(loadAgyLadder(t, tc.personas, agyTOML), tc.family, tc.persona)
+			if err == nil {
+				t.Fatal("OrchestratorFloorForAgy = nil; want refusal")
+			}
+			for _, sub := range tc.want {
+				if !strings.Contains(err.Error(), sub) {
+					t.Errorf("error %q missing %q", err, sub)
+				}
+			}
+		})
 	}
 }

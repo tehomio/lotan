@@ -526,6 +526,18 @@ provider with its `lotan.usage.state`, so an equal label in two providers is
 two series; both carry `lotan.usage.provider`, and the pool series is one per
 provider.
 
+Dynamic multi-harness fleet operations emit bounded-cardinality metrics in
+`internal/telemetry/fleet.go` (`lotan.fleet.operations`,
+`lotan.fleet.harness.selections`, `lotan.fleet.harness.failovers`,
+`lotan.fleet.scale.target`, `lotan.fleet.scale.decisions`,
+`lotan.fleet.worker.retries`, `lotan.fleet.worker.retry.backoff_seconds`,
+`lotan.fleet.acp.events`, `lotan.fleet.acp.duration`; every metric attribute
+normalizes to a closed set so run/bead IDs and error text never enter metric
+labels) alongside structured, secret-redacted (`internal/redact`) audit logs in
+`internal/audit` (`lotan.fleet.audit/v1`) emitted to OpenTelemetry logs (the
+package also provides a private `0600` rolling NDJSON `FileSink` library sink,
+not yet wired by the scheduler).
+
 ## Drains, pause and the hub dashboard
 
 - **Drains** keep a list of concurrent entries, journalled as `focus.set`

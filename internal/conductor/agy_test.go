@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,4 +165,115 @@ func TestAgyObservationDrivesAntigravityGeminiProvider(t *testing.T) {
 			t.Fatalf("stale: Observation = %+v, want Known and not Detected", obs)
 		}
 	})
+}
+
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
+func TestAgyObservationForFamilyIsIndependentPerFamily(t *testing.T) {
+	home, bin := t.TempDir(), t.TempDir()
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cfg := config.Config{RepoRoot: t.TempDir(), Usage: config.DefaultUsage()}
+	soon, later := time.Now().Add(time.Hour).UTC().Truncate(time.Second), time.Now().Add(48*time.Hour).UTC().Truncate(time.Second)
+	bucket := func(id string, remaining float64, reset time.Time) string {
+		return `{"id":"` + id + `","remaining_fraction":` + strconv.FormatFloat(remaining, 'f', -1, 64) + `,"reset_time":"` + reset.Format(time.RFC3339) + `"}`
+	}
+
+	t.Run("claude windows alone leave gemini unobserved", func(t *testing.T) {
+		writeFakeAgyCLI(t, bin, `[`+bucket("3p-5h", 0.04, soon)+`,`+bucket("3p-weekly", 0.5, later)+`]`)
+		agy := NewAgyUsage(cfg, nil)
+		agy.Probe(t.Context())
+		if agy.ObservedFamily("gemini") || agy.Observed() || agy.Observation(time.Now()).Known {
+			t.Fatal("gemini observed from 3p windows only")
+		}
+		if !agy.ObservedFamily("claude") {
+			t.Fatal("claude not observed after reading 3p windows")
+		}
+		obs := agy.ObservationForFamily("claude", time.Now())
+		if !obs.Detected || !obs.Fresh || obs.FreshPct < 95.9 || obs.FreshPct > 96.1 || !obs.FreshReset.Equal(soon) {
+			t.Fatalf("claude observation = %+v, want fresh at 96%% resetting %v", obs, soon)
+		}
+	})
+
+	t.Run("a missing 3p window leaves claude undetected without touching gemini", func(t *testing.T) {
+		writeFakeAgyCLI(t, bin, `[`+bucket("gemini-5h", 0.7, soon)+`,`+bucket("gemini-weekly", 0.7, later)+`,`+bucket("3p-5h", 0.5, soon)+`]`)
+		agy := NewAgyUsage(cfg, nil)
+		agy.Probe(t.Context())
+		if obs := agy.ObservationForFamily("claude", time.Now()); !obs.Known || obs.Detected {
+			t.Fatalf("claude = %+v, want Known and not Detected", obs)
+		}
+		if obs := agy.Observation(time.Now()); !obs.Detected || obs.FreshPct < 29.9 || obs.FreshPct > 30.1 {
+			t.Fatalf("gemini = %+v, want fresh at 30%%", obs)
+		}
+	})
+}
+
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
+func TestAgyObservationLatchesFamilyAcrossPartialProbes(t *testing.T) {
+	home, bin := t.TempDir(), t.TempDir()
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cfg := config.Config{RepoRoot: t.TempDir(), Usage: config.DefaultUsage()}
+	soon, later := time.Now().Add(time.Hour).UTC().Truncate(time.Second), time.Now().Add(48*time.Hour).UTC().Truncate(time.Second)
+	bucket := func(id string, remaining float64, reset time.Time) string {
+		return `{"id":"` + id + `","remaining_fraction":` + strconv.FormatFloat(remaining, 'f', -1, 64) + `,"reset_time":"` + reset.Format(time.RFC3339) + `"}`
+	}
+	gemini := bucket("gemini-5h", 0.7, soon) + `,` + bucket("gemini-weekly", 0.7, later)
+	claude := bucket("3p-5h", 0.5, soon) + `,` + bucket("3p-weekly", 0.5, later)
+
+	for _, tc := range []struct{ name, family, full, partial string }{
+		{"claude stays observed after a gemini-only probe", "claude", gemini + `,` + claude, gemini},
+		{"gemini stays observed after a claude-only probe", "gemini", gemini + `,` + claude, claude},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFakeAgyCLI(t, bin, `[`+tc.full+`]`)
+			agy := NewAgyUsage(cfg, nil)
+			agy.Probe(t.Context())
+			if !agy.ObservedFamily(tc.family) {
+				t.Fatalf("%s not observed after a full probe", tc.family)
+			}
+			writeFakeAgyCLI(t, bin, `[`+tc.partial+`]`)
+			agy.Probe(t.Context())
+			if !agy.ObservedFamily(tc.family) {
+				t.Fatalf("%s unobserved after a partial probe omitting it", tc.family)
+			}
+			if obs := agy.ObservationForFamily(tc.family, time.Now()); !obs.Known || obs.Detected {
+				t.Fatalf("%s = %+v, want Known and not Detected", tc.family, obs)
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
+func TestAgyHarnessPublishesBothFamiliesWithoutMixedCache(t *testing.T) {
+	root, home, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	var buckets []string
+	for _, id := range []string{"gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"} {
+		buckets = append(buckets, `{"id":"`+id+`","remaining_fraction":0.5,"reset_time":"`+future+`"}`)
+	}
+	writeFakeAgyCLI(t, bin, "["+strings.Join(buckets, ",")+"]")
+	layout, err := config.ResolveLayout(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{RepoRoot: root, Usage: config.DefaultUsage(), Worker: config.Worker{Harnesses: []string{config.WorkerHarnessAgy}}}
+	cfg.Antigravity.PublishMixedCache = false
+	if !NewAgyUsage(cfg, nil).Probe(t.Context()) {
+		t.Fatal("probe was not readable")
+	}
+	snapshot, err := usage.ReadSnapshot(filepath.Dir(layout.UsageSnapshotPath), time.Now())
+	if err != nil || snapshot.Antigravity == nil || len(snapshot.Antigravity.Buckets) != int(usage.AgyBucketCount) {
+		t.Fatalf("agy harness cache extension = %+v, read error = %v", snapshot.Antigravity, err)
+	}
 }

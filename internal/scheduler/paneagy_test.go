@@ -27,7 +27,7 @@ func TestPiWorkerBindingsGateSpawnAndRevive(t *testing.T) {
 			t.Setenv("HOME", home)
 			const body = `
 [worker]
-harness = 'agy'
+harness = 'pi'
 command = ['pi', '/build {bead}']
 research_command = ['/opt/bin/pi', '/research {bead}']
 wrapper = ['wrap']
