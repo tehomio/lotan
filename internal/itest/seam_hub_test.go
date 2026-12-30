@@ -993,6 +993,7 @@ func jsonObjects(v any, key string) []map[string]any {
 // refused.
 func TestITHub04QuestionsDigestsBench(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=lotan-3ou1
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-04",
 		Boundary: "hub",

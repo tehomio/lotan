@@ -29,8 +29,15 @@ import (
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/bench"
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/itest"
+	"github.com/tehomio/lotan/internal/journal"
+	"github.com/tehomio/lotan/internal/subagent"
 	"github.com/tehomio/lotan/internal/testutil"
+	"github.com/tehomio/lotan/internal/usage"
+	"github.com/tehomio/lotan/internal/usagewriter"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 // Fixtures under testdata/conductor/.
@@ -2823,5 +2830,484 @@ func condSpecCheck(t *testing.T, ctx context.Context, e *Env) {
 	put(".agents/lotan.toml", "[worker]\nacceptance_command = [\"pi\", \"--model\", \"x\"]\n")
 	if res := lotan(2, "config"); !strings.Contains(res.Stderr, "worker.acceptance_command") || !strings.Contains(res.Stderr, "local layer") {
 		t.Errorf("config with a committed [worker] acceptance_command stderr = %q, want a refusal naming it and the local layer", res.Stderr)
+	}
+}
+
+// ---- IT-COND-12 --------------------------------------------------------------
+
+const condAgyAdapterTOML = `[roles]
+build-orchestrator = "author"
+lotan-research = "author"
+workflow-mechanic = "author"
+release-mechanic = "author"
+hygiene-reviewer = "review"
+
+[persona.pi.build-orchestrator]
+[persona.pi.lotan-research]
+[persona.pi.workflow-mechanic]
+[persona.pi.release-mechanic]
+[persona.pi.hygiene-reviewer]
+excludeTools = "edit,write,bash"
+`
+
+const condAgyTiersTOML = `default_provider = "agy-gemini"
+
+[tiers.frontier.agy-gemini]
+model = "itest-gemini-frontier"
+effort = "high"
+
+[tiers.frontier.anthropic]
+model = "itest-anthropic-frontier"
+effort = "high"
+
+[tiers.capable.agy-gemini]
+model = "itest-gemini-capable"
+effort = "medium"
+
+[tiers.capable.anthropic]
+model = "itest-anthropic-capable"
+effort = "medium"
+
+[tiers.efficient.agy-gemini]
+model = "itest-gemini-efficient"
+effort = "low"
+
+[tiers.efficient.anthropic]
+model = "itest-anthropic-efficient"
+effort = "low"
+
+[personas.build-orchestrator]
+tier = "capable"
+effort = "medium"
+[personas.lotan-research]
+tier = "frontier"
+effort = "high"
+[personas.hygiene-reviewer]
+tier = "capable"
+effort = "medium"
+[personas.workflow-mechanic]
+tier = "efficient"
+[personas.release-mechanic]
+tier = "efficient"
+`
+
+const condAgyFamiliesTiersTOML = `default_family = "gemini"
+
+[tiers.frontier.gemini]
+model = "itest-gemini-frontier"
+effort = "high"
+
+[tiers.frontier.claude]
+model = "itest-claude-frontier"
+effort = "high"
+
+[tiers.capable.gemini]
+model = "itest-gemini-capable"
+effort = "medium"
+
+[tiers.capable.claude]
+model = "itest-claude-capable"
+effort = "medium"
+
+[tiers.efficient.gemini]
+model = "itest-gemini-efficient"
+effort = "low"
+
+[tiers.efficient.claude]
+model = "itest-claude-efficient"
+effort = "low"
+
+[research.gemini]
+model = "itest-gemini-frontier"
+effort = "high"
+
+[research.claude]
+model = "itest-claude-frontier"
+effort = "high"
+`
+
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#Operator worker inspection and interactive steering via lotan attach --run
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+func TestITCondMultiHarnessACPAndSteering(t *testing.T) {
+	t.Parallel()
+	// itaudit:drift-reviewed=lotan-3ou1
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-COND-12",
+		Boundary: "conductor",
+		SpecRefs: []string{
+			"openspec/specs/lotan/worker/execution/spec.md#Multi-harness worker execution",
+		},
+		Invariant: "wiring:multi-harness-acp-steering-and-watchdog",
+	})
+
+	// 1. Configure a multi-harness world (harnesses = ["agy", "pi"]) with stall
+	// watchdog enabled, Build + Research profiles, and the agy usage shim.
+	researchBead := condBead("res-1", "Research spec on agy ACP", "task", "")
+	researchBead.Labels = []string{"needs-spec"}
+	w := newCondWorld(t, ctx, condOpts{
+		beads: []BdBead{
+			condBead("acp-1", "Exercise ACP steering and watchdog", "task", ""),
+			researchBead,
+			condBead("pi-1", "Fail over dynamically to pi when agy-gemini halts", "task", ""),
+		},
+		worker: `harnesses = ["agy", "pi"]
+command = ["agy", "acp", "--process-per-session", "--model", "{model}", "--effort", "{effort}"]
+research_command = ["agy", "acp", "--process-per-session", "--model", "{model}", "--effort", "{effort}"]
+
+[worker.profiles.agy]
+command = ["agy", "acp", "--process-per-session", "--model", "{model}", "--effort", "{effort}"]
+research_command = ["agy", "acp", "--process-per-session", "--model", "{model}", "--effort", "{effort}"]
+
+[worker.profiles.pi]
+command = ["pi", "--mode", "rpc", "--model", "{model}"]
+research_command = ["pi", "--mode", "rpc", "--model", "{model}"]`,
+		extra: `[scheduler]
+max_panes = 2
+
+[antigravity]
+claude_review_order = ["agy", "pi"]
+
+[usage]
+auth_keys = ["agy-gemini", "anthropic"]
+provider_weights = { agy-gemini = 1, anthropic = 1 }
+
+[stall]
+enabled = true
+grace_seconds = 1
+settle_seconds = 0.05
+`,
+	})
+	coreAdapters := filepath.Join(w.Home, ".lotan", "user-assets", ".lotan", "adapters")
+	writeFile(t, filepath.Join(coreAdapters, "adapter.toml"), condAgyAdapterTOML, 0o644)
+	writeFile(t, filepath.Join(coreAdapters, "tiers.toml"), condAgyTiersTOML, 0o644)
+	writeFile(t, filepath.Join(coreAdapters, "agy-tiers.toml"), condAgyFamiliesTiersTOML, 0o644)
+
+	resetAt := time.Now().Add(time.Hour)
+	w.InstallShim("agy", &AgyState{
+		UsageJSON: agyUsageEnvelope(0.90, 0.95, 0.90, 0.95, resetAt),
+		Reply:     "working on ACP seam",
+		// The brief starts a turn agy never ends on its own, so the ACP
+		// worker stays live for the queued steer and the stall check below.
+		HoldOn: "focus on the ACP seam",
+	})
+
+	// 2. Spawn both an agy ACP Build pane (acp-1) and an agy ACP Research pane
+	// (res-1), wait for their live worker-acp.json markers, then verify
+	// `lotan brief --run`, `lotan attach --run`, and `lotan attach --run --steer`
+	// deliver 0600 steer-*.json files over ACP.
+	w.must(t, 0, "drain", "add", "acp-1")
+	schedJournal := filepath.Join(w.StateDir, "runs", config.SchedulerRunID, "journal.jsonl")
+	if _, err := journal.Append(schedJournal, journal.Entry{
+		Run:   config.SchedulerRunID,
+		Event: events.ResearchRequested,
+		Actor: events.ActorHuman,
+		Data: map[string]any{
+			events.ResearchBeadKey:        "res-1",
+			events.ResearchTitleKey:       "Research spec on agy ACP",
+			events.ResearchRequestedByKey: "itest",
+		},
+	}, nil); err != nil {
+		t.Fatalf("append research.requested: %v", err)
+	}
+	w.must(t, 0, "tick")
+	w.must(t, 0, "tick")
+	WaitFor(t, condTickTimeout, "acp-1 and res-1 worker.started", func() bool {
+		return condCount(w.journal(t, "acp-1"), "worker.started") == 1 &&
+			condCount(w.journal(t, "res-1"), "worker.started") == 1
+	})
+	started, ok := condFind(w.journal(t, "acp-1"), "worker.started")
+	if !ok {
+		t.Fatal("missing worker.started for acp-1")
+	}
+	workerPID := int(started.Data["pid"].(float64))
+	spawned, ok := condFind(w.journal(t, "acp-1"), "run.spawned")
+	if !ok {
+		t.Fatal("missing run.spawned for acp-1")
+	}
+	spawnToken := condStr(spawned, "spawn")
+	runDir := filepath.Join(w.StateDir, "runs", "acp-1")
+
+	resSpawned, ok := condFind(w.journal(t, "res-1"), "run.spawned")
+	if !ok || condStr(resSpawned, "provider") != "agy-gemini" {
+		t.Fatalf("res-1 run.spawned = %+v, want provider agy-gemini", resSpawned)
+	}
+	resRunDir := filepath.Join(w.StateDir, "runs", "res-1")
+	WaitFor(t, condTickTimeout, "res-1 research worker-acp.json with frontier model", func() bool {
+		m, err := worker.ReadACPMarker(resRunDir)
+		return err == nil && m.Spawn == condStr(resSpawned, "spawn") && m.Harness == "agy" && m.Model == "itest-gemini-frontier"
+	})
+
+	// The live `lotan worker --harness agy` marks its own ACP session.
+	WaitFor(t, condTickTimeout, "acp-1 worker-acp.json from the live worker", func() bool {
+		m, err := worker.ReadACPMarker(runDir)
+		return err == nil && m.Spawn == spawnToken && m.Harness == "agy" && m.PID > 0
+	})
+	// Report a worker phase after run.spawned so WorkerStarted is true even if
+	// worker.started raced ahead of run.spawned on the headless pane.
+	w.must(t, 0, "report", "--run", "acp-1", "--phase", "working")
+
+	// The brief starts a turn: the agent's reply streams into the worker's
+	// own worker-stream.jsonl and heartbeat, which `lotan attach --run` shows.
+	w.must(t, 0, "brief", "--run", "acp-1", "focus on the ACP seam")
+	WaitFor(t, condTickTimeout, "acp-1 heartbeat and streamed reply from the live worker", func() bool {
+		hb, err := worker.ReadACPHeartbeat(runDir)
+		if err != nil || hb.Spawn != spawnToken || hb.EventSeq == 0 {
+			return false
+		}
+		stream, err := os.ReadFile(worker.ACPStreamPath(runDir))
+		return err == nil && strings.Contains(string(stream), "working on ACP seam")
+	})
+	viewRes := w.must(t, 0, "attach", "--run", "acp-1")
+	if !strings.Contains(viewRes.Stdout, "working on ACP seam") {
+		t.Errorf("lotan attach --run stdout = %q, want the worker-streamed reply", viewRes.Stdout)
+	}
+	w.must(t, 0, "attach", "--run", "acp-1", "--steer", "operator nudge")
+
+	// The live `lotan worker --harness agy` ACP runner claims both 0600
+	// steer-*.json files and steers them into its ACP session: the brief
+	// starts a turn (a session/prompt agy holds open) and the operator's
+	// steer queues behind it; each delivery is recorded in
+	// worker-stream.jsonl.
+	WaitFor(t, condTickTimeout, "brief and attach --steer delivered over ACP", func() bool {
+		var st AgyState
+		w.ReadShimState("agy", &st)
+		prompted := slices.ContainsFunc(st.Commands, func(c AgyCommand) bool {
+			return c.Method == "session/prompt" && c.Text == "focus on the ACP seam"
+		})
+		stream, err := os.ReadFile(worker.ACPStreamPath(runDir))
+		if err != nil || !prompted {
+			return false
+		}
+		var kinds []string
+		for line := range strings.SplitSeq(strings.TrimSpace(string(stream)), "\n") {
+			var rec worker.ACPStreamRecord
+			if json.Unmarshal([]byte(line), &rec) == nil && rec.Kind == "steer" {
+				kinds = append(kinds, rec.SteerKind+":"+rec.Text)
+			}
+		}
+		return slices.Contains(kinds, "brief:focus on the ACP seam") && slices.Contains(kinds, "operator:operator nudge")
+	})
+	if worker.HasPendingSteerFiles(runDir) {
+		t.Errorf("steer files still pending in %s after ACP delivery", runDir)
+	}
+
+	// 3. Heartbeat-backed stall confirmation & watchdog check (zero DumpScreen):
+	// poison acp-1's headless pane log path with a directory so any
+	// Mux.DumpScreen call on that pane fails with EISDIR and surfaces in
+	// tick.Errors. The held turn leaves the live worker silent, so its own
+	// worker-heartbeat.json stops advancing; once it is older than
+	// stall.grace_seconds, phase 7 confirms run.stalled from
+	// worker-heartbeat.json without calling DumpScreen, phase 8.6 ends the
+	// unresponsive pane and journals run.respawned (by "watchdog"), then the
+	// next tick revives it with a fresh spawn token, and closing acp-1
+	// cleanly reaps the run.
+	acpPaneID := condStr(spawned, "pane_id")
+	if acpPaneID == "" {
+		t.Fatalf("acp-1 run.spawned missing pane_id: %+v", spawned)
+	}
+	acpLogPath := filepath.Join(w.StateDir, "headless", "logs", acpPaneID+".log")
+	_ = os.Remove(acpLogPath)
+	if err := os.MkdirAll(acpLogPath, 0o700); err != nil {
+		t.Fatalf("poison headless log path %s: %v", acpLogPath, err)
+	}
+	WaitFor(t, condTickTimeout, "heartbeat stall and watchdog respawn of acp-1 without DumpScreen", func() bool {
+		tickRes := w.must(t, 0, "--json", "tick")
+		var tick condTick
+		if err := json.Unmarshal([]byte(tickRes.Stdout), &tick); err != nil {
+			t.Fatalf("decode tick JSON %q: %v", tickRes.Stdout, err)
+		}
+		if len(tick.Errors) != 0 {
+			t.Fatalf("tick reported errors (possible DumpScreen call on poisoned log): %v", tick.Errors)
+		}
+		return condCount(w.journal(t, "acp-1"), "run.respawned") == 1
+	})
+	evs := w.journal(t, "acp-1")
+	if _, ok := condFind(evs, "run.stalled"); !ok {
+		t.Fatalf("expected run.stalled from heartbeat stall check, journal = %v", condNames(evs))
+	}
+	respawned, ok := condFind(evs, "run.respawned")
+	if !ok || condStr(respawned, "by") != "watchdog" {
+		t.Fatalf("after stale heartbeat, journal = %v, want run.respawned by watchdog", condNames(evs))
+	}
+	WaitFor(t, condTickTimeout, "replaced worker pane to exit", func() bool {
+		return !groupAlive(workerPID)
+	})
+
+	// Next tick reconciles the ended pane and revives with a fresh spawn token.
+	w.must(t, 0, "tick")
+	WaitFor(t, condTickTimeout, "acp-1 revived worker.started", func() bool {
+		return condCount(w.journal(t, "acp-1"), "worker.started") == 2
+	})
+	evs = w.journal(t, "acp-1")
+	revived, ok := condFind(evs, "run.revived")
+	if !ok || condStr(revived, "spawn") == spawnToken {
+		t.Fatalf("expected run.revived with fresh spawn token (old=%q), journal=%v", spawnToken, condNames(evs))
+	}
+
+	// Close acp-1 and verify clean reap and archive (research run res-1 stays
+	// live until its worker exits, per scheduler completion rules).
+	UpdateShimState(w.Env, "bd", func(st *BdState) {
+		for i := range st.Beads {
+			if st.Beads[i].ID == "acp-1" {
+				st.Beads[i].Status = beads.StatusClosed
+			}
+		}
+	})
+	reapOut := w.must(t, 0, "tick").Stdout
+	if !strings.Contains(reapOut, "bead-closed") || !strings.Contains(reapOut, "archived") {
+		t.Fatalf("after closing acp-1, tick output = %q, want bead-closed and archived", reapOut)
+	}
+	if _, err := os.Stat(runDir); !os.IsNotExist(err) {
+		t.Errorf("run dir %s still exists after clean reap (err=%v)", runDir, err)
+	}
+
+	// 4. Dynamic pi failover when agy-gemini halts: push gemini-5h to 95% used
+	// (0.05 remaining), publish a fresh anthropic snapshot (10% used) while
+	// holding the usage-writer lease so `lotan loop` acts as a follower for
+	// anthropic while still polling `agy usage --json`, drain pi-1, and run a
+	// conductor tick (`lotan loop --no-reload --max-ticks 1`). The scheduler
+	// must select anthropic -> pi and spawn a live pi pane.
+	lotanHome := filepath.Join(w.Home, ".lotan")
+	if err := os.Chmod(lotanHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	piAgentDir := filepath.Join(w.Home, ".pi", "agent")
+	writeFile(t, filepath.Join(piAgentDir, "auth.json"),
+		`{"anthropic":{"type":"oauth","access":"itest-tok","refresh":"itest-ref","expires":9999999999999}}`+"\n", 0o600)
+	rots, err := usage.ResolveRotations(ctx, w.Repo, usage.NewStockPolicy(piAgentDir))
+	if err != nil {
+		t.Fatalf("ResolveRotations: %v", err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	snap := usage.Snapshot{PublishedAt: now, FreshFor: 10 * time.Minute}
+	for _, rot := range rots {
+		ro := usage.RotationObservation{Provider: rot.Provider, Members: make([]usage.Observation, 0, len(rot.Members))}
+		for _, m := range rot.Members {
+			ro.Members = append(ro.Members, usage.Observation{
+				Member: m,
+				Status: usage.StatusFresh,
+				Sample: &usage.Sample{
+					FiveHour:   usage.Window{Present: true, Utilization: 10, ResetsAt: resetAt.UTC()},
+					SevenDay:   usage.Window{Present: true, Utilization: 10, ResetsAt: resetAt.UTC()},
+					ObservedAt: now,
+				},
+			})
+		}
+		snap.Rotations = append(snap.Rotations, ro)
+	}
+	rawSnap, err := usage.EncodeSnapshot(snap, now)
+	if err != nil {
+		t.Fatalf("EncodeSnapshot: %v", err)
+	}
+	writeFile(t, filepath.Join(lotanHome, usage.SnapshotFileName), string(rawSnap), 0o600)
+	lockFile, err := os.OpenFile(filepath.Join(lotanHome, usagewriter.LockFileName), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("open usage.lock: %v", err)
+	}
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = lockFile.Close()
+		t.Fatalf("flock usage.lock: %v", err)
+	}
+	t.Cleanup(func() { _ = lockFile.Close() })
+
+	UpdateShimState(w.Env, "agy", func(st *AgyState) {
+		st.UsageJSON = agyUsageEnvelope(0.05, 0.95, 0.90, 0.95, resetAt)
+	})
+	w.must(t, 0, "drain", "add", "pi-1")
+	w.must(t, 0, "loop", "--no-reload", "--max-ticks", "1")
+	_ = lockFile.Close()
+	WaitFor(t, condTickTimeout, "pi-1 worker.started on pi harness", func() bool {
+		return condCount(w.journal(t, "pi-1"), "worker.started") == 1
+	})
+	piSpawned, ok := condFind(w.journal(t, "pi-1"), "run.spawned")
+	if !ok || condStr(piSpawned, "provider") != "anthropic" {
+		t.Fatalf("pi-1 run.spawned provider = %q, want anthropic after agy-gemini halt (events=%v)",
+			condStr(piSpawned, "provider"), condNames(w.journal(t, "pi-1")))
+	}
+	WaitFor(t, condTickTimeout, "pi shim invoked for pi-1 pane", func() bool {
+		var piSt PiState
+		w.ReadShimState("pi", &piSt)
+		return slices.ContainsFunc(piSt.Calls, func(c ShimCall) bool {
+			return slices.Contains(c.Args, "--mode") && slices.Contains(c.Args, "rpc")
+		})
+	})
+
+	// 5. `lotan subagent run` cross-family failover under both
+	// claude_review_order orders (["agy", "pi"] and ["pi", "agy"]) plus
+	// agy-gemini degradation when both Claude backends return 429.
+	runSubagentJSON := func(prompt string) subagent.Result {
+		t.Helper()
+		res := w.must(t, 0, "--json", "subagent", "run",
+			"--persona", "hygiene-reviewer",
+			"--prompt", prompt,
+			"--parent-family", "gemini",
+		)
+		var out subagent.Result
+		if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+			t.Fatalf("decode subagent run JSON %q: %v", res.Stdout, err)
+		}
+		return out
+	}
+
+	// 5a. claude_review_order = ["agy", "pi"]: agy claude 429 -> fails over to pi-anthropic.
+	UpdateShimState(w.Env, "agy", func(st *AgyState) {
+		st.Fail429Families = []string{"claude"}
+		st.Reply = "agy-reply"
+	})
+	UpdateShimState(w.Env, "pi", func(st *PiState) {
+		st.PromptFail429 = false
+		st.Reply = "pi-review-ok"
+	})
+	r1 := runSubagentJSON("check diff order agy-pi")
+	if r1.Backend != subagent.BackendPiAnthropic || r1.ResolvedFamily != subagent.FamilyClaude || !r1.CrossFamily || r1.Degraded || r1.Output != "pi-review-ok" {
+		t.Errorf("subagent order [agy,pi] with agy 429 = %+v, want pi-anthropic cross-family non-degraded", r1)
+	}
+	if len(r1.Attempts) != 2 || r1.Attempts[0].Backend != subagent.BackendAgy3P || r1.Attempts[1].Backend != subagent.BackendPiAnthropic {
+		t.Errorf("subagent order [agy,pi] attempts = %+v, want [agy-3p, pi-anthropic]", r1.Attempts)
+	}
+	var agyAfter1 AgyState
+	w.ReadShimState("agy", &agyAfter1)
+	if !slices.ContainsFunc(agyAfter1.SubagentCalls, func(c AgySubagentCall) bool {
+		return c.Prompt == "check diff order agy-pi" && !slices.Contains(c.Args, "-p")
+	}) {
+		t.Errorf("agyShim did not record stdin prompt without -p: %+v", agyAfter1.SubagentCalls)
+	}
+
+	// 5b. Switch claude_review_order to ["pi", "agy"]: pi 429 -> fails over to agy-3p.
+	cfgPath := filepath.Join(w.Home, ".lotan", "conductor.toml")
+	rawCfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedCfg := strings.Replace(string(rawCfg), `claude_review_order = ["agy", "pi"]`, `claude_review_order = ["pi", "agy"]`, 1)
+	writeFile(t, cfgPath, updatedCfg, 0o600)
+
+	UpdateShimState(w.Env, "agy", func(st *AgyState) {
+		st.Fail429Families = nil
+		st.Reply = "agy-claude-ok"
+	})
+	UpdateShimState(w.Env, "pi", func(st *PiState) {
+		st.PromptFail429 = true
+	})
+	r2 := runSubagentJSON("check diff order pi-agy")
+	if r2.Backend != subagent.BackendAgy3P || r2.ResolvedFamily != subagent.FamilyClaude || !r2.CrossFamily || r2.Degraded || r2.Output != "agy-claude-ok" {
+		t.Errorf("subagent order [pi,agy] with pi 429 = %+v, want agy-3p cross-family non-degraded", r2)
+	}
+	if len(r2.Attempts) != 2 || r2.Attempts[0].Backend != subagent.BackendPiAnthropic || r2.Attempts[1].Backend != subagent.BackendAgy3P {
+		t.Errorf("subagent order [pi,agy] attempts = %+v, want [pi-anthropic, agy-3p]", r2.Attempts)
+	}
+
+	// 5c. Both Claude backends 429 -> degrades to same-family agy-gemini.
+	UpdateShimState(w.Env, "agy", func(st *AgyState) {
+		st.Fail429Families = []string{"claude"}
+		st.Reply = "agy-gemini-degraded"
+	})
+	r3 := runSubagentJSON("check diff degraded gemini")
+	if r3.Backend != subagent.BackendAgyGemini || r3.ResolvedFamily != subagent.FamilyGemini || r3.CrossFamily || !r3.Degraded || r3.Output != "agy-gemini-degraded" {
+		t.Errorf("subagent degraded gemini = %+v, want agy-gemini cross_family=false degraded=true", r3)
+	}
+	if len(r3.Attempts) != 3 || r3.Attempts[2].Backend != subagent.BackendAgyGemini {
+		t.Errorf("subagent degraded attempts = %+v, want 3 attempts ending with agy-gemini", r3.Attempts)
 	}
 }

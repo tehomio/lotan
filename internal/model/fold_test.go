@@ -1245,8 +1245,9 @@ func TestAdoptionInheritsEveryFieldASpawnOrAReviveResets(t *testing.T) {
 		{"WorkerStarted", func(s RunState) any { return s.WorkerStarted }, true, false,
 			"a fresh wrapper has not spoken yet; an adopted one may already have"},
 		{"WorkerPID", func(s RunState) any { return int64OrNil(s.WorkerPID) }, int64(42), nil,
-			"a fresh process has reported no pid; an adoption keeps whatever pid its " +
-				"inherited wrapper last reported, which is the pid a terminate call needs"},
+			"a fresh process has reported no pid; an adoption of the same wrapper keeps " +
+				"the pid it last reported, which is the pid a terminate call needs (a different " +
+				"wrapper's adoption drops it)"},
 		{"ExitCode", func(s RunState) any { return int64OrNil(s.ExitCode) }, int64(129), nil,
 			"an adoption genuinely inherits a wrapper that may already have exited"},
 		{"Failure", func(s RunState) any { return s.Failure }, "agent died", "",
@@ -2111,5 +2112,30 @@ func TestWorktreeReadyFoldsBaseRefAndTargetBranch(t *testing.T) {
 	})
 	if old.Worktree != "/wt/a1" || old.BaseRef != "" || old.TargetBranch != "" {
 		t.Errorf("old event folded to %+v", old)
+	}
+}
+
+// A lost run's pid belongs to the wrapper it had: adopting a pane that wears a
+// different token (or none this journal launched into) must not inherit it, or
+// a liveness probe of the dead predecessor reads the live adopted pane as crashed.
+func TestAdoptingADifferentWrapperDropsTheLostPredecessorsPID(t *testing.T) {
+	for name, adopt := range map[string]d{
+		"a pane this journal never launched into": {"pane_id": "terminal_99"},
+		"a pane wearing another launched token":   {"pane_id": "terminal_12"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := Replay("tevel-a1", []events.Event{
+				evt(events.RunClaimed, d{"bead": "tevel-a1"}),
+				evt(events.RunSpawned, d{"pane_id": "terminal_12", "spawn": "wrapper0"}),
+				evt(events.RunLost, d{"reason": "pane gone"}),
+				evt(events.RunRevived, d{"pane_id": "terminal_11", "spawn": "wrapper1"}),
+				workerEvt(events.WorkerStarted, d{"pid": 42, "spawn": "wrapper1"}),
+				evt(events.RunLost, d{"reason": "pane gone"}),
+				evt(events.RunAdopted, adopt),
+			})
+			if state.WorkerPID != nil {
+				t.Errorf("worker_pid = %d, want it dropped: it was wrapper1's, not the adopted pane's", *state.WorkerPID)
+			}
+		})
 	}
 }

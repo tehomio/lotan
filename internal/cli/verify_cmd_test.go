@@ -1004,6 +1004,34 @@ func TestVerifyChecksPiSettingsActivation(t *testing.T) {
 		}
 	})
 
+	t.Run("agy auth_keys providers are not required in the Pi settings", func(t *testing.T) {
+		repo := piSettingsRepo(t)
+		if _, err := activation.Activate(repo, "claude"); err != nil {
+			t.Fatal(err)
+		}
+		agyLadder := "default_family = \"gemini\"\n"
+		for _, tier := range []string{"frontier", "capable", "efficient"} {
+			agyLadder += "[tiers." + tier + ".gemini]\nmodel = \"g-" + tier + "\"\neffort = \"high\"\n[tiers." + tier + ".claude]\nmodel = \"c-" + tier + "\"\neffort = \"high\"\n"
+		}
+		for _, persona := range []string{"build-orchestrator", "release-mechanic", "workflow-mechanic"} {
+			agyLadder += "[personas." + persona + ".gemini]\nmodel = \"g-" + persona + "\"\neffort = \"high\"\n[personas." + persona + ".claude]\nmodel = \"c-" + persona + "\"\neffort = \"high\"\n"
+		}
+		writeStatusTiersFile(t, repo, ".lotan/adapters/agy-tiers.toml", agyLadder)
+		mirrorCoreToUserCore(t, repo)
+		localConfig := filepath.Join(t.TempDir(), "local.toml")
+		body := "[worker]\nharnesses = [\"agy\", \"pi\"]\n" +
+			"[worker.profiles.agy]\ncommand = [\"agy\", \"acp\", \"--model\", \"{model}\", \"{grants}\"]\n" +
+			"[worker.profiles.pi]\ncommand = [\"pi\", \"--model\", \"{model}\", \"{grants}\"]\n" +
+			"[usage]\nauth_keys = [\"agy-gemini\", \"anthropic\"]\n"
+		if err := os.WriteFile(localConfig, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(config.ConfigPathEnv, localConfig)
+		if _, got := piSettingsFindings(t, repo); len(got) != 0 {
+			t.Errorf("findings = %+v, want none", got)
+		}
+	})
+
 	t.Run("a non-Pi harness is not checked", func(t *testing.T) {
 		repo := piSettingsRepo(t)
 		localConfig := filepath.Join(t.TempDir(), "local.toml")

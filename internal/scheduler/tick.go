@@ -337,6 +337,19 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 		return TickReport{}, err
 	}
 
+	// Phase 8.6 (worker health): after the spawn budgets, which it never
+	// overlaps (a run either crashed or went unresponsive, or sat silent for a
+	// whole budget), on a re-read board for the verdict the phase above wrote.
+	// Same placement rule: before the snapshot re-read below, so dead workers
+	// and reap see any pane this phase released. See workerhealth.go.
+	_, owned, err = s.boards(fleet)
+	if err != nil {
+		return TickReport{}, err
+	}
+	if err := s.checkWorkerHealth(owned, snapshot, p.tabs, homePaneID, &report); err != nil {
+		return TickReport{}, err
+	}
+
 	// A THIRD reading, freshening what the phases above changed. NOT
 	// pinned by a test, and honestly so: phases 1-8 mostly ADD panes
 	// (revive respawns a lost run, the placer creates the tab and, on

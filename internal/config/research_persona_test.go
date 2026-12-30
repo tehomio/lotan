@@ -37,6 +37,7 @@ func TestResearchPersonaInvalidRefusedNamingKeyAndLayer(t *testing.T) {
 // it, not usage.auth_keys.
 //
 // @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Fleet providers are bound by the tier ladder
+// @spec-drift-reviewed: lotan-3ou1
 func TestRetiredAntigravityGeminiAuthKeyIsRefusedWithMigration(t *testing.T) {
 	isolateEnv(t)
 	body := "[usage]\nauth_key = \"antigravity-gemini\"\n"

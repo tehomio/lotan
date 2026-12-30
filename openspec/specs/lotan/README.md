@@ -31,7 +31,7 @@ deltas and rationale, see `openspec/changes/archive/`.
 - **Specs:** `cli/core/spec.md`, `cli/drains/spec.md`, `cli/supervisor/spec.md`, `cli/release/spec.md`, `cli/suites/spec.md`
 - **Owns:** the `lotan` command-line surface across core lifecycle (`init`, `verify`, `activate`, `config`, `status`), drains/daemons/services (`drain`, `pause`, `service`, `up`/`down`, `loop`, `import`), supervisor/hub commands, release/update/rollback/defects/devops/disk commands, and authoring/standards/spec/bench/tiers/fallback suites.
 - **Public surfaces:** subcommands, flags, exit codes (`0`/`1`/`2`), text output, and `lotan.*/v1` JSON schemas.
-- **Code paths:** `cmd/lotan/`, `internal/cli/`, `internal/worktreesweep/`, `internal/drainstatus/`, `internal/drainctl/`, `internal/repos/`, `internal/service/`, `internal/supervisor/`, `.agents/docs/reference/scheduler-cli.md`
+- **Code paths:** `cmd/lotan/`, `internal/cli/`, `internal/subagent/`, `internal/worktreesweep/`, `internal/drainstatus/`, `internal/drainctl/`, `internal/repos/`, `internal/service/`, `internal/supervisor/`, `.agents/docs/reference/scheduler-cli.md`
 
 ### `lotan/configuration`
 - **Specs:** `configuration/core-and-layers/spec.md`, `configuration/lifecycle/spec.md`, `configuration/supervisor-and-server/spec.md`, `configuration/tiers-and-usage/spec.md`
@@ -67,7 +67,7 @@ deltas and rationale, see `openspec/changes/archive/`.
 - **Specs:** `observability/tracing/spec.md`, `observability/metrics-and-logs/spec.md`, `observability/telemetry-config/spec.md`, `observability/harness-extension/spec.md`
 - **Owns:** OpenTelemetry spans, metrics, correlated logs, redaction, user telemetry configuration (`otlp.env`, disabled-mode local JSONL log), workflow position reporting, and the Lotan harness telemetry extension.
 - **Public surfaces:** `lotan.*` span/metric/attribute names, `lotan report --phase`, `$XDG_CONFIG_HOME/lotan/otlp.env`, `LOTAN_TELEMETRY_*` keys, and OTLP export contracts.
-- **Code paths:** `internal/telemetry/`, `internal/sessiontrace/`, `internal/journalotel/`, `internal/events/vocabulary.go`, `.lotan/harness/`
+- **Code paths:** `internal/telemetry/`, `internal/sessiontrace/`, `internal/journalotel/`, `internal/audit/`, `internal/events/vocabulary.go`, `.lotan/harness/`
 
 ### `lotan/payload`
 - **Specs:** `payload/install-and-rendering/spec.md`, `payload/bundled-suites/spec.md`
@@ -109,7 +109,7 @@ deltas and rationale, see `openspec/changes/archive/`.
 - **Specs:** `worker/multiplexer/spec.md`, `worker/execution/spec.md`, `worker/isolation/spec.md`
 - **Owns:** backend-neutral multiplexer pane contract (`zellij`, `herdr`, `herdr-core`, `tmux`, `headless`), Research and Build worker launch, model/effort/provider selection, sync/parking lifecycles, environment scrubbing, OS sandbox confinement (`bwrap`/Seatbelt/`pasta`), and process-group/Git isolation.
 - **Public surfaces:** worker wrapper invocation, prompt/brief and report protocol, `[multiplexer]`/`[worker]`/`[sandbox]` behavior, and sandbox confinement guarantees.
-- **Code paths:** `internal/worker/`, `internal/prompts/`, `internal/multiplexer/`, `internal/zellij/`, `internal/herdr/`, `internal/herdrcore/`, `internal/herdrapp/`, `internal/sandbox/`
+- **Code paths:** `internal/worker/`, `internal/watchdog/`, `internal/prompts/`, `internal/multiplexer/`, `internal/zellij/`, `internal/herdr/`, `internal/herdrcore/`, `internal/herdrapp/`, `internal/sandbox/`
 
 ## Not in This Realm
 

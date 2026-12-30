@@ -1258,9 +1258,32 @@ func TestWorkerSandboxSpecForwardsHostPortsAndLoopbackTracker(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sb := config.Sandbox{Backend: "bwrap", Network: "isolated", AllowHostPorts: []int{4318, 5432}}
-			spec := workerSandboxSpec(config.Config{RepoRoot: t.TempDir(), Tracker: tc.tracker}, sb)
+			spec := workerSandboxSpec(config.Config{RepoRoot: t.TempDir(), Tracker: tc.tracker}, "", sb)
 			if spec.TrackerHostPort != tc.want || !slices.Equal(spec.AllowHostPorts, []int{4318, 5432}) {
 				t.Fatalf("TrackerHostPort = %d, AllowHostPorts = %v; want %d, [4318 5432]", spec.TrackerHostPort, spec.AllowHostPorts, tc.want)
+			}
+		})
+	}
+}
+
+func TestWorkerSandboxSpecAgyAllowPiFailover(t *testing.T) {
+	sb := config.Sandbox{Backend: "bwrap", Network: "full"}
+	for _, tc := range []struct {
+		name  string
+		order []string
+		want  bool
+	}{
+		{"agy with pi failover", []string{"agy", "pi"}, true},
+		{"agy without pi failover", []string{"agy"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{
+				RepoRoot:    t.TempDir(),
+				Antigravity: config.Antigravity{ClaudeReviewOrder: tc.order},
+			}
+			spec := workerSandboxSpec(cfg, config.WorkerHarnessAgy, sb)
+			if spec.AllowPiFailover != tc.want {
+				t.Fatalf("AllowPiFailover = %v, want %v", spec.AllowPiFailover, tc.want)
 			}
 		})
 	}
@@ -1295,6 +1318,72 @@ func TestWorkerCommandPassesHubLeaseIDFromLatestClaim(t *testing.T) {
 			got := workerTelemetryRunCommand(t, tc.seeds, "ab12cd34", "").HubLeaseID
 			if got != tc.want {
 				t.Errorf("worker.Config.HubLeaseID = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestWorkerHarnessAndOneshotFlags pins --harness (one of [worker] harnesses,
+// defaulting to the first, and the ACP session factory handed over with it)
+// and --oneshot (an agy ACP session with no --run journal).
+//
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Multi-harness worker execution
+// @spec-drift-reviewed: lotan-3ou1
+func TestWorkerHarnessAndOneshotFlags(t *testing.T) {
+	isolateEnvironment(t)
+	repo := t.TempDir()
+	configFile := filepath.Join(t.TempDir(), "scheduler.toml")
+	toml := "[worker]\nharnesses = [\"pi\", \"agy\"]\n\n[worker.profiles.agy]\ncommand = [\"agy\", \"acp\"]\n"
+	if err := os.WriteFile(configFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"--repo", repo, "--state-dir", repo + "-state", "--config", configFile, "worker"}
+	runWith := func(t *testing.T, args ...string) (int, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := run(append(append([]string{}, base...), args...), &stdout, &stderr)
+		return code, stderr.String()
+	}
+
+	t.Run("--harness selects a listed harness and the ACP factory", func(t *testing.T) {
+		captured := stubRunWorker(t, 0)
+		if code, stderr := runWith(t, "--run", "tevel-a1", "--harness", "agy", "--", "agy", "acp", "go"); code != exitOK {
+			t.Fatalf("exit %d, stderr %s", code, stderr)
+		}
+		if captured.Harness != config.WorkerHarnessAgy || captured.NewACPSession == nil || captured.Oneshot {
+			t.Fatalf("Options = harness %q, factory set %v, oneshot %v; want agy, true, false",
+				captured.Harness, captured.NewACPSession != nil, captured.Oneshot)
+		}
+	})
+	t.Run("no --harness runs the first listed harness", func(t *testing.T) {
+		captured := stubRunWorker(t, 0)
+		if code, stderr := runWith(t, "--run", "tevel-a1", "--", "pi", "go"); code != exitOK {
+			t.Fatalf("exit %d, stderr %s", code, stderr)
+		}
+		if captured.Harness != config.WorkerHarnessPi {
+			t.Fatalf("Options.Harness = %q, want pi", captured.Harness)
+		}
+	})
+	t.Run("--oneshot runs agy without a run journal", func(t *testing.T) {
+		captured := stubRunWorker(t, 0)
+		if code, stderr := runWith(t, "--oneshot", "--harness", "agy", "--", "agy", "acp", "merge"); code != exitOK {
+			t.Fatalf("exit %d, stderr %s", code, stderr)
+		}
+		if !captured.Oneshot || captured.Harness != config.WorkerHarnessAgy || captured.JournalFile != "" ||
+			captured.RunID != "" || captured.NewACPSession == nil {
+			t.Fatalf("Options = %+v, want a oneshot agy session with no run or journal", *captured)
+		}
+	})
+	for name, args := range map[string][]string{
+		"an unlisted --harness": {"--run", "tevel-a1", "--harness", "codex", "--", "codex", "go"},
+		"--oneshot off agy":     {"--oneshot", "--", "pi", "go"},
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			previous := runWorker
+			t.Cleanup(func() { runWorker = previous })
+			runWorker = func(worker.Options) int { t.Error("runWorker called"); return 0 }
+			if code, stderr := runWith(t, args...); code != exitError || !strings.Contains(stderr, "worker --") {
+				t.Fatalf("exit %d, stderr %q; want %d naming the flag", code, stderr, exitError)
 			}
 		})
 	}

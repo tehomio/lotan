@@ -24,9 +24,9 @@ The operator uses both. The system depends on these external systems:
 |---|---|---|
 | `bd` and Dolt | Bead tracker and work queue | `internal/beads` (the `bd` CLI), `internal/doltbeads` (SQL) |
 | Git and GitHub | Worktrees, branches, pull requests, CI state, releases | `internal/worktrees`, `internal/forge`, `internal/github`, `internal/update`; on the hub, `internal/hubforge` (REST) and git over HTTPS |
-| Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes, and the LLM harness `lotan supervisor run` drives (Agy by default, or Pi) | `internal/harness`; for the supervisor, `internal/supervisorrun` |
+| Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes, the LLM harness `lotan supervisor run` drives (Agy by default, or Pi), and in-pane subagent backends (`agy`, `pi`) | `internal/harness`, `internal/agyacp` (shared `agy acp` client), `internal/subagent`; for the supervisor, `internal/supervisorrun` |
 | zellij, herdr, herdr-core, tmux | Terminal multiplexers that host panes | `internal/multiplexer` and its adapters |
-| OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink for the CLI and for `lotan-server` (`service.name=lotan-server`) | `internal/telemetry`, `internal/journalotel` |
+| OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink for the CLI and for `lotan-server` (`service.name=lotan-server`) | `internal/telemetry`, `internal/journalotel`, `internal/audit` |
 | HashiCorp Vault | Optional per-lease worker tokens, server-mediated diagnostics and mechanical seeding, deploy pre-flight, and credential rotation | `internal/hubvault`, `internal/hubdeploy`, `internal/hubrotate` |
 | GitHub Actions OIDC | Identity of the CI jobs that claim and report release operator steps; the hub verifies their tokens against GitHub's published JWKS | `internal/hubserver` (`GitHubOIDC`, `JWKSKeySet`) |
 | OpenID Connect provider | Optional identity provider for hub browser sign-in of people in the `viewer`, `operator` and `admin` roles; the hub validates `--oidc-config` at startup and contacts the provider only from its sign-in and callback routes | `internal/oidcrp` (`github.com/coreos/go-oidc/v3`, `golang.org/x/oauth2`) |
@@ -57,11 +57,35 @@ flowchart LR
 |---|---|---|
 | `lotan` conductor | `cmd/lotan` calling `internal/cli` | Reconcile loop for one repository's fleet |
 | `lotan worker` wrapper | `internal/worker`, started by the conductor in each pane | One agent process, its signals, and its resource limits |
-| Agent harness | Command from `[worker]` config | The agent's own session |
+| Agent harness | Command from `[worker]` config, or a `[worker.profiles.<name>]` command | The agent's own session |
 | `lotan-server` hub | `cmd/lotan-server` calling `internal/hubcmd` (`serve`, plus the offline store commands `token mint\|list\|revoke` and `session list\|revoke`) | Client registry, bead dispatch, leases, dashboard, epic closeout, the pure-Go GitHub client when a `[forge]` table or `--forge-*` flags configure one, and, with `--supervisor-config`, hosted supervisor flows |
 
 The conductor never starts the agent directly. It starts the worker wrapper,
 which journals the agent's lifetime and forwards signals.
+
+`[worker] harnesses` is an ordered, local-only list drawn from `pi`,
+`claude`, `codex`, `agy` and `generic`; the scalar `[worker] harness` is an
+alias of its first entry. Every harness after the first needs a local-only
+`[worker.profiles.<name>]` command. The scheduler picks each pane's harness
+(`buildPaneModelOn` in `internal/scheduler/panemodel.go`): it routes the pane
+only to providers some listed harness serves
+(`config.ProviderHarnessCompatible`), then `harness.Select`
+(`internal/harness/select.go`) picks the first listed harness that serves the
+launch provider. The pane takes that harness's profile command and adapter. A
+provider no listed harness serves counts neither as activation drift nor as
+spare cap, and a pane `Select` cannot place is a configuration refusal. The
+scheduler passes no bead `harness:<name>` requirements to `Select` yet. On a
+fleet that lists more than one harness, the wrapper argv carries `--harness
+<name>` and `run.spawned` and `run.revived` record `worker_harness`. A
+single-harness fleet's argv and journal keep their shape. Agy panes take their
+models from the `agy-tiers.toml` companion of the tier ladder, and
+`adapters.OrchestratorFloorForAgy` (`internal/adapters/orchestrator_floor.go`)
+refuses an orchestrator that has no agy model or shares one with a mechanical
+persona. The `main-sync` pane always
+runs on the first listed harness. The `agy`
+adapter (`internal/harness/agy.go`) requires an `agy acp` command, refuses
+`--server`, adds `--process-per-session`, and exports the routed model family
+as `LOTAN_AGY_FAMILY`.
 
 ### State
 
@@ -195,7 +219,9 @@ which journals the agent's lifetime and forwards signals.
   `effective` is true only for an active grant with no `deploy_hold`, no
   `release_hold` and no admin release owner (an unreadable owner record
   counts as owned), and the
-  CLI and workers act on `effective` alone. A completed acceptance lease
+  CLI and workers act on `effective` alone. Registration advertises every
+  configured `[worker] harnesses` entry as a harness capability
+  (`workerIdentity` in `internal/cli/hub_worker.go`). A completed acceptance lease
   returns its report in `LeaseReport.Reason` as
   `acceptance-report-v1:<compact JSON>` (`internal/acceptance`). The
   `Connect` contract also defines a read-only, lease-bound Vault probe:
@@ -227,6 +253,48 @@ which journals the agent's lifetime and forwards signals.
   (`internal/cli/vault_cmd.go`) calls `RequestVaultProbe` with
   `$LOTAN_HUB_LEASE` and the run directory. It refuses every other `vault`
   subcommand because seeding stays supervisor- and server-only.
+- **Scheduler to ACP worker.** A `lotan worker` whose harness is `agy`
+  (`--harness agy`, or `agy` first in `[worker] harnesses`) drives the
+  `agy acp` subprocess over ACP rather than exec'ing it on the pane's
+  terminal. The wrapper still builds the environment, sandbox and limits
+  prefix, and `internal/worker/acp_pane.go` passes the result to
+  `RunACPWithRetry` (`internal/worker/acp_runner.go`, `retry.go`). Its
+  session factory (`internal/cli/worker_acp.go`) adapts `*agyacp.Client`
+  directly (`internal/agyacp`) with `ProcessGroup: true` and passes the
+  wrapper's environment unchanged. On `session/new`, it registers the
+  `lotan-subagent` stdio MCP server (`<lotan> subagent mcp`) in `mcpServers`
+  and appends delegation instructions in `systemPrompt.append`.
+  `lotan worker --oneshot --harness agy`
+  runs one ACP session with no run journal, run directory, sandbox or limits.
+  On an agy fleet the `main-sync` pane launches through it
+  (`internal/scheduler/mainsync.go`). An ACP worker shows a stream in its
+  pane, not the agent's input line, so the scheduler does not type into it.
+  While the run directory holds a `worker-acp.json` marker (schema `lotan.worker.acp/v1`)
+  for the run's spawn token and a live pid, `deliverPaneMessage`
+  (`internal/scheduler/deliver.go`) writes each scheduler message, the stale
+  brief, the sync and rebase notices, review-loop feedback and the usage
+  handoff request, as an atomic 0600 `steer-<id>.json` (schema
+  `lotan.worker.steer/v1`, `kind` `brief`, `refresh`, `review` or
+  `handoff`). The worker polls the run directory, claims each file by rename
+  to `.acked` (`ClaimSteerFilesN`, at most 32 per pass) and steers its text
+  into the session. For every other run, the scheduler types through
+  `Mux.WriteChars`. The worker also keeps `worker-heartbeat.json` (schema
+  `lotan.worker.heartbeat/v1`) current. Operators inspect and steer the run
+  directory with `lotan attach --run <run-id>`
+  (`internal/cli/worker_attach_cmd.go`), which streams `worker-stream.jsonl`
+  and writes `kind` `operator` `steer-*.json` files. `lotan brief --run
+  <run-id>` (`internal/cli/lifecycle_cmd.go`) writes `steer-*.json` when
+  `worker-acp.json` names a live ACP worker. The conductor's
+  `hubclient.Actions.PaneDigest` (`internal/hubclient/actions.go`) hashes that
+  heartbeat's `state_digest` for a live run holding a pane when the spawn
+  token matches, skipping `ScreenReader`. Otherwise it hashes the multiplexer
+  screen. A lost run, or one holding no pane, has an empty digest. The
+  scheduler also reads a spawn-matching `worker-heartbeat.json` for off-screen
+  activity (`internal/scheduler/paneactivity.go`), stall confirmation
+  (`internal/scheduler/stalls.go`), and provider rate-limit holds
+  (`internal/scheduler/providerhold.go`). For those runs it skips
+  `Mux.DumpScreen` and `budget.ClassifyScreen`, falling back to screen
+  sampling only without a matching heartbeat.
 - **Fleet version target.** `RegisterResponse`, the `Connect` stream and the
   `SupervisorConnect` stream can carry a `FleetTarget`: a release version
   only, plus direction (up or rollback), a per-host-group generation, an
@@ -477,12 +545,28 @@ which journals the agent's lifetime and forwards signals.
   unix socket for terminal list, start, attach, and kill.
 - **Supervisor to its LLM harness.** `lotan supervisor run` spawns the
   harness that `[supervisor.runtime] harness` names and drives it over stdio
-  (`internal/supervisorrun`). `agy`, the default, runs `agy acp` and speaks
-  ACP (JSON-RPC 2.0). Its `session/new` call appends a system prompt that
+  (`internal/supervisorrun`). `agy`, the default, runs `agy acp` over
+  `internal/agyacp` (`AgyACPDriver`) and speaks ACP (JSON-RPC 2.0). Its
+  `session/new` call appends a system prompt that
   names the `lotan-supervisor.md` skill file to follow and passes the
   `[supervisor.runtime] mcp_servers` list as `mcpServers`, so the harness
   reaches those MCP servers directly. `pi` is opt-in and runs
   `pi --mode rpc`.
+- **Worker to in-pane subagent broker.** `lotan subagent mcp`
+  (`internal/cli/subagent_cmd.go`) serves a stdio JSON-RPC 2.0 MCP server
+  (`subagent.ServeMCP`) exposing one tool, `lotan_run_subagent`.
+  `internal/worker/acp_pane.go` registers it as `lotan-subagent` on every `agy`
+  ACP worker's `session/new`. `lotan subagent run` calls `subagent.Run`
+  directly and prints plain output or
+  a `lotan.subagent.run/v1` JSON document. The broker spawns
+  `agy --no-server --output-format json` (prompt on stdin) or
+  `pi -p --no-session` (prompt after `--`) in an isolated process group. It
+  kills the process group after exit or timeout (`DefaultTimeout`, 10 minutes,
+  or `$LOTAN_SPAWN_BUDGET_SECONDS`). `lotan worker` exports
+  `LOTAN_SUBAGENT_CONFIG` with host-resolved `[antigravity] claude_review_order`
+  and `[usage] stale_after_seconds` as JSON. `lotan subagent` prefers it when
+  `LOTAN_RUN` is set, `LOTAN_REPO` matches the repository, and neither
+  `--config` nor `LOTAN_CONFIG` is set.
 
 ### Trust boundaries
 
@@ -798,9 +882,10 @@ which journals the agent's lifetime and forwards signals.
   except its `config.toml`, and the `skills`, `workflows`, `personas`, and
   `scripts` directories of `~/.lotan/overlay`. User configuration files, tokens,
   and other repositories' layers stay masked: no `config.toml` crosses into the
-  sandbox. `LOTAN_TRACKER_IDENTITY`, which `lotan worker` sets in every pane,
-  carries only the non-secret tracker shape, host, and port, never other
-  `config.toml` entries or secrets. It mounts
+  sandbox. `lotan worker` sets `LOTAN_TRACKER_IDENTITY` and
+  `LOTAN_SUBAGENT_CONFIG` in every pane. They carry only non-secret tracker
+  identity and subagent broker settings, never secrets or other `config.toml`
+  entries. The sandbox mounts
   `<StateDir>/hub-state` (`Spec.HubStateDir`) read-only after all writable binds
   in bubblewrap and write-denied in Seatbelt. The host writes `deploy-auth.json`
   (`lotan.hub.deploy-auth-mirror/v1`) there by atomic rename, so sandboxed
@@ -812,7 +897,20 @@ which journals the agent's lifetime and forwards signals.
   forwarded DNS address. `lotan init` in a consumer repository
   (`install.InstallRepoRender`) sets `isolated` by default in that
   repository's private `config.toml` when both bubblewrap and `pasta` are
-  present. `lotan worker` starts
+  present. For `Spec.Harness == "agy"` (`internal/sandbox/agy.go`), the sandbox
+  masks host `~/.gemini` and exposes only a read-only allowlist of credential
+  and runtime entries. The allowlist covers `antigravity-oauth-token-unified`,
+  `installation_id`, `bin`, and `builtin` under `antigravity-cli`, plus
+  `plugins/lotan`, `config.json`, and `skills.json` under `config`. Non-`agy`
+  harnesses keep `~/.gemini` fully masked. Linux bubblewrap mounts a `0700`
+  tmpfs over `~/.gemini`, binds the writable `Spec.AgyAppDataDir` at
+  `~/.gemini/antigravity-cli`, and overlays the allowlist read-only. macOS
+  Seatbelt stages allowlist symlinks in a fresh per-spawn `0700` directory under
+  `<StateRunDir>` (torn down via `os.RemoveAll`) and exports
+  `LOTAN_AGY_GEMINI_DIR` and `LOTAN_AGY_APP_DATA_DIR` through
+  `WrapResult.EnvOverrides`. When `Spec.AllowPiFailover` is true, the sandbox
+  exposes `~/.pi/agent/auth.json` read-only and keeps the rest of `~/.pi`
+  masked. `lotan worker` starts
   that wrapper in its own process group and signals the whole group, so no
   agent outlives its pane.
 - **Worker Vault token guard.** `internal/worker`
@@ -1076,6 +1174,13 @@ which journals the agent's lifetime and forwards signals.
   reports the PR `CONFLICTING` or `DIRTY`. It fast-forward pushes the PR head
   branch only when `HEAD` moved. It never merges the PR, and it emits a
   supervisor wake on refusal or conflict. Shutdown drains the worker.
+- **In-pane subagent isolation.** `internal/subagent` enforces read-only review
+  personas and prevents prompt-to-flag injection. For `agy`, it sends the
+  prompt on stdin and passes `--dangerously-skip-permissions` only for `author`
+  or `review_shell` personas. For `pi`, it passes the prompt after `--` and
+  strips `edit`, `write`, and (without `review_shell`) `bash` from `--tools`
+  for `review` personas. Captured stdout and stderr cap at 16 MiB.
+  `internal/cli/probe_guard.go` refuses `lotan subagent` during probe runs.
 
 ### Embedded assets
 
@@ -1088,7 +1193,11 @@ does not compile.
   scripts, adapter inputs, and `.beads/formulas`. The `lotan` commands `init`,
   `verify`, and `update` install and check it, and `lotan spec export-checker`
   reads `.lotan/scripts/spec_check.py` from it through `payload.Entry`.
-  `internal/adapters` renders the harness adapters from it. `internal/cli` resolves `init`, `verify`,
+  `internal/payload/archive` (`HarnessBundles`) declares the required non-empty
+  runtime files for `pi` and `agy`. Generation checks every bundle via
+  `VerifyHarnessBundles`, and `lotan verify` checks each configured harness via
+  `payload.HarnessBundle`. `internal/adapters` renders the harness adapters from
+  it. `internal/cli` resolves `init`, `verify`,
   `activate`, and `tiers resolve` by the detected scope: the Lotan source
   checkout (`config.IsLotanSource`), a consumer repository, or outside any
   repository (the user scope). The removed `--stealth` flag is hidden and
@@ -1147,7 +1256,9 @@ answer "where does X live?".
 | `internal/worktrees`, `internal/worktreesweep` | Per-run worktrees; reaping of leftovers with a hidden-ref save |
 | `internal/multiplexer` | The backend-neutral pane contract; a leaf package |
 | `internal/zellij`, `internal/herdr`, `internal/herdrcore`, `internal/tmux`, `internal/headless` | One multiplexer adapter each; `headless` runs detached subprocesses |
-| `internal/harness`, `internal/sandbox` | Harness command templating and environment, including a consumer's rendered skills and adapter directories; OS sandbox wrappers for agents |
+| `internal/harness`, `internal/sandbox` | Harness command templating and environment, including a consumer's rendered skills and adapter directories, per harness (`pi`, `claude`, `codex`, `agy`, `generic`); provider- and requirement-based harness selection (`Select`); OS sandbox wrappers for agents |
+| `internal/agyacp` | Shared Agent Client Protocol (ACP) JSON-RPC 2.0 stdio client (`Client`) for `agy acp`, used by `internal/cli/worker_acp.go` and `internal/supervisorrun.AgyACPDriver`: session lifecycle, queued steering, fail-closed permission cancellation, optional process-group teardown, and secret-scrubbed stderr capture (`StderrRing`) |
+| `internal/subagent` | In-pane subagent broker (`Run`) and stdio MCP server (`ServeMCP`, tool `lotan_run_subagent`): 4-layer tier and overlay resolution, read-only review enforcement, process-group subprocess isolation, and `[antigravity] claude_review_order` cross-family failover |
 | `internal/assetroots` | The read-only resolution of a repository's core, rendered, formula, tracker, OpenSpec, and user-layer roots, and the worker environment that names them |
 
 ### Scheduler
@@ -1157,9 +1268,10 @@ answer "where does X live?".
 | `internal/scheduler` | The reconcile tick: ordered, idempotent phases over panes, `bd`, and forge state |
 | `internal/conductor`, `internal/election` | One process per fleet; a leaderless `flock` election with no handoff |
 | `internal/selection`, `internal/drains`, `internal/balance` | Which beads may start, drain admission, and per-domain pane budgets |
-| `internal/throttle`, `internal/usage`, `internal/budget`, `internal/pressure` | Fleet sizing from subscription usage, API spend caps, memory pressure, and the disk hold |
+| `internal/throttle`, `internal/usage`, `internal/budget`, `internal/pressure` | Fleet sizing from subscription usage (including independent dual-family `agy-gemini` and `agy-claude` quota observation through `conductor.AgyUsage.ObservationForFamily`), API spend caps, memory pressure, and the disk hold |
 | `internal/disk` | Disk hygiene: filesystem probes, a two-tier hysteresis policy, reclaim (caches, Git maintenance, archives, `/tmp`) under a host-wide lock, and the persisted `disk-state.json`; the tick reaches it through the `scheduler.DiskHygiene` seam |
-| `internal/worker`, `internal/worktrees` | The pane wrapper and the worktree it runs in |
+| `internal/worker`, `internal/worktrees` | The pane wrapper, the ACP execution loop (`acp_runner.go`) and the agy pane path into it (`acp_pane.go`), run-dir steering IPC (`steer.go`), heartbeat and rolling stream log (`acp_state.go`, `acp_stream.go`), worker error classification and bounded retry (`retry.go`), and the worktree it runs in |
+| `internal/watchdog` | Pure worker-health assessment (`Assess`: `Healthy`, `Crashed`, `Unresponsive`) and the bounded replacement decision (`Decide`: `Replace` or `GiveUp`); it touches no pane, process, or file, and the tick's worker-health phase (`internal/scheduler/workerhealth.go`) is its caller |
 | `internal/health`, `internal/reload`, `internal/notify` | Failing-tick records, restart on binary change, operator notification |
 | `internal/closeout` | The epic closeout gate, shared with the hub |
 | `internal/acceptance` | Epic acceptance as a pure library: the `acceptance_json` state, `lotan.epic.acceptance.report/v1` report validation, `Evaluate` (pass, remediate with deduplicated child beads, or escalate under a round cap and guardrails), admin waivers pinned to a head SHA, and the `CheckMergeGate` merge gate. `hubcloseout.CheckMerge` calls the merge gate for the hub merge route, the `supervisorflows` closeout flow holds the squash-merge until acceptance passes or is waived at the PR head, and `internal/scheduler` gates standalone epic closeout on it |
@@ -1188,7 +1300,7 @@ answer "where does X live?".
 | `internal/defects` | Pure-Go escaped-defect core: the `lotan.defect.{event,origin,evidence,retro}/v1` schemas, redacting webhook normalization for ten vendor sources, fingerprints, deterministic circuit breakers (repro gate, repo caps, soak collapse, storm, recurrence, failed rollback), sanitized evidence, and Tier-2 guardrail eligibility; `DefectsFlow` in `internal/supervisorflows` consumes it |
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, chores, unblock, deploy, defects, devops, self_release, security) that run without an LLM wake. `Classify`, `IsOwnerDecisionKind`, `Subject`, `Cause` and `Worse` (`severity.go`) derive an escalation's severity, owner-decision status, subject, cause and worsening from wake facts, and a flow reports a cause it saw disappear through `Env.ClearCause` (`FlowReport.Cleared`). `ChoresFlow` raises one `chore-overdue` wake per overdue `human-chore` bead, whose due date `lotan supervisor bead create --due` stamps in `metadata.due_at`. `DevOpsFlow` detects CI, test, cache, and flake regressions and SLO breaches over a `DevOpsStore`, and caps its open `devops-velocity` beads per repository. `DefectsFlow` persists through the `hubstore` defect tables and `hub_flow_state`, attributes each deployed defect to its originating epic through the `DefectsOrigins` port (`lotan.defect.origin/v1`: the soak's deploy bead, a deploy bead whose approval attestation names the commit, or the deployed merge commit's subject, each confirmed in the tracker and walked to an epic, else `legacy-unattributed`), files forward-fix beads with a non-blocking `caused-by` edge to that origin, and applies the `internal/defects` breakers before any drain. `RenovateFlow` files `renovate-fix` beads with `gate:ready-pr`, raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked PR or a green major PR (unless `auto_merge_majors` is enabled and `ClassifyStatefulOrLiveMajor` admits it), pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head. It merges nothing while `RolloutHold` or `ReleaseOwnerHoldAll` is set, and never merges a `RenovateTarget`'s owner-held PRs (`ReleaseOwnerHeld`, `ReleaseOwnerPRs`, plus Release Please PRs). `CloseoutFlow` never merges `renovate/*` branches. `UnblockFlow` raises an actionable `park-resolved` wake for a parked bead whose recorded prerequisites have all resolved, or an escalate `parked-needs-human` wake (`ParkedNeedsHumanWake`) when `ParkAwaitsOwner` holds; it never unparks the bead itself. With `auto_admit_blockers` it drains an eligible open upstream blocker, but holds back one carrying a consent label (`no-auto`, matched as a label token), one whose labels its source could not read, and one a person removed from the drain after the flow saw it in the drain (each drain entry it adds or sees is remembered in its supervisor counters); each held blocker raises one escalate `blocker-held` wake, and only a person drains it. `ParseReleasePRApprovalDetails` and `ReleasePRApprovalID` define the pinned payload and deterministic card ID for `release-pr-merge` approvals. `SecurityFlow`, enabled locally by `[supervisor.security]` and on the hub by `[flows.security]`, polls GitHub Dependabot and Secret Scanning alerts into a `SecurityStore`, triages CVEs at or above `min_severity` against fix PRs (fast-tracking none blocked by a `SecurityTarget`'s release train or admin release owner, failing closed when either record is unreadable), contains secret leaks, runs scheduled rotations and files the opt-in AppSec audit bead. Its `SecurityApprovals` (`security-cve-merge`, `security-rotate` cards) and `SecurityRotator` seams are nil in the local supervisor and backed by `HubSecurityAdapter` on the hub; with `poll_github = false` the hub runs it webhook-only, without a forge |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
-| `internal/supervisorrun` | The supervisor runtime: harness driver (`agy`, `pi`), `runtime-state.json` (`Store`, `EscalationStore`), and `HubBridge` (`SupervisorConnect` wakes, `FleetTarget` handoff, and cached `RuntimeState.ReleaseRuns` rollout-outage escalation) |
+| `internal/supervisorrun` | The supervisor runtime: harness drivers (`AgyACPDriver` over `internal/agyacp`, plus `pi`), `runtime-state.json` (`Store`, `EscalationStore`), and `HubBridge` (`SupervisorConnect` wakes, `FleetTarget` handoff, and cached `RuntimeState.ReleaseRuns` rollout-outage escalation) |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard (including the needs-you escalations — sev1 alerts and owner-only decisions — shown apart from the supervisor digest, the per-repository and supervisor Release PRs panels and `release-pr-merge` approval cards, refreshed by `release-prs` and `approvals` SSE events, the per-repository Velocity screen over the DevOps read routes, refreshed by `devops` SSE events, the read-only per-repository Security tab over the security read routes, refreshed by `security` SSE events, and the overview and per-repository deploy authorization panel, refreshed by `deploy-auth` SSE events) |
 
@@ -1198,7 +1310,8 @@ answer "where does X live?".
 |---|---|
 | `internal/payload`, `internal/install`, `internal/update` | The embedded payload, its install scopes, and verified self-update with pre-upgrade snapshots, post-swap health and soak probes, and automatic rollback; hub fleet-target following |
 | `internal/adapters`, `internal/overlay`, `internal/tiers` | Harness adapter rendering, layered overlays, and the agent tier ladder |
-| `internal/telemetry`, `internal/journalotel`, `internal/sessiontrace` | OTLP providers, journal-to-log mirroring, and run spans |
+| `internal/telemetry`, `internal/journalotel`, `internal/sessiontrace` | OTLP providers, bounded-cardinality fleet metrics (`lotan.fleet.*` in `fleet.go`), journal-to-log mirroring, and run spans |
+| `internal/audit` | Structured, secret-redacted fleet audit log (`lotan.fleet.audit/v1`) emitted by `internal/harness`, `internal/throttle`, `internal/scheduler`, and `internal/worker` to OpenTelemetry logs (the package also provides a `0600` rolling NDJSON `FileSink` library sink, not yet wired by the scheduler) |
 | `internal/skillaudit`, `internal/personaaudit`, `internal/contextaudit` and their `*lint`, `*test`, `*eval`, `*std` siblings | Offline audits of skills, personas, and context files |
 | `internal/researchstd` | Embedded research-source catalog (`sources.toml`) cited by the `skill`, `persona`, `context`, and `spec` standards manifests behind `lotan standards status` and `lotan standards check` |
 | `internal/specstd` | Embedded spec-authoring standards manifest (`standards.toml`), hydrated from `internal/researchstd`, and fail-closed `.agents/spec-standards.toml` overlay loader (`Resolve`, `Load`, `Merge`) that only tightens limits and rules; backs `lotan spec standards` (`lotan.spec.standards/v1`) |
@@ -1214,6 +1327,46 @@ Every tick is a full reconciliation. It compares the world with the journals
 and emits only the difference. Nothing lives in memory between ticks. A killed
 conductor restarts with the same knowledge, and `internal/reload` reuses this
 property to re-exec the loop when its binary changes.
+
+### Worker replacement
+
+The tick's worker-health phase replaces a worker that fails without
+reporting an exit while its pane stays open. `internal/watchdog` judges two
+shapes:
+
+- **Crashed.** The recorded wrapper pid is gone (`ESRCH`), and no
+  `worker.finished` or `worker.failed` arrived within
+  `guardrails.dead_worker_grace_seconds`. The pid is probed only when the run
+  has a spawn token and `worker.started` arrived for the current attach.
+  Adopting a pane with a different wrapper clears the predecessor's pid in the
+  fold, so a dead predecessor never reads as this pane's crash.
+- **Unresponsive.** An ACP worker's `worker-heartbeat.json` for the current
+  spawn token has not advanced for `stall.grace_seconds`, and the worker shows
+  no other sign of activity. A rate-limited worker is never unresponsive, and
+  a heartbeat without a readable stamp is never stale.
+
+Before acting, the scheduler re-checks the run against its freshly read
+journal. A worker that reported its exit after the board snapshot is left to
+the dead-worker and reap phases.
+
+The scheduler then journals `run.respawned` (`by: watchdog`) and ends the
+pane. Revive re-dispatches the run with a fresh spawn token. The journal
+bounds replacements per episode. In these cases the scheduler instead
+journals `run.exhausted` (reason `worker-watchdog`), and park hands the run to
+a person:
+
+- The next failure after the bound.
+- A run at a merge or deploy step, or with revive off.
+- A pane the scheduler refuses to end: the home pane, or a pane that is not
+  one of this fleet's worker panes. No `run.respawned` is written, so the run
+  is never stranded behind a pending replacement.
+- A pane ended for replacement that is still open after a five-minute grace
+  (`workerReplacementGrace`), for example a close that silently did nothing.
+
+The watchdog treats an inconclusive probe as alive: replacing a live worker
+discards work in flight. Reported exits stay with the dead-worker phase,
+vanished panes with revive, and fully silent panes with the spawn-budget
+backstop. See [the input-failures reference](./docs/scheduler-input-failures-2.md).
 
 ### Refuse or degrade
 
@@ -1247,12 +1400,25 @@ unavailable instead of running the agent unsandboxed.
   same-runner suite-like probe (spawns, file writes, and SQLite writes). It
   warns on the normalized ceiling without retrying and fails only above the hard
   stop (see [the testing reference](./docs/testing.md)).
+- `internal/worker/retry.go` (`ClassifyError`, `RetryPolicy`,
+  `RunACPWithRetry`) classifies harness and session errors into `transient`
+  (`rate_limit`, `overloaded`, `timeout`, `connection`, `startup_eof`) or
+  `fatal` (`auth`, `config`, `invalid_argv`, `sandbox_refusal`, `canceled`,
+  `unknown`). Unrecognized errors and mid-run stream closes after progress fail
+  closed as `fatal`. Transient errors retry with capped exponential backoff and
+  equal jitter (default 4 attempts, 1 s base, 30 s max). Retries honor context
+  and signal cancellation and scrub secrets from single-line diagnostics.
 - `internal/process` caps each captured stream at 64 MiB and kills the process
   group on timeout. `Describe` bounds failure text.
 - `internal/cli` maps outcomes to exit codes: 0 success, 1 a conductor tick
   failed, 2 usage or configuration refusal. `init` and `update` exit 1, writing
   nothing, when the home path needs shell quoting
   (`install.UnsafeCoreRootError`).
+- `internal/subagent` returns `ErrUsage` for invalid inputs or unknown
+  personas, and `lotan subagent` exits 2 without invoking a model. Subprocess
+  or runtime failures exit 1; timed-out runs record `exit_code` 124 in
+  `lotan.subagent.run/v1`. `ServeMCP` returns JSON-RPC errors for protocol
+  errors and sets `isError: true` on tool failures or non-zero `exit_code`.
 
 ### Fail closed
 
@@ -1278,11 +1444,50 @@ unavailable instead of running the agent unsandboxed.
   or macOS is refused.
 - A requested sandbox that cannot be provided is an error. Network
   `isolated` is refused on macOS Seatbelt, which has no per-process network
-  namespace, and on Linux when `pasta` is missing.
+  namespace, and on Linux when `pasta` is missing. For `Spec.Harness == "agy"`,
+  `internal/sandbox` refuses to start when `Spec.AgyAppDataDir` is missing,
+  relative, symlinked, or overlaps `~/.gemini`. It also refuses any allowlist
+  entry or `~/.pi/agent/auth.json` whose symlink dangles, escapes its root, or
+  targets a private app root or server token.
 - While a monitored mount stays below the disk hard floor after reclaim, the
   scheduler starts no new spawn and accepts no hub-worker lease. It never
   kills, signals, or parks a running worker. The hold lifts only when free
   space recovers past the hard floor plus hysteresis.
+- Per-harness runtime bundle verification fails closed when any required file
+  is missing or empty: `internal/payload/gen` checks all `archive.HarnessBundles`
+  entries via `archive.VerifyHarnessBundles`, and `internal/cli/verify_cmd.go`
+  checks each configured harness via `payload.HarnessBundle`.
+- Dual-family `agy` quota observation (`conductor.AgyUsage.ObservationForFamily`
+  in `internal/conductor/agy.go`) tracks `gemini` (`gemini-5h`, `gemini-weekly`)
+  and `claude` (`3p-5h`, `3p-weekly`) independently. Once a family has been
+  observed, a stale or absent window holds or halts only that family
+  fail-closed and never affects the other.
+- Config load refuses, with exit 2, a worker harness configuration it cannot
+  honour: a `usage.auth_keys` provider that no listed harness serves
+  (`config.ProviderHarnessCompatible`: the `agy-gemini` and `agy-claude`
+  providers need `agy`, every other provider a non-`agy` harness), an `agy`
+  provider whose family the layered `agy-tiers.toml` does not define, and any
+  positive `[usage.api_budget]` cap while `agy` is listed, because the
+  Antigravity subscription cannot be metered against a hard budget.
+- **ACP server requests.** `agyacp.Client` (`internal/agyacp`) cancels every
+  `session/request_permission` request from `agy acp` and returns JSON-RPC
+  method-not-found (`-32601`) for other server requests. `StderrRing` scrubs
+  configured secret literals and `internal/redact` patterns, and drops any
+  truncated leading line so a split secret never survives rotation.
+- **In-pane subagent failover.** `subagent.Run` (`internal/subagent`) fails
+  closed (`ErrUsage`) on invalid requests, unknown personas, or unreadable tier
+  ladders without spawning a subprocess. A malformed `LOTAN_SUBAGENT_CONFIG`
+  fails closed (`ErrUsage`, exit 2) in `subagent.ParseConfigEnv` without echoing
+  the value. Inside a worker sandbox (without `--config` or `LOTAN_CONFIG`),
+  `lotan subagent` treats an unreadable `~/.lotan` layer as absent
+  (`Request.TolerateUnreadableHome`). For cross-family Claude reviews, it
+  walks `[antigravity] claude_review_order` (`agy-3p`, `pi-anthropic`). It
+  skips a backend with no binding, no binary, or a halted quota snapshot
+  (`throttle.AgyLimits` or Anthropic rotation at 95%). It fails over only on
+  rate limit, quota exhaustion, missing binary, or `pi-anthropic` auth failure.
+  Timeouts and other non-zero exits return directly without failover. When
+  every Claude backend is unavailable or exhausted, it degrades to `agy-gemini`
+  with `degraded: true`, `cross_family: false`, and every attempt recorded.
 - `lotan update` verifies the checksum before it executes a candidate binary,
   and never downgrades.
 - **Self-update rollback.** `update.Apply` refuses any candidate at or below
@@ -2217,6 +2422,12 @@ unavailable instead of running the agent unsandboxed.
 
 ### Warn and continue
 
+- **Scheduler pane messages.** A message that cannot reach a run, because
+  its pane went away or its steer file could not be written (a
+  scheduler-family error), becomes a report error and never fails the tick;
+  review feedback is retried next tick. A failed steer write never falls back
+  to typing, since keystrokes would land in the ACP worker's stream pane and
+  not reach the agent.
 - **Hub connection.** `internal/hubclient` costs one warning per outage and
   reconnects with capped exponential backoff. Mirror write errors warn once and
   continue. It never blocks ticks and never changes their exit code.
@@ -2225,6 +2436,16 @@ unavailable instead of running the agent unsandboxed.
   failure prints at most one stderr line and leaves disabled providers. The
   server bounds its final flush to 5 seconds on exit. `MeterDevOpsMetrics`
   records the bounded-cardinality `lotan.devops.*` metrics and never fails.
+  `internal/telemetry/fleet.go` records bounded-cardinality `lotan.fleet.*`
+  metrics with closed-set attribute normalization, ignores nil meters, and never
+  panics.
+- **Fleet audit log.** `internal/audit` scrubs every string and nested field
+  through `internal/redact`, strips control and line-separator runes, and bounds
+  field counts and sizes before emission. `Logger.Record` is best-effort: it
+  recovers panics, drops sink errors, and never aborts a fleet operation. The
+  library `OpenFileSink` (not yet wired by the scheduler) refuses symlinks and
+  non-regular files, writes mode `0600` files in `0700` directories, and rotates
+  once to `<path>.1` at `DefaultFileMaxBytes` (4 MiB).
 - **DevOps polling.** `HubForgeDevOpsSource` treats a low GitHub Actions quota
   (`forge.ErrActionsQuotaLow`) as an empty poll, not a failure. A run whose
   jobs did not fit the call budget is still recorded without jobs, so a later
@@ -2763,6 +2984,8 @@ unavailable instead of running the agent unsandboxed.
 - Generated artifacts (`payload.tar.gz`, `*.pb.go`, `internal/hubui/dist/`)
   never enter Git.
 - Telemetry failure never changes scheduler or server behavior or exit codes.
+- In-pane review subagents run read-only unless `review_shell` permits shell
+  access, and `agy` subagent prompts travel on stdin rather than argv.
 
 ### Non-goals
 

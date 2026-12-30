@@ -11,13 +11,11 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log"
 	"math"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/tehomio/lotan/internal/archive"
@@ -414,13 +412,7 @@ func workerProcessAlive(run model.RunState) bool {
 	if run.WorkerPID == nil || *run.WorkerPID <= 1 || *run.WorkerPID > math.MaxInt32 {
 		return false
 	}
-	proc, err := lifecycleOpenProcess(int(*run.WorkerPID))
-	if err != nil {
-		return !errors.Is(err, syscall.ESRCH)
-	}
-	defer func() { _ = proc.Close() }()
-	err = proc.Signal(0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	return pidAlive(int(*run.WorkerPID))
 }
 
 // isOwnTerminalStep reports whether the caller is executing inside run's own

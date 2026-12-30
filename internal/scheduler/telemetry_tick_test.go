@@ -8,6 +8,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
@@ -146,7 +147,12 @@ func TestTickErrorsAndNotifyBecomeCorrelatedLogs(t *testing.T) {
 		if got := tickTelSpans(rec, "tick"); len(got) != 0 {
 			t.Fatalf("tick spans = %v, want none", got)
 		}
-		recs := rec.Logs.Records()
+		var recs []sdklog.Record
+		for _, r := range rec.Logs.Records() {
+			if !strings.HasPrefix(r.Body().AsString(), "audit.") {
+				recs = append(recs, r)
+			}
+		}
 		if len(recs) != len(report.Errors) {
 			t.Fatalf("log records = %d, want %d", len(recs), len(report.Errors))
 		}
@@ -184,7 +190,12 @@ func TestTickErrorsAndNotifyBecomeCorrelatedLogs(t *testing.T) {
 		if len(spans) != 1 || spans[0].Name != "tick" {
 			t.Fatalf("tick spans = %v", spans)
 		}
-		recs := rec.Logs.Records()
+		var recs []sdklog.Record
+		for _, r := range rec.Logs.Records() {
+			if !strings.HasPrefix(r.Body().AsString(), "audit.") {
+				recs = append(recs, r)
+			}
+		}
 		if len(recs) != len(report.Errors) {
 			t.Fatalf("log records = %d, want %d", len(recs), len(report.Errors))
 		}
@@ -669,7 +680,12 @@ func TestFailingDirectTickKeepsTheDomainItResolved(t *testing.T) {
 	sp, _ := tickTelSpawnThenFail(t, rec, w)
 
 	tickAssertNoDomain(t, sp)
-	recs := rec.Logs.Records()
+	var recs []sdklog.Record
+	for _, r := range rec.Logs.Records() {
+		if !strings.HasPrefix(r.Body().AsString(), "audit.") {
+			recs = append(recs, r)
+		}
+	}
 	if len(recs) != 1 {
 		t.Fatalf("log records = %d, want the one worktree-setup error", len(recs))
 	}

@@ -44,6 +44,7 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/multiplexer"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 // stallCandidate is one run past its quiet grace, carrying the quiet
@@ -92,6 +93,20 @@ func (c stallCandidate) reason(quiet int64, settle float64) string {
 const firstReportStallReason = "its agent has reported nothing since the pane started " +
 	"(quiet %ds) and the screen did not change over %ss — it may be waiting at a " +
 	"harness prompt, such as project trust"
+
+const (
+	heartbeatStallReason            = "nothing journalled for %ds and the worker heartbeat did not advance over %ss"
+	firstReportHeartbeatStallReason = "its agent has reported nothing since the pane started " +
+		"(quiet %ds) and the worker heartbeat did not advance over %ss"
+)
+
+func (c stallCandidate) heartbeatReason(quiet int64, settle float64) string {
+	format := heartbeatStallReason
+	if c.firstReport {
+		format = firstReportHeartbeatStallReason
+	}
+	return fmt.Sprintf(format, quiet, generalFloat(settle))
+}
 
 // checkStalledPanes is the phase entry point: gather every run whose
 // silence has crossed the grace, then confirm each with two screen samples.
@@ -191,25 +206,60 @@ func (s *Scheduler) retractEveryStall(board model.Board, report *TickReport) err
 	return nil
 }
 
-// confirmStalls samples each candidate's screen twice, settle seconds
-// apart.
+// confirmStalls samples each candidate twice, settle seconds apart.
+//
+// When a candidate has a matching <runDir>/worker-heartbeat.json for its
+// current spawn token, it samples the structured heartbeat before and after
+// settle without calling Mux.DumpScreen: advancing event_seq / last_event_at /
+// state_digest clears stall suspicion, rate_limited drives provider holds via
+// observePaneRateLimit, and an unchanged state_digest confirms the stall.
+// Candidates without a matching heartbeat fall back to Mux.DumpScreen.
 //
 // One sleep for the whole batch rather than one per pane, and only when
 // something is already past the grace — on a healthy fleet this phase
 // never sleeps at all.
 func (s *Scheduler) confirmStalls(candidates []stallCandidate, settle float64, report *TickReport) error {
-	before := make(map[string]string, len(candidates))
+	beforeHB := make(map[string]worker.ACPHeartbeat, len(candidates))
+	beforeScreen := make(map[string]string, len(candidates))
 	for _, c := range candidates {
+		if hb, ok := s.readMatchingHeartbeat(c.run); ok {
+			beforeHB[c.run.RunID] = hb
+			continue
+		}
 		if screen := s.dump(c.run, report); screen != nil {
-			before[c.run.RunID] = *screen
+			beforeScreen[c.run.RunID] = *screen
 		}
 	}
-	if len(before) == 0 {
+	if len(beforeHB) == 0 && len(beforeScreen) == 0 {
 		return nil
 	}
 	s.Sleep(settle)
 	for _, c := range candidates {
-		first, sampled := before[c.run.RunID]
+		if firstHB, hasHB := beforeHB[c.run.RunID]; hasHB {
+			secondHB, ok := s.readMatchingHeartbeat(c.run)
+			if !ok {
+				continue
+			}
+			// A heartbeat reporting rate_limited holds the run's provider
+			// without scraping the screen or calling budget.ClassifyScreen.
+			s.observeHeartbeatRateLimit(c.run, secondHB, report)
+			if heartbeatAdvanced(firstHB, secondHB) {
+				if err := s.clearStall(c.run, "its worker heartbeat is advancing again", report); err != nil {
+					return err
+				}
+				continue
+			}
+			if c.run.Stalled {
+				continue // already recorded; nothing has changed
+			}
+			quiet := roundHalfEven(c.quiet)
+			reason := c.heartbeatReason(quiet, settle)
+			if err := s.recordStall(c.run, quiet, reason, heartbeatStateDigest(secondHB), report); err != nil {
+				return err
+			}
+			continue
+		}
+		first, sampled := beforeScreen[c.run.RunID]
 		if !sampled {
 			continue
 		}
@@ -234,32 +284,76 @@ func (s *Scheduler) confirmStalls(candidates []stallCandidate, settle float64, r
 		// less silence than there was.
 		quiet := roundHalfEven(c.quiet)
 		reason := c.reason(quiet, settle)
-		paneID := ""
-		if c.run.PaneID != nil {
-			paneID = *c.run.PaneID
-		}
 		// *second, not first: they are guaranteed EQUAL at this point (the
 		// `first != *second` branch above already returned otherwise), so
 		// hashing either name is byte-identical here. *second is kept
 		// because it is the value this branch's own name for "the current
 		// screen" is built from, matching the comment on RUN_STALLED's
 		// digest field below.
-		digest := sha256.Sum256([]byte(*second))
-		if _, err := s.Store.Record(c.run.RunID, events.RunStalled, map[string]any{
-			"reason":        reason,
-			"pane_id":       paneID,
-			"quiet_seconds": quiet,
-			// So two stalls can be told apart across a clear: the same
-			// digest means the same frozen screen. Only ever compared with
-			// another digest produced the same way in this same process,
-			// so it has to be self-consistent, not portable.
-			"digest": hex.EncodeToString(digest[:])[:StallDigestChars],
-		}, events.ActorScheduler); err != nil {
+		if err := s.recordStall(c.run, quiet, reason, *second, report); err != nil {
 			return err
 		}
-		report.Add("stalled", c.run.RunID, reason)
 	}
 	return nil
+}
+
+// recordStall journals run.stalled and adds the stalled action to report.
+func (s *Scheduler) recordStall(run model.RunState, quiet int64, reason, digestInput string, report *TickReport) error {
+	paneID := ""
+	if run.PaneID != nil {
+		paneID = *run.PaneID
+	}
+	digest := sha256.Sum256([]byte(digestInput))
+	if _, err := s.Store.Record(run.RunID, events.RunStalled, map[string]any{
+		"reason":        reason,
+		"pane_id":       paneID,
+		"quiet_seconds": quiet,
+		// So two stalls can be told apart across a clear: the same
+		// digest means the same frozen screen or heartbeat state. Only ever
+		// compared with another digest produced the same way in this same
+		// process, so it has to be self-consistent, not portable.
+		"digest": hex.EncodeToString(digest[:])[:StallDigestChars],
+	}, events.ActorScheduler); err != nil {
+		return err
+	}
+	report.Add("stalled", run.RunID, reason)
+	return nil
+}
+
+// readMatchingHeartbeat reads run's worker-heartbeat.json when run carries a
+// spawn token and the heartbeat is valid and stamped with that same token.
+// A missing, unreadable, or stale-spawn heartbeat returns false.
+func (s *Scheduler) readMatchingHeartbeat(run model.RunState) (worker.ACPHeartbeat, bool) {
+	if run.RunID == "" || run.SpawnToken == "" {
+		return worker.ACPHeartbeat{}, false
+	}
+	hb, err := worker.ReadACPHeartbeat(s.Config.RunDir(run.RunID))
+	if err != nil || hb.Spawn != run.SpawnToken {
+		return worker.ACPHeartbeat{}, false
+	}
+	return hb, true
+}
+
+// heartbeatStateDigest returns hb.StateDigest when populated, else computes it
+// from hb's progress fields.
+func heartbeatStateDigest(hb worker.ACPHeartbeat) string {
+	if hb.StateDigest != "" {
+		return hb.StateDigest
+	}
+	return hb.ComputeStateDigest()
+}
+
+// heartbeatAdvanced reports whether an ACP worker's heartbeat moved forward
+// across the settle window (advancing event_seq, updated last_event_at, or a
+// changed state_digest).
+func heartbeatAdvanced(before, after worker.ACPHeartbeat) bool {
+	if after.EventSeq > before.EventSeq {
+		return true
+	}
+	if after.LastEventAt != before.LastEventAt {
+		return true
+	}
+	return heartbeatStateDigest(before) != heartbeatStateDigest(after)
 }
 
 // dump is a pane's screen, or nil with the failure reported.

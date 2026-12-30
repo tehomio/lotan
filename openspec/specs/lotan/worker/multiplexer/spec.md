@@ -294,8 +294,12 @@ Runtime identifiers SHALL be `hc` labels `lotan.{fleet,bead,attention,tab_name,t
 - **AND** `ClosePane` continues to refuse terminals that carry `lotan.supervisor` without `lotan.fleet` and `lotan.bead`
 
 ### Requirement: Conductor-side local multiplexer screen hashing for `PaneDigest`
-A `lotan loop` conductor answering `Request.pane_digest` SHALL capture active worker pane screens locally through its configured multiplexer (`herdr-core`, `tmux`, or `zellij`), hash the screen text to lowercase 64-hex SHA-256 in memory, discard the raw text immediately, and report an empty digest for gone panes or `headless` multiplexers.
+A `lotan loop` conductor answering `Request.pane_digest` SHALL, for each active non-lost run with a non-empty `pane_id`, first hash `state_digest` from `<StateRunDir>/worker-heartbeat.json` (when readable, matching `SpawnToken`, and non-empty) without calling `DumpScreen`. Otherwise, it SHALL fall back to `DumpScreen` on `herdr-core`, `tmux`, or `zellij`, discarding raw text immediately, and return an empty `sha256` only when neither source is available.
+
+#### Scenario: Conductor hashes ACP heartbeat `state_digest` first without calling `DumpScreen`
+- **WHEN** a conductor receives `Request.pane_digest` for an active run whose `worker-heartbeat.json` matches its `SpawnToken` and has a non-empty `state_digest` (including on a `headless` multiplexer)
+- **THEN** it returns `sha256` equal to the lowercase hex SHA-256 of `state_digest`, does not invoke `DumpScreen`, and returns only `run_id`, `pane_id`, `sha256`, and `pending_question`
 
 #### Scenario: Conductor hashes local multiplexer pane screen without exporting raw bytes
-- **WHEN** a conductor running on `herdr-core`, `tmux`, or `zellij` receives `Request.pane_digest` for an active run holding a live pane
-- **THEN** it reads the pane via `DumpScreen`, returns only `run_id`, `pane_id`, `sha256`, and `pending_question`, and returns an empty `sha256` if the pane is gone or the backend is `headless`
+- **WHEN** a conductor receives `Request.pane_digest` for an active run without a matching non-empty `state_digest`
+- **THEN** it reads the pane via `DumpScreen` on `herdr-core`, `tmux`, or `zellij` (discarding raw text after hashing), returns only `run_id`, `pane_id`, `sha256`, and `pending_question`, and returns an empty `sha256` only if the pane is lost/gone or the backend is `headless` with no matching ACP heartbeat

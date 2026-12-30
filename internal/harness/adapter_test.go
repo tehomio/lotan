@@ -202,3 +202,71 @@ func TestHarnessParseUsage(t *testing.T) {
 		t.Error("ParseUsage accepted a non-object document")
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Multi-harness worker execution
+// @spec-drift-reviewed: lotan-3ou1
+func TestHarnessAgyBuildLaunch(t *testing.T) {
+	if got := adapter(t, "agy").Kind(); got != harness.KindAgy {
+		t.Fatalf("For(agy).Kind() = %q", got)
+	}
+	tmpl := []string{"agy", "acp", "--model", "{model}", "--add-dir", "{worktree}", "{bead}"}
+	lc := harness.LaunchContext{
+		Fields:   map[string]string{"bead": "b-1", "model": "m", "worktree": "/w"},
+		Provider: "agy-gemini", Roots: renderedRoots(t, ".agents"),
+	}
+	argv, env, err := adapter(t, "agy").BuildLaunch(tmpl, lc)
+	want := []string{"agy", "acp", "--process-per-session", "--add-dir", lc.Roots.RenderedRoot, "--model", "m", "--add-dir", "/w", "b-1"}
+	if err != nil || !reflect.DeepEqual(argv, want) || !reflect.DeepEqual(env, map[string]string{"LOTAN_AGY_FAMILY": "gemini"}) {
+		t.Fatalf("launch = %v %v %v; want %v", argv, env, err, want)
+	}
+
+	// An existing --process-per-session is not duplicated; a rendered root that
+	// does not exist adds no --add-dir; agy-claude is the claude family.
+	lc.Roots, lc.Provider = stealthRoots, "agy-claude"
+	argv, env, err = adapter(t, "agy").BuildLaunch([]string{"agy", "acp", "--process-per-session", "{bead}"}, lc)
+	if err != nil || !reflect.DeepEqual(argv, []string{"agy", "acp", "--process-per-session", "b-1"}) || env["LOTAN_AGY_FAMILY"] != "claude" {
+		t.Fatalf("launch = %v %v %v", argv, env, err)
+	}
+
+	for _, bad := range [][]string{{"agy", "acp", "--server"}, {"agy", "--server", "acp"}, {"agy", "-p", "x"}, {"pi", "acp"}} {
+		if _, _, err := adapter(t, "agy").BuildLaunch(bad, lc); err == nil {
+			t.Errorf("BuildLaunch(%v) returned no error", bad)
+		}
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Multi-harness worker execution
+func TestHarnessAgyLaunchEnvNeedsOnlyAKind(t *testing.T) {
+	if _, err := harness.LaunchEnv("agy", harness.LaunchContext{}); err != nil {
+		t.Errorf("LaunchEnv(agy) without a provider: %v", err)
+	}
+	env, err := harness.LaunchEnv("agy", harness.LaunchContext{Provider: "agy-gemini"})
+	if err != nil || !reflect.DeepEqual(env, map[string]string{"LOTAN_AGY_FAMILY": "gemini"}) {
+		t.Errorf("LaunchEnv(agy) = %v, %v", env, err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Multi-harness worker execution
+func TestHarnessParseAgyACPWorkerArgv(t *testing.T) {
+	spec, err := harness.ParseAgyACPWorkerArgv([]string{
+		"agy", "acp", "--dangerously-skip-permissions", "--model", "gemini-x", "--agent", "a1", "--effort=high",
+		"--add-dir", "/r", "do the", "thing"})
+	want := harness.AgyACPLaunchSpec{
+		SubprocessArgv: []string{"agy", "acp", "--dangerously-skip-permissions", "--agent", "a1", "--add-dir", "/r", "--process-per-session"},
+		Model:          "gemini-x", Effort: "high", InitialPrompt: "do the thing",
+	}
+	if err != nil || !reflect.DeepEqual(spec, want) {
+		t.Fatalf("spec = %+v, %v; want %+v", spec, err, want)
+	}
+
+	spec, err = harness.ParseAgyACPWorkerArgv([]string{"agy", "acp", "--model=m", "--process-per-session"})
+	if err != nil || spec.Model != "m" || spec.InitialPrompt != "" || !reflect.DeepEqual(spec.SubprocessArgv, []string{"agy", "acp", "--process-per-session"}) {
+		t.Fatalf("spec = %+v, %v", spec, err)
+	}
+
+	for _, bad := range [][]string{{"agy", "acp", "--server"}, {"agy", "acp", "--model"}, {"agy"}} {
+		if _, err := harness.ParseAgyACPWorkerArgv(bad); err == nil {
+			t.Errorf("ParseAgyACPWorkerArgv(%v) returned no error", bad)
+		}
+	}
+}

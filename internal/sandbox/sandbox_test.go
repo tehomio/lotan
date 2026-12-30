@@ -965,6 +965,9 @@ func TestResolveSafeCargoTargetDir(t *testing.T) {
 	if got, ok := ResolveSafeCargoTargetDir(safeDir, Spec{}); ok {
 		t.Errorf("ResolveSafeCargoTargetDir with empty HomeDir = (%q, true), want refusal", got)
 	}
+	if got, ok := ResolveSafeCargoTargetDir("~/.gemini/antigravity-cli/target", Spec{HomeDir: home, Harness: config.WorkerHarnessAgy}); ok {
+		t.Errorf("ResolveSafeCargoTargetDir(~/.gemini/antigravity-cli/target, agy) = (%q, true), want unsafe refusal", got)
+	}
 }
 
 func TestSandboxIsolatedFailsClosedOnSeatbeltAndMissingPasta(t *testing.T) {

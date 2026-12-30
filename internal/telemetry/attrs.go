@@ -164,6 +164,24 @@ const (
 	AttrDiskOutcome  attribute.Key = "lotan.disk.outcome"
 )
 
+// Dynamic fleet and audit attribute keys. Each metric attribute takes values
+// from a closed set (see fleet.go) to keep series cardinality bounded.
+const (
+	AttrFleetOperation     attribute.Key = "lotan.fleet.operation"
+	AttrFleetDecision      attribute.Key = "lotan.fleet.decision"
+	AttrFleetReason        attribute.Key = "lotan.fleet.reason"
+	AttrFleetErrorClass    attribute.Key = "lotan.fleet.error.class"
+	AttrFleetErrorCategory attribute.Key = "lotan.fleet.error.category"
+	AttrFleetThrottleLevel attribute.Key = "lotan.fleet.throttle.level"
+	AttrFleetACPEvent      attribute.Key = "lotan.fleet.acp.event"
+	AttrFleetFromHarness   attribute.Key = "lotan.fleet.from_harness"
+	AttrFleetToHarness     attribute.Key = "lotan.fleet.to_harness"
+	AttrAuditSchema        attribute.Key = "lotan.audit.schema"
+	AttrAuditCategory      attribute.Key = "lotan.audit.category"
+	AttrAuditAction        attribute.Key = "lotan.audit.action"
+	AttrAuditActor         attribute.Key = "lotan.audit.actor"
+)
+
 // OpenTelemetry gen_ai semantic-convention attribute keys.
 const (
 	AttrGenAIOperationName                 attribute.Key = "gen_ai.operation.name"
@@ -256,4 +274,17 @@ const (
 	MetricRunIdleSeconds    = "lotan.run.idle_seconds"
 	MetricFocusActive       = "lotan.focus.active"
 	MetricFocusAgeSeconds   = "lotan.focus.age_seconds"
+)
+
+// Dynamic fleet metric names (fleet.go).
+const (
+	MetricFleetOperations         = "lotan.fleet.operations"
+	MetricFleetHarnessSelections  = "lotan.fleet.harness.selections"
+	MetricFleetHarnessFailovers   = "lotan.fleet.harness.failovers"
+	MetricFleetScaleTarget        = "lotan.fleet.scale.target"
+	MetricFleetScaleDecisions     = "lotan.fleet.scale.decisions"
+	MetricFleetWorkerRetries      = "lotan.fleet.worker.retries"
+	MetricFleetWorkerRetryBackoff = "lotan.fleet.worker.retry.backoff_seconds"
+	MetricFleetACPEvents          = "lotan.fleet.acp.events"
+	MetricFleetACPDuration        = "lotan.fleet.acp.duration"
 )

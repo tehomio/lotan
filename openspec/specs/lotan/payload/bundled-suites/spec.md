@@ -100,12 +100,11 @@ The embedded payload SHALL bundle `.lotan/skills/lotan-spec-{author,create,audit
 - **AND** only the four `*-author` routers omit `disable-model-invocation: true` while `lotan-spec-{create,audit,enforce}` carry it
 
 ### Requirement: Bundled qa-breaker review persona with audited shell-review isolation
-
-Payload SHALL bundle `.lotan/personas/qa-breaker.md` (`role = "review"`) across Pi, Claude, Codex, and Agy. Pi/Claude SHALL mask edit/write/spawn while keeping sandboxed shell; Agy SHALL grant `run_command` only via `review_shell` in `adapter.toml` while masking write/replace/spawn, verified by `personaaudit`. `qa-breaker` MUST receive only specs, public interfaces, and git diff (zero builder transcripts) and leave a clean tree.
+Payload SHALL bundle `.lotan/personas/qa-breaker.md` (`role = "review"`) across Pi, Claude, Codex, and Agy. Pi/Claude SHALL mask edit/write/spawn while keeping shell; Agy SHALL grant `run_command` only via `review_shell` while masking canonical and legacy write/edit/spawn tools (`write_file`, `edit_file`, `write_to_file`, `replace_file_content`, `invoke_subagent`), verified by `personaaudit`. `qa-breaker` MUST receive only specs, public interfaces, and git diff, and leave a clean tree.
 
 #### Scenario: qa-breaker renders safely across all harnesses while other reviewers stay shell-masked on Agy
 - **WHEN** `mise run go:adapters:render` and `mise run go:personas:lint` run
-- **THEN** `qa-breaker` masks `edit`/`write` on Pi/Claude and receives `run_command` without `write_to_file`/`replace_file_content`/`invoke_subagent` on Agy
+- **THEN** `qa-breaker` masks `edit`/`write` on Pi/Claude and receives `run_command` without `write_file`/`edit_file`/`write_to_file`/`replace_file_content`/`invoke_subagent` on Agy
 - **AND** granting `run_command` to any review persona not declared in `review_shell` fails `personaaudit`
 
 ### Requirement: Bundled QA verification, defect-fix, retro, and supervisor-defects skills and Build qa-verify gate

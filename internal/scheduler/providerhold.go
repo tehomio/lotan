@@ -20,11 +20,13 @@ package scheduler
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/tehomio/lotan/internal/budget"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 // ProviderHoldKind is the report action of a provider hold.
@@ -51,15 +53,34 @@ func (s *Scheduler) providerHeld(provider string) (time.Time, string, bool) {
 }
 
 // observePaneScreen holds run's provider when screen, a stalled pane's
-// confirmed-static screen, shows a harness HTTP 429. A provider already held
-// is left alone, so the panes a burst stranded before the first detection
-// do not stretch the window; each run's pane counts once.
+// confirmed-static screen, shows a harness HTTP 429.
 func (s *Scheduler) observePaneScreen(run model.RunState, screen string, report *TickReport) {
-	provider := run.EffectiveProvider()
-	limit := budget.ClassifyScreen(screen, provider)
+	limit := budget.ClassifyScreen(screen, run.EffectiveProvider())
+	s.observePaneRateLimit(run, limit, "on this pane's screen", report)
+}
+
+// observeHeartbeatRateLimit holds run's provider when hb reports rate_limited
+// without calling budget.ClassifyScreen.
+func (s *Scheduler) observeHeartbeatRateLimit(run model.RunState, hb worker.ACPHeartbeat, report *TickReport) {
+	if !hb.RateLimited {
+		return
+	}
+	source := "in its worker heartbeat"
+	if detail := strings.TrimSpace(hb.RateLimitDetail); detail != "" {
+		source = fmt.Sprintf("in its worker heartbeat (%s)", detail)
+	}
+	s.observePaneRateLimit(run, budget.ScreenRateLimited, source, report)
+}
+
+// observePaneRateLimit holds run's provider when limit indicates a rate limit
+// or spent allowance (from a stalled screen or a worker heartbeat). A provider
+// already held is left alone, so the panes a burst stranded before the first
+// detection do not stretch the window; each run's pane counts once.
+func (s *Scheduler) observePaneRateLimit(run model.RunState, limit budget.ScreenLimit, source string, report *TickReport) {
 	if limit == budget.ScreenOK {
 		return
 	}
+	provider := run.EffectiveProvider()
 	if _, _, held := s.providerHeld(provider); held {
 		return
 	}
@@ -73,7 +94,7 @@ func (s *Scheduler) observePaneScreen(run model.RunState, screen string, report 
 		return
 	}
 	if outcome.RateLimited {
-		report.Add(ProviderHoldKind, run.RunID, fmt.Sprintf("%s is %s on this pane's screen: %s", provider, what, outcome))
+		report.Add(ProviderHoldKind, run.RunID, fmt.Sprintf("%s is %s %s: %s", provider, what, source, outcome))
 	}
 }
 

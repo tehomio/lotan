@@ -124,6 +124,7 @@ func (s *Scheduler) releaseUnspawned(runID, detail string, report *TickReport) e
 		map[string]any{"reason": unspawnedReason}, events.ActorScheduler); err != nil {
 		return err
 	}
+	s.recordFleetRelease(runID, runID, "", "", releaseReasonSpawnFailed, detail)
 	s.finishSession(runID, sessiontrace.OutcomeReleased, telemetry.ReleaseSpawnFailed, report)
 	report.Add(UnspawnedReleasedKind, runID, detail)
 	return nil
