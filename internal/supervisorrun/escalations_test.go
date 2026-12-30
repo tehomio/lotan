@@ -301,6 +301,265 @@ func TestEscalationParkUnparkAndPreservation(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestParkRefusesSilentlyParkingSev1WithoutExpiryOrOperatorAck(t *testing.T) {
+	ctx := context.Background()
+	g := newTriageRig(t)
+	g.prompt() // bootstrap
+	es := NewEscalationStore(g.store, g.clock)
+
+	rec, _, err := es.Record(ctx, EscalationFields{
+		Flow:          supervisorflows.AlertsFlowName,
+		Kind:          supervisorflows.AlertsWakeNewAlert,
+		Repo:          "tehomio/infra",
+		Target:        "ProxmoxSmartWarning",
+		Summary:       "ProxmoxSmartWarning on pve01",
+		AtRisk:        []string{supervisorflows.AtRiskRedundancy, supervisorflows.AtRiskData},
+		AlertSeverity: "warning",
+		AlertState:    "firing",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Severity != supervisorflows.Sev1 {
+		t.Fatalf("severity = %q, want sev1", rec.Severity)
+	}
+
+	// Silent park (no expiry, no operator ack) is refused and leaves the sev1 open.
+	if _, err := es.Park(ctx, rec.ID, "waiting on parts", "disk replaced"); !errors.Is(err, ErrEscalationRefused) {
+		t.Fatalf("Park(sev1) err = %v, want ErrEscalationRefused", err)
+	}
+	st, err := es.Store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active := st.ActiveEscalations(); len(active) != 1 || !active[0].NeedsDecision() || active[0].IsParked() {
+		t.Fatalf("sev1 state after refused park = %+v, want untouched needs_decision", active)
+	}
+
+	// Non-future expiry is rejected with ErrInvalidEscalation.
+	if _, err := es.ParkWithOptions(ctx, rec.ID, "waiting", "", ParkOptions{ExpiresAt: g.clock.Now()}); !errors.Is(err, ErrInvalidEscalation) {
+		t.Fatalf("ParkWithOptions(past expiry) err = %v, want ErrInvalidEscalation", err)
+	}
+
+	// Explicit future expiry allows parking and reopens via Runner.reconcileTriage once expired.
+	exp := g.clock.Now().Add(2 * PromptReconcileInterval)
+	parked, err := es.ParkWithOptions(ctx, rec.ID, "replacement disk arriving", "disk replaced", ParkOptions{ExpiresAt: exp})
+	if err != nil {
+		t.Fatalf("ParkWithOptions(expiry) err = %v", err)
+	}
+	if !parked.IsParked() || !parked.ParkedUntil.Equal(exp.UTC()) {
+		t.Fatalf("parked with expiry = %+v, want ParkedUntil=%v", parked, exp.UTC())
+	}
+	// One reconcile tick before expiry keeps it parked.
+	g.tick()
+	if got := g.state().Escalations; len(got) != 1 || !got[0].IsParked() {
+		t.Fatalf("before expiry = %+v, want still parked", got)
+	}
+	// Advancing to/past expiry lets Runner.reconcileTriage reopen it.
+	g.tick()
+	got := g.state().Escalations
+	if len(got) != 1 || !got[0].NeedsDecision() || got[0].WhatChanged != "park expired" || !got[0].ParkedUntil.IsZero() {
+		t.Fatalf("reopened = %+v, want reopened needs_decision with park expired and cleared expiry", got)
+	}
+
+	// Explicit operator ack also allows parking a sev1, and Unpark clears it.
+	parkedAck, err := es.ParkWithOptions(ctx, rec.ID, "acknowledged by on-call", "disk replaced", ParkOptions{OperatorAck: "oidc:aaron"})
+	if err != nil {
+		t.Fatalf("ParkWithOptions(operator ack) err = %v", err)
+	}
+	if !parkedAck.IsParked() || parkedAck.ParkedAckBy != "oidc:aaron" {
+		t.Fatalf("parked with ack = %+v, want ParkedAckBy=oidc:aaron", parkedAck)
+	}
+	unparked, err := es.Unpark(ctx, rec.ID)
+	if err != nil {
+		t.Fatalf("Unpark: %v", err)
+	}
+	if !unparked.NeedsDecision() || unparked.ParkedAckBy != "" || !unparked.ParkedUntil.IsZero() {
+		t.Fatalf("unparked = %+v, want cleared park metadata", unparked)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestRecordClassifiesAlertStorageFaultsAndScopesOutNonAlerts(t *testing.T) {
+	ctx := context.Background()
+	es := NewEscalationStore(NewStore(testHome(t)), newFakeClock())
+
+	alertRec, _, err := es.Record(ctx, EscalationFields{
+		Flow:          supervisorflows.AlertsFlowName,
+		Kind:          supervisorflows.AlertsWakeNewAlert,
+		Target:        "alert-1",
+		Summary:       "alert fired",
+		AlertSeverity: "warning",
+		Cause:         "alert:prom|TruenasCriticalAlerts",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alertRec.Severity != supervisorflows.Sev1 {
+		t.Fatalf("manual storage alert severity = %q, want sev1", alertRec.Severity)
+	}
+
+	sourceLeakRec, _, err := es.Record(ctx, EscalationFields{
+		Flow:          supervisorflows.AlertsFlowName,
+		Kind:          supervisorflows.AlertsWakeNewAlert,
+		Target:        "t5",
+		Summary:       "New alert on pbs/general: HighCPU errors",
+		AlertSeverity: "warning",
+		Cause:         "alert:pbs|HighCPU",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sourceLeakRec.Severity != supervisorflows.Sev2 {
+		t.Fatalf("pbs source summary HighCPU severity = %q, want sev2", sourceLeakRec.Severity)
+	}
+
+	// Seeded alert wakes must preserve severity across Update without leaking
+	// generated summary source/channel text into storage classification.
+	now := es.now()
+	for _, tc := range []struct {
+		name      string
+		wake      supervisorflows.WakeException
+		update    EscalationFields
+		wantSev   supervisorflows.Severity
+		wantRisky bool
+	}{
+		{
+			name: "warning alert in backup-failures channel stays sev2 after Update",
+			wake: supervisorflows.WakeException{
+				Flow:     supervisorflows.AlertsFlowName,
+				Kind:     supervisorflows.AlertsWakeNewAlert,
+				Target:   "k1",
+				Summary:  "New alert on prom/backup-failures: HighCPU",
+				DedupKey: "alerts|new-alert|prom|k1|t1",
+				Facts: map[string]any{
+					"title":          "HighCPU",
+					"alert_severity": "warning",
+					"cause":          "alert:prom|k1",
+					"alert_key":      "k1",
+				},
+			},
+			update:  EscalationFields{Recommendation: "watch it"},
+			wantSev: supervisorflows.Sev2,
+		},
+		{
+			name: "opaque-key sev1 storage alert stays sev1 with data/redundancy after Update AtRisk release",
+			wake: supervisorflows.WakeException{
+				Flow:     supervisorflows.AlertsFlowName,
+				Kind:     supervisorflows.AlertsWakeNewAlert,
+				Target:   "opaque1",
+				Summary:  "New alert on prom/backup-failures: TruenasCriticalAlerts",
+				DedupKey: "alerts|new-alert|prom|opaque1|t1",
+				Facts: map[string]any{
+					"title":          "TruenasCriticalAlerts",
+					"alert_severity": "warning",
+					"cause":          "alert:prom|opaque1",
+					"alert_key":      "opaque1",
+				},
+			},
+			update:    EscalationFields{AtRisk: []string{supervisorflows.AtRiskRelease}},
+			wantSev:   supervisorflows.Sev1,
+			wantRisky: true,
+		},
+		{
+			name: "body-only sev1 storage alert stays sev1 with data/redundancy after Update AtRisk release",
+			wake: supervisorflows.WakeException{
+				Flow:     supervisorflows.AlertsFlowName,
+				Kind:     supervisorflows.AlertsWakeNewAlert,
+				Target:   "opaque3",
+				DedupKey: "alerts|new-alert|prom|opaque3|t1",
+				Facts: map[string]any{
+					"title":          "TrueNAS alert",
+					"body":           "Pool tank state is DEGRADED",
+					"alert_severity": "warning",
+					"cause":          "alert:prom|opaque3",
+					"alert_key":      "opaque3",
+					"at_risk":        []string{supervisorflows.AtRiskRedundancy, supervisorflows.AtRiskData},
+				},
+			},
+			update:    EscalationFields{AtRisk: []string{supervisorflows.AtRiskRelease}},
+			wantSev:   supervisorflows.Sev1,
+			wantRisky: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seededID string
+			if _, err := es.Store.Update(func(s *RuntimeState) {
+				seededID = seedEscalation(s, tc.wake, true, now, time.Time{}).ID
+			}); err != nil {
+				t.Fatal(err)
+			}
+			updated, err := es.Update(ctx, seededID, tc.update)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if updated.Severity != tc.wantSev {
+				t.Fatalf("after Update: severity = %q (at_risk=%v), want %q", updated.Severity, updated.AtRisk, tc.wantSev)
+			}
+			if tc.wantRisky && (!slices.Contains(updated.AtRisk, supervisorflows.AtRiskData) || !slices.Contains(updated.AtRisk, supervisorflows.AtRiskRedundancy)) {
+				t.Fatalf("after Update: at_risk = %v, want data and redundancy", updated.AtRisk)
+			}
+			if !tc.wantRisky && supervisorflows.HasRedundancyOrDataAtRisk(updated.AtRisk) {
+				t.Fatalf("after Update: at_risk = %v, want no data/redundancy", updated.AtRisk)
+			}
+		})
+	}
+
+	t.Run("merged HighCPU and TruenasCriticalAlerts card keeps sev1 with data/redundancy after Update AtRisk release", func(t *testing.T) {
+		firstWake := supervisorflows.WakeException{
+			Flow:     supervisorflows.AlertsFlowName,
+			Kind:     supervisorflows.AlertsWakeNewAlert,
+			Repo:     "r",
+			Target:   "merge-cpu",
+			Summary:  "New alert on prom/alerts: HighCPU",
+			DedupKey: "alerts|new-alert|prom|merge-cpu|t1",
+			Facts: map[string]any{
+				"title":          "HighCPU",
+				"alert_severity": "warning",
+				"cause":          "alert:prom|merge-cpu",
+				"alert_key":      "merge-cpu",
+				"bead":           "b-merge",
+			},
+		}
+		secondWake := supervisorflows.WakeException{
+			Flow:     supervisorflows.AlertsFlowName,
+			Kind:     supervisorflows.AlertsWakeNewAlert,
+			Repo:     "r",
+			Target:   "merge-truenas",
+			Summary:  "New alert on prom/alerts: TruenasCriticalAlerts",
+			DedupKey: "alerts|new-alert|prom|merge-truenas|t1",
+			Facts: map[string]any{
+				"title":          "TruenasCriticalAlerts",
+				"alert_severity": "warning",
+				"cause":          "alert:prom|merge-truenas",
+				"alert_key":      "merge-truenas",
+				"bead":           "b-merge",
+			},
+		}
+		var firstID, secondID string
+		if _, err := es.Store.Update(func(s *RuntimeState) {
+			firstID = seedEscalation(s, firstWake, true, now, time.Time{}).ID
+			secondID = seedEscalation(s, secondWake, true, now, time.Time{}).ID
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if firstID == "" || secondID != firstID {
+			t.Fatalf("merged wakes returned IDs %q and %q, want same card", firstID, secondID)
+		}
+		updated, err := es.Update(ctx, firstID, EscalationFields{AtRisk: []string{supervisorflows.AtRiskRelease}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if updated.Severity != supervisorflows.Sev1 {
+			t.Fatalf("after Update: severity = %q (at_risk=%v), want sev1", updated.Severity, updated.AtRisk)
+		}
+		if !slices.Contains(updated.AtRisk, supervisorflows.AtRiskData) || !slices.Contains(updated.AtRisk, supervisorflows.AtRiskRedundancy) {
+			t.Fatalf("after Update: at_risk = %v, want data and redundancy", updated.AtRisk)
+		}
+	})
+}
+
 func TestEscalationCapEvictsOldestParkedBeforeActive(t *testing.T) {
 	ctx := context.Background()
 	clock := newFakeClock()

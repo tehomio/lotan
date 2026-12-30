@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -153,6 +154,30 @@ func TestSupervisorEscalationParkUnpark(t *testing.T) {
 	if code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--disposition", "needs_decision"); code != exitOK || !strings.Contains(out, id) || strings.Contains(out, "[parked]") {
 		t.Fatalf("list after unpark = %d %q", code, out)
 	}
+
+	t.Run("sev1 park guard", func(t *testing.T) {
+		code, out, errOut := runCapture(t, "supervisor", "escalation", "record", "--kind", "disk-failing",
+			"--target", "pve01", "--summary", "disk failing", "--at-risk", "redundancy", "--json")
+		if code != exitOK {
+			t.Fatalf("record sev1 = %d stderr=%q", code, errOut)
+		}
+		var sev1Rec struct{ Escalation struct{ ID string } }
+		if err := json.Unmarshal([]byte(out), &sev1Rec); err != nil {
+			t.Fatalf("record sev1 JSON: %v (%q)", err, out)
+		}
+		sev1ID := sev1Rec.Escalation.ID
+
+		if code, _, errOut := runCapture(t, "supervisor", "escalation", "park", sev1ID); code != exitError {
+			t.Fatalf("park sev1 without flags = %d stderr=%q, want exit %d", code, errOut, exitError)
+		}
+		if code, _, errOut := runCapture(t, "supervisor", "escalation", "park", "--expires-at", "not-a-timestamp", sev1ID); code != exitUsage || !strings.Contains(errOut, "usage:") {
+			t.Fatalf("park sev1 bad --expires-at = %d stderr=%q, want exit %d with usage:", code, errOut, exitUsage)
+		}
+		if code, out, errOut := runCapture(t, "supervisor", "escalation", "park", "--operator-ack", "oidc:aaron", "--json", sev1ID); code != exitOK ||
+			!strings.Contains(out, `"disposition": "parked"`) || !strings.Contains(out, `"parked_ack_by": "oidc:aaron"`) {
+			t.Fatalf("park sev1 --operator-ack = %d out=%q stderr=%q", code, out, errOut)
+		}
+	})
 }
 
 // TestSupervisorEscalationTriagingDispositionAndEscalate drives `list
@@ -221,7 +246,7 @@ func TestSupervisorEscalationSeverityAnswerAndResolveFlags(t *testing.T) {
 	run(disk...)
 	e := doc.Escalation
 	if e.Severity != "sev1" || e.Impact != "pool leviathan runs degraded" || e.Cause != "alert:truenas|scsi2" ||
-		len(e.AtRisk) != 1 || e.AtRisk[0] != "redundancy" || e.ConditionRank != 1 || e.Disposition != "needs_decision" {
+		!slices.Equal(e.AtRisk, []string{"data", "redundancy"}) || e.ConditionRank != 1 || e.Disposition != "needs_decision" {
 		t.Fatalf("record = %+v", e)
 	}
 	id := e.ID

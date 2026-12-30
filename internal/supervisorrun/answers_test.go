@@ -467,7 +467,7 @@ func TestParkedEscalationReopensWhenItGetsWorse(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if rec, err = es.Park(ctx, rec.ID, "replacement disk ordered", "a second leviathan disk shows errors"); err != nil {
+		if rec, err = es.ParkWithOptions(ctx, rec.ID, "replacement disk ordered", "a second leviathan disk shows errors", ParkOptions{OperatorAck: "operator"}); err != nil {
 			t.Fatal(err)
 		}
 		return rec
@@ -654,7 +654,7 @@ func TestWorseAlertNeverLowersASev1(t *testing.T) {
 				t.Fatalf("Update = %+v, %v, want a sev1", rec, err)
 			}
 			if settle == "parked" {
-				_, err = es.Park(ctx, rec.ID, "replacement fan ordered", "fan replaced")
+				_, err = es.ParkWithOptions(ctx, rec.ID, "replacement fan ordered", "fan replaced", ParkOptions{OperatorAck: "operator"})
 			} else {
 				_, err = es.Answer(ctx, rec.ID, "replacement fan ordered", "", "", "")
 			}

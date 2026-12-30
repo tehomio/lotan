@@ -1428,7 +1428,9 @@ func TestStorageAndBackupFaultsAreSev1WhateverTheirSeverityWord(t *testing.T) {
 	env := Env{Config: config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}, Now: testNow, Guardrails: config.DefaultGuardrails()}
 	faults := map[string]string{ // title: body
 		"ProxmoxSmartSectorErrors": "disk usage normal", "ProxmoxSmartMediaErrors": "", "ProxmoxSmartSelfTestFailed": "",
-		"ProxmoxSMARTSelfTestFailed": "", "TruenasScrubErrors": "(40 % done)", "PbsBackupStale": "Last backup of vm/101 is 30h old; datastore 81% full",
+		"ProxmoxSMARTSelfTestFailed": "", "ProxmoxSmartWarning": "drive temperature threshold",
+		"TruenasPoolUnhealthy": "", "TruenasScrubErrors": "(40 % done)", "TruenasCriticalAlerts": "1 critical alert active",
+		"PbsBackupStale":   "Last backup of vm/101 is 30h old; datastore 81% full",
 		"pbs_backup_stale": "", "PbsVerifyFailed": "quota ok",
 		"SmartDeviceUnhealthy": "", "ZfsPoolUnhealthy": "pool tank 70% used", "BackupTooOld": "", "PbsBackupNotRun": "",
 		"PbsBackupDidNotRun": "", "Nightly backup missed": "",
@@ -1444,6 +1446,9 @@ func TestStorageAndBackupFaultsAreSev1WhateverTheirSeverityWord(t *testing.T) {
 			_, fault := faults[title]
 			if _, ok := AlertSev1Wake("grafana", m, "hub-1"); ok != fault {
 				t.Errorf("%s (%q): AlertSev1Wake ok = %v, want a sev1 wake only for a fault", title, word, ok)
+			}
+			if gotSev := AlertIncidentSeverity(m); (gotSev == "sev1") != fault {
+				t.Errorf("%s (%q): AlertIncidentSeverity = %q, want sev1=%v", title, word, gotSev, fault)
 			}
 		}
 	}

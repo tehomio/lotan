@@ -238,12 +238,21 @@ func (r *Runner) reconcileTriage() {
 	st := r.load()
 	now := r.clock.Now()
 	due := map[string]string{}
+	expiredPark := false
 	for _, e := range st.Escalations {
 		if reason := r.escalationTriageOver(e, now); reason != "" {
 			due[e.ID] = reason
 		}
+		if e.IsParked() && !e.ParkedUntil.IsZero() && !now.Before(e.ParkedUntil) {
+			expiredPark = true
+		}
 	}
 	r.failOpenTriage(due)
+	if expiredPark {
+		r.update(func(s *RuntimeState) {
+			reopenExpiredParks(s, now)
+		})
+	}
 }
 
 // escalationTriageOver returns why triaging escalation e must reach the

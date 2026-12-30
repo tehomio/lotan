@@ -232,6 +232,9 @@ func (e *EscalationStore) Record(ctx context.Context, f EscalationFields) (rec E
 			// Another card's cause is its own.
 			r.Cause = prev.Cause
 		}
+		if cand.StorageFault {
+			r.StorageFault = true
+		}
 		classifyRecord(r)
 		rederiveOwnerDecisionSubject(r, prev)
 		keepWorstState(r, prev)
@@ -295,18 +298,48 @@ func (e *EscalationStore) Update(ctx context.Context, id string, f EscalationFie
 	return rec, nil
 }
 
+// ParkOptions supplies optional policy metadata for parking an escalation.
+// Parking a sev1 escalation requires either an explicit future ExpiresAt or a
+// non-empty OperatorAck; otherwise Park / ParkWithOptions refuses it with
+// ErrEscalationRefused.
+type ParkOptions struct {
+	// ExpiresAt is an explicit future timestamp after which the park lapses
+	// and the escalation reopens as needs_decision.
+	ExpiresAt time.Time
+	// OperatorAck records the operator acknowledgement (actor or ack note)
+	// authorizing parking a sev1 escalation.
+	OperatorAck string
+}
+
 // Park moves open escalation id to the parked disposition with scrubbed,
 // bounded reason and resumeCondition. ParkedAt is stamped on the first park and
-// preserved if already set. An id that is not open is ErrUnknownEscalation.
+// preserved if already set. Parking a sev1 escalation without an explicit
+// expiry or operator acknowledgement is refused with ErrEscalationRefused; use
+// ParkWithOptions to supply one. An id that is not open is ErrUnknownEscalation.
 func (e *EscalationStore) Park(ctx context.Context, id, reason, resumeCondition string) (EscalationRecord, error) {
+	return e.ParkWithOptions(ctx, id, reason, resumeCondition, ParkOptions{})
+}
+
+// ParkWithOptions moves open escalation id to the parked disposition with
+// scrubbed, bounded reason, resumeCondition and policy options. Parking a sev1
+// escalation requires either a future opts.ExpiresAt or a non-empty
+// opts.OperatorAck; otherwise it is refused with ErrEscalationRefused without
+// mutating the record. A non-zero opts.ExpiresAt that is not in the future is
+// ErrInvalidEscalation. An id that is not open is ErrUnknownEscalation.
+func (e *EscalationStore) ParkWithOptions(ctx context.Context, id, reason, resumeCondition string, opts ParkOptions) (EscalationRecord, error) {
 	if err := ctx.Err(); err != nil {
 		return EscalationRecord{}, err
 	}
 	reason = scrubEscalationText(reason, maxEscalationFieldBytes)
 	resumeCondition = scrubEscalationText(resumeCondition, maxEscalationFieldBytes)
+	ack := scrubEscalationText(strings.TrimSpace(opts.OperatorAck), maxEscalationFieldBytes)
 	now := e.now()
+	if !opts.ExpiresAt.IsZero() && !opts.ExpiresAt.After(now) {
+		return EscalationRecord{}, fmt.Errorf("%w: park expiry must be in the future", ErrInvalidEscalation)
+	}
 	var rec EscalationRecord
 	found := false
+	refused := false
 	if _, err := e.update(func(s *RuntimeState) {
 		i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return x.ID == id })
 		if i < 0 {
@@ -314,9 +347,19 @@ func (e *EscalationStore) Park(ctx context.Context, id, reason, resumeCondition 
 		}
 		found = true
 		r := &s.Escalations[i]
+		if r.IsSev1() && opts.ExpiresAt.IsZero() && ack == "" {
+			refused = true
+			return
+		}
 		r.Disposition = EscalationDispositionParked
 		r.ParkedReason = reason
 		r.ResumeCondition = resumeCondition
+		if !opts.ExpiresAt.IsZero() {
+			r.ParkedUntil = opts.ExpiresAt.UTC()
+		} else {
+			r.ParkedUntil = time.Time{}
+		}
+		r.ParkedAckBy = ack
 		if r.ParkedAt.IsZero() {
 			r.ParkedAt = now
 		}
@@ -328,7 +371,26 @@ func (e *EscalationStore) Park(ctx context.Context, id, reason, resumeCondition 
 	if !found {
 		return EscalationRecord{}, fmt.Errorf("%w: %s", ErrUnknownEscalation, id)
 	}
+	if refused {
+		return EscalationRecord{}, fmt.Errorf("%w: cannot silently park sev1 escalation %s without an explicit expiry or operator acknowledgement", ErrEscalationRefused, id)
+	}
 	return rec, nil
+}
+
+// reopenExpiredParks reopens every parked escalation in s whose ParkedUntil
+// timestamp is at or before now.
+func reopenExpiredParks(s *RuntimeState, now time.Time) []EscalationRecord {
+	var reopened []EscalationRecord
+	for i := range s.Escalations {
+		r := &s.Escalations[i]
+		if !r.IsParked() || r.ParkedUntil.IsZero() || now.Before(r.ParkedUntil) {
+			continue
+		}
+		reopenParked(r, "park expired")
+		r.UpdatedAt = now.UTC()
+		reopened = append(reopened, *r)
+	}
+	return reopened
 }
 
 // Unpark returns open escalation id to needs_decision and clears its parked
@@ -351,6 +413,8 @@ func (e *EscalationStore) Unpark(ctx context.Context, id string) (EscalationReco
 		r.ParkedReason = ""
 		r.ResumeCondition = ""
 		r.ParkedAt = time.Time{}
+		r.ParkedUntil = time.Time{}
+		r.ParkedAckBy = ""
 		r.UpdatedAt = now
 		rec = *r
 	}); err != nil {
@@ -583,6 +647,9 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 		if r.Cause == "" {
 			r.Cause = cand.Cause
 		}
+		if cand.StorageFault {
+			r.StorageFault = true
+		}
 		if r.IsAnswered() {
 			worse, what := supervisorflows.Worse(answeredSnapshot(s, *r, r.snapshot()), cand.snapshot())
 			if !worse {
@@ -688,6 +755,7 @@ func wakeRecord(e supervisorflows.WakeException, tracked bool, now time.Time) Es
 	rec.Severity, rec.AtRisk = sev, scrubAtRisk(atRisk)
 	rec.Impact = scrubEscalationText(impact, maxEscalationSummaryBytes)
 	rec.Blocking, _ = facts[supervisorflows.FactBlocking].(bool)
+	rec.StorageFault = supervisorflows.IsStorageBackupFaultWake(e.Flow, e.Kind, facts)
 	rec.AlertSeverity = scrubEscalationText(snap.AlertSeverity, maxEscalationKindBytes)
 	state, _ := facts[supervisorflows.FactAlertState].(string)
 	rec.AlertState = scrubEscalationText(strings.ToLower(strings.TrimSpace(state)), maxEscalationKindBytes)
@@ -742,6 +810,7 @@ func takeState(r *EscalationRecord, next EscalationRecord) {
 	}
 	r.AtRisk = scrubAtRisk(atRisk)
 	r.Blocking = r.Blocking || next.Blocking
+	r.StorageFault = r.StorageFault || next.StorageFault
 	if supervisorflows.AlertRank(next.AlertSeverity) >= supervisorflows.AlertRank(r.AlertSeverity) && next.AlertSeverity != "" {
 		r.AlertSeverity = next.AlertSeverity
 	}
@@ -758,7 +827,7 @@ func takeState(r *EscalationRecord, next EscalationRecord) {
 // cause closes it.
 func keepWorstState(r *EscalationRecord, prev EscalationRecord) {
 	next := *r
-	r.Severity, r.AtRisk, r.Impact, r.Blocking = prev.Severity, prev.AtRisk, prev.Impact, prev.Blocking
+	r.Severity, r.AtRisk, r.Impact, r.Blocking, r.StorageFault = prev.Severity, prev.AtRisk, prev.Impact, prev.Blocking, prev.StorageFault
 	r.AlertSeverity, r.AlertState, r.ConditionRank = prev.AlertSeverity, prev.AlertState, prev.ConditionRank
 	takeState(r, next)
 }

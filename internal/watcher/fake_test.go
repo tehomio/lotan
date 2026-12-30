@@ -36,6 +36,7 @@ func (f fakeHostResolver) LookupNetIP(context.Context, string, string) ([]netip.
 type fakeProbePlugin struct {
 	name    string
 	status  watcher.Status
+	result  *watcher.ProbeResult
 	onProbe func()
 }
 
@@ -44,6 +45,9 @@ func (f *fakeProbePlugin) RunnerOnly() bool { return false }
 func (f *fakeProbePlugin) Probe(context.Context, watcher.ProbeRequest) (watcher.ProbeResult, error) {
 	if f.onProbe != nil {
 		f.onProbe()
+	}
+	if f.result != nil {
+		return *f.result, nil
 	}
 	return watcher.ProbeResult{Status: f.status, Summary: string(f.status)}, nil
 }

@@ -268,6 +268,12 @@ type EscalationRecord struct {
 	ParkedReason    string    `json:"parked_reason,omitempty"`
 	ResumeCondition string    `json:"resume_condition,omitempty"`
 	ParkedAt        time.Time `json:"parked_at,omitempty"`
+	// ParkedUntil is an optional explicit expiry for a parked escalation
+	// (required, or ParkedAckBy, when parking a sev1 escalation).
+	ParkedUntil time.Time `json:"parked_until,omitempty"`
+	// ParkedAckBy records the operator acknowledgement authorizing parking a
+	// sev1 escalation.
+	ParkedAckBy string `json:"parked_ack_by,omitempty"`
 	// TriageDeliveredAt is when the triage wake reached the LLM; zero while
 	// it is queued. TriageDeadlineAt is when a triaging record fails open to
 	// needs_decision: the queue-starvation backstop until delivery, then the
@@ -283,10 +289,11 @@ type EscalationRecord struct {
 	// Impact says what is at risk; AtRisk lists the classes at risk.
 	Impact string   `json:"impact,omitempty"`
 	AtRisk []string `json:"at_risk,omitempty"`
-	// Blocking, AlertSeverity, AlertState and ConditionRank are the
-	// classification facts kept so an update or a later wake can re-derive
+	// Blocking, StorageFault, AlertSeverity, AlertState and ConditionRank are
+	// the classification facts kept so an update or a later wake can re-derive
 	// the severity and compare states (supervisorflows.Worse).
 	Blocking      bool   `json:"blocking,omitempty"`
+	StorageFault  bool   `json:"storage_fault,omitempty"`
 	AlertSeverity string `json:"alert_severity,omitempty"`
 	AlertState    string `json:"alert_state,omitempty"`
 	ConditionRank int    `json:"condition_rank,omitempty"`
