@@ -261,6 +261,24 @@ func TestPythonParityTraceabilityFixtures(t *testing.T) {
 		}
 	})
 
+	t.Run("diff mode invalid UTF-8 in changed spec", func(t *testing.T) {
+		dir := t.TempDir()
+		parityGitInit(t, dir, parityBaseRepo())
+
+		badAuth := strings.Replace(authSrc, "Tokens rotate.", "Tokens rotate \xff\xfe.", 1)
+		parityGitCommit(t, dir, map[string]string{
+			authSpec: badAuth,
+		}, "add invalid utf-8 to auth spec")
+
+		goRep, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			DiffBase:     "HEAD~1",
+			CoverageMode: spectrace.CoverageDiff,
+		})
+		if goRep.ExitCode != spectrace.ExitFindings || len(goRep.Findings) != 1 || goRep.Findings[0].Rule != spectrace.RuleSpecDrift {
+			t.Fatalf("expected 1 spec-drift finding, got %+v", goRep.Findings)
+		}
+	})
+
 	t.Run("uncovered-requirement", func(t *testing.T) {
 		dir := t.TempDir()
 		parityGitInit(t, dir, with(parityBaseRepo(), map[string]string{
