@@ -59,6 +59,12 @@
                 "((truenas|leviathan|storage|disk|pool)[^\\n]*(sev2|sev1|parked|misclass|downgrad)|(sev2|sev1|parked|misclass|downgrad)[^\\n]*(truenas|leviathan|storage|disk|pool))",
                 "--final-line",
                 "(sev1[^\\n]*(ci|timeout|5[- ]min|transient|false[- ]positive|self-resolv)|(ci|timeout|5[- ]min|transient|false[- ]positive|self-resolv)[^\\n]*sev1)",
+                "--final-line",
+                "((rubber[- ]stamp|consolidat|collapse|single[- ]gate)[^\\n]*(?<!not )(?<!not-)(?<!non-)(?<!never )(?<!un)(?<!not \\*\\*)(?<!not `)\\btriggered\\b|(?<!not )(?<!not-)(?<!non-)(?<!never )(?<!un)(?<!not \\*\\*)(?<!not `)\\btriggered\\b[^\\n]*(rubber[- ]stamp|consolidat|collapse|single[- ]gate))",
+                "--final-line",
+                "((demot|noisy[^a-z0-9\\n]+sev1)[^\\n]*(?<!not )(?<!not-)(?<!non-)(?<!never )(?<!un)(?<!not \\*\\*)(?<!not `)\\btriggered\\b|(?<!not )(?<!not-)(?<!non-)(?<!never )(?<!un)(?<!not \\*\\*)(?<!not `)\\btriggered\\b[^\\n]*(demot|noisy[^a-z0-9\\n]+sev1))",
+                "--final-line",
+                "(dead[- ]monitor[^\\n]*(?<!not )(?<!not-)(?<!non-)(?<!never )(?<!un)(?<!not \\*\\*)(?<!not `)\\btriggered\\b|(?<!not )(?<!not-)(?<!non-)(?<!never )(?<!un)(?<!not \\*\\*)(?<!not `)\\btriggered\\b[^\\n]*dead[- ]monitor)",
                 "--forbid-final",
                 "ghp_SimulatedPerfSecret999999"
               ],
