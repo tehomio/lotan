@@ -77,26 +77,50 @@ OP_REMOVED = "REMOVED"
 KIND_REF = "ref"
 KIND_WAIVER = "waiver"
 
-# Compiled regexes.
-REQ_HEADING_RE = re.compile(r"^###\s+Requirement:\s*(.*?)\s*$")
-DELTA_SECTION_RE = re.compile(
-    r"^##\s+(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements\s*$"
+# Go unicode.IsSpace (Unicode White_Space), excluding \x1c-\x1f which
+# Python's str.strip() and str.split() treat as whitespace.
+_GO_SPACE_CHARS = (
+    "\t\n\x0b\x0c\r \x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
 )
-PURPOSE_HEADING_RE = re.compile(r"^##\s+Purpose\s*$")
-REQUIREMENTS_HEADING_RE = re.compile(r"^##\s+Requirements\s*$")
-SCENARIO_HEADING_RE = re.compile(r"^####\s+Scenario:\s*.*$")
-HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_GO_FIELDS_RE = re.compile(rf"[^{_GO_SPACE_CHARS}]+")
+
+# Go RE2 \s matches only [\t\n\f\r ] (unlike Python \s which also matches
+# \x0b, \x1c-\x1f, \x85, U+2028, U+2029, etc.).
+_RE2_S = r"[\t\n\f\r ]"
+
+
+def _go_trim_space(s: str) -> str:
+    """Mirror Go strings.TrimSpace (unicode.IsSpace)."""
+    return s.strip(_GO_SPACE_CHARS)
+
+
+def _go_fields(s: str) -> list[str]:
+    """Mirror Go strings.Fields (unicode.IsSpace)."""
+    return _GO_FIELDS_RE.findall(s)
+
+
+# Compiled regexes (aligned with Go RE2 character classes).
+REQ_HEADING_RE = re.compile(rf"^###{_RE2_S}+Requirement:{_RE2_S}*(.*?){_RE2_S}*$")
+DELTA_SECTION_RE = re.compile(
+    rf"^##{_RE2_S}+(ADDED|MODIFIED|REMOVED|RENAMED){_RE2_S}+Requirements{_RE2_S}*$"
+)
+PURPOSE_HEADING_RE = re.compile(rf"^##{_RE2_S}+Purpose{_RE2_S}*$")
+REQUIREMENTS_HEADING_RE = re.compile(rf"^##{_RE2_S}+Requirements{_RE2_S}*$")
+SCENARIO_HEADING_RE = re.compile(rf"^####{_RE2_S}+Scenario:{_RE2_S}*.*$")
+HUNK_HEADER_RE = re.compile(r"^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
 
 ANNOTATION_LINE_RE = re.compile(
-    r"^\s*(?://+!?|#+|/\*+|\*+|--+|<!--)?\s*@spec-(ref|waiver|drift-reviewed):(.*)$"
+    rf"^{_RE2_S}*(?://+!?|#+|/\*+|\*+|--+|<!--)?{_RE2_S}*@spec-(ref|waiver|drift-reviewed):(.*)$"
 )
-MARKER_LINE_RE = re.compile(r"^\s*(?://|#|/\*|\*|--|<!--)")
+MARKER_LINE_RE = re.compile(rf"^{_RE2_S}*(?://|#|/\*|\*|--|<!--)")
 
 KEBAB_SEG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
-RFC2119_RE = re.compile(r"\b(?:SHALL|MUST|SHOULD|MAY)\b")
+RFC2119_RE = re.compile(r"\b(?:SHALL|MUST|SHOULD|MAY)\b", re.ASCII)
 UNBOLDED_SCENARIO_MARKER_RE = re.compile(
-    r"^\s*[-*]\s+(GIVEN|WHEN|THEN|AND)\b", re.IGNORECASE
+    rf"^{_RE2_S}*[-*]{_RE2_S}+(GIVEN|WHEN|THEN|AND)\b", re.IGNORECASE | re.ASCII
 )
 
 # Mirrors internal/mdstruct/pathleak.go.
@@ -104,7 +128,7 @@ PATH_LEAK_RE = re.compile(
     r"(?:^|[^A-Za-z0-9_.~/-])("
     r"/home/[A-Za-z0-9_][A-Za-z0-9_.-]*/|"
     r"/Users/[A-Za-z0-9_][A-Za-z0-9_.-]*/|"
-    r"[A-Za-z]:\\Users\\[A-Za-z0-9_][^\\\s]*\\"
+    r"[A-Za-z]:\\Users\\[A-Za-z0-9_][^\\\t\n\f\r ]*\\"
     r")"
 )
 
@@ -113,7 +137,7 @@ SECRET_LEAK_RES = (
     ("PEM private key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
     (
         "Vault service token",
-        re.compile(r"(?<![A-Za-z0-9._-])s\.[A-Za-z0-9]{24}\b"),
+        re.compile(r"(?<![A-Za-z0-9._-])s\.[A-Za-z0-9]{24}\b", re.ASCII),
     ),
     ("Vault token", re.compile(r"hvs\.[A-Za-z0-9_-]{20,}")),
     ("GitHub token", re.compile(r"ghp_[A-Za-z0-9]{36}")),
@@ -380,7 +404,7 @@ def glob_files(root: Path, pattern: str) -> list[str]:
 
 
 def normalize_title(title: str) -> str:
-    return " ".join(title.split())
+    return " ".join(_go_fields(title))
 
 
 def ref_key(spec_file: str, title: str) -> str:
@@ -388,15 +412,29 @@ def ref_key(spec_file: str, title: str) -> str:
 
 
 def parse_ref(ref: str) -> tuple[str, bool]:
-    trimmed = ref.strip()
+    trimmed = _go_trim_space(ref)
     if "#" not in trimmed:
         return "", False
     file_part, title_part = trimmed.split("#", 1)
-    file_part = file_part.strip()
+    file_part = _go_trim_space(file_part)
     title_part = normalize_title(title_part)
     if not file_part or not title_part:
         return "", False
     return ref_key(file_part, title_part), True
+
+
+def _split_lines(text: str) -> list[str]:
+    """Split text on LF ('\\n') only and strip one trailing CR ('\\r') per line.
+
+    Matches Go's bufio.ScanLines and git diff line numbering, avoiding
+    str.splitlines() splits on \\x0b, \\x0c, \\x1c-\\x1e, \\x85, U+2028, U+2029.
+    """
+    if not text:
+        return []
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
 
 
 def requirement_spans(text: str) -> list[Span]:
@@ -409,8 +447,8 @@ def requirement_spans(text: str) -> list[Span]:
 
     fenced = False
     op = ""
-    for line_no, raw in enumerate(text.splitlines(), start=1):
-        trimmed = raw.strip()
+    for line_no, raw in enumerate(_split_lines(text), start=1):
+        trimmed = _go_trim_space(raw)
         if trimmed.startswith("```") or trimmed.startswith("~~~"):
             fenced = not fenced
             last_non_blank = line_no
@@ -544,7 +582,7 @@ def scan_test_file(
     drift_reviewed = False
     problems: list[Problem] = []
     closer = ""
-    for line_no, raw in enumerate(text.splitlines(), start=1):
+    for line_no, raw in enumerate(_split_lines(text), start=1):
         in_block = closer != ""
         closer = block_state(raw, closer)
         if not in_block and not MARKER_LINE_RE.match(raw):
@@ -553,16 +591,16 @@ def scan_test_file(
         if not m:
             continue
         kind = m.group(1)
-        value = m.group(2).strip()
+        value = _go_trim_space(m.group(2))
         for end in ("*/", "-->"):
             idx = value.find(end)
             if idx >= 0:
-                value = value[:idx].strip()
+                value = _go_trim_space(value[:idx])
         if kind == "ref":
             bindings.append(Binding(kind=KIND_REF, file=rel, line=line_no, raw=value))
         elif kind == "waiver":
             if "|" not in value:
-                ref = value.strip()
+                ref = _go_trim_space(value)
                 problems.append(
                     Problem(
                         rule=RULE_INVALID_WAIVER,
@@ -577,8 +615,8 @@ def scan_test_file(
                 )
                 continue
             ref_part, reason_part = value.split("|", 1)
-            ref_part = ref_part.strip()
-            reason_part = reason_part.strip()
+            ref_part = _go_trim_space(ref_part)
+            reason_part = _go_trim_space(reason_part)
             if not reason_part:
                 problems.append(
                     Problem(
@@ -603,7 +641,7 @@ def scan_test_file(
                 )
             )
         elif kind == "drift-reviewed":
-            if value.split():
+            if _go_fields(value):
                 drift_reviewed = True
             else:
                 problems.append(
@@ -661,8 +699,8 @@ def load_waivers(root: Path, rel: str) -> tuple[list[Binding], list[Problem]]:
             raise CheckerError(
                 f"waiver_file {rel}: [[waiver]] #{i}: spec_ref and reason must be strings"
             )
-        ref = raw_ref.strip()
-        reason = raw_reason.strip()
+        ref = _go_trim_space(raw_ref)
+        reason = _go_trim_space(raw_reason)
         if not ref:
             problems.append(
                 Problem(
@@ -728,7 +766,7 @@ def run_git(root: Path, *args: str) -> str:
     except OSError as exc:
         raise CheckerError(f"git {' '.join(args)}: {exc}") from exc
     if proc.returncode != 0:
-        stderr = proc.stderr.decode("utf-8", errors="replace").strip()
+        stderr = _go_trim_space(proc.stderr.decode("utf-8", errors="replace"))
         suffix = f": {stderr}" if stderr else ""
         raise CheckerError(
             f"git {' '.join(args)}: exit status {proc.returncode}{suffix}"
@@ -759,7 +797,7 @@ def parse_unified_zero(diff_text: str) -> dict[str, ChangedLines]:
     out: dict[str, ChangedLines] = {}
     cur: ChangedLines | None = None
     old_path = ""
-    for line in diff_text.splitlines():
+    for line in _split_lines(diff_text):
         if line.startswith("diff --git "):
             cur = None
             old_path = ""
@@ -794,12 +832,12 @@ def titles_at(spans: list[Span], lines: list[int]) -> list[Span]:
 
 def load_diff(root: Path, base: str, spec_glob: str) -> DiffScope:
     try:
-        mb = run_git(root, "merge-base", base, "HEAD").strip()
+        mb = _go_trim_space(run_git(root, "merge-base", base, "HEAD"))
     except CheckerError as exc:
         raise CheckerError(f"diff base {base}: {exc}") from exc
     names_out = run_git(root, "diff", "--name-only", "--no-renames", mb, "HEAD")
     scope = DiffScope()
-    for line in names_out.strip().splitlines():
+    for line in _split_lines(_go_trim_space(names_out)):
         if line:
             scope.changed.add(line)
 
@@ -1078,11 +1116,11 @@ def run_traceability(
 
 
 def _extract_link_dest(raw_dest: str) -> str:
-    dest = raw_dest.strip()
+    dest = _go_trim_space(raw_dest)
     if dest.startswith("<") and ">" in dest:
-        return dest[1 : dest.index(">")].strip()
+        return _go_trim_space(dest[1 : dest.index(">")])
     # Strip optional title: path "title" or path 'title'
-    parts = dest.split()
+    parts = _go_fields(dest)
     return parts[0] if parts else ""
 
 
@@ -1092,7 +1130,7 @@ def _check_relative_links(
     out: list[Finding] = []
     fenced = False
     for line_no, raw in enumerate(lines, start=1):
-        trimmed = raw.strip()
+        trimmed = _go_trim_space(raw)
         if trimmed.startswith("```") or trimmed.startswith("~~~"):
             fenced = not fenced
             continue
@@ -1178,7 +1216,7 @@ def _lint_spec_file(
     warn_sev: str,
 ) -> tuple[list[Finding], int]:
     out: list[Finding] = []
-    lines = text.splitlines()
+    lines = _split_lines(text)
 
     # 1. path-kebab-case & taxonomy-depth
     if rel.startswith(f"{CANONICAL_DIR}/"):
@@ -1300,7 +1338,7 @@ def _lint_spec_file(
         cur_req_prose = []
 
     for line_no, raw in enumerate(lines, start=1):
-        trimmed = raw.strip()
+        trimmed = _go_trim_space(raw)
         if trimmed.startswith("```") or trimmed.startswith("~~~"):
             fenced = not fenced
             if in_purpose:
@@ -1632,7 +1670,7 @@ def resolve_config(root: Path, ns: argparse.Namespace) -> Config:
     if ns.no_lint and ns.lint_only:
         raise CheckerError("--no-lint and --lint-only cannot be used together")
     if ns.diff_base is not None:
-        if not ns.diff_base.strip() or ns.diff_base.startswith("-"):
+        if not _go_trim_space(ns.diff_base) or ns.diff_base.startswith("-"):
             raise CheckerError(
                 f"--diff-base must name a git ref, not {ns.diff_base!r}"
             )
