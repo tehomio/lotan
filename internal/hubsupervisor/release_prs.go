@@ -422,6 +422,7 @@ func (r *prRun) stillAllowed(ctx context.Context, pr supervisorforge.PRSummary, 
 			if strings.TrimSpace(pr.BaseSHA) == "" ||
 				!strings.EqualFold(strings.TrimSpace(liveBase), strings.TrimSpace(pr.BaseSHA)) ||
 				!strings.EqualFold(strings.TrimSpace(pr.BaseSHA), strings.TrimSpace(r.plan.SingleGateMainSHA)) {
+				r.revokeSingleGateOnBaseDrift(ctx, pr, liveBase)
 				return "single-gate base SHA mismatch", true, nil
 			}
 		}
@@ -858,6 +859,35 @@ func (r *prRun) revokeSingleGateIfNeeded(ctx context.Context) {
 	}
 }
 
+// revokeSingleGateOnBaseDrift persists the single_gate revocation when the
+// live default-branch tip (or the Release PR's base) has moved off the
+// grant's approved main SHA: a new commit landed there after approval. It is
+// called only after BranchHeadSHA succeeded, so a transient forge error never
+// revokes; a stale or missing PR base on an unmoved tip opens the card
+// without revoking. revokeRunSingleGate is a succeeded->cancelled CAS, so the
+// revocation is persisted and audited once and stays sticky for the plan.
+func (r *prRun) revokeSingleGateOnBaseDrift(ctx context.Context, pr supervisorforge.PRSummary, liveBase string) {
+	if r.plan == nil || r.plan.RunID == "" {
+		return
+	}
+	approved := strings.TrimSpace(r.plan.SingleGateMainSHA)
+	tip := strings.TrimSpace(liveBase)
+	if tip == "" || strings.EqualFold(tip, approved) {
+		tip = strings.TrimSpace(pr.BaseSHA)
+	}
+	if tip == "" || strings.EqualFold(tip, approved) {
+		return
+	}
+	revoker, ok := r.m.Plans.(singleGateRevoker)
+	if !ok {
+		return
+	}
+	reason := fmt.Sprintf("new commit %s on %s invalidated approved head SHA %s", shortSHA(tip), pr.BaseRef, shortSHA(approved))
+	if revoker.revokeRunSingleGate(ctx, r.repo.HubRepoID, r.plan.RunID, r.plan.PlanID, reason) {
+		r.trainChanged = true
+	}
+}
+
 func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error {
 	prev, tracked := r.rows[pr.Number]
 	if tracked {
@@ -968,6 +998,7 @@ func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error 
 			if strings.TrimSpace(pr.BaseSHA) == "" ||
 				!strings.EqualFold(strings.TrimSpace(liveBase), strings.TrimSpace(pr.BaseSHA)) ||
 				!strings.EqualFold(strings.TrimSpace(pr.BaseSHA), strings.TrimSpace(r.plan.SingleGateMainSHA)) {
+				r.revokeSingleGateOnBaseDrift(ctx, pr, liveBase)
 				return r.requestApproval(ctx, pr, &next, "single-gate-invalidated")
 			}
 		}

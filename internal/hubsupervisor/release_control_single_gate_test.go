@@ -584,6 +584,9 @@ func TestSingleGateFailClosedOnSHADrift(t *testing.T) {
 		if _, _, merged, _ := sg.f.GetPR(ctx, hubstore.Repo{HubRepoID: repoID}, 30); merged {
 			t.Fatal("release PR #30 merged despite BranchHeadSHA error")
 		}
+		if grant, ok := sg.grantStep(t, got.Run.RunID); !ok || grant.Status != hubstore.ReleaseStepSucceeded {
+			t.Fatalf("grant = %+v, ok=%v; a transient forge error must not revoke the grant", grant, ok)
+		}
 
 		// 2) Live main moves to a new commit and Release PR is rebased onto it
 		// (even if qualified and promoted at the new commit) -> BaseSHA != SingleGateMainSHA
@@ -616,6 +619,13 @@ func TestSingleGateFailClosedOnSHADrift(t *testing.T) {
 		if err != nil || len(cards) != 1 || !strings.Contains(cards[0].DetailsJSON, `"gate":"single-gate-invalidated"`) {
 			prs, _ := sg.st.ListReleasePRs(ctx, hubstore.ReleasePRFilter{HubRepoID: repoID})
 			t.Fatalf("release PR cards = %+v, %v (prs=%+v); want 1 single-gate-invalidated card", cards, err, prs)
+		}
+		if grant, ok := sg.grantStep(t, got.Run.RunID); !ok || grant.Status != hubstore.ReleaseStepCancelled {
+			t.Fatalf("grant = %+v, ok=%v; want cancelled after release PR base drift", grant, ok)
+		}
+		audits, _ := sg.st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: hubsupervisor.AuditActionReleaseRunGrantRevoked})
+		if len(audits) != 1 || !strings.Contains(audits[0].Reason, "invalidated approved head SHA") {
+			t.Fatalf("grant_revoked audits = %+v, want 1 naming the invalidated approved head SHA", audits)
 		}
 
 		// 3) Approving the pending single-gate-invalidated card through the real

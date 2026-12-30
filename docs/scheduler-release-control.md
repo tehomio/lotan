@@ -113,7 +113,10 @@ A release run carries the plan's `lotan.release.control/v1` document:
   audited as `release_run.grant_revoked`) and never self-heals if RC
   qualification fails, soak breaches, any new commit on a planned PR after the
   grant binds (including run-made fix commits) or on the default branch
-  invalidates an approved head SHA, the control digest mutates, or a human
+  invalidates an approved head SHA (including a default-branch tip or Release
+  PR base that moved off the approved main SHA when the release PR merges; a
+  transient forge error reading the tip opens the card without revoking), the
+  control digest mutates, or a human
   rejects a `relctl-*`, `relprom-*`, or `release-pr-merge` card; after
   invalidation, all subsequent gates — including every Release Please PR for the
   plan, even when `release_pr_merge = "auto"` — open explicit human approval
@@ -121,7 +124,9 @@ A release run carries the plan's `lotan.release.control/v1` document:
   `relctl-*` card blocks `single_gate` from re-binding on any later run of that
   plan.
   Auto-admitted patch plans without a human `relplan-*` card do not receive a
-  single-gate grant.
+  single-gate grant. An epic item that has no open PR when the grant binds has
+  no pinned head: later commits there are not checked as planned-PR drift, and
+  are covered by the default-branch tip check once they merge.
 
 **Attaching the document.** An approved plan without a run wakes the
 supervisor `release-plan-needed`. The supervisor proposes the contents and
