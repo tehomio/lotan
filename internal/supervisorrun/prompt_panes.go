@@ -18,8 +18,9 @@ const (
 	// launches included; after that the item is given up until it resolves.
 	MaxPromptSpawns = 3
 	// MaxAutoAnswersPerRunRule caps deterministic auto-answers per
-	// (repo, run, rule) so a worker re-asking under new QuestionIDs is
-	// escalated to an operator instead of looping.
+	// (repo, run, rule) per supervisor process so a worker re-asking under new
+	// QuestionIDs is escalated to an operator instead of looping. The counter is
+	// held in memory and resets on supervisor process restart.
 	MaxAutoAnswersPerRunRule = 2
 
 	promptKindQuestion = "question"
@@ -490,8 +491,8 @@ func (r *Runner) stopQuestionDeadlineTimer() {
 // tryAutoAnswer answers a safe, repeating mechanical worker question
 // deterministically before waking the supervisor LLM or opening an operator
 // prompt pane. It returns true only when an answer was accepted; any non-match,
-// admin-only flag, repeat attempt, per-run rule cap, or delivery error falls
-// through to normal triage/operator escalation.
+// admin-only flag, repeat attempt, per-process per-run rule cap, or delivery
+// error falls through to normal triage/operator escalation.
 func (r *Runner) tryAutoAnswer(ctx context.Context, key string, q PendingQuestion) bool {
 	if r.cfg.Prompts.Answerer == nil || q.AdminOnly || r.autoAnswerAttempted[key] {
 		return false

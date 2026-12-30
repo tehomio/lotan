@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -768,13 +769,13 @@ var humanOnlyEscalationPhrases = []string{
 	"design choice", "design decision", "trade off", "tradeoff",
 	"business logic", "decide between", "option a", "option b",
 	"push directly", "push to main", "push directly to main",
-	"tag and push",
+	"tag and push", "go live", "continue on error",
 }
 
 // questionNegationPhrases are negation, hesitation, or contradiction signals in
 // the question text that prevent any mechanical auto-answer.
 var questionNegationPhrases = []string{
-	"not", "never",
+	"no", "nope", "nah", "not", "never",
 	"dont", "don t", "do not",
 	"havent", "haven t", "have not",
 	"hasnt", "hasn t", "has not",
@@ -810,7 +811,8 @@ var failureOrPendingPrefixes = []string{
 // pending, or non-green state (used to block rules 1–3).
 var failureOrPendingPhrases = []string{
 	"red", "broken", "pending", "running", "still running", "in progress",
-	"queued", "yet", "stuck", "hung", "timeout", "timed out",
+	"queued", "waiting", "awaiting", "skipped", "cancelled", "canceled",
+	"yet", "stuck", "hung", "timeout", "timed out",
 	"dirty", "uncommitted", "blocked", "rejected", "changes requested",
 	"warning", "warnings",
 }
@@ -820,7 +822,7 @@ var failureOrPendingPhrases = []string{
 var nonMechanicalActionTokens = []string{
 	"push", "pushing", "pushed",
 	"run", "running", "execute", "executing", "exec", "eval",
-	"create", "creating", "add", "adding", "update", "updating",
+	"create", "creating", "add", "adding",
 	"write", "writing", "edit", "editing", "modify", "modifying",
 	"change", "changing", "return", "returning", "remove", "removing",
 	"clean", "cleaning", "cleanup", "prune", "reset", "revert",
@@ -830,14 +832,92 @@ var nonMechanicalActionTokens = []string{
 	"chmod", "chown", "sudo", "ssh", "scp", "curl", "wget",
 }
 
+// Closed-vocabulary whole-input matching tables for MatchMechanicalQuestion.
+// Every token in the question and every token in options must belong to the
+// union of the shared filler/option set and the matching rule's allowlist
+// (or a strict ref/SHA/count regex where permitted). Any unknown token fails
+// closed.
+var (
+	safeGitRefTokenRe     = regexp.MustCompile(`^(?:origin/)?(?:main|master|(?:epic|sched|feat|fix)/[a-z0-9][a-z0-9._-]{0,63})$`)
+	safePRNumTokenRe      = regexp.MustCompile(`^#?[0-9]{1,6}$`)
+	safeHexSHATokenRe     = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+	safeSmallCountTokenRe = regexp.MustCompile(`^[0-9]{1,5}$`)
+
+	sharedFillerVocab = tokenSet(
+		"a", "an", "the", "this", "that", "these", "it", "i", "we", "my", "our",
+		"all", "both", "each", "every", "any", "same", "current", "latest",
+		"and", "in", "on", "of", "to", "for", "from", "with", "at", "by", "up",
+		"now", "already", "here", "there",
+		"is", "are", "was", "were", "be", "been", "has", "have", "had",
+		"do", "does", "did", "should", "can", "may", "could", "would", "will",
+		"ok", "okay", "ready", "please", "confirm", "confirmed", "yes", "go", "ahead",
+	)
+
+	branchSyncRuleVocab = tokenSet(
+		"branch", "branches", "origin", "main", "master", "base", "epic", "pr",
+		"worktree", "checkout", "upstream", "remote", "local", "head", "target",
+		"behind", "out", "date", "diverged", "stale", "commits", "clean", "cleanly",
+		"sync", "syncing", "merge", "merging", "merged", "rebase", "rebasing",
+		"fast", "forward", "ff", "only", "update", "updating", "pull", "pulling",
+		"catch", "proceed", "continue", "how", "or",
+	)
+
+	prMergeRuleVocab = tokenSet(
+		"pr", "pull", "request", "merge", "merging", "auto", "squash", "land", "landing",
+		"policy", "configured", "approved",
+		"ci", "check", "checks", "test", "tests", "unit", "integration", "lint", "build",
+		"status", "required", "suite", "github", "actions", "pipeline", "workflow",
+		"head", "sha", "branch", "main",
+		"green", "pass", "passed", "passing", "succeeded", "verified", "clean",
+		"proceed", "continue",
+	)
+
+	ciReadinessRuleVocab = tokenSet(
+		"ci", "check", "checks", "test", "tests", "unit", "integration", "lint", "build",
+		"readiness", "status", "required", "suite", "github", "actions", "pipeline",
+		"workflow", "job", "jobs", "head", "sha", "branch", "pr",
+		"green", "pass", "passed", "passing", "succeeded", "verified", "clean",
+		"complete", "completed",
+		"proceed", "continue", "next", "step", "standard",
+	)
+
+	retryTransientRuleVocab = tokenSet(
+		"transient", "flaky", "flake", "flaked", "rate", "limit", "limited",
+		"429", "500", "502", "503", "504", "timeout", "timed", "out",
+		"network", "blip", "temporary", "hit", "failed", "failure", "error", "http",
+		"retry", "retrying", "rerun", "rerunning", "recheck", "poll", "again",
+		"once", "bounded", "one", "proceed", "continue",
+		"ci", "check", "checks", "test", "tests", "unit", "integration", "e2e",
+		"lint", "build", "probe", "github", "actions", "pipeline", "status",
+		"workflow", "job", "jobs", "suite",
+	)
+
+	// Closed option vocabularies: options containing escalation/negation words
+	// (escalate, human, hold, skip, cancel, abort, review, etc.) or any token
+	// outside these tiny sets fail closed.
+	sharedOptionVocab         = tokenSet("yes", "no", "ok", "okay", "wait")
+	branchSyncOptionVocab     = tokenSet("merge", "rebase", "sync", "branch", "only", "proceed", "continue")
+	prMergeOptionVocab        = tokenSet("merge", "pr", "proceed", "continue", "confirm", "land", "squash", "auto")
+	ciReadinessOptionVocab    = tokenSet("proceed", "continue", "confirm")
+	retryTransientOptionVocab = tokenSet("retry", "rerun", "recheck", "proceed", "continue", "confirm")
+)
+
+func tokenSet(words ...string) map[string]bool {
+	m := make(map[string]bool, len(words))
+	for _, w := range words {
+		m[w] = true
+	}
+	return m
+}
+
 // MatchMechanicalQuestion classifies a pending worker question and returns a
 // deterministic answer when it is a safe, repeating mechanical confirmation
-// covered by policy. It fails closed: admin-only questions, empty questions,
+// covered by policy. It fails closed via closed-vocabulary whole-input matching
+// plus defense-in-depth checks: admin-only questions, empty questions,
 // questions or options containing non-ASCII letters or invisible/format
-// characters, negations, failure/pending states, either-or choices, and any
-// question (or option) mentioning human-only escalation topics never match,
-// even when mechanical keywords also appear. Each rule also requires an
-// allowlisted mechanical action rather than matching arbitrary questions.
+// characters, CLI flags, negations, failure/pending states, either-or choices,
+// human-only escalation topics, or any token outside the matching rule's
+// allowlisted vocabulary never match.
 func MatchMechanicalQuestion(question string, options []string, adminOnly bool) (MechanicalQuestionAnswer, bool) {
 	if adminOnly || strings.TrimSpace(question) == "" {
 		return MechanicalQuestionAnswer{}, false
@@ -870,8 +950,12 @@ func MatchMechanicalQuestion(question string, options []string, adminOnly bool) 
 	}
 
 	normQ := normalizeQuestionText(question)
-	tokensQ := strings.Fields(normQ)
 	if hasAnyPhrase(normQ, questionNegationPhrases) || hasAnyPhrase(normQ, questionChoicePhrases) {
+		return MechanicalQuestionAnswer{}, false
+	}
+
+	tokensQ, ok := tokenizeClosedVocab(question)
+	if !ok || len(tokensQ) == 0 {
 		return MechanicalQuestionAnswer{}, false
 	}
 
@@ -891,9 +975,11 @@ func MatchMechanicalQuestion(question string, options []string, adminOnly bool) 
 	hasExtraAction := hasAnyToken(tokensQ, nonMechanicalActionTokens)
 
 	// 1. Policy-covered branch sync / merge confirmations (merge-only, never
-	// rebase or force-push). Merge conflicts, failures, pushes, and other
-	// actions still require judgment.
+	// rebase or force-push). Every question and option token must belong to the
+	// rule's closed vocabulary.
 	if !hasFailOrPending && !hasExtraAction && !hasDisallowedOr &&
+		allTokensAllowed(tokensQ, branchSyncRuleVocab, true, false, false, true) &&
+		allOptionsAllowed(options, branchSyncOptionVocab) &&
 		hasAnyPhrase(normQ, []string{
 			"branch", "origin main", "origin epic", "base branch",
 			"main branch", "pr branch", "worktree", "checkout", "upstream",
@@ -903,7 +989,7 @@ func MatchMechanicalQuestion(question string, options []string, adminOnly bool) 
 		}) &&
 		hasAnyPhrase(normQ, []string{
 			"sync", "merge", "fast forward", "ff only",
-			"update branch", "pull latest", "pull origin", "catch up", "rebase",
+			"update branch", "update the branch", "pull latest", "pull origin", "catch up", "rebase",
 		}) {
 		return MechanicalQuestionAnswer{
 			Rule:   QuestionRuleBranchSyncMerge,
@@ -918,15 +1004,17 @@ func MatchMechanicalQuestion(question string, options []string, adminOnly bool) 
 
 	// 2. Policy-covered PR merge confirmation when CI/checks are reported green.
 	// Requires explicit CI/check/test green signal (PR approval alone is never
-	// sufficient) and no failure/pending/extra-action signals.
+	// sufficient) and closed-vocabulary whole-input match.
 	if !hasFailOrPending && !hasExtraAction &&
+		allTokensAllowed(tokensQ, prMergeRuleVocab, false, true, true, true) &&
+		allOptionsAllowed(options, prMergeOptionVocab) &&
 		hasAnyPhrase(normQ, []string{"pr", "pull request"}) &&
-		hasAnyPhrase(normQ, []string{"merge", "auto merge", "squash and merge", "land"}) &&
+		hasAnyPhrase(normQ, []string{"merge", "merging", "auto merge", "squash and merge", "land", "landing"}) &&
 		hasAnyPhrase(normQ, []string{
-			"ci", "check", "checks", "test", "tests", "status check", "status checks",
+			"ci", "check", "checks", "test", "tests", "status check", "status checks", "lint", "build",
 		}) &&
 		hasAnyPhrase(normQ, []string{
-			"green", "passed", "passing", "succeeded", "verified", "all pass", "all green",
+			"green", "pass", "passed", "passing", "succeeded", "verified", "all pass", "all green",
 		}) {
 		return MechanicalQuestionAnswer{
 			Rule:   QuestionRulePRMergeReady,
@@ -935,16 +1023,18 @@ func MatchMechanicalQuestion(question string, options []string, adminOnly bool) 
 	}
 
 	// 3. Already-verified CI / readiness probes asking only whether to proceed
-	// with the standard workflow (strict allowlist of continuation phrasing;
-	// arbitrary actions like publish/ship/commit/delete/push never match).
+	// with the standard workflow (closed-vocabulary whole-input match; any
+	// non-allowlisted action or object fails closed).
 	if !hasFailOrPending && !hasExtraAction &&
 		!hasAnyToken(tokensQ, []string{"merge", "merging", "rebase", "squash"}) &&
+		allTokensAllowed(tokensQ, ciReadinessRuleVocab, false, false, true, true) &&
+		allOptionsAllowed(options, ciReadinessOptionVocab) &&
 		hasAnyPhrase(normQ, []string{
 			"ci", "check", "checks", "test", "tests", "test suite",
-			"lint", "readiness", "status check", "status checks", "github actions", "pipeline",
+			"lint", "build", "readiness", "status check", "status checks", "github actions", "pipeline",
 		}) &&
 		hasAnyPhrase(normQ, []string{
-			"green", "passed", "passing", "succeeded", "verified", "all pass", "all green",
+			"green", "pass", "passed", "passing", "succeeded", "verified", "all pass", "all green",
 		}) &&
 		hasAnyPhrase(normQ, []string{
 			"proceed", "ready to proceed", "ok to proceed", "okay to proceed",
@@ -959,10 +1049,13 @@ func MatchMechanicalQuestion(question string, options []string, adminOnly bool) 
 	}
 
 	// 4. Bounded retry confirmation for a transient CI/test/probe/rate-limit
-	// failure (strict allowlist requiring an explicit CI/check/test/probe target).
+	// failure (closed-vocabulary whole-input match requiring an explicit
+	// CI/check/test/probe target).
 	if !hasExtraAction &&
+		allTokensAllowed(tokensQ, retryTransientRuleVocab, false, false, false, false) &&
+		allOptionsAllowed(options, retryTransientOptionVocab) &&
 		hasAnyPhrase(normQ, []string{
-			"transient", "flaky", "flake", "rate limit", "429",
+			"transient", "flaky", "flake", "flaked", "rate limit", "429", "502", "503", "504",
 			"timeout", "timed out", "network blip", "temporary",
 		}) &&
 		hasAnyPhrase(normQ, []string{
@@ -971,7 +1064,7 @@ func MatchMechanicalQuestion(question string, options []string, adminOnly bool) 
 		hasAnyPhrase(normQ, []string{
 			"ci", "check", "checks", "test", "tests", "test suite",
 			"lint", "build", "probe", "github actions", "pipeline",
-			"status check", "status checks", "workflow", "job",
+			"status check", "status checks", "workflow", "job", "jobs", "e2e",
 		}) {
 		return MechanicalQuestionAnswer{
 			Rule:   QuestionRuleRetryTransientProbe,
@@ -980,6 +1073,116 @@ func MatchMechanicalQuestion(question string, options []string, adminOnly bool) 
 	}
 
 	return MechanicalQuestionAnswer{}, false
+}
+
+// tokenizeClosedVocab splits s into lowercase tokens for closed-vocabulary
+// matching. It strips surrounding sentence punctuation, normalizes "re-run" and
+// "re-check", preserves strict ref/PR-number/SHA tokens, splits hyphenated
+// compounds into individual tokens, and fails closed on any CLI flag token or
+// unexpected punctuation/symbol.
+func tokenizeClosedVocab(s string) ([]string, bool) {
+	fields := strings.Fields(s)
+	tokens := make([]string, 0, len(fields))
+	for _, raw := range fields {
+		w := strings.ToLower(raw)
+		w = strings.TrimLeft(w, "([\"'\u2018\u201c")
+		w = strings.TrimRight(w, ".,?!;:)]\"'\u2019\u201d\u2026")
+		if w == "" || w == "-" || w == "\u2013" || w == "\u2014" {
+			continue
+		}
+		// Reject CLI flags such as -D, -X, -f, --force, --allow-unrelated-histories, --.
+		if strings.HasPrefix(w, "-") {
+			return nil, false
+		}
+		switch w {
+		case "re-run":
+			tokens = append(tokens, "rerun")
+			continue
+		case "re-check":
+			tokens = append(tokens, "recheck")
+			continue
+		}
+		if isSafeGitRefToken(w) || isPRNumToken(w) || isHexSHAToken(w) {
+			tokens = append(tokens, w)
+			continue
+		}
+		for _, part := range strings.Split(w, "-") {
+			if part == "" || !isASCIIAlnum(part) {
+				return nil, false
+			}
+			tokens = append(tokens, part)
+		}
+	}
+	return tokens, true
+}
+
+func isASCIIAlnum(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeGitRefToken(tok string) bool {
+	return !strings.Contains(tok, "..") && safeGitRefTokenRe.MatchString(tok)
+}
+
+func isPRNumToken(tok string) bool {
+	return safePRNumTokenRe.MatchString(tok)
+}
+
+func isHexSHAToken(tok string) bool {
+	return safeHexSHATokenRe.MatchString(tok) && strings.ContainsAny(tok, "0123456789")
+}
+
+func isSmallCountToken(tok string) bool {
+	return safeSmallCountTokenRe.MatchString(tok)
+}
+
+func allTokensAllowed(tokens []string, ruleVocab map[string]bool, allowRef, allowPRNum, allowSHA, allowCount bool) bool {
+	if len(tokens) == 0 {
+		return false
+	}
+	for _, tok := range tokens {
+		if sharedFillerVocab[tok] || ruleVocab[tok] {
+			continue
+		}
+		if allowRef && isSafeGitRefToken(tok) {
+			continue
+		}
+		if allowPRNum && isPRNumToken(tok) {
+			continue
+		}
+		if allowSHA && isHexSHAToken(tok) {
+			continue
+		}
+		if allowCount && isSmallCountToken(tok) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func allOptionsAllowed(options []string, ruleOptionVocab map[string]bool) bool {
+	for _, opt := range options {
+		if strings.TrimSpace(opt) == "" {
+			continue
+		}
+		toks, ok := tokenizeClosedVocab(opt)
+		if !ok || len(toks) == 0 {
+			return false
+		}
+		for _, tok := range toks {
+			if !sharedOptionVocab[tok] && !ruleOptionVocab[tok] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // hasUnsafeUnicode reports whether s contains invalid UTF-8, non-whitespace

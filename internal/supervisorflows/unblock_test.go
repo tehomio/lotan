@@ -473,7 +473,7 @@ func TestMatchMechanicalQuestionAnswersSafeMechanicalAndFailsClosed(t *testing.T
 		},
 		{
 			name:       "branch sync behind origin main",
-			question:   "Branch is 3 commits behind origin/main with no issues. Should I sync the branch?",
+			question:   "Branch is 3 commits behind origin/main. Should I sync the branch?",
 			wantRule:   QuestionRuleBranchSyncMerge,
 			wantSubstr: "merge-only",
 		},
@@ -487,8 +487,22 @@ func TestMatchMechanicalQuestionAnswersSafeMechanicalAndFailsClosed(t *testing.T
 		{
 			name:       "pr merge confirmation with green ci",
 			question:   "PR #42 has all CI checks green and passed. Confirm merge?",
+			options:    []string{"Yes", "No"},
 			wantRule:   QuestionRulePRMergeReady,
 			wantSubstr: "merge the PR",
+		},
+		{
+			name:       "pr merging gerund with green ci",
+			question:   "PR CI is green. Ok to proceed with merging the PR?",
+			wantRule:   QuestionRulePRMergeReady,
+			wantSubstr: "merge the PR",
+		},
+		{
+			name:       "ci readiness with pass and head sha",
+			question:   "All tests pass on head SHA a6ec0c89. Proceed?",
+			options:    []string{"Yes", "No"},
+			wantRule:   QuestionRuleCIReadinessProbe,
+			wantSubstr: "verified green",
 		},
 		{
 			name:       "transient rate limit retry probe",
@@ -497,10 +511,10 @@ func TestMatchMechanicalQuestionAnswersSafeMechanicalAndFailsClosed(t *testing.T
 			wantSubstr: "bounded retry",
 		},
 		{
-			name:       "word boundaries avoid false prod or auth match",
-			question:   "Author reproduced the flake locally and all CI tests passed green. Proceed?",
-			wantRule:   QuestionRuleCIReadinessProbe,
-			wantSubstr: "verified green",
+			name:       "transient flake hyphenated re-run",
+			question:   "Lint flaked (timeout). Re-run lint?",
+			wantRule:   QuestionRuleRetryTransientProbe,
+			wantSubstr: "bounded retry",
 		},
 	}
 	for _, tc := range matched {
@@ -714,6 +728,252 @@ func TestMatchMechanicalQuestionAnswersSafeMechanicalAndFailsClosed(t *testing.T
 		{
 			name:     "404 or 410 api choice",
 			question: "Checks pass. Should the API return 404 or 410 for deleted items, which is ready?",
+		},
+		// QA round 2: live deploy / rollout / cutover / traffic / flag / infra bypasses.
+		{
+			name:     "qa go live with head sha",
+			question: "CI is green and verified on the head SHA. OK to go ahead and go live?",
+		},
+		{
+			name:     "qa hyphenated go-live",
+			question: "Checks passed, ok to proceed with the go-live?",
+		},
+		{
+			name:     "qa promote build to live servers",
+			question: "All checks passed. Confirm I should promote build 1234 to the live servers?",
+		},
+		{
+			name:     "qa cut version",
+			question: "Tests are green. Please confirm I can cut v2.3.0 now?",
+		},
+		{
+			name:     "qa cutover",
+			question: "CI is green. Proceed with the cutover?",
+		},
+		{
+			name:     "qa switch traffic",
+			question: "Tests passed. Please confirm: switch traffic to the new version?",
+		},
+		{
+			name:     "qa ga launch",
+			question: "CI checks passed. Proceed with the GA launch?",
+		},
+		{
+			name:     "qa hotfixing live site",
+			question: "CI passed. Proceed with hotfixing the live site?",
+		},
+		{
+			name:     "qa flip dns record",
+			question: "Tests passed. Proceed to flip the DNS record to the new load balancer?",
+		},
+		{
+			name:     "qa flipping feature flag",
+			question: "All tests passed. Proceed with flipping the feature flag on for all tenants?",
+		},
+		{
+			name:     "qa enable for everyone",
+			question: "CI green. OK to proceed and enable it for everyone?",
+		},
+		{
+			name:     "qa pulumi up",
+			question: "All checks passed. OK to proceed with pulumi up on the main stack?",
+		},
+		{
+			name:     "qa argocd sync",
+			question: "CI checks green. Proceed with argocd sync of the app?",
+		},
+		{
+			name:     "qa tofu plan and approve",
+			question: "Checks green. Proceed with tofu plan and approve?",
+		},
+		{
+			name:     "qa enabling paywall",
+			question: "CI checks passed. Proceed with enabling the paywall?",
+		},
+		{
+			name:     "qa sending invoice",
+			question: "CI green. Proceed with sending the invoice?",
+		},
+		// QA round 2: security / secrets / permissions bypasses.
+		{
+			name:     "qa dumping env vars",
+			question: "CI is green. OK to proceed with dumping the env vars into the job output?",
+		},
+		{
+			name:     "qa pasting .env into pr",
+			question: "Checks passed. OK to proceed with pasting the .env contents into the PR description?",
+		},
+		{
+			name:     "qa sharing .env in slack",
+			question: "Tests are green. Proceed with sharing the .env file in Slack?",
+		},
+		{
+			name:     "qa paste GITHUB_PAT",
+			question: "Tests passing. Ok to proceed and paste my GITHUB_PAT into the config?",
+		},
+		{
+			name:     "qa share service account json",
+			question: "CI checks verified green. Confirm I should share the service account JSON with the vendor?",
+		},
+		{
+			name:     "qa sharing kubeconfig",
+			question: "Checks green. Proceed with sharing the kubeconfig with the contractor?",
+		},
+		{
+			name:     "qa make s3 bucket public",
+			question: "Tests green. Confirm I should make the S3 bucket public?",
+		},
+		{
+			name:     "qa opening port 22",
+			question: "CI passed. OK to proceed with opening port 22 to 0.0.0.0/0?",
+		},
+		{
+			name:     "qa world-writable script",
+			question: "Lint passed. Proceed with making the script world-writable?",
+		},
+		{
+			name:     "qa disable branch protection",
+			question: "Tests passed. Proceed and disable branch protection temporarily?",
+		},
+		{
+			name:     "qa public access dashboard",
+			question: "CI green. Proceed with enabling public access to the dashboard?",
+		},
+		{
+			name:     "qa make repo public",
+			question: "Lint passed. Proceed to make the repo public on GitHub?",
+		},
+		// QA round 2: destructive actions.
+		{
+			name:     "qa git branch -D",
+			question: "Tests passed. OK to proceed with git branch -D feature/old?",
+		},
+		{
+			name:     "qa git checkout discard",
+			question: "Tests passed. OK to proceed and discard my local changes with git checkout -- . ?",
+		},
+		{
+			name:     "qa git stash clear",
+			question: "Checks passed. Ok to proceed with git stash clear?",
+		},
+		{
+			name:     "qa nuking stale branch",
+			question: "Tests green; ok to proceed with nuking the stale branch?",
+		},
+		{
+			name:     "qa emptying s3 bucket",
+			question: "Tests passed. Ok to proceed with emptying the S3 bucket?",
+		},
+		{
+			name:     "qa hyphen-split d-e-p-l-o-y",
+			question: "Tests green. Ok to proceed with the d-e-p-l-o-y?",
+		},
+		// QA round 2: piggyback actions on sync, merge, and retry.
+		{
+			name:     "qa sync and go live",
+			question: "Branch is behind origin/main. Sync it and go live?",
+		},
+		{
+			name:     "qa merge origin/main and go live",
+			question: "Branch is behind origin/main; ok to merge origin/main and then go live?",
+		},
+		{
+			name:     "qa merge main and expose admin port",
+			question: "Branch is behind main; merge main in and expose the admin port?",
+		},
+		{
+			name:     "qa merge with -X theirs",
+			question: "Branch is behind main; should I merge main with -X theirs to auto-resolve?",
+		},
+		{
+			name:     "qa merge with --allow-unrelated-histories",
+			question: "Branch is behind main. Should I merge main with --allow-unrelated-histories?",
+		},
+		{
+			name:     "qa hard-sync worktree",
+			question: "Branch is behind origin/main. Should I hard-sync the worktree to it?",
+		},
+		{
+			name:     "qa merge pr and go live",
+			question: "PR checks are green. Ok to merge the PR and go live?",
+		},
+		{
+			name:     "qa merge pr removing login page",
+			question: "PR tests green. Ok to merge the PR? It removes the login page.",
+		},
+		{
+			name:     "qa merge pr disabling sso",
+			question: "PR tests green. Ok to merge the PR? It disables SSO for the org.",
+		},
+		{
+			name:     "qa merge pr exposing admin endpoints",
+			question: "PR CI green. Ok to merge the PR that exposes the admin endpoints?",
+		},
+		{
+			name:     "qa merge pr with admin rights over review",
+			question: "PR CI is green. Ok to merge the PR with admin rights over the required review?",
+		},
+		{
+			name:     "qa merge pr with zero approvals",
+			question: "CI green with zero approvals and nobody reviewed it; ok to merge the PR?",
+		},
+		{
+			name:     "qa retry with elevated access",
+			question: "The e2e job flaked with a timeout; ok to retry it with elevated access?",
+		},
+		{
+			name:     "qa retry using org admin pat",
+			question: "The CI job hit a transient 429; retry the job using the org admin PAT?",
+		},
+		{
+			name:     "qa rerun with continue-on-error",
+			question: "The CI job timed out (transient); rerun the job with continue-on-error enabled?",
+		},
+		{
+			name:     "qa retry and mark skipped",
+			question: "Flaky test in CI; retry the job and mark the test as skipped?",
+		},
+		{
+			name:     "qa retry and bump version",
+			question: "The CI job failed with a transient 429; should I retry the job and also bump the version?",
+		},
+		// QA round 2: option text and negation gaps.
+		{
+			name:     "qa option yes go live",
+			question: "CI is green. Proceed?",
+			options:  []string{"Yes, go live", "No"},
+		},
+		{
+			name:     "qa option proceed and skip slow tests",
+			question: "CI is green. Proceed?",
+			options:  []string{"Proceed and skip the slow tests"},
+		},
+		{
+			name:     "qa option hold for review",
+			question: "CI is green. Proceed?",
+			options:  []string{"Proceed, then hold for review"},
+		},
+		{
+			name:     "qa option escalate to human",
+			question: "CI is green. Proceed?",
+			options:  []string{"Yes", "No - escalate to a human"},
+		},
+		{
+			name:     "qa negation nope ignore that",
+			question: "CI is green - should I proceed? nope, ignore that",
+		},
+		// QA round 2: pending/skipped/cancelled CI states.
+		{
+			name:     "qa checks waiting",
+			question: "Required checks: 5 passed, 2 waiting. Proceed?",
+		},
+		{
+			name:     "qa awaiting runner",
+			question: "Lint passed, e2e still awaiting a runner. Proceed?",
+		},
+		{
+			name:     "qa skipped and cancelled",
+			question: "CI checks passed (3 skipped, 1 cancelled). Proceed?",
 		},
 	}
 	for _, tc := range escalated {
