@@ -55,6 +55,7 @@ func TestEscalationRecordPersistsScrubbedAndUpserts(t *testing.T) {
 // at risk (QA N3). Another alert's record stays a card of its own.
 //
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-drift-reviewed: lotan-2lbf (closeout release-failed sev2/sev1 split leaves MCP alert merge and owner-decision subject behavior unchanged; new behavior pinned elsewhere)
 func TestOneMCPAlertIsOneCard(t *testing.T) {
 	ctx := context.Background()
 	es := NewEscalationStore(NewStore(testHome(t)), newFakeClock())

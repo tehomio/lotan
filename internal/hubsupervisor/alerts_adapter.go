@@ -91,7 +91,10 @@ type DoltAlertBeads struct {
 	Trackers func(repo hubstore.Repo) (beads.Client, error)
 }
 
-var _ supervisorflows.AlertBeads = (*DoltAlertBeads)(nil)
+var (
+	_ supervisorflows.AlertBeads      = (*DoltAlertBeads)(nil)
+	_ supervisorflows.AlertBeadCloser = (*DoltAlertBeads)(nil)
+)
 
 // OpenAlertBeads implements supervisorflows.AlertBeads: lists unfinished beads
 // carrying the source:<source> label in repo.
@@ -152,6 +155,25 @@ func (b *DoltAlertBeads) CommentBead(ctx context.Context, repoRef, id, text stri
 		return fmt.Errorf("alert beads: opening tracker for %s: %w", repo.HubRepoID, err)
 	}
 	return cli.Comment(id, text)
+}
+
+// CloseBead implements supervisorflows.AlertBeadCloser.
+func (b *DoltAlertBeads) CloseBead(ctx context.Context, repoRef, id, reason string) error {
+	if !beads.ValidID(id) {
+		return fmt.Errorf("alert beads: %q is not a bead id", supervisorflows.Scrub(id, 64))
+	}
+	if b.Trackers == nil {
+		return errors.New("alert beads: no tracker opener configured")
+	}
+	repo, err := resolveRepo(ctx, b.Repos, repoRef)
+	if err != nil {
+		return fmt.Errorf("alert beads: %w", err)
+	}
+	cli, err := b.Trackers(repo)
+	if err != nil {
+		return fmt.Errorf("alert beads: opening tracker for %s: %w", repo.HubRepoID, err)
+	}
+	return cli.Close(id, reason)
 }
 
 // WebhookConfig configures one named alert push webhook in WebhookRegistry.

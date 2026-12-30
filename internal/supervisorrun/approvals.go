@@ -152,6 +152,7 @@ func (a *ApprovalStore) Resolve(ctx context.Context, id string, decision supervi
 			s.ResolvedApprovals = map[string]ApprovalDecisionRecord{}
 		}
 		s.ResolvedApprovals[id] = rec
+		closeAnsweredForApproval(s, id, rec.Repo, "approval "+id+" "+string(decision), rec.ResolvedAt)
 	})
 	return err
 }
@@ -183,7 +184,15 @@ func (a *ApprovalStore) Withdraw(ctx context.Context, id string) error {
 		return err
 	}
 	_, err := a.Store.Update(func(s *RuntimeState) {
-		s.PendingApprovals = slices.DeleteFunc(s.PendingApprovals, func(p ApprovalRecord) bool { return p.ID == id })
+		var repo string
+		s.PendingApprovals = slices.DeleteFunc(s.PendingApprovals, func(p ApprovalRecord) bool {
+			if p.ID != id {
+				return false
+			}
+			repo = p.Repo
+			return true
+		})
+		closeAnsweredForApproval(s, id, repo, "approval "+id+" withdrawn", a.now())
 	})
 	return err
 }

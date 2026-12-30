@@ -805,7 +805,7 @@ enabled = false
 max_rebase_rounds = 3             # 1..10
 max_fix_rounds = 3                # 0..10
 auto_close_research_epics = true
-release_please_wait_minutes = 5   # 1..30; counted from the first sight of the PR's current head
+release_please_wait_minutes = 5   # 1..30; counted from the first sight of the PR's current head (sev2 until 30m hang ceiling)
 
 [supervisor.deploy]
 enabled = false
@@ -1639,8 +1639,11 @@ verified (sev1), else nothing (sev2). A CVE or rotation approval names nothing
 (sev2): its card asks the person. The hub's Vault token
 needing a person (`reauth-required`) and a rollback that left no verified
 runtime (`rollback-failed`) put production at risk (sev1); a closeout
-`release-failed` and a `release-soak-freeze` name the release as `blocking`
-(sev1). A record an older binary wrote without a severity carries no facts:
+`release-failed` for a failed release run, failed Release Please PR CI, or CI
+hung past the 30-minute ceiling and a `release-soak-freeze` name the release as
+`blocking` (sev1), while Release Please PR CI still in progress or unknown past
+`release_please_wait_minutes` names only the release (sev2; `triaging` on the
+hub/server path, or a non-paging sev2 `needs_decision` in a local supervisor). A record an older binary wrote without a severity carries no facts:
 on load a `needs_decision` one that is not Renovate's stays sev1 until a write
 gives it facts. A sev1 wake opens its record at once, even an `actionable` one,
 and never as `triaging`. The record also carries `impact`, `at_risk`, a
@@ -1746,7 +1749,7 @@ stays: the harness, the attach socket, the hub bridge, the status collector
 reach the LLM as the same untrusted-data-framed exception prompt a local flow
 produced, and a non-actionable one also opens an escalation. A judgeable one
 (`non-transient-exhaustion`, `epic-wedged`, `branch-reset-exhausted`,
-`deploy-failed`, `blocked-run`) opens it `triaging` instead, hidden from the
+closeout's in-progress Release Please CI wait `release-failed`, `deploy-failed`, `blocked-run`) opens it `triaging` instead, hidden from the
 operator's `needs_decision` queue while the LLM verifies it (the wake line
 reads `[triaging escalation <id>]`). Its deadline starts as
 `triage_max_queue_wait_seconds` (600) after seeding and is re-anchored to
@@ -1992,7 +1995,9 @@ supervisor is needed:
 - `answer --text TEXT [--chore-bead BEAD_ID] ESCALATION_ID` records an
   operator's answer: the record turns `answered` and its subject stays quiet
   until its state gets worse (`--chore-bead` is kept with the answer as
-  metadata). When the record or its subject memory already carries a Hub
+  metadata). Answered escalations close automatically once their referenced
+  approval card, deploy/release run, or bead closes. When the record or its
+  subject memory already carries a Hub
   answerer and role, local `escalation answer` preserves that attribution and
   its `information only` mark; clearing an operator's `information only` mark
   requires an admin answer through the Hub.

@@ -845,7 +845,7 @@ func resolveDecidedEscalations(s *RuntimeState, approvalID, repo, targetRef, bea
 	targetRef = norm(targetRef)
 	return closeEscalationsWhere(s, func(x EscalationRecord) (bool, string) {
 		sameRepo := x.Repo == "" || repo == "" || x.Repo == repo
-		match := (approvalID != "" && x.Target == approvalID) ||
+		match := (approvalID != "" && (x.Target == approvalID || x.Cause == "approval:"+approvalID)) ||
 			(targetRef != "" && sameRepo && x.Flow != supervisorflows.ReleaseRunFlowName && norm(x.Target) == targetRef) ||
 			(bead != "" && sameRepo && x.BeadID == bead)
 		return match, strings.Join(strings.Fields("approval "+approvalID+" decided"), " ")

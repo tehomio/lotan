@@ -185,6 +185,9 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 			rc.FlowPollInterval = d
 		}
 	}
+	if !thin {
+		rc.BackingChecker = &bdBackingChecker{defaultRepo: in.Config.RepoRoot}
+	}
 	if !thin && sup.Vault.Enabled {
 		rc.VaultConfig = sup.Vault
 		tokenFile := ""
