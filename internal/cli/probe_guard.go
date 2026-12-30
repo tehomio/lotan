@@ -53,6 +53,7 @@ var probeRefusedCommands = map[string]bool{
 	attachSubcommand:      true,
 	compactSubcommand:     true,
 	workerSubcommand:      true,
+	subagentSubcommand:    true,
 	worktreesSubcommand:   true,
 	diskSubcommand:        true,
 	fallbackSubcommand:    true,

@@ -457,3 +457,89 @@ func checkHeader(hdr *tar.Header) error {
 	}
 	return nil
 }
+
+// Worker harness names the bundle table below is keyed by. They are the
+// config.WorkerHarnessPi and config.WorkerHarnessAgy spellings; archive stays
+// pure and imports no config, so the literals are repeated here.
+const (
+	HarnessPi  = "pi"
+	HarnessAgy = "agy"
+)
+
+// RuntimeBundle is one worker harness's runtime bundle: the payload directory
+// it installs from and the files inside it a worker run cannot start without.
+type RuntimeBundle struct {
+	Harness  string   // worker harness name (HarnessPi, HarnessAgy)
+	Dir      string   // payload root directory holding the bundle
+	Required []string // file names directly under Dir that must be present and non-empty
+}
+
+// HarnessBundles is the ONE declaration of every worker harness's required
+// runtime bundle entries. The Pi extension entry and the agy (Antigravity)
+// plugin's generated index.cjs are built from .lotan/harness/lotan and never
+// committed; the plugin's plugin.json and hooks.json are checked in. A payload
+// missing or carrying an empty one of these would dispatch a worker to a
+// harness with a broken runtime, so gen and the verify path refuse it.
+var HarnessBundles = []RuntimeBundle{
+	{Harness: HarnessPi, Dir: ".lotan/harness/pi/extensions/lotan", Required: []string{"index.js"}},
+	{Harness: HarnessAgy, Dir: ".lotan/harness/gemini/plugins/lotan", Required: []string{"plugin.json", "hooks.json", "index.cjs"}},
+}
+
+// HarnessBundle returns the entries of harness's runtime bundle, every entry
+// lying beneath its directory sorted as in entries, after checking that each
+// required file is present with non-empty content. It fails closed: an
+// unknown harness, or a bundle missing or emptying a required file, is an
+// error naming the harness and every offending path.
+func HarnessBundle(entries []Entry, harness string) ([]Entry, error) {
+	for _, b := range HarnessBundles {
+		if b.Harness == harness {
+			return b.entries(entries)
+		}
+	}
+	return nil, fmt.Errorf("harness %q has no runtime bundle (known: %s)", harness, strings.Join(bundleHarnesses(), ", "))
+}
+
+// VerifyHarnessBundles checks the runtime bundle of every worker harness in
+// HarnessBundles (see HarnessBundle) and reports all failures together.
+func VerifyHarnessBundles(entries []Entry) error {
+	var errs []error
+	for _, b := range HarnessBundles {
+		if _, err := b.entries(entries); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func bundleHarnesses() []string {
+	names := make([]string, len(HarnessBundles))
+	for i, b := range HarnessBundles {
+		names[i] = b.Harness
+	}
+	return names
+}
+
+func (b RuntimeBundle) entries(entries []Entry) ([]Entry, error) {
+	var out []Entry
+	have := map[string]int{}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Path, b.Dir+"/") {
+			out = append(out, e)
+			have[e.Path] = len(e.Content)
+		}
+	}
+	var bad []string
+	for _, name := range b.Required {
+		p := b.Dir + "/" + name
+		switch n, ok := have[p]; {
+		case !ok:
+			bad = append(bad, p+" (missing)")
+		case n == 0:
+			bad = append(bad, p+" (empty)")
+		}
+	}
+	if len(bad) > 0 {
+		return nil, fmt.Errorf("incomplete %s runtime bundle: %s", b.Harness, strings.Join(bad, ", "))
+	}
+	return out, nil
+}

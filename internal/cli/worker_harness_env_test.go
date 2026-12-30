@@ -49,23 +49,70 @@ func TestWorkerHarnessEnvMapsTheSpawnedProvider(t *testing.T) {
 	spawned := []events.Event{{Event: events.RunSpawned, Data: map[string]any{"provider": "bedrock", "model": "claude-x"}}}
 
 	cfg.Worker.Harness = config.WorkerHarnessClaude
-	got := workerHarnessEnv(cfg, roots, spawned)
+	got := workerHarnessEnv(cfg, cfg.Worker.Harness, roots, spawned)
 	if got["AWS_REGION"] != "eu-west-1" || got["CLAUDE_CODE_USE_BEDROCK"] != "1" || got["ANTHROPIC_MODEL"] != "claude-x" {
 		t.Errorf("claude env = %v, want the bedrock provider selected with region eu-west-1 and model claude-x", got)
 	}
 	// Before run.spawned is journalled the ladder's default provider is used.
-	if got := workerHarnessEnv(cfg, roots, nil); got["AWS_REGION"] != "eu-west-1" || got["CLAUDE_CODE_USE_BEDROCK"] != "1" {
+	if got := workerHarnessEnv(cfg, cfg.Worker.Harness, roots, nil); got["AWS_REGION"] != "eu-west-1" || got["CLAUDE_CODE_USE_BEDROCK"] != "1" {
 		t.Errorf("default-provider env = %v", got)
 	}
 	// A colliding local [worker] env key never clobbers the provider binding;
 	// a key of its own still reaches the worker.
 	cfg.Worker.Env = config.EnvVars{"AWS_REGION": "us-west-2", "OPERATOR_VAR": "kept"}
-	if got := workerExtraEnv(cfg, spawned); got["AWS_REGION"] != "eu-west-1" || got["OPERATOR_VAR"] != "kept" {
+	if got := workerExtraEnv(cfg, cfg.Worker.Harness, spawned); got["AWS_REGION"] != "eu-west-1" || got["OPERATOR_VAR"] != "kept" {
 		t.Errorf("worker extra env = %v, want the provider's AWS_REGION over [worker] env and OPERATOR_VAR kept", got)
 	}
 	cfg.Worker.Env = nil
 	cfg.Worker.Harness = config.WorkerHarnessGeneric
-	if got := workerHarnessEnv(cfg, roots, spawned); len(got) != 0 {
+	if got := workerHarnessEnv(cfg, cfg.Worker.Harness, roots, spawned); len(got) != 0 {
 		t.Errorf("generic env = %v, want none", got)
+	}
+}
+
+// TestWorkerHarnessEnvFollowsARevivedProvider: a revive that re-decides the
+// provider (agy-gemini -> agy-claude) exports the revived provider's agy
+// family, not the original spawn's.
+func TestWorkerHarnessEnvFollowsARevivedProvider(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg := config.DefaultConfig(t.TempDir())
+	records := []events.Event{
+		{Event: events.RunSpawned, Data: map[string]any{"provider": events.ProviderAgyGemini}},
+		{Event: events.RunRevived, Data: map[string]any{"provider": events.ProviderAgyClaude}},
+	}
+	got := workerHarnessEnv(cfg, config.WorkerHarnessAgy, assetroots.Roots{}, records)
+	if got["LOTAN_AGY_FAMILY"] != "claude" {
+		t.Errorf("agy env after revive = %v, want LOTAN_AGY_FAMILY=claude", got)
+	}
+}
+
+// TestWorkerHarnessEnvAgyDefaultsToTheLadderFamily: an agy pane with no agy
+// provider journalled (a oneshot, or before run.spawned lands) exports the
+// agy ladder's default family.
+func TestWorkerHarnessEnvAgyDefaultsToTheLadderFamily(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	adapterDir := filepath.Join(home, ".lotan", "user-assets", ".lotan", "adapters")
+	if err := os.MkdirAll(adapterDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"tiers.toml":     "default_provider = \"anthropic\"\n[tiers.cheap.anthropic]\nmodel = \"m\"\neffort = \"low\"\n",
+		"agy-tiers.toml": "default_family = \"claude\"\n[tiers.cheap.claude]\nmodel = \"cl\"\neffort = \"low\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(adapterDir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.DefaultConfig(t.TempDir())
+	roots, err := assetroots.Load(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := workerHarnessEnv(cfg, config.WorkerHarnessAgy, roots, nil); got["LOTAN_AGY_FAMILY"] != "claude" {
+		t.Errorf("agy env with no provider = %v, want LOTAN_AGY_FAMILY=claude", got)
 	}
 }

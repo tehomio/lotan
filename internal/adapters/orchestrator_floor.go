@@ -79,3 +79,17 @@ func OrchestratorFloorFor(l *tiers.Ladder, provider, persona string) error {
 		return b.Model, ok && b.Model != ""
 	})
 }
+
+// OrchestratorFloorForAgy is OrchestratorFloorFor over an agy tier ladder's
+// family ("gemini" or "claude"): persona's and each mechanical persona's
+// agy-tiers.toml binding (tiers.Ladder.AgyBinding) must exist, and none may
+// share persona's model on family.
+func OrchestratorFloorForAgy(l *tiers.Ladder, family, persona string) error {
+	return floor(persona, fmt.Sprintf("agy family %q", family), func(p string) (string, bool) {
+		if l == nil {
+			return "", false
+		}
+		b, ok := l.AgyBinding(p, family)
+		return b.Model, ok && b.Model != ""
+	})
+}

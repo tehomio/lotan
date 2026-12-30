@@ -76,6 +76,9 @@ type conductServeFlags struct {
 type conductAttachFlags struct {
 	conductFlags
 	maxPriority conductOptionalInt
+	run         string
+	follow      bool
+	steer       string
 }
 
 // consumerUnsandboxed reports whether cfg is a consumer repository whose
@@ -353,6 +356,9 @@ func runAttachSubcommand(argv []string, opts options, rawSession string, stdout,
 	if code, ok := parseNoPositional(fs, argv, attachUsage, stdout, stderr); !ok {
 		return code
 	}
+	if handled, code := dispatchWorkerAttach(fs, parsed, opts, stdout, stderr); handled {
+		return code
+	}
 	cfg, err := buildConductConfig(opts)
 	if err != nil {
 		return conductError(stderr, err)
@@ -508,7 +514,8 @@ func agyFallbackLatchPath(cfg config.Config) string {
 }
 
 func observesAgyUsage(cfg config.Config) bool {
-	return cfg.Usage.Mode != config.UsageModeAPI && cfg.Antigravity.PublishMixedCache
+	return cfg.Usage.Mode != config.UsageModeAPI &&
+		(cfg.Antigravity.PublishMixedCache || cfg.Worker.HasHarness(config.WorkerHarnessAgy))
 }
 
 func probeAgyOnce(cfg config.Config) *conductor.AgyUsage {

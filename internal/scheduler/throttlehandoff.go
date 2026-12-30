@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/archive"
+	"github.com/tehomio/lotan/internal/audit"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/journal"
@@ -253,6 +254,18 @@ func (s *Scheduler) finishHandoff(p *throttlePass, run model.RunState, resumable
 		return err
 	}
 	p.report.Add(HandoffForcedKind, run.RunID, detail)
+	s.recordFleetOp("handoff_force", run.WorkerHarness, p.provider, "ok", "usage_throttle")
+	s.auditFleet(audit.Event{
+		Category: audit.CategoryThrottle,
+		Action:   "handoff.force",
+		Outcome:  audit.OutcomeOK,
+		RunID:    run.RunID,
+		BeadID:   run.BeadID,
+		Harness:  run.WorkerHarness,
+		Provider: p.provider,
+		Reason:   "usage_throttle",
+		Detail:   detail,
+	})
 	return nil
 }
 

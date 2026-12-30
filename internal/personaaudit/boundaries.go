@@ -18,8 +18,10 @@ var (
 	// reviewMustExclude are the Pi tools a review persona may never hold.
 	reviewMustExclude = []string{"edit", "write"}
 	// agyMutating are the Agy tools that write, execute or spawn; a review
-	// persona is read-only.
-	agyMutating = []string{"run_command", "write_to_file", "replace_file_content", "invoke_subagent"}
+	// persona is read-only. Both canonical CLI tool names (write_file,
+	// edit_file) and legacy IDE names (write_to_file, replace_file_content)
+	// are forbidden.
+	agyMutating = []string{"run_command", "write_file", "edit_file", "write_to_file", "replace_file_content", "invoke_subagent"}
 	// spawnTools name subagent spawning in a tools allowlist.
 	spawnTools = []string{"subagent", "subagents", "invoke_subagent"}
 )

@@ -82,6 +82,15 @@ commands may have been added since this pane started. Carry on with your current
 work; nothing about it has changed.
 ```
 
+A run driven by an ACP worker (`lotan worker` under `[worker] harness =
+"agy"`) is not typed into: while its `<RunDir>/worker-acp.json` marker names a
+live worker process and the run's spawn token, this notice, the sync and rebase
+notices, review-loop feedback and the usage-handoff request are written as an
+atomic `0600` `<RunDir>/steer-*.json` instead (`kind` `brief`, `refresh`,
+`review` or `handoff`), which the worker claims and steers into its session.
+The journal records the same events either way; every other pane is typed into
+as before.
+
 It is pointedly **generic**. The scheduler compares a content hash, so it knows
 *that* its source changed and never *what* changed — any specific wording would
 be a guess that goes stale the first time somebody adds a command and forgets to

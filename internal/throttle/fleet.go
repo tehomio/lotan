@@ -1,7 +1,11 @@
 package throttle
 
 import (
+	"context"
 	"time"
+
+	"github.com/tehomio/lotan/internal/audit"
+	"github.com/tehomio/lotan/internal/telemetry"
 )
 
 // FleetProvider is one provider's wiring into the FleetController.
@@ -18,6 +22,13 @@ type FleetProvider struct {
 	Discovered func() bool
 }
 
+type lastScaleAudit struct {
+	recorded bool
+	cap      int
+	level    Level
+	halted   bool
+}
+
 // FleetController advances one pooled level per provider and splits the width
 // into per-provider caps.
 type FleetController struct {
@@ -25,6 +36,7 @@ type FleetController struct {
 	providers []FleetProvider
 	clock     func() time.Time
 	notify    func(string)
+	lastAudit lastScaleAudit
 }
 
 // NewFleetController wires a fleet controller; providers are in auth_keys
@@ -130,7 +142,68 @@ func (c *FleetController) Advance(width int) (Decision, error) {
 	}
 	fleet.Pending = append([]PendingHandoff(nil), all.Pending...)
 	fleet.ResumeFirst = append([]string(nil), all.ResumeFirst...)
+	c.emitFleetAdvanceTelemetry(width, fleet)
 	return fleet, nil
+}
+
+func (c *FleetController) emitFleetAdvanceTelemetry(width int, fleet Decision) {
+	ctx := context.Background()
+	meter := telemetry.Current().Meter()
+	for _, pd := range fleet.Providers {
+		if !pd.Discovered {
+			continue
+		}
+		telemetry.RecordFleetScale(ctx, meter, telemetry.FleetScaleEvent{
+			Provider:    pd.Provider,
+			Level:       pd.Level.String(),
+			TargetSlots: pd.Cap,
+			Halted:      pd.Halted,
+		})
+	}
+	outcome := audit.OutcomeOK
+	reason := "provider_headroom"
+	if fleet.Halted {
+		outcome = audit.OutcomeDenied
+		reason = "quota_halted"
+	} else if fleet.Level > LevelFull {
+		reason = "quota_throttled"
+	}
+	changed := len(fleet.Transitions) > 0 ||
+		!c.lastAudit.recorded ||
+		c.lastAudit.cap != fleet.Cap ||
+		c.lastAudit.level != fleet.Level ||
+		c.lastAudit.halted != fleet.Halted
+	if changed {
+		c.lastAudit = lastScaleAudit{
+			recorded: true,
+			cap:      fleet.Cap,
+			level:    fleet.Level,
+			halted:   fleet.Halted,
+		}
+		audit.Record(ctx, audit.Event{
+			Category: audit.CategoryThrottle,
+			Action:   "scale.advance",
+			Outcome:  outcome,
+			Reason:   reason,
+			Fields: map[string]any{
+				"width":       width,
+				"fleet_cap":   fleet.Cap,
+				"level":       fleet.Level.String(),
+				"halted":      fleet.Halted,
+				"hardening":   fleet.Hardening,
+				"transitions": len(fleet.Transitions),
+			},
+		})
+	}
+	for _, line := range fleet.Transitions {
+		audit.Record(ctx, audit.Event{
+			Category: audit.CategoryThrottle,
+			Action:   "throttle.transition",
+			Outcome:  outcome,
+			Reason:   reason,
+			Detail:   line,
+		})
+	}
 }
 
 // redistributeWithheldSlots reuses the baseline weights and auth_keys

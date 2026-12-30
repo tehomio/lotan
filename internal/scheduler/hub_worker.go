@@ -879,6 +879,7 @@ func (s *Scheduler) abortLeases(
 		if _, err := s.Store.Record(run.RunID, events.RunReleased, map[string]any{"reason": reason}, events.ActorScheduler); err != nil {
 			return err
 		}
+		s.recordFleetRelease(run.RunID, run.BeadID, run.WorkerHarness, run.Provider, releaseReasonAborted, reason)
 		s.finishSession(run.RunID, sessiontrace.OutcomeReleased, "", report)
 		report.Add(LeaseAbortedKind, run.RunID, reason)
 	}
@@ -907,6 +908,7 @@ func (s *Scheduler) releaseParkedHubRun(runID string, report *TickReport) error 
 	if _, err := s.Store.Record(run.RunID, events.RunReleased, map[string]any{"reason": "parked: " + reason}, events.ActorScheduler); err != nil {
 		return err
 	}
+	s.recordFleetRelease(run.RunID, run.BeadID, run.WorkerHarness, run.Provider, releaseReasonParked, "parked: "+reason)
 	s.finishSession(run.RunID, sessiontrace.OutcomeParked, "", report)
 	if _, err := s.archiveRunWith(run.RunID, report, nil, true); err != nil {
 		report.Errors = append(report.Errors, fmt.Sprintf("%s: archiving the parked hub run: %v", run.RunID, err))
@@ -1122,7 +1124,7 @@ func (s *Scheduler) endAbortedLeaseStart(runID, createdTree string, report *Tick
 	}
 	reason := "lotan-server aborted the lease before its pane was spawned"
 	report.Add(LeaseAbortedKind, runID, reason)
-	if err := s.release(runID, reason, report); err != nil {
+	if err := s.releaseWithReason(runID, releaseReasonAborted, reason, report); err != nil {
 		return true, err
 	}
 	if createdTree != "" {

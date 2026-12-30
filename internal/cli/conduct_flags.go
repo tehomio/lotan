@@ -93,6 +93,9 @@ func conductAttachFlagSet(flags *conductAttachFlags) *pflag.FlagSet {
 	fs := newSubcommandFlags(attachSubcommand)
 	flags.register(fs)
 	fs.Var(&flags.maxPriority, "max-priority", "lowest priority this fleet accepts (0-4); replaces [selection] max_priority for this fleet; omit to use the global cutoff")
+	fs.StringVar(&flags.run, "run", "", "inspect or steer a worker run instead of attaching a conductor")
+	fs.BoolVar(&flags.follow, "follow", false, "stream worker-stream.jsonl and pending prompts live (requires --run)")
+	fs.StringVar(&flags.steer, "steer", "", "send one-shot steering text to a worker run via steer-*.json and exit (requires --run)")
 	return fs
 }
 
@@ -102,7 +105,10 @@ func serveUsage(w io.Writer) {
 	conductUsage(w, serveSubcommand, "[conduct options] [--tab TAB]")
 }
 func attachUsage(w io.Writer) {
-	conductUsage(w, attachSubcommand, "[conduct options] [--max-priority N]")
+	if _, err := fmt.Fprintf(w, "usage: %s [options] %s [conduct options] [--max-priority N]\n       %s [options] %s --run RUN [--follow] [--steer TEXT]\n",
+		config.Program, attachSubcommand, config.Program, attachSubcommand); err != nil {
+		return
+	}
 }
 
 func conductUsage(w io.Writer, name, suffix string) {

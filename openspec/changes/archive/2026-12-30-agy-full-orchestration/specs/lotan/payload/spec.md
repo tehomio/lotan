@@ -22,6 +22,17 @@
 - **WHEN** a review persona's Agy adapter grants `write_file`, `edit_file`, `write_to_file`, `replace_file_content`, `invoke_subagent`, or (outside `review_shell`) `run_command`
 - **THEN** `personaaudit.Audit` reports a `review-agy-mutating-tool` error finding
 
+### Requirement: Payload runtime-bundle completeness check and `lotan verify` harness-bundle finding
+`archive.HarnessBundles` SHALL declare each harness's required runtime bundle (`pi`: `index.js`; `agy`: `plugin.json`, `hooks.json`, `index.cjs`). `archive.HarnessBundle`, `payload.HarnessBundle`, `VerifyHarnessBundles`, and `payload/gen` SHALL fail closed on unknown harnesses or missing/empty required files. In repository scope, `lotan verify` SHALL check `payload.HarnessBundle` for each configured harness and emit a `harness-bundle` finding on failure.
+
+#### Scenario: Payload archive and generator fail closed on missing or empty harness bundle files
+- **WHEN** `archive.HarnessBundle`, `archive.VerifyHarnessBundles`, or `internal/payload/gen` (`generate` or `check`) inspects entries missing a required file or containing an empty required file for `pi` (`index.js`) or `agy` (`plugin.json`, `hooks.json`, `index.cjs`), or an unknown harness name
+- **THEN** it returns an error naming the harness and every missing or empty file path, and `generate` writes no `payload.tar.gz` artifact
+
+#### Scenario: `lotan verify` reports a `harness-bundle` finding for an incomplete configured harness bundle
+- **WHEN** `lotan verify` runs in a repository whose config loads cleanly and configures a harness from `archive.HarnessBundles` (`pi` or `agy`)
+- **THEN** `verifyHarnessBundles` validates `payload.HarnessBundle` for each configured harness and appends a `harness-bundle` finding if the embedded bundle is missing or empty
+
 ## MODIFIED Requirements
 
 ### Requirement: Bundled qa-breaker review persona with audited shell-review isolation

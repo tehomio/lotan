@@ -170,8 +170,10 @@ func workerIdentity(req *hubpb.RegisterRequest, cfg config.Config, server config
 		Os: runtime.GOOS, Arch: runtime.GOARCH, Tags: append([]string(nil), server.WorkerTags...),
 		MaxSlots: int32(max(0, min(cfg.Zellij.MaxPanes, 1<<20))), //nolint:gosec // clamped
 	}
-	if h := strings.TrimSpace(cfg.Worker.Harness); h != "" {
-		caps.Harnesses = []string{h}
+	for _, h := range cfg.Worker.HarnessList() {
+		if h = strings.TrimSpace(h); h != "" {
+			caps.Harnesses = append(caps.Harnesses, h)
+		}
 	}
 	caps.Providers = append(caps.Providers, cfg.Usage.AuthKeys...)
 	req.Capabilities = caps

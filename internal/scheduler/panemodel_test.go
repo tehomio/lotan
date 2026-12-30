@@ -152,7 +152,7 @@ func TestPaneModelResearchCommandModel(t *testing.T) {
 	// A research_command using neither {model} nor {effort} resolves no
 	// model, effort or persona; its route is anthropic, and cross_family
 	// fails closed with no throttle orders.
-	want := paneModel{paneRoute: paneRoute{Provider: events.ProviderAnthropic, CrossFamily: false}}
+	want := paneModel{Harness: config.WorkerHarnessPi, paneRoute: paneRoute{Provider: events.ProviderAnthropic, CrossFamily: false}}
 	if err != nil || pm != want {
 		t.Errorf("buildPaneModel(research) = %+v, %v; want %+v, nil", pm, err, want)
 	}

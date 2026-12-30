@@ -331,7 +331,10 @@ type RunState struct {
 	// since been replaced by (or no longer has) is not this run's pid to hand
 	// anyone. Cleared on a fresh spawn or revive like ExitCode: a new process
 	// has not reported one yet either, and a lost-then-revived run must not keep
-	// pointing at a pid that belonged to whatever was in the pane before.
+	// pointing at a pid that belonged to whatever was in the pane before. An
+	// adoption keeps it only when the adopted pane's wrapper is the one the run
+	// already had (same spawn token, or none known on either side); adopting a
+	// different wrapper drops it, since that pid belonged to the one replaced.
 	WorkerPID *int64
 	// LastWorkerEventTS is when the agent INSIDE the pane last wrote anything —
 	// the clock the stall check runs against. Distinct from LastEventTS, which
