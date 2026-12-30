@@ -431,6 +431,8 @@ message LeaseAck {
 message LeaseRenew {
   // Lease ids to renew.
   repeated string lease_ids = 1;
+  // Map of lease_id to RFC 3339 UTC Vault token expiry known to the worker.
+  map<string, string> vault_token_expires_at = 2;
 }
 
 // LeaseReport is the final outcome of a lease.
@@ -462,6 +464,8 @@ message LeaseRenewed {
   bool valid = 4;
   // Why the lease is no longer valid; empty when valid.
   string abort_reason = 5;
+  // Refreshed Vault token when the previous token is missing or near expiry.
+  LeaseVaultToken vault_token = 6;
 }
 
 // AbortLease orders a worker to kill the run of a stale or revoked lease
