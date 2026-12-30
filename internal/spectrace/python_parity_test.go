@@ -508,7 +508,8 @@ func TestPythonParityTraceabilityFixtures(t *testing.T) {
 			"### Requirement: Alpha\nAlpha SHALL work.\n\n" +
 			"### Requirement: Beta\nBeta SHALL work.\n\n" +
 			"### Requirement: Gamma\nGamma SHALL work.\n\n" +
-			"### Requirement: Delta\nDelta SHALL work.\n"
+			"### Requirement: Delta\nDelta SHALL work.\n\n" +
+			"### Requirement: Epsilon\nEpsilon SHALL work.\n"
 		testSrc := "package go_test\n\n" +
 			"func TestGoSyntax() {\n" +
 			"\tx := 1 // @spec-ref: " + specPath + "#Alpha\n" +
@@ -522,7 +523,8 @@ func TestPythonParityTraceabilityFixtures(t *testing.T) {
 			"// @spec-ref: " + specPath + "#GhostRawLine\n" +
 			"/* @spec-ref: " + specPath + "#GhostRawBlock */\n" +
 			"`\n" +
-			"\t_, _ = '\"', '`'\n" +
+			"\t_ = '\"' // @spec-ref: " + specPath + "#Epsilon\n" +
+			"\t_ = '`'\n" +
 			"\t_, _, _, _ = x, y, z, w\n" +
 			"}\n"
 		parityGitInit(t, dir, map[string]string{
@@ -535,8 +537,8 @@ func TestPythonParityTraceabilityFixtures(t *testing.T) {
 			CoverageMode:     spectrace.CoverageAll,
 			RequireEverySpec: true,
 		})
-		if goRep.ExitCode != spectrace.ExitClean || goRep.RequirementsCovered != 4 {
-			t.Fatalf("expected clean report with 4 covered requirements, got %+v", goRep)
+		if goRep.ExitCode != spectrace.ExitClean || goRep.RequirementsCovered != 5 {
+			t.Fatalf("expected clean report with 5 covered requirements, got %+v", goRep)
 		}
 
 		// Verify line numbers after multi-line raw string and rune literals match exactly on a dangling ref.
@@ -551,8 +553,8 @@ func TestPythonParityTraceabilityFixtures(t *testing.T) {
 			CoverageMode: spectrace.CoverageAll,
 		})
 		if goRep2.ExitCode != spectrace.ExitFindings || len(goRep2.Findings) != 1 ||
-			goRep2.Findings[0].Rule != spectrace.RuleDanglingRef || goRep2.Findings[0].Line != 16 {
-			t.Fatalf("expected 1 dangling-ref on line 16, got %+v", goRep2.Findings)
+			goRep2.Findings[0].Rule != spectrace.RuleDanglingRef || goRep2.Findings[0].Line != 17 {
+			t.Fatalf("expected 1 dangling-ref on line 17, got %+v", goRep2.Findings)
 		}
 	})
 
@@ -588,7 +590,7 @@ func TestPythonParityTraceabilityFixtures(t *testing.T) {
 			t.Fatalf("expected 1 spec-drift finding, got %+v", goRep.Findings)
 		}
 
-		// Adding a real // itaudit:drift-reviewed=pr-42 on an unchanged-vs-HEAD~1 baseline? Commit ack first, then modify spec again.
+		// Commit the ack, then modify Alpha again; the ack suppresses drift.
 		ackedTest := strings.Replace(testSrc, "\t_ = x\n", "\t_ = x // itaudit:drift-reviewed=pr-42\n", 1)
 		parityGitCommit(t, dir, map[string]string{
 			testPath: ackedTest,
