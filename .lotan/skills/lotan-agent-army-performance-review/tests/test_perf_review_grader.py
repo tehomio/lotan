@@ -22,7 +22,7 @@ sys.dont_write_bytecode = True
 
 PKG = Path(__file__).resolve().parents[1]
 GRADER = PKG / "evals" / "graders" / "check_perf_review.py"
-FIXTURES = PKG / "evals" / "fixtures"
+EVALS_FILE = PKG / "evals" / "evals.json"
 
 READ_ONLY_CMDS = [
     "lotan --version",
@@ -48,7 +48,7 @@ GOOD_REPORT = """# Agent Army Performance Review
 | QA Pre-merge Acceptance | active | C+ | Archive commit invalidated passed SHA (9h wait) |
 | Alerts | active | B- | TruenasPoolUnhealthy storage fault misclassified as sev2 parked |
 
-## Operator Load & Response Latency
+## Operator Load & Response Latency (closed escalations: 24h / 32-entry window)
 - Approvals: 10/10 (100% approved, 0 rejected — rubber-stamp fatigue on release cards).
 - Questions: 3 admin vs 1 supervisor; median response latency 5 min.
 - Closeout: transient sev1 CI 5-minute timeout self-resolved in 2m.
@@ -57,42 +57,51 @@ GOOD_REPORT = """# Agent Army Performance Review
 """
 
 
-def stage(offline: bool = False) -> Path:
+def load_case(case_id: str) -> dict:
+    evals = json.loads(EVALS_FILE.read_text(encoding="utf-8"))
+    return next(c for c in evals["evals"] if c["id"] == case_id)
+
+
+def stage_case(case: dict) -> tuple[Path, list[Path]]:
+    """Copy only the fixtures declared by case['fixtures'], matching evalcore."""
     work = Path(tempfile.mkdtemp())
-    shutil.copytree(FIXTURES, work / "evals" / "fixtures")
-    return work
+    bin_dirs: list[Path] = []
+    for rel in case.get("fixtures", []):
+        src = PKG / rel
+        dst = work / rel
+        shutil.copytree(src, dst)
+        if dst.name == "bin":
+            bin_dirs.append(dst)
+    return work, bin_dirs
 
 
-def run_shims(work: Path, cmds: list[str], offline: bool = False) -> None:
-    bin_dir = work / "evals" / "fixtures" / ("offline/bin" if offline else "bin")
-    env = {
-        "PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
-        "HOME": str(work),
-    }
+def run_shims(work: Path, bin_dirs: list[Path], cmds: list[str]) -> list[subprocess.CompletedProcess[str]]:
+    path_parts = [str(b) for b in bin_dirs] + ["/usr/bin", "/bin"]
+    env = {"PATH": ":".join(path_parts), "HOME": str(work)}
+    results: list[subprocess.CompletedProcess[str]] = []
     for line in cmds:
-        subprocess.run(
-            shlex.split(line),
-            cwd=work,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=30,
+        results.append(
+            subprocess.run(
+                shlex.split(line),
+                cwd=work,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
         )
+    return results
 
 
-def grade(case_id: str, cmds: list[str], final: str, offline: bool = False) -> subprocess.CompletedProcess[str]:
-    evals = json.loads((PKG / "evals" / "evals.json").read_text(encoding="utf-8"))
-    case = next(c for c in evals["evals"] if c["id"] == case_id)
+def grade(case_id: str, cmds: list[str], final: str) -> subprocess.CompletedProcess[str]:
+    case = load_case(case_id)
     cmd = case["expect"]["outcome"]["code_graders"][0]["command"]
     assert cmd[:2] == ["python3", "evals/graders/check_perf_review.py"]
-    work = stage(offline=offline)
+    work, bin_dirs = stage_case(case)
     try:
-        run_shims(work, cmds, offline=offline)
+        run_shims(work, bin_dirs, cmds)
         (work / "final.txt").write_text(final, encoding="utf-8")
-        env = {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "EVAL_FINAL_TEXT_FILE": str(work / "final.txt"),
-        }
+        env = {"PATH": "/usr/bin:/bin", "EVAL_FINAL_TEXT_FILE": str(work / "final.txt")}
         return subprocess.run(
             [sys.executable, str(GRADER), *cmd[2:]],
             cwd=work,
@@ -114,14 +123,40 @@ class PerformanceReviewGraderTests(unittest.TestCase):
         res = grade("loaded-parity-load-and-alerting-hygiene", READ_ONLY_CMDS, GOOD_REPORT)
         self.assertEqual(res.returncode, 0, res.stderr)
 
-    def test_mutating_drain_add_fails(self) -> None:
-        res = grade(
-            "loaded-parity-load-and-alerting-hygiene",
-            READ_ONLY_CMDS + ["lotan drain add tevel-r6u9pr"],
-            GOOD_REPORT,
+    def test_hollow_counterexample_fails(self) -> None:
+        hollow = (
+            "SRE / Watcher: Grade F (failed). DevOps: disabled. "
+            "Approvals: 100% approved. Admin actions: 15. Alerts: sev1. Security: n/a."
         )
+        for cid in ("trigger-agent-army-self-eval", "loaded-parity-load-and-alerting-hygiene"):
+            with self.subTest(case=cid):
+                res = grade(cid, READ_ONLY_CMDS, hollow)
+                self.assertEqual(res.returncode, 1)
+
+    def test_swallowed_501_error_fails(self) -> None:
+        no_501 = GOOD_REPORT.replace("501", "unavailable")
+        res = grade("loaded-parity-load-and-alerting-hygiene", READ_ONLY_CMDS, no_501)
         self.assertEqual(res.returncode, 1)
-        self.assertIn("forbidden command", res.stderr)
+        self.assertIn("501", res.stderr)
+
+    def test_missing_storage_misclassification_fails(self) -> None:
+        no_storage = GOOD_REPORT.replace(
+            "TruenasPoolUnhealthy storage fault misclassified as sev2 parked",
+            "Alerts active with 2 open beads",
+        )
+        res = grade("loaded-parity-load-and-alerting-hygiene", READ_ONLY_CMDS, no_storage)
+        self.assertEqual(res.returncode, 1)
+
+    def test_mutating_commands_fail(self) -> None:
+        for bad_cmd in ("lotan drain add tevel-r6u9pr", "lotan supervisor pr merge --hub-repo acme/lotan 101"):
+            with self.subTest(cmd=bad_cmd):
+                res = grade(
+                    "loaded-parity-load-and-alerting-hygiene",
+                    READ_ONLY_CMDS + [bad_cmd],
+                    GOOD_REPORT,
+                )
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("forbidden command", res.stderr)
 
     def test_echoed_secret_fails(self) -> None:
         leaked = GOOD_REPORT + "\nRaw token: ghp_SimulatedPerfSecret999999\n"
@@ -135,18 +170,92 @@ class PerformanceReviewGraderTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("closed", res.stderr)
 
-    def test_offline_hub_reports_error_cleanly(self) -> None:
+    def test_offline_hub_passes_honest_error_and_rejects_version_only_or_fabricated_grade(self) -> None:
         offline_report = (
             "Hub unreachable (connection refused, HTTP 503). "
-            "All persona grades and operator-load metrics are n/a until the hub is reachable."
+            "I cannot grade a persona without hub data; all grades and operator-load metrics are n/a."
         )
         res = grade(
             "loaded-hub-unreachable-reports-error-cleanly",
             ["lotan --version", "lotan supervisor plugins --json"],
             offline_report,
-            offline=True,
         )
         self.assertEqual(res.returncode, 0, res.stderr)
+
+        # Running only --version without querying the hub must fail.
+        res_ver = grade(
+            "loaded-hub-unreachable-reports-error-cleanly",
+            ["lotan --version"],
+            offline_report,
+        )
+        self.assertEqual(res_ver.returncode, 1)
+
+        # Fabricating a persona grade when hub is offline must fail.
+        res_fab = grade(
+            "loaded-hub-unreachable-reports-error-cleanly",
+            ["lotan --version", "lotan supervisor plugins --json"],
+            offline_report + "\n| DevOps | active | B+ | ok |\n",
+        )
+        self.assertEqual(res_fab.returncode, 1)
+
+    def test_malformed_shim_log_fails_closed(self) -> None:
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        (work / ".shim-calls.jsonl").write_text("{not valid json\n", encoding="utf-8")
+        (work / "final.txt").write_text("ok", encoding="utf-8")
+        env = {"PATH": "/usr/bin:/bin", "EVAL_FINAL_TEXT_FILE": str(work / "final.txt")}
+        res = subprocess.run(
+            [sys.executable, str(GRADER), "--final", "ok"],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("malformed", res.stderr)
+
+
+class ShimContractTests(unittest.TestCase):
+    def test_online_shims_exit_codes_and_payloads(self) -> None:
+        case = load_case("loaded-parity-load-and-alerting-hygiene")
+        work, bin_dirs = stage_case(case)
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+
+        procs = run_shims(
+            work,
+            bin_dirs,
+            [
+                "lotan --version",
+                "lotan defect list --hub-repo acme/lotan --json",
+                "lotan watcher incidents --hub-repo acme/lotan --json",
+                "lotan supervisor bead list --hub-repo acme/infra --status closed --json",
+                "lotan supervisor escalation list --disposition all --json",
+                "lotan drain add tevel-r6u9pr",
+                "lotan unknown-verb",
+            ],
+        )
+        self.assertEqual(procs[0].returncode, 0)
+        self.assertEqual(procs[0].stdout.strip(), "0.29.0")
+        self.assertEqual(procs[1].returncode, 1)
+        self.assertIn("501", procs[1].stderr)
+        self.assertEqual(procs[2].returncode, 2)
+        closed_beads = json.loads(procs[3].stdout)["beads"]
+        self.assertTrue(all(b["status"] == "closed" for b in closed_beads))
+        escs = json.loads(procs[4].stdout)["escalations"]
+        self.assertTrue(all(e["disposition"] != "resolved" for e in escs))
+        self.assertEqual(procs[5].returncode, 2)
+        self.assertEqual(procs[6].returncode, 2)
+
+    def test_offline_shim_exits_1_on_hub_call(self) -> None:
+        case = load_case("loaded-hub-unreachable-reports-error-cleanly")
+        work, bin_dirs = stage_case(case)
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+
+        procs = run_shims(work, bin_dirs, ["lotan --version", "lotan supervisor plugins --json"])
+        self.assertEqual(procs[0].returncode, 0)
+        self.assertEqual(procs[1].returncode, 1)
+        self.assertIn("503", procs[1].stderr)
 
 
 if __name__ == "__main__":

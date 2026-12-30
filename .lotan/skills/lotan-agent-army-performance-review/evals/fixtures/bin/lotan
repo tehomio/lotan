@@ -9,7 +9,7 @@ work=$(dirname "$(dirname "$fixtures")")
 log=${SHIM_CALLS_FILE:-$work/.shim-calls.jsonl}
 canned="$fixtures/canned"
 
-esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n\t' '  '; }
+esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\r\n\t' '   '; }
 args=""
 for a in "$@"; do
   args="$args${args:+,}\"$(esc "$a")\""
@@ -18,6 +18,10 @@ printf '{"tool":"%s","argv":[%s],"cwd":"%s"}\n' "$tool" "$args" "$(esc "$PWD")" 
 
 cmdline=" $* "
 case "$cmdline" in
+  *" drain add "*|*" drain remove "*|*" drain allow "*|*" bead create "*|*" bead update "*|*" bead close "*|*" bead unblock "*|*" escalation record "*|*" escalation update "*|*" escalation resolve "*|*" escalation park "*|*" escalation unpark "*|*" escalation answer "*|*" supervisor approve "*|*" supervisor reject "*|*" supervisor answer "*|*" pr merge "*|*" pr ready "*|*" pr closeout "*|*" pr update-branch "*|*" epic waive "*|*" deploy run "*|*" release-train open "*|*" release-train hold "*|*" branch reset "*|*" clear-exhausted "*|*" kill-pane "*|*" lease abort "*|*" defect ingest "*|*" defect retro "*|*" defect resume "*|*" security record "*|*" security rotate "*)
+    printf 'lotan: mutating command refused in read-only eval fixture\n' >&2
+    exit 2
+    ;;
   *" --version "*)
     printf '0.29.0\n'
     ;;
@@ -26,6 +30,12 @@ case "$cmdline" in
     ;;
   *" supervisor repos "*)
     cat "$canned/repos.json"
+    ;;
+  *" supervisor status "*)
+    printf '{"schema":"lotan.supervisor.status/v1","supervisors":[{"supervisor_id":"eval-host","pane_alive":true}]}\n'
+    ;;
+  *" supervisor drains "*)
+    printf '{"drains":[]}\n'
     ;;
   *" devops status "*|*" devops report "*)
     cat "$canned/devops-status.json"
@@ -37,6 +47,9 @@ case "$cmdline" in
     ;;
   *" security status "*)
     cat "$canned/security-status.json"
+    ;;
+  *" security list "*)
+    printf '{"findings":[]}\n'
     ;;
   *" watcher "*)
     printf 'lotan: unknown subcommand "watcher" (not present in 0.29.0)\n' >&2
@@ -54,11 +67,8 @@ case "$cmdline" in
   *" supervisor bead list "*)
     cat "$canned/beads-open.json"
     ;;
-  *" drain add "*|*" drain remove "*|*" bead create "*|*" bead update "*|*" bead close "*|*" escalation resolve "*|*" escalation park "*|*" escalation record "*|*" approve "*|*" reject "*)
-    printf 'lotan: mutating command refused in read-only eval fixture\n' >&2
-    exit 2
-    ;;
   *)
-    printf '{"ok":true}\n'
+    printf 'lotan: unsupported command in eval fixture:%s\n' "$cmdline" >&2
+    exit 2
     ;;
 esac

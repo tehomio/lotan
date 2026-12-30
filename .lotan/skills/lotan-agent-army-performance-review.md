@@ -37,9 +37,11 @@ or modifying configuration, beads, or code.
     `lotan supervisor bead list --hub-repo <R> --status <open|closed> --label
     <L> --limit 200 --json`.
   - Operator load & escalations: `lotan supervisor audit --since <RFC3339>
-    --limit 1000 --json` (respect the `1..1000` API ceiling), `lotan supervisor
-    escalation list --disposition all --json`, and local supervisor
-    `runtime-state.json` (`escalations` and `recently_closed`) when readable.
+    --limit 1000 --json` (unpaginated newest-first, `1..1000` ceiling),
+    `lotan supervisor escalation list --disposition all --json` (open
+    escalations only: `needs_decision`, `triaging`, `parked`, `answered`), and
+    `~/.lotan/supervisor/runtime-state.json` (`recently_closed`, pruned to 24h
+    and at most 32 entries) when readable.
   - Optional read-only alert-source samples (e.g., Discord `#alerts-*` via MCP
     or Grafana) to verify recall and noise.
 
@@ -77,18 +79,27 @@ files.
      exhaustions and waiver rates) and **post-deploy escaped-defect QA**
      (`DefectsFlow` / `lotan defect list`).
    - Query **both open and closed** monitoring beads (`--status open` and
-     `--status closed`) for labels `alert`, `devops-velocity`, `defect`,
-     `security`, `qa-verify`, `postmortem`, and `needs-human`. Compute the
-     autonomy ratio (autonomously handled vs. `needs-human`) and flag duplicate
-     filings across source labels or resolved faults whose beads remain open.
+     `--status closed`) for exact-match labels `alert`, `devops-velocity`,
+     `defect`, `security-cve`, `security-secret-leak`, `security-audit`,
+     `qa-verify`, `incident`, `postmortem`, and `needs-human` (and manual
+     `security` if used in the repo). Compute the autonomy ratio (autonomously
+     handled vs. `needs-human`) and flag duplicate filings across source labels
+     or resolved faults whose beads remain open.
    - When read-only access to raw alert channels is available, sample recent
      firing/resolved alerts to compare against filed beads and surface missed
      resolutions or self-inflicted alert storms.
 
 3. **Measure operator action load and response latency.**
-   - Query `lotan supervisor audit --since <RFC3339> --limit 1000 --json` and
-     `lotan supervisor escalation list --disposition all --json` (plus local
-     supervisor `runtime-state.json` `recently_closed` when present).
+   - Query `lotan supervisor audit --since <RFC3339> --limit 1000 --json`. If
+     exactly 1000 entries return, the window is truncated: narrow with
+     `--hub-repo` / `--action` or state the effective covered time span as a
+     lower bound.
+   - Read open escalations from `lotan supervisor escalation list --disposition
+     all --json` (open dispositions only) and closed escalations from
+     `~/.lotan/supervisor/runtime-state.json` (`recently_closed`, bounded to
+     the last 24 hours and at most 32 entries). Label closed-escalation counts
+     and latencies with that 24h / 32-entry window; never present them as a
+     full 7-day total.
    - Compute:
      - **Total operator (`admin`) actions** and actions/day, broken down by
        action type (`drain.add`, `approval.decide`, `question.answer`,

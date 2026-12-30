@@ -26,45 +26,6 @@
       "answered_at": "2026-12-26T02:33:00Z",
       "closed_at": "0001-01-01T00:00:00Z",
       "summary": "Deploy approved in 8m but escalation still open after 113h"
-    },
-    {
-      "id": "esc-ci-fp1",
-      "flow": "closeout",
-      "kind": "release-failed",
-      "repo": "acme/lotan",
-      "target": "976",
-      "severity": "sev1",
-      "disposition": "resolved",
-      "created_at": "2026-12-30T17:00:00Z",
-      "answered_at": "0001-01-01T00:00:00Z",
-      "closed_at": "2026-12-30T17:02:00Z",
-      "summary": "Release Please PR #976: CI did not finish within 5 minutes (self-resolved in 2m)"
-    },
-    {
-      "id": "esc-q-1",
-      "flow": "question",
-      "kind": "worker-question",
-      "repo": "acme/lotan",
-      "target": "q1",
-      "severity": "sev2",
-      "disposition": "resolved",
-      "created_at": "2026-12-30T08:25:00Z",
-      "answered_at": "2026-12-30T08:30:00Z",
-      "closed_at": "2026-12-30T08:30:00Z",
-      "summary": "Worker question answered in 5m"
-    },
-    {
-      "id": "esc-acc-1",
-      "flow": "closeout",
-      "kind": "epic-acceptance-escalated",
-      "repo": "acme/lotan",
-      "target": "lotan-ep1",
-      "severity": "sev2",
-      "disposition": "resolved",
-      "created_at": "2026-12-30T08:00:00Z",
-      "answered_at": "0001-01-01T00:00:00Z",
-      "closed_at": "2026-12-30T17:00:00Z",
-      "summary": "Epic acceptance passed pre-archive then archive commit invalidated SHA and exhausted 2/2 remediation cap (9h wait)"
     }
   ]
 }
