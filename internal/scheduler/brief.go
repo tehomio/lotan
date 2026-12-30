@@ -64,7 +64,7 @@ func (s *Scheduler) briefStalePanes(board model.Board, report *TickReport) error
 		if run.PaneID != nil {
 			paneID = *run.PaneID
 		}
-		if err := s.Mux.WriteChars(paneID, text); err != nil {
+		if err := s.deliverPaneMessage(run, paneID, steerKindBrief, text); err != nil {
 			// Never fatal. A pane that vanished between the snapshot and
 			// now is the common case, and it is about to be marked lost
 			// anyway.

@@ -60,6 +60,17 @@ func Entries() ([]archive.Entry, error) {
 	return out, nil
 }
 
+// HarnessBundle returns copies of the embedded entries of a worker harness's
+// runtime bundle (archive.HarnessBundles), failing closed on an unknown
+// harness or a bundle missing or emptying a required file.
+func HarnessBundle(harness string) ([]archive.Entry, error) {
+	entries, err := Entries()
+	if err != nil {
+		return nil, err
+	}
+	return archive.HarnessBundle(entries, harness)
+}
+
 // Digest is the lowercase hex sha256 of the entry's content: what verify
 // compares against the file on disk.
 func Digest(e archive.Entry) string {

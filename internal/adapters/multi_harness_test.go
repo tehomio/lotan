@@ -60,6 +60,19 @@ func TestHarnessRenderRefusesUnknownHarness(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Multi-harness worker execution
+// @spec-drift-reviewed: lotan-3ou1
+func TestHarnessRenderAgyDerivesNothing(t *testing.T) {
+	rendered, err := Render(fixture(multiHarnessFixture()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	derived, err := RenderHarnesses(rendered, "agy")
+	if err != nil || len(derived) != 0 {
+		t.Fatalf("RenderHarnesses(agy) = %v, %v; want no entries and no error", derived, err)
+	}
+}
+
 func TestHarnessOrchestratorFloorForLadder(t *testing.T) {
 	ladder := func(orchestratorTier string) *tiers.Ladder {
 		l, err := tiers.Parse(

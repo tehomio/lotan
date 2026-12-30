@@ -117,9 +117,17 @@ type Spec struct {
 	// XDGConfigHome is the ambient XDG_CONFIG_HOME; when absolute its
 	// shachar/lotan otlp.env files are masked too.
 	XDGConfigHome string
-	// Harness is the active harness ("pi", "claude", "codex", "generic" or
-	// ""). Every OTHER harness's auth files are masked.
+	// Harness is the active harness ("pi", "claude", "codex", "agy", "generic"
+	// or ""). Every OTHER harness's auth files are masked.
 	Harness string
+	// AgyAppDataDir is the per-run writable app-data-dir for Harness == "agy"
+	// (0700, typically inside StateRunDir). Required (must be absolute and
+	// isolated from host ~/.gemini) when Harness == "agy".
+	AgyAppDataDir string
+	// AllowPiFailover, when Harness == "agy", exposes ~/.pi/agent/auth.json
+	// strictly read-only (keeping the rest of ~/.pi masked) so in-pane
+	// cross-family Claude review failover can invoke `pi -p`.
+	AllowPiFailover bool
 	// ExtraRO and ExtraRW are the operator's extra paths. A leading "~/" is
 	// expanded against HomeDir. Paths inside a private app root are ignored.
 	ExtraRO, ExtraRW []string
@@ -355,8 +363,9 @@ var sensitiveHome = []string{
 	// Shell and REPL histories.
 	".bash_history", ".zsh_history", ".local/share/fish/fish_history", ".history", ".sh_history",
 	".python_history", ".node_repl_history", ".psql_history",
-	// Third-party agent auth.
-	".gemini", ".config/opencode", ".config/anthropic", ".config/openai", ".cursor", ".codeium",
+	// Third-party agent auth. (~/.gemini is masked for every non-agy harness
+	// in sensitivePaths; Harness == "agy" confines it via agy.go.)
+	".config/opencode", ".config/anthropic", ".config/openai", ".cursor", ".codeium",
 	".config/github-copilot",
 }
 
@@ -374,8 +383,15 @@ func sensitivePaths(spec Spec) []string {
 	for _, rel := range sensitiveHome {
 		out = append(out, filepath.Join(spec.HomeDir, rel))
 	}
+	if !isAgyHarness(spec.Harness) {
+		out = append(out, filepath.Join(spec.HomeDir, geminiRootRel))
+	}
 	for _, name := range []string{"claude", "codex", "pi"} {
 		if name == spec.Harness {
+			continue
+		}
+		if name == "pi" && isAgyHarness(spec.Harness) {
+			out = append(out, filepath.Join(spec.HomeDir, piRootRel))
 			continue
 		}
 		for _, rel := range harnessAuth[name] {
@@ -451,6 +467,7 @@ func ResolveSafeCargoTargetDir(raw string, spec Spec) (string, bool) {
 	forbidden := make([]string, 0, len(privateAppDirNames)+len(sensitiveHome)+4)
 	forbidden = append(forbidden, withResolved(privateRoots(spec.HomeDir))...)
 	forbidden = append(forbidden, withResolved(sensitivePaths(spec))...)
+	forbidden = append(forbidden, withResolved([]string{filepath.Join(spec.HomeDir, geminiRootRel)})...)
 	forbidden = append(forbidden, withResolved(specTokenPaths(spec))...)
 
 	for _, v := range candidates {

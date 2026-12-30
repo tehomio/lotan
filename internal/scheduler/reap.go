@@ -21,6 +21,7 @@ import (
 	"maps"
 
 	"github.com/tehomio/lotan/internal/acceptance"
+	"github.com/tehomio/lotan/internal/audit"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/multiplexer"
@@ -89,13 +90,29 @@ func (s *Scheduler) reap(
 				return err
 			}
 		}
-		data := map[string]any{"reason": reapedReason(run)}
+		reason := reapedReason(run)
+		data := map[string]any{"reason": reason}
 		maps.Copy(data, expiry)
 		if _, err := s.Store.Record(
 			run.RunID, events.RunReaped, data, events.ActorScheduler,
 		); err != nil {
 			return err
 		}
+		harnessName := run.WorkerHarness
+		if harnessName == "" {
+			harnessName = s.Config.Worker.Harness
+		}
+		s.recordFleetOp("reap", harnessName, run.Provider, "ok", reason)
+		s.auditFleet(audit.Event{
+			Category: audit.CategoryFleet,
+			Action:   "fleet.reap",
+			Outcome:  audit.OutcomeOK,
+			RunID:    run.RunID,
+			BeadID:   run.BeadID,
+			Harness:  harnessName,
+			Provider: run.Provider,
+			Reason:   reason,
+		})
 		if isAcceptanceRun(run) {
 			// Capture <runDir>/acceptance-report.json (capped at 64 KiB) BEFORE
 			// dropWorktree / archiveRun moves <runDir> into archive/.

@@ -810,7 +810,7 @@ worker_tags = ["gpu"]           # optional; matched by worker-tag:<tag> bead lab
 # lease_renew_interval = "1m"   # optional; defaults to the hub's announced period
 ```
 
-The worker registers its capabilities (`[worker] harness`, the `[usage]
+The worker registers its capabilities (every `[worker] harnesses` entry, the `[usage]
 auth_keys` providers, OS, architecture, `worker_tags`, `max_slots` =
 `[zellij] max_panes`) and its tracker (Dolt host, port and database, the
 `.beads/config.yaml` `issue-prefix`, the `origin` remote URL and the
@@ -1943,8 +1943,12 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   the lowercase hex SHA-256 of that pane's screen and whether the run has a
   pending question. The client hashes each screen (read through its
   multiplexer, at most 2s per pane) and drops the text, so raw screen text never
-  reaches the hub. A run with no pane, or an empty, unreadable or headless
-  screen, has an empty `sha256`. Over gRPC an unknown client is `NOT_FOUND`,
+  reaches the hub. A lost run, or one with no pane, has an empty `sha256`.
+  Otherwise a run whose `<RunDir>/worker-heartbeat.json` is an ACP worker
+  heartbeat for the run's spawn token reports the SHA-256 of its
+  `state_digest` instead, without a screen read (so a headless ACP worker,
+  whose pane has no screen, still reports progress). Otherwise an empty,
+  unreadable or headless screen has an empty `sha256`. Over gRPC an unknown client is `NOT_FOUND`,
   an offline one `UNAVAILABLE`, a silent one `DEADLINE_EXCEEDED` and a loop
   that predates the request `UNIMPLEMENTED` (HTTP 501).
 - **Managed supervisors** (`SupervisorConnect`): a managed supervisor runtime

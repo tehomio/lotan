@@ -261,7 +261,7 @@ func (s *Scheduler) recordSynced(outcome refresh.Outcome, board model.Board, rep
 		return err
 	}
 	if run, ok := board.Runs[target.RunID]; ok && run.PaneID != nil && *run.PaneID != "" {
-		if err := s.tellPane(run.RunID, *run.PaneID, syncNotice(base, outcome), "it was synced", report); err != nil {
+		if err := s.tellPane(run, syncNotice(base, outcome), "it was synced", report); err != nil {
 			return err
 		}
 	}
@@ -329,14 +329,17 @@ func (s *Scheduler) notifyRebased(run *model.RunState, report *TickReport) error
 		return nil
 	}
 	text := strings.ReplaceAll(RebaseNotice, "{base}", s.Config.Worktree.BaseRef)
-	return s.tellPane(run.RunID, *run.PaneID, text, "it was rebased", report)
+	return s.tellPane(*run, text, "it was rebased", report)
 }
 
-// tellPane types text into a run's pane. A scheduler-family error (the pane
-// went away) is reported as "could not tell the pane <what>" and swallowed;
-// anything else is a fault in this process and propagates.
-func (s *Scheduler) tellPane(runID, paneID, text, what string, report *TickReport) error {
-	if err := s.Mux.WriteChars(paneID, text); err != nil {
+// tellPane delivers text to a run's pane (deliverPaneMessage: a steer file
+// for a live ACP worker). A scheduler-family error (the pane went away) is
+// reported as "could not tell the pane <what>" and swallowed; anything else
+// is a fault in this process and propagates. The caller has checked that the
+// run holds a pane.
+func (s *Scheduler) tellPane(run model.RunState, text, what string, report *TickReport) error {
+	runID := run.RunID
+	if err := s.deliverPaneMessage(run, *run.PaneID, steerKindRefresh, text); err != nil {
 		if !errors.Is(err, errs.ErrScheduler) {
 			return err
 		}

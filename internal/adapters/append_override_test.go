@@ -138,7 +138,7 @@ func TestRenderRepoLayeredComposesAgyAppendAndOverride(t *testing.T) {
 		for _, want := range []string{
 			`name: "agy-alpha"`,
 			"model: inherit\n",
-			"tools: [read_file, list_dir, grep_search, find_by_name]\n",
+			"tools: [read_file]\n",
 			GeneratedMarker,
 			"## Context brief",
 			"core body\n\n<!-- lotan-overlay-append: global:" + filepath.ToSlash(filepath.Join(global, "personas/alpha.md")) + " -->\n\nenterprise checklist\n\n" +
@@ -148,7 +148,7 @@ func TestRenderRepoLayeredComposesAgyAppendAndOverride(t *testing.T) {
 				t.Errorf("agy-alpha missing %q:\n%s", want, agyAlpha)
 			}
 		}
-		for _, forbid := range []string{".lotan/personas/", "run_command", "write_to_file", "replace_file_content"} {
+		for _, forbid := range []string{".lotan/personas/", "run_command", "write_file", "edit_file", "write_to_file", "replace_file_content"} {
 			if strings.Contains(agyAlpha, forbid) {
 				t.Errorf("agy-alpha unexpectedly contains %q:\n%s", forbid, agyAlpha)
 			}
@@ -188,7 +188,7 @@ func TestRenderRepoLayeredComposesAgyAppendAndOverride(t *testing.T) {
 		if strings.Contains(agyAlpha, "core body") || strings.Contains(agyAlpha, ".lotan/personas/") {
 			t.Errorf("overridden agy-alpha still contains core body or pointer:\n%s", agyAlpha)
 		}
-		if !strings.Contains(agyAlpha, "tools: [read_file, list_dir, grep_search, find_by_name]\n") ||
+		if !strings.Contains(agyAlpha, "tools: [read_file]\n") ||
 			!strings.Contains(agyAlpha, "<!-- lotan-overlay-override: repo-user:"+filepath.ToSlash(filepath.Join(repoUser, "personas/alpha.md"))+" -->\n\noverridden review body\n") {
 			t.Errorf("overridden agy-alpha unexpected:\n%s", agyAlpha)
 		}

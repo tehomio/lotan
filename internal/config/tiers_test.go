@@ -84,6 +84,7 @@ func mustLadder(t *testing.T, ladder string) *tiers.Ladder {
 
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Top tier is checked against the tier ladder
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Fleet providers are bound by the tier ladder
+// @spec-drift-reviewed: lotan-3ou1
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Per-tier spawn budget
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Top tier pointer
 func TestLoadTierKeys(t *testing.T) {

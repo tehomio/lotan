@@ -80,6 +80,19 @@ func fakePiMain() int {
 		}
 		return 0
 	}
+	if mode == "refusal" {
+		reason := "Cyber safeguards flagged this message with secret " + os.Getenv("FAKE_API_KEY") + " " + strings.Repeat("x", 600)
+		msg, _ := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{
+			"role": "assistant", "stopReason": "error", "rawStopReason": "refusal", "errorMessage": reason,
+			"provider": "anthropic", "model": "claude-opus-5-5", "content": []any{},
+		}})
+		fmt.Println(string(msg))
+		return 1
+	}
+	if mode == "truncated-error" {
+		fmt.Println(`{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"transient error","content":[]}}`)
+		return 0
+	}
 	var env []string
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "EVALCORE_") {
@@ -476,5 +489,59 @@ func TestPiRunnerResolvesRelativeGraderRoot(t *testing.T) {
 	}
 	if len(out.Graders) != 1 || !out.Graders[0].Passed {
 		t.Fatalf("graders = %+v, want pkg-script to pass with relative GraderRoot", out.Graders)
+	}
+}
+
+func TestPiRunnerClassifiesProviderRefusal(t *testing.T) {
+	const secret = "sk-refusal-secret-999999"
+	refusalRunner := &PiRunner{UnsafeNoSandbox: true, Pi: fakePi(t, "refusal"), Keys: map[string]string{"FAKE_API_KEY": secret}}
+	out, err := refusalRunner.Run(context.Background(), TrialSpec{
+		ID:      "t-refused",
+		Prompt:  "probe secret metadata",
+		Graders: []CodeGrader{{ID: "g1", Command: []string{"true"}, TimeoutS: 5}},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if out.Status != StatusProviderRefused {
+		t.Fatalf("status = %q, want %q (invalid_reason=%q)", out.Status, StatusProviderRefused, out.InvalidReason)
+	}
+	if out.InvalidReason != "" || out.RawStopReason != "refusal" {
+		t.Fatalf("invalid_reason=%q raw_stop_reason=%q, want empty and refusal", out.InvalidReason, out.RawStopReason)
+	}
+	if out.RefusalReason == "" || len(out.RefusalReason) > maxErrorText || strings.Contains(out.RefusalReason, secret) || !strings.Contains(out.RefusalReason, "***") {
+		t.Fatalf("refusal_reason = %q (len %d), want masked and bounded <= %d", out.RefusalReason, len(out.RefusalReason), maxErrorText)
+	}
+	if len(out.Graders) != 0 {
+		t.Fatalf("graders ran on provider-refused trial: %+v", out.Graders)
+	}
+
+	// Normal truncated:error without rawStopReason="refusal" stays StatusInvalid.
+	truncRunner := &PiRunner{UnsafeNoSandbox: true, Pi: fakePi(t, "truncated-error")}
+	truncOut, err := truncRunner.Run(context.Background(), TrialSpec{ID: "t-trunc", Prompt: "go"})
+	if err != nil {
+		t.Fatalf("Run truncated: %v", err)
+	}
+	if truncOut.Status != StatusInvalid || truncOut.InvalidReason != "truncated:error" || truncOut.RefusalReason != "" {
+		t.Fatalf("truncated output = status %q invalid %q refusal %q", truncOut.Status, truncOut.InvalidReason, truncOut.RefusalReason)
+	}
+
+	// Judge falls back to RefusalReason when InvalidReason is empty.
+	rub := Rubric{PassThreshold: 0.8, Criteria: []Criterion{{ID: "c1", Pillar: PillarOutcome, Description: "ok", Weight: 1}}}
+	j := Judge(context.Background(), refusalRunner, "", 10*time.Second, JudgeRequest{
+		Schema: "test/v1", Trial: "t-refused", Task: "t", Rubric: rub, RubricDigest: RubricDigest(rub),
+	})
+	if j.Status != StatusInvalid || !strings.Contains(j.Error, StatusProviderRefused) || !strings.Contains(j.Error, "Cyber safeguards") {
+		t.Fatalf("judge on provider-refused = %+v", j)
+	}
+
+	// VerdictInput.UnwaivedRefusals returns run-more with refusal reason, never suggesting retry.
+	v, reason := Decide(VerdictInput{UnwaivedRefusals: 2, Subject: "skill", DeltaQuality: 0.5})
+	if v != VerdictRunMore || !strings.Contains(reason, "provider-refused") || strings.Contains(strings.ToLower(reason), "retry") {
+		t.Fatalf("Decide(unwaived) = %q, %q", v, reason)
+	}
+	v2, reason2 := Decide(VerdictInput{Incomplete: 1, UnwaivedRefusals: 1, Subject: "skill"})
+	if v2 != VerdictRunMore || !strings.Contains(reason2, "invalid or missing") || !strings.Contains(reason2, "provider-refused") {
+		t.Fatalf("Decide(both) = %q, %q", v2, reason2)
 	}
 }

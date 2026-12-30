@@ -100,6 +100,42 @@ worktree on record, a worktree git cannot read or a missing session directory
 gives no sign, never an error. A long command that writes no file, no commit
 and no session line is still invisible to it.
 
+### The worker-health watchdog
+
+Phase 9 handles a worker that *reported* its exit, revive handles a pane that
+is gone, and the spawn budget handles a pane silent for a whole budget. The
+watchdog (`internal/watchdog`, phase 8.6, straight after the spawn budgets)
+covers the worker that fails without saying so while its pane stays on screen,
+and does not wait for the budget:
+
+- **Crashed.** The wrapper pid its `worker.started` recorded no longer exists
+  (`ESRCH`), yet no `worker.finished` or `worker.failed` ever came — a SIGKILL
+  or the OOM killer — and the agent has been quiet for
+  `guardrails.dead_worker_grace_seconds`. A pid that cannot be probed, or that
+  now belongs to another process, counts as alive.
+- **Unresponsive.** An ACP worker (`lotan worker --harness agy`) whose
+  `<run dir>/worker-heartbeat.json`, stamped with the run's *current* spawn
+  token, has not advanced for `stall.grace_seconds`, with nothing journalled
+  in that time. Both thresholds follow the existing knobs: stall detection off
+  (`stall.enabled = false` or `grace_seconds = 0`) turns the unresponsive
+  check off, and `dead_worker_grace_seconds = 0` turns the crash check off.
+  A heartbeat with `rate_limited` set is a worker waiting on its provider, not
+  an unresponsive one. A run with no matching heartbeat (a non-ACP worker, or
+  one that has not written yet) is not judged on staleness.
+
+A failed worker is **replaced**: the scheduler journals `run.respawned`
+(`by: watchdog`, with `state`, `reason`, `quiet_seconds`, `replacement` and
+`max_replacements`) and ends the pane exactly as the spawn-budget backstop
+does, so revive re-dispatches it with a new spawn token — which is also why the
+replaced worker's lingering heartbeat file is never read for its successor.
+Replacements are **bounded**: two per episode (since the last `run.claimed` or
+`run.resumed`), counted from the journal. The next failure journals
+`run.exhausted` (reason `worker-watchdog`) and park takes the run to a person.
+A run at a merge or deploy step, or with revive off, is parked at once instead,
+as under the spawn budget. A stale heartbeat does not condemn a worker that
+still shows off-screen work inside the limit (a commit, a changed file or a
+growing session, as above): such a run is held for the tick (`watchdog-held`).
+
 ### What this can and cannot tell apart
 
 Read the guarantee narrowly, because it is an inference and not a measurement.
