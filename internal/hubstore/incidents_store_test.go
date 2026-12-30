@@ -430,6 +430,19 @@ func testIncidentChecks(t *testing.T, s Store) {
 	if runs, err := s.ListIncidentChecks(ctx, "o/r", "http", 0); err != nil || len(runs) != 2 || runs[0].Status != "failing" {
 		t.Fatalf("ListIncidentChecks = %+v, %v", runs, err)
 	}
+	if err := s.AppendIncidentCheck(ctx, IncidentCheck{
+		HubRepoID: "o/other", CheckName: "http", Plugin: "http", Status: "ok", CheckedAt: t0.Add(2 * time.Minute),
+	}); err != nil {
+		t.Fatalf("AppendIncidentCheck other repo: %v", err)
+	}
+	allLatest, err := s.LatestIncidentChecks(ctx, "")
+	if err != nil || len(allLatest) != 3 || allLatest[0].HubRepoID != "o/other" || allLatest[1].HubRepoID != "o/r" || allLatest[2].HubRepoID != "o/r" {
+		t.Fatalf("LatestIncidentChecks(\"\") = %+v, %v", allLatest, err)
+	}
+	allHTTP, err := s.ListIncidentChecks(ctx, "", "http", 0)
+	if err != nil || len(allHTTP) != 3 || allHTTP[0].HubRepoID != "o/other" {
+		t.Fatalf("ListIncidentChecks(\"\", \"http\") = %+v, %v", allHTTP, err)
+	}
 }
 
 func testNotificationQueue(t *testing.T, s Store) {

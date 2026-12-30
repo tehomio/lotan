@@ -1031,3 +1031,160 @@ target = "demo"
 		t.Fatalf("unexpected mcp summary: %q", rep.Checks[0].Summary)
 	}
 }
+
+func TestWatcherLocalStatusAndChecksMultiRepoAndEmptyArray(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fail" {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("boom"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(srv.Close)
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "watcher.sqlite")
+	cfgPath := filepath.Join(dir, "watcher.toml")
+	cfgTOML := fmt.Sprintf(`
+[watcher]
+enabled = true
+repo = "org/homelab"
+default_check_interval = "5m"
+job_timeout = "15s"
+
+[watcher.checks.api_down]
+enabled = true
+service = "api"
+plugin = "http"
+failure_threshold = 1
+severity = "sev2"
+
+[watcher.checks.api_down.params]
+url = %q
+expect_status = 200
+
+[watcher.checks.other_ok]
+enabled = true
+repo = "org/other"
+service = "other"
+plugin = "http"
+failure_threshold = 1
+severity = "sev3"
+
+[watcher.checks.other_ok.params]
+url = %q
+expect_status = 200
+`, srv.URL+"/fail", srv.URL+"/ok")
+	if err := os.WriteFile(cfgPath, []byte(cfgTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run one patrol cycle with [watcher].repo="org/homelab" and per-check repo="org/other".
+	var stdout, stderr bytes.Buffer
+	if code := runWatcherSubcommand([]string{"run", "--config", cfgPath, "--db", dbPath, "--once", "--json"}, options{}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("watcher run exited %d: stderr=%s stdout=%s", code, stderr.String(), stdout.String())
+	}
+
+	type statusDoc struct {
+		Schema           string `json:"schema"`
+		HubRepoID        string `json:"hub_repo_id"`
+		ActiveIncidents  int    `json:"active_incidents"`
+		ChecksTotal      int    `json:"checks_total"`
+		ChecksFailing    int    `json:"checks_failing"`
+		PendingApprovals int    `json:"pending_approvals"`
+	}
+	type checksDoc struct {
+		Schema    string                   `json:"schema"`
+		HubRepoID string                   `json:"hub_repo_id"`
+		Checks    []hubstore.IncidentCheck `json:"checks"`
+	}
+
+	// 1. status --local without --hub-repo covers every repo in the DB.
+	stdout.Reset()
+	stderr.Reset()
+	if code := runWatcherSubcommand([]string{"status", "--local", dbPath, "--json"}, options{}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("watcher status exited %d: %s", code, stderr.String())
+	}
+	var stAll statusDoc
+	if err := json.Unmarshal(stdout.Bytes(), &stAll); err != nil {
+		t.Fatalf("decode status json: %v (raw=%s)", err, stdout.String())
+	}
+	if stAll.HubRepoID != "" || stAll.ActiveIncidents != 1 || stAll.ChecksTotal != 2 || stAll.ChecksFailing != 1 {
+		t.Fatalf("unexpected status (all repos): %+v (raw=%s)", stAll, stdout.String())
+	}
+
+	// 2. checks --local without --hub-repo returns checks from every repo.
+	stdout.Reset()
+	stderr.Reset()
+	if code := runWatcherSubcommand([]string{"checks", "--local", dbPath, "--json"}, options{}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("watcher checks exited %d: %s", code, stderr.String())
+	}
+	var chAll checksDoc
+	if err := json.Unmarshal(stdout.Bytes(), &chAll); err != nil {
+		t.Fatalf("decode checks json: %v (raw=%s)", err, stdout.String())
+	}
+	if chAll.HubRepoID != "" || len(chAll.Checks) != 2 {
+		t.Fatalf("unexpected checks (all repos): %+v (raw=%s)", chAll, stdout.String())
+	}
+
+	// 3. checks --local --check api_down without --hub-repo finds history across repos.
+	stdout.Reset()
+	stderr.Reset()
+	if code := runWatcherSubcommand([]string{"checks", "--local", dbPath, "--check", "api_down", "--json"}, options{}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("watcher checks --check exited %d: %s", code, stderr.String())
+	}
+	var chNamed checksDoc
+	if err := json.Unmarshal(stdout.Bytes(), &chNamed); err != nil {
+		t.Fatalf("decode checks --check json: %v (raw=%s)", err, stdout.String())
+	}
+	if len(chNamed.Checks) != 1 || chNamed.Checks[0].HubRepoID != "org/homelab" || chNamed.Checks[0].Status != "failing" {
+		t.Fatalf("unexpected checks --check api_down: %+v", chNamed)
+	}
+
+	// 4. Explicit --hub-repo filters status and checks to that repo only.
+	stdout.Reset()
+	stderr.Reset()
+	if code := runWatcherSubcommand([]string{"status", "--local", dbPath, "--hub-repo", "org/other", "--json"}, options{}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("watcher status --hub-repo exited %d: %s", code, stderr.String())
+	}
+	var stOther statusDoc
+	if err := json.Unmarshal(stdout.Bytes(), &stOther); err != nil {
+		t.Fatalf("decode status --hub-repo json: %v (raw=%s)", err, stdout.String())
+	}
+	if stOther.HubRepoID != "org/other" || stOther.ActiveIncidents != 0 || stOther.ChecksTotal != 1 || stOther.ChecksFailing != 0 {
+		t.Fatalf("unexpected status (org/other): %+v", stOther)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := runWatcherSubcommand([]string{"checks", "--local", dbPath, "--hub-repo", "org/homelab", "--json"}, options{}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("watcher checks --hub-repo exited %d: %s", code, stderr.String())
+	}
+	var chHomelab checksDoc
+	if err := json.Unmarshal(stdout.Bytes(), &chHomelab); err != nil {
+		t.Fatalf("decode checks --hub-repo json: %v (raw=%s)", err, stdout.String())
+	}
+	if chHomelab.HubRepoID != "org/homelab" || len(chHomelab.Checks) != 1 || chHomelab.Checks[0].CheckName != "api_down" {
+		t.Fatalf("unexpected checks (org/homelab): %+v", chHomelab)
+	}
+
+	// 5. Empty check list emits [] rather than null.
+	stdout.Reset()
+	stderr.Reset()
+	if code := runWatcherSubcommand([]string{"checks", "--local", dbPath, "--hub-repo", "org/none", "--json"}, options{}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("watcher checks empty repo exited %d: %s", code, stderr.String())
+	}
+	var rawEmpty struct {
+		Checks json.RawMessage `json:"checks"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &rawEmpty); err != nil {
+		t.Fatalf("decode empty checks json: %v (raw=%s)", err, stdout.String())
+	}
+	if string(rawEmpty.Checks) != "[]" {
+		t.Fatalf("expected empty checks to encode as [], got %s (raw=%s)", string(rawEmpty.Checks), stdout.String())
+	}
+}
