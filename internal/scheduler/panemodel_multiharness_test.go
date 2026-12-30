@@ -67,6 +67,7 @@ func agentAfterDashDash(t *testing.T, argv []string) (wrapper, agent []string) {
 // anthropic route launches the claude profile behind `--harness claude`.
 //
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Multi-harness worker execution
+// @spec-drift-reviewed: lotan-3ou1
 func TestPaneHarnessFollowsTheRoutedProvider(t *testing.T) {
 	for _, tc := range []struct {
 		name, provider, harness, model string

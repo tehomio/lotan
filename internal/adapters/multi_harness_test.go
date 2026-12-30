@@ -61,6 +61,7 @@ func TestHarnessRenderRefusesUnknownHarness(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Multi-harness worker execution
+// @spec-drift-reviewed: lotan-3ou1
 func TestHarnessRenderAgyDerivesNothing(t *testing.T) {
 	rendered, err := Render(fixture(multiHarnessFixture()))
 	if err != nil {

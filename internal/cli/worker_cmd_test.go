@@ -1328,6 +1328,7 @@ func TestWorkerCommandPassesHubLeaseIDFromLatestClaim(t *testing.T) {
 // and --oneshot (an agy ACP session with no --run journal).
 //
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Multi-harness worker execution
+// @spec-drift-reviewed: lotan-3ou1
 func TestWorkerHarnessAndOneshotFlags(t *testing.T) {
 	isolateEnvironment(t)
 	repo := t.TempDir()
