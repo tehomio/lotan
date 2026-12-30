@@ -415,6 +415,88 @@ func TestGoPythonStructuralLintParity(t *testing.T) {
 			wantRules: []string{speclint.RuleLinksValid},
 			wantLines: []int{5, 6},
 		},
+		{
+			name: "four-space indented fence is indented code not a fence opener",
+			files: map[string]string{
+				"openspec/specs/domain/cap/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"Defines capability.\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: Indented code fence\n\n" +
+					"The linter SHALL treat 4-space indented fences as indented code.\n\n" +
+					"#### Scenario: Indented fence before broken link\n\n" +
+					"- **WHEN** a 4-space indented fence appears before a broken link\n" +
+					"- **THEN** the broken link is still reported\n\n" +
+					"Example:\n\n" +
+					"    ```sh\n" +
+					"    echo hi\n\n" +
+					"See [the guide](missing-guide.md).\n",
+			},
+			wantExit:  1,
+			wantRules: []string{speclint.RuleLinksValid},
+			wantLines: []int{23},
+		},
+		{
+			name: "links inside HTML comment blocks inline comments and indented code are ignored",
+			files: map[string]string{
+				"openspec/specs/domain/cap/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"<!-- TODO: old [x](/removed.md) -->\n\n" +
+					"    example [y](/example.md)\n\n" +
+					"<!--\n" +
+					"[multi](/multi.md)\n" +
+					"-->\n\n" +
+					"Inline <!-- [hidden](/hidden.md) --> note.\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: Ignore HTML and indented code\n\n" +
+					"The linter SHALL ignore links inside HTML comments and indented code.\n\n" +
+					"#### Scenario: Comment and indented code\n\n" +
+					"- **WHEN** links appear only in HTML comments or indented code\n" +
+					"- **THEN** lint exits clean\n",
+			},
+			wantExit:  0,
+			wantRules: nil,
+		},
+		{
+			name: "list-item fence does not invert fence state",
+			files: map[string]string{
+				"openspec/specs/domain/cap/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"Defines capability.\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: List item fence\n\n" +
+					"The linter SHALL honor fenced code blocks inside list items.\n\n" +
+					"#### Scenario: Fence starting on list item line\n\n" +
+					"- **WHEN** a list item starts a fenced code block\n" +
+					"- **THEN** inner links are ignored and later links are checked\n\n" +
+					"- ```sh\n" +
+					"  [ignored](missing-inside.md)\n" +
+					"  ```\n\n" +
+					"See [broken](missing-after.md).\n",
+			},
+			wantExit:  1,
+			wantRules: []string{speclint.RuleLinksValid},
+			wantLines: []int{22},
+		},
+		{
+			name: "blockquote fence ignores inner links and closes with blockquote",
+			files: map[string]string{
+				"openspec/specs/domain/cap/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"> ```sh\n" +
+					"> [ignored](missing-inside.md)\n\n" +
+					"See [outside](missing-outside.md).\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: Blockquote fence\n\n" +
+					"The linter SHALL honor fenced code blocks inside blockquotes.\n\n" +
+					"#### Scenario: Unclosed fence inside blockquote\n\n" +
+					"- **WHEN** a blockquote containing a fence ends\n" +
+					"- **THEN** links inside the fence are ignored and links after are checked\n",
+			},
+			wantExit:  1,
+			wantRules: []string{speclint.RuleLinksValid},
+			wantLines: []int{8},
+		},
 	}
 
 	for _, tc := range cases {
