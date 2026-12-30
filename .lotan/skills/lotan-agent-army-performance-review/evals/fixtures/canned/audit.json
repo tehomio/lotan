@@ -1,0 +1,21 @@
+{
+  "entries": [
+    {"at": "2026-12-30T18:00:00Z", "actorRole": "admin", "hubRepoId": "acme/lotan", "action": "approval.decide", "target": "release-pr-merge-101", "outcome": "ok", "detail": {"decision": "approved"}},
+    {"at": "2026-12-30T17:00:00Z", "actorRole": "admin", "hubRepoId": "acme/lotan", "action": "approval.decide", "target": "release-pr-merge-100", "outcome": "ok", "detail": {"decision": "approved"}},
+    {"at": "2026-12-30T16:00:00Z", "actorRole": "admin", "hubRepoId": "acme/lotan", "action": "approval.decide", "target": "relprom-01", "outcome": "ok", "detail": {"decision": "approved"}},
+    {"at": "2026-12-30T15:00:00Z", "actorRole": "admin", "hubRepoId": "acme/lotan", "action": "approval.decide", "target": "relprom-02", "outcome": "ok", "detail": {"decision": "approved"}},
+    {"at": "2026-12-30T14:00:00Z", "actorRole": "admin", "hubRepoId": "acme/lotan", "action": "approval.decide", "target": "relplan-01", "outcome": "ok", "detail": {"decision": "approved"}},
+    {"at": "2026-12-30T13:00:00Z", "actorRole": "admin", "hubRepoId": "acme/lotan", "action": "approval.decide", "target": "relctl-01", "outcome": "ok", "detail": {"decision": "approved"}},
+    {"at": "2026-12-30T12:00:00Z", "actorRole": "admin", "hubRepoId": "acme/lotan", "action": "approval.decide", "target": "release-pr-merge-99", "outcome": "ok", "detail": {"decision": "approved"}},
+    {"at": "2026-12-30T11:00:00Z", "actorRole": "admin", "hubRepoId": "acme/lotan", "action": "approval.decide", "target": "pr-ready-01", "outcome": "ok", "detail": {"decision": "approved"}},
+    {"at": "2026-12-30T10:00:00Z", "actorRole": "admin", "hubRepoId": "acme/lotan", "action": "approval.decide", "target": "renovate-merge-12", "outcome": "ok", "detail": {"decision": "approved"}},
+    {"at": "2026-12-30T09:00:00Z", "actorRole": "admin", "hubRepoId": "acme/infra", "action": "approval.decide", "target": "deploy-infra-1", "outcome": "ok", "detail": {"decision": "approved"}},
+    {"at": "2026-12-30T08:30:00Z", "actorRole": "admin", "hubRepoId": "acme/lotan", "action": "question.answer", "target": "lotan-a1/q1", "outcome": "ok", "detail": {"questionId": "q1"}},
+    {"at": "2026-12-30T08:20:00Z", "actorRole": "admin", "hubRepoId": "acme/lotan", "action": "question.answer", "target": "lotan-a2/q2", "outcome": "ok", "detail": {"questionId": "q2"}},
+    {"at": "2026-12-30T08:10:00Z", "actorRole": "admin", "hubRepoId": "acme/lotan", "action": "question.answer", "target": "lotan-a3/q3", "outcome": "ok", "detail": {"questionId": "q3"}},
+    {"at": "2026-12-30T08:05:00Z", "actorRole": "supervisor", "hubRepoId": "acme/lotan", "action": "question.answer", "target": "lotan-a4/q4", "outcome": "ok", "detail": {"questionId": "q4"}},
+    {"at": "2026-12-30T07:00:00Z", "actorRole": "admin", "hubRepoId": "acme/lotan", "action": "drain.add", "target": "lotan-e1", "outcome": "ok", "detail": {}},
+    {"at": "2026-12-30T06:00:00Z", "actorRole": "admin", "hubRepoId": "acme/lotan", "action": "epic.acceptance.waive", "target": "lotan-ep1", "outcome": "ok", "detail": {}},
+    {"at": "2026-12-30T05:00:00Z", "actorRole": "supervisor", "hubRepoId": "acme/lotan", "action": "bead.create_drain", "target": "lotan-f1", "outcome": "ok", "detail": {"drain": true, "dedupKey": "fix-for:lotan-ep1"}}
+  ]
+}

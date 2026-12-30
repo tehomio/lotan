@@ -149,6 +149,16 @@ Whenever effective `release_pr_merge = "human"` OR a Release Please PR is classi
 - **WHEN** a release run with an approved plan reaches its minor Release Please PR under `release_pr_merge = "human"`
 - **THEN** the hub merges it at the green, qualified head without a `release-pr-merge` card and audits the plan as the authority
 
+### Requirement: Pending release-pr-merge approval views report queued state
+
+When `GET /api/v1/approvals` returns a `pending` approval card with `kind = "release-pr-merge"` and another tracked Release Please PR of the same repository (excluding the card's own `pr_number` from `details`) is in state `merging` or `verifying_release`, `lotan-server` SHALL include `queued: true` and `queuedReason` formatted as `queued behind release PR #<N> (<state>)` on that approval view. When no other release PR of the repository is in flight, when the card is not `pending` or not `release-pr-merge` (including decided views returned by `POST /api/v1/approvals/{approvalId}/decide`), or when the in-flight lookup fails, `lotan-server` SHALL omit `queued` and `queuedReason` (failing open for display while merge approval enforcement remains fail-closed).
+
+#### Scenario: Pending release-pr-merge cards surface queued state behind an in-flight release PR of the same repo
+
+- **WHEN** repository A has release PR `#11` in `verifying_release` (or `merging`), pending `release-pr-merge` cards for `#10` and `#11` in repository A, a pending `deploy` card in repository A, and a pending `release-pr-merge` card for `#20` in repository B
+- **THEN** `GET /api/v1/approvals` reports `queued: true` and `queuedReason: "queued behind release PR #11 (verifying_release)"` on repository A's `#10` card
+- **AND** omits `queued` and `queuedReason` on `#11` itself, on repository A's `deploy` card, on repository B's `#20` card, on decided `release-pr-merge` cards (and decide responses), and on `#10` once `#11` reaches `released`
+
 ### Requirement: Trusted per-repo release policy and multi-component epic closeout
 
 `lotan-server` SHALL load per-repository release policy exclusively from trusted `--supervisor-config` under `[repos."<id>".release]` (`mode`, `workflow_name`, `release_pr_merge`, `allow_no_checks`, `merge_method`, `timeout_minutes`, and `[repos."<id>".release.components]` allow/deny and per-component `release_pr_merge` overrides), failing startup with exit code `2` on unknown keys, invalid values, or `mode = "release-please"` without a configured server forge, and MUST NOT read repository `.agents/lotan.toml` files. `hubcloseout.Runner` SHALL resolve this trusted per-repo policy, and `closeout.Gate` SHALL match monorepo `--components--<component>` Release Please PRs against the epic merge commit's changed paths rather than binding blindly to the first open Release Please PR.

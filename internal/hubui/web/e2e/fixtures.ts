@@ -775,6 +775,12 @@ export class HubMock {
     if (secFindings) return json(200, { hubRepoId: decodeURIComponent(secFindings[1]), findings: [] });
     const secRotations = /^\/api\/v1\/repos\/([^/]+)\/security\/rotations$/.exec(req.path);
     if (secRotations) return json(200, { hubRepoId: decodeURIComponent(secRotations[1]), rotations: [] });
+    // A hub with the incident API and a quiet ledger: no checks, incidents or runners.
+    const incidents = /^\/api\/v1\/repos\/([^/]+)\/(incidents|watcher\/checks)$/.exec(req.path);
+    if (incidents) {
+      const id = decodeURIComponent(incidents[1]);
+      return json(200, incidents[2] === "incidents" ? { hubRepoId: id, incidents: [] } : { hubRepoId: id, checks: [] });
+    }
     switch (req.path) {
       case "/api/v1/hub":
         return json(200, this.hub);
@@ -790,6 +796,8 @@ export class HubMock {
         return json(200, { tokens: [] });
       case "/api/v1/approvals":
         return json(200, { approvals: [] });
+      case "/api/v1/watcher/runners":
+        return json(200, { runners: [] });
       case "/api/v1/audit":
         return json(200, { entries: [] });
       case "/api/v1/release-prs": {

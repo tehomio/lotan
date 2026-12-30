@@ -1,0 +1,7 @@
+{
+  "schema": "lotan.security.cli/v1",
+  "command": "status",
+  "repo": "acme/lotan",
+  "mode": "hub",
+  "counts": {"open": 0, "open_secret_leaks": 0, "pending_rotations": 0}
+}

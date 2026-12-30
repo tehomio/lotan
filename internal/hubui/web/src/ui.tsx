@@ -79,6 +79,22 @@ export function Ago({ iso }: { iso: string }) {
   );
 }
 
+/** "in 12m"-style text for a future RFC 3339 time, re-rendering with the shared clock; the absolute time is in the tooltip and datetime. */
+export function Until({ iso }: { iso: string }) {
+  // Subscribing re-renders on each tick; the wall clock is read here, like ago().
+  useNow();
+  const t = Date.parse(iso);
+  if (!iso || Number.isNaN(t)) return null;
+  const s = Math.round((t - Date.now()) / 1000);
+  const text =
+    s <= 0 ? "ending now" : s < 60 ? `in ${s}s` : s < 3600 ? `in ${Math.floor(s / 60)}m` : `in ${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return (
+    <time dateTime={iso} title={iso}>
+      {text}
+    </time>
+  );
+}
+
 export function Section({ title, children, count }: { title: string; children: ReactNode; count?: number }) {
   return (
     <section className="card">

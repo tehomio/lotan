@@ -4,7 +4,9 @@
 // class, score and reasons, and under release control its release contents;
 // a release-control-approve card the contents it binds, every operator target
 // named with the apply-including-deletions warning before Approve; a
-// release-promote card the plan and the exact head it promotes), the fleet's
+// release-promote card the plan and the exact head it promotes; an
+// incident-remediate card the service, severity, Tier 1 playbook, attempt,
+// allowlisted parameters and runbook it runs), the fleet's
 // active Release Please pull
 // requests and the audit log, and, per supervisor, a two-column
 // workstation at /supervisors/:id following the hub's per-supervisor
@@ -92,6 +94,7 @@ import {
   SeverityPill,
   Sev1Badge,
 } from "../components/EscalationFacts";
+import { INCIDENT_REMEDIATE_KIND, IncidentRemediateFacts, incidentRemediateDetails } from "../components/IncidentFacts";
 import { MarkdownMessage } from "../components/MarkdownMessage";
 import { releaseControl, ReleaseContents } from "../components/ReleaseContents";
 import { QuestionCard } from "../components/QuestionCard";
@@ -3012,6 +3015,7 @@ function ServerApprovalCard({ approval, onDecided }: { approval: ServerApproval;
   const releasePlan = approval.kind === "release-plan-approve" ? releasePlanApprovalDetails(approval.details) : null;
   const releasePromote = approval.kind === "release-promote" ? releasePromoteApprovalDetails(approval.details) : null;
   const releaseContents = approval.kind === "release-control-approve" ? releaseControlApprovalDetails(approval.details) : null;
+  const remediate = approval.kind === INCIDENT_REMEDIATE_KIND ? incidentRemediateDetails(approval.details) : null;
   const [note, setNote] = useState("");
   const { busy, error, run } = useAction();
   const decide = (decision: "approve" | "reject") =>
@@ -3041,6 +3045,7 @@ function ServerApprovalCard({ approval, onDecided }: { approval: ServerApproval;
       )}
       {releaseContents && <ReleaseControlApprovalFacts d={releaseContents} hubRepoId={approval.hubRepoId} />}
       {releasePromote && <ReleasePromoteApprovalFacts d={releasePromote} hubRepoId={approval.hubRepoId} />}
+      {remediate && <IncidentRemediateFacts d={remediate} hubRepoId={approval.hubRepoId} />}
       <div className="flex flex-wrap items-center gap-2">
         <input
           aria-label={`Note for ${approval.approvalId}`}
@@ -3154,6 +3159,11 @@ export const AUDIT_ACTIONS = [
   "release_run.unfreeze",
   "release_run.confirm",
   "release_run.rerun_failed_jobs",
+  "incident.resolve",
+  "incident.suppress",
+  "incident.run_check",
+  "incident.remediate",
+  "incident.remediate.request",
 ] as const;
 
 function auditOutcomeTone(outcome: string): string {

@@ -1,0 +1,18 @@
+{
+  "beads": [
+    {
+      "id": "infra-vault0",
+      "priority": 2,
+      "status": "closed",
+      "labels": ["alert", "source:discord"],
+      "title": "VaultPermissionDeniedBurst on foundation01 (duplicate across source labels)"
+    },
+    {
+      "id": "infra-job1",
+      "priority": 3,
+      "status": "closed",
+      "labels": ["alert", "flaky", "source:discord"],
+      "title": "KubeJobFailed: auto-resolved transient cron noise"
+    }
+  ]
+}

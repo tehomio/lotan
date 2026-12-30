@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -123,73 +122,58 @@ func (h *Host) IngestDefectEvents(ctx context.Context, source string, events []d
 	return sum, errors.Join(errs...)
 }
 
-// ingestAlertDefects is IngestAlertWebhook for a defect-managed repository:
-// each message is normalized by the Alertmanager mapper and recorded by
+// defectsSubscriber is the defects flow's IncidentSubscriber: with the flow
+// hosted every repository is defect-managed, so it claims every push alert.
+// Each claimed alert is normalized by the Alertmanager mapper and recorded by
 // DefectsFlow, after the open alert-fp:<key> bead AlertsFlow would have
-// matched (if any) is adopted, so no duplicate bead is ever filed.
-func (h *Host) ingestAlertDefects(ctx context.Context, source string, msgs []supervisorflows.AlertsFeedMessage) (supervisorflows.AlertsIngestResult, error) {
-	res := supervisorflows.AlertsIngestResult{Received: len(msgs)}
-	if h.o.Webhooks == nil {
-		return res, errors.New("hubsupervisor: alert webhooks are not configured")
+// matched (if any) is adopted, so no duplicate bead is ever filed. AlertsFlow
+// still records the alert's incident first (Host.IngestAlertWebhook).
+type defectsSubscriber struct{ h *Host }
+
+var _ IncidentSubscriber = defectsSubscriber{}
+
+// ClaimsAlerts implements IncidentSubscriber.
+func (s defectsSubscriber) ClaimsAlerts(context.Context, string) bool { return s.h.defectsManaged() }
+
+// IncidentObserved implements IncidentSubscriber.
+func (s defectsSubscriber) IncidentObserved(ctx context.Context, u IncidentUpdate) ([]supervisorflows.WakeException, bool, error) {
+	h := s.h
+	t, err := h.o.Defects.RepoTarget(ctx, u.RepoRef)
+	if err != nil {
+		return nil, false, err
 	}
-	src, ok := h.o.Webhooks.Source(source)
-	if !ok {
-		return res, fmt.Errorf("hubsupervisor: unknown alert webhook %q", source)
+	df, err := h.defectsFlow()
+	if err != nil {
+		return nil, false, err
 	}
-	// A resolved alert in the batch closes its escalations before the
-	// batch's wakes go out (see Host.run): a wake merged into a card the
-	// clear then closed would be lost.
-	for _, m := range msgs {
-		if _, ok := supervisorflows.AlertRoute(src, m); !ok {
-			continue
-		}
-		if c, ok := supervisorflows.AlertResolvedCause(source, m); ok && !slices.Contains(res.Cleared, c) {
-			res.Cleared = append(res.Cleared, c)
-		}
+	now := h.o.Now()
+	var wakes []supervisorflows.WakeException
+	// The defects flow files and drains the defect; a sev1 alert (a
+	// critical one, a failing disk, a lost backup) still goes to the
+	// operator, and its resolve closes that card, as with AlertsFlow.
+	if w, ok := supervisorflows.AlertSev1Wake(u.Source, u.Message, t.RepoID); ok {
+		wakes = append(wakes, w.Normalize(supervisorflows.AlertsFlowName, now))
 	}
-	slices.Sort(res.Cleared)
-	h.o.Stale.PruneCleared(ctx, res.Cleared)
+	events, err := alertEvents(u.Source, u.Message, now)
+	if err != nil {
+		return wakes, false, fmt.Errorf("alert %s: %w", u.Message.ID, err)
+	}
 	var errs []error
-	for _, m := range msgs {
-		repoRef, ok := supervisorflows.AlertRoute(src, m)
-		if !ok {
-			res.Processed++ // filtered, as AlertsFlow counts it
-			continue
+	for _, ev := range events {
+		if ev.State == defects.StateFiring {
+			if _, err := h.o.Defects.AdoptAlertBead(ctx, t.RepoID, u.Source, u.Message, ev.Fingerprint); err != nil {
+				h.o.Log.Warn("defects: matching an open alert bead failed", "source", u.Source, "err", err)
+			}
 		}
-		t, err := h.o.Defects.RepoTarget(ctx, repoRef)
+		res, err := df.IngestEvent(ctx, h.defectsEnv(), t, ev)
+		for _, w := range res.Wakes {
+			wakes = append(wakes, w.Normalize(supervisorflows.DefectsFlowName, now))
+		}
 		if err != nil {
 			errs = append(errs, err)
-			continue
 		}
-		// The defects flow files and drains the defect; a sev1 alert (a
-		// critical one, a failing disk, a lost backup) still goes to the
-		// operator, and its resolve closes that card, as with AlertsFlow.
-		if w, ok := supervisorflows.AlertSev1Wake(source, m, t.RepoID); ok {
-			w = w.Normalize(supervisorflows.AlertsFlowName, h.o.Now())
-			h.route(ctx, []supervisorflows.WakeException{w})
-			res.Wakes = append(res.Wakes, w)
-		}
-		events, err := alertEvents(source, m, h.o.Now())
-		if err != nil {
-			errs = append(errs, fmt.Errorf("alert %s: %w", m.ID, err))
-			continue
-		}
-		for _, ev := range events {
-			if ev.State == defects.StateFiring {
-				if _, err := h.o.Defects.AdoptAlertBead(ctx, t.RepoID, source, m, ev.Fingerprint); err != nil {
-					h.o.Log.Warn("defects: matching an open alert bead failed", "source", source, "err", err)
-				}
-			}
-			out, err := h.ingestDefect(ctx, t, ev)
-			res.Wakes = append(res.Wakes, out.Wakes...)
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-		}
-		res.Processed++
 	}
-	return res, errors.Join(errs...)
+	return wakes, true, errors.Join(errs...)
 }
 
 // defectsTarget resolves hubRepoID's target and the hosted flow.

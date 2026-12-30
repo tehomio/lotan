@@ -105,7 +105,10 @@ func isSectionBoundary(text string, fenced bool) bool {
 // specIndex maps each canonical spec file to its requirement titles.
 type specIndex map[string]map[string]bool
 
-// indexSpecs reads every openspec/specs/lotan/<path>/spec.md.
+// indexSpecs reads every openspec/specs/lotan/<path>/spec.md and active change
+// deltas under openspec/changes/<change>/specs/lotan/<path>/spec.md (excluding
+// archive/ and ## REMOVED Requirements sections) so SpecRefs to in-flight
+// change requirements resolve before archive, matching internal/spectrace.
 func indexSpecs(fsys fs.FS) (specIndex, error) {
 	var files []string
 	err := fs.WalkDir(fsys, specsDir, func(path string, d fs.DirEntry, err error) error {
@@ -136,7 +139,102 @@ func indexSpecs(fsys fs.FS) (specIndex, error) {
 		}
 		index[f] = titles
 	}
+	const changesDir = "openspec/changes"
+	var deltas []string
+	err = fs.WalkDir(fsys, changesDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) && path == changesDir {
+				return fs.SkipAll
+			}
+			return err
+		}
+		if d.IsDir() && path == changesDir+"/archive" {
+			return fs.SkipDir
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rest, ok := strings.CutPrefix(path, changesDir+"/")
+		if !ok {
+			return nil
+		}
+		change, tail, ok := strings.Cut(rest, "/")
+		if !ok || change == "" || change == "archive" {
+			return nil
+		}
+		capSpec, ok := strings.CutPrefix(tail, "specs/")
+		if !ok {
+			return nil
+		}
+		if specFilePattern.MatchString("openspec/specs/" + capSpec) {
+			deltas = append(deltas, path)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(deltas)
+	for _, d := range deltas {
+		rest, ok := strings.CutPrefix(d, changesDir+"/")
+		if !ok {
+			continue
+		}
+		change, tail, ok := strings.Cut(rest, "/")
+		if !ok || change == "" || change == "archive" {
+			continue
+		}
+		capSpec, ok := strings.CutPrefix(tail, "specs/")
+		if !ok {
+			continue
+		}
+		target := "openspec/specs/" + capSpec
+		src, err := fs.ReadFile(fsys, d)
+		if err != nil {
+			return nil, err
+		}
+		titles := index[target]
+		if titles == nil {
+			titles = map[string]bool{}
+			index[target] = titles
+		}
+		for _, title := range activeDeltaTitles(src) {
+			titles[title] = true
+		}
+	}
 	return index, nil
+}
+
+// activeDeltaTitles returns normalized requirement titles from ADDED/MODIFIED
+// (non-REMOVED) sections of a change delta spec.
+func activeDeltaTitles(src []byte) []string {
+	var out []string
+	sc := bufio.NewScanner(bytes.NewReader(src))
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	fenced, removed := false, false
+	for sc.Scan() {
+		text := sc.Text()
+		trimmed := strings.TrimSpace(text)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fenced = !fenced
+			continue
+		}
+		if fenced {
+			continue
+		}
+		if strings.HasPrefix(text, "## ") {
+			h := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(text, "## ")))
+			removed = strings.HasPrefix(h, "removed ")
+			continue
+		}
+		if removed {
+			continue
+		}
+		if m := reqHeading.FindStringSubmatch(text); m != nil {
+			out = append(out, normalizeTitle(m[1]))
+		}
+	}
+	return out
 }
 
 // parseRef splits a SpecRef into its file and normalized title.

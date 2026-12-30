@@ -71,7 +71,9 @@ type fakeClient struct {
 	fleet chan *hubpb.FleetTarget
 	// deployAuth receives the hub's DeployAuthState pushes.
 	deployAuth chan *hubpb.DeployAuthState
-	ended      chan error
+	// watch receives DispatchWatchJob and AbortWatchJob messages.
+	watch chan *hubpb.ConnectResponse
+	ended chan error
 }
 
 func newFakeClient(t *testing.T, srv *Server, hub hubpb.HubServiceClient, req *hubpb.RegisterRequest, handle func(*hubpb.Request) *hubpb.Reply) *fakeClient {
@@ -96,6 +98,7 @@ func newFakeClient(t *testing.T, srv *Server, hub hubpb.HubServiceClient, req *h
 		leases:     make(chan *hubpb.ConnectResponse, 16),
 		fleet:      make(chan *hubpb.FleetTarget, 16),
 		deployAuth: make(chan *hubpb.DeployAuthState, 16),
+		watch:      make(chan *hubpb.ConnectResponse, 16),
 		ended:      make(chan error, 1),
 	}
 	t.Cleanup(f.Close)
@@ -126,6 +129,8 @@ func newFakeClient(t *testing.T, srv *Server, hub hubpb.HubServiceClient, req *h
 				f.fleet <- body.FleetTarget
 			case *hubpb.ConnectResponse_DeployAuthState:
 				f.deployAuth <- body.DeployAuthState
+			case *hubpb.ConnectResponse_DispatchWatchJob, *hubpb.ConnectResponse_AbortWatchJob:
+				f.watch <- msg
 			}
 		}
 	}()

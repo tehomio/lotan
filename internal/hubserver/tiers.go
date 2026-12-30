@@ -64,6 +64,10 @@ var viewerRoutes = map[string]bool{
 	"GET /api/v1/repos/{repoId}/defects":                       true,
 	"GET /api/v1/repos/{repoId}/defects/{defectId}":            true,
 	"GET /api/v1/repos/{repoId}/soaks":                         true,
+	"GET /api/v1/repos/{repoId}/incidents":                     true,
+	"GET /api/v1/repos/{repoId}/incidents/{incidentId}":        true,
+	"GET /api/v1/repos/{repoId}/watcher/checks":                true,
+	"GET /api/v1/watcher/runners":                              true,
 	"GET /api/v1/events":                                       true,
 	"GET /api/v1/clients/{clientId}/backlog":                   true,
 	"GET /api/v1/clients/{clientId}/benchmarks":                true,
@@ -77,7 +81,8 @@ var viewerRoutes = map[string]bool{
 
 // operatorRoutes are the routine actions an operator adds to a viewer's
 // reads: answer (questions, approval cards and escalations), drain, unblock,
-// abort, clear and an on-demand security audit. Approving a card (any kind,
+// abort, clear, an on-demand security audit, and resolving or suppressing an
+// incident or running a watcher check now. Approving a card (any kind,
 // including security-cve-merge and security-rotate) is further held to the
 // admin role in the handler (dangerousApprovalAdmitted) unless its kind is in
 // operatorApprovableKinds, which is empty today; an operator may reject any
@@ -96,6 +101,9 @@ var operatorRoutes = map[string]bool{
 	"POST /api/v1/leases/{leaseId}/abort":                                        true,
 	"POST /api/v1/clients/{clientId}/clear-exhausted":                            true,
 	"POST /api/v1/repos/{repoId}/security/audit":                                 true,
+	"POST /api/v1/repos/{repoId}/incidents/{incidentId}/resolve":                 true,
+	"POST /api/v1/repos/{repoId}/incidents/{incidentId}/suppress":                true,
+	"POST /api/v1/repos/{repoId}/watcher/run-check":                              true,
 }
 
 // stepUpRoutes need, from an OIDC session, a sign-in within the configured
@@ -140,6 +148,7 @@ var stepUpRoutes = map[string]bool{
 	"POST /api/v1/repos/{repoId}/release-runs/{runId}/rerun-failed-jobs":      true,
 	"POST /api/v1/repos/{repoId}/release-runs/{runId}/steps/{stepId}/confirm": true,
 	"POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze":             true,
+	"POST /api/v1/repos/{repoId}/incidents/{incidentId}/remediate":            true,
 }
 
 // Error codes of the role and re-authentication refusals.

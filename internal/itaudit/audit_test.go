@@ -655,3 +655,57 @@ func TestAuditDetectsSpecDriftOnNestedSpecs(t *testing.T) {
 		t.Fatalf("expected drift finding for Deep req, got:\n%s", got)
 	}
 }
+
+func TestAuditActiveDeltaIndexing(t *testing.T) {
+	deltaSpec := `## ADDED Requirements
+
+### Requirement: Added delta req
+Body.
+
+## MODIFIED Requirements
+
+### Requirement: Modified delta req
+Body.
+
+## REMOVED Requirements
+
+### Requirement: Removed delta req
+Body.
+`
+	archivedSpec := `## ADDED Requirements
+
+### Requirement: Archived delta req
+Body.
+`
+	repo := with(baseRepo(), map[string]string{
+		"openspec/changes/active-change/specs/lotan/cli/spec.md":          deltaSpec,
+		"openspec/changes/archive/2026-12-01-old/specs/lotan/cli/spec.md": archivedSpec,
+	})
+	for _, tc := range []struct {
+		name    string
+		title   string
+		resolve bool
+	}{
+		{"ADDED delta resolves", "Added delta req", true},
+		{"MODIFIED delta resolves", "Modified delta req", true},
+		{"REMOVED delta stays dangling", "Removed delta req", false},
+		{"archive delta stays dangling", "Archived delta req", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fsys := with(repo, map[string]string{
+				"internal/itest/seam_delta_test.go": fmt.Sprintf(
+					"package itest_test\n\nimport (\n\t\"testing\"\n\n\tit \"example.com/m/internal/itest\"\n)\n\nfunc TestDelta(t *testing.T) {\n\tit.Register(t, it.Scenario{ID: \"IT-HUB-99\", Boundary: \"hub\", SpecRefs: []string{\"openspec/specs/lotan/cli/spec.md#%s\"}})\n}\n",
+					tc.title,
+				),
+			})
+			r := audit(t, fsys, baseManifest())
+			if tc.resolve {
+				if r.ExitCode != exitClean || len(r.Findings) != 0 {
+					t.Fatalf("expected %q to resolve, got exit %d:\n%s", tc.title, r.ExitCode, findingsOf(r, SeverityError))
+				}
+				return
+			}
+			wantError(t, r, RuleSpecRef, "IT-HUB-99", tc.title)
+		})
+	}
+}

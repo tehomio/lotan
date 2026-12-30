@@ -150,7 +150,7 @@ vault_policy = "lotan-deploy-homelab"   # needs [vault]; mints a short-lived VAU
 
 [flows.vault]                # defaults true when [vault] is present; all other flows default false
 enabled = true
-[flows.alerts]               # opt-in; needs >=1 enabled [alerts.sources.*] or [alerts.webhooks.*]
+[flows.alerts]               # opt-in; needs >=1 enabled [alerts.sources.*], [alerts.webhooks.*], or [watcher] enabled = true
 enabled = false
 [flows.unblock]              # opt-in; mechanical unblocking + hub drain admission
 enabled = false
@@ -173,6 +173,28 @@ noise_rewake_occurrences = 5 # 0 disables, else 1..1000
 noise_rewake_cooldown = "6h" # 1m..168h in whole minutes
 # [alerts.sources.<name>]    # transport = "http" | "mcp" ("command" refused); credential_env XOR credential_file XOR [..oidc]
 # [alerts.webhooks.<name>]   # POST /api/v1/alerts/webhook/<name>; secret_file XOR secret_env (re-read through symlinks)
+#
+# [watcher]                  # optional incident-response watcher (satisfies [flows.alerts] when enabled = true);
+#                            # default_check_interval (5m), job_timeout (45s), change_lookback (60m), change_providers,
+#                            # silence_provider, incident_retention_days (90), check_retention_days (14),
+#                            # notification_retention_days (30)
+# [watcher.self_monitor]     # enabled (true), runner_offline_after (5m), check_stale_multiplier (3)
+# [watcher.postmortem]       # enabled (true), on_severities (["sev1"]), recurrence_threshold (3),
+#                            # recurrence_window (336h), auto_file_bead (true), bead_labels
+# [watcher.topology]         # storm_window (5m); [watcher.topology.services.<name>] depends_on = [...] (must be acyclic)
+# [watcher.quiet_hours]      # enabled (false), timezone (IANA, default UTC), start/end (HH:MM), bypass_severities, morning_digest
+# [watcher.providers.<name>] # plugin (http|promql|loki|alertmanager|k8s|external-http|ext:*; external-exec/mcp forbidden on hub),
+#                            # runner_tags, endpoint, secret_ref (logical ref for target service credentials; XOR secret_file/secret_env,
+#                            # which are only allowed when plugin = "external-http" for plugin Bearer auth), tag_prefix, timeout, params
+# [watcher.checks.<name>]    # enabled, repo, service, plugin, provider, runner_tags, interval, timeout,
+#                            # failure_threshold, severity (sev1|sev2|sev3|info), runbook_ref, remediation, params
+# [watcher.remediations.<name>] # enabled, repo, plugin, provider, action, runner_tags, require_approval (default true),
+#                            # cooldown, backoff_multiplier, max_attempts_per_window, attempt_window,
+#                            # circuit_breaker_duration, timeout, runbook_ref, fixed_params, allowed_params.<param>
+# [notifiers.<name>]         # enabled, plugin (discord|slack|webhook|external-http; external-exec/mcp forbidden on hub),
+#                            # webhook_url_file XOR webhook_url_env (re-read through symlinks), endpoint,
+#                            # secret_file XOR secret_env, hmac_secret_file XOR hmac_secret_env, hmac_header,
+#                            # events, min_severity, repos, repeat_interval (4h), timeout (10s)
 
 # [defects]                  # breaker/retention knobs of [supervisor.defects]: poll_interval, retention_days, drain_mode,
 #                            # max_drain_priority, max_open_defects_per_repo, max_daily_auto_prs_per_repo, storm_window,
@@ -525,11 +547,14 @@ reauth_window = "15m"                           # default 15m
   token and session administration and terminal attach), including a
   repository's security summary, findings, single finding and rotations
   (`GET .../security/summary`, `.../security/findings`,
-  `.../security/findings/{findingId}`, `.../security/rotations`); `operator`
+  `.../security/findings/{findingId}`, `.../security/rotations`) and its
+  incidents, watcher checks and the connected watcher runners; `operator`
   adds the routine actions: answering questions, approval cards and
   escalations (resolve, park, unpark), adding and removing drains, `unblock`,
-  lease `abort`, `clear-exhausted` and triggering an on-demand security audit
-  (`POST .../security/audit`); `admin` (the existing admin role) may do
+  lease `abort`, `clear-exhausted`, triggering an on-demand security audit
+  (`POST .../security/audit`) and resolving or suppressing an incident or
+  running a watcher check now (`POST .../incidents/{incidentId}/resolve`,
+  `.../suppress`, `POST .../watcher/run-check`); `admin` (the existing admin role) may do
   everything the admin token can in the browser. The table is checked before
   any handler and is **default deny: a route not classified for viewer or
   operator is admin-only**, answered `403 forbidden-role` and audited.
@@ -926,6 +951,141 @@ one-line stderr warning once per process, and reports
 (`"supervisor"` when configured). Outside the supervisor runtime, `lotan
 supervisor`, `lotan drain` and `lotan release owner` use the admin chain
 unchanged, while the worker loop keeps sending `[server] token_file`.
+
+### The incident watcher on the hub
+
+The hub is the incident control plane; it never probes a target itself.
+Watcher runners are its data plane: a client registering with
+`mode = "watcher-runner"` uses a `worker` token, must name its `repo_name`
+(the token must allow it, else `PERMISSION_DENIED`; an empty one is
+`INVALID_ARGUMENT`), advertises `watch_capabilities` (plugins, `[a-z0-9._-]`
+tags, `max_concurrent`), gets no `dispatch_mode` and is never enrolled in bead
+dispatch. A `mode = "worker"` client that also advertises
+`watch_capabilities` takes both bead leases and watch jobs on the same stream.
+Watch frames (`WatchJobAck`, `WatchJobResult`, `WatchRunnerCapacity`) drain on
+the stream's own queue, off the receive loop, so they never delay
+heartbeats.
+
+The `WatchDispatcher` sends each `WatchJob` to a runner registered for the
+job's repository that carries the job's plugin and every runner tag, with the
+most free slots. A job past its `deadline_at` is aborted (`AbortWatchJob`) and
+reported as `timeout`; a refusal is `refused`; a runner that disconnects ends
+its jobs as `error`. None of them is retried blind. A job a runner holds that
+the hub does not know (one issued before a hub restart) is aborted, and on
+startup every `hub_incident_actions` row still `dispatched` past its deadline
+becomes `aborted`. `spec_json` is `lotan.watcher.job/v1` (`watcher.JobSpec`):
+allowlisted params and `secret_ref` names only, plus, when
+`[watcher] silence_provider` is set, the maintenance silence the runner checks
+before it reports a failing probe or runs a remediation.
+
+The `WatcherCoordinator` runs every hub tick:
+
+- **Patrols.** Each enabled `[watcher.checks.*]` is dispatched every
+  `interval` as a `probe`. Every result is a `hub_incident_checks` row.
+  `failure_threshold` consecutive `failing`/`degraded` results open (or recur
+  on) the `check:<name>` incident; `ok` resolves it. A result the runner
+  reports `silenced` is recorded `suppressed` with `suppressed_by` and opens
+  nothing: no incident, card, remediation or notification.
+- **Blast radius.** With `[watcher.topology]`, a new incident on a service
+  whose transitive dependency already has an open root is linked under it
+  (`parent_incident_id`, a `correlated` event); a new root adopts the open
+  roots of its dependants that opened or reopened within `storm_window` and
+  withdraws their pending cards. A child raises no card, Tier 2 bead or
+  notification while its root is open. When an incident resolves, its open
+  children move up under its own open parent; otherwise they are unlinked and
+  their next observation counts as a new incident.
+- **Tier 0.** A new root collects recent changes within `change_lookback`:
+  the hub's own `deploy.exec`, `deploy.rollback`, `pr.merge`, `pr.closeout`,
+  `release_pr.merge` and `release_plan.promote` audit rows and deploy soaks,
+  plus a `change_query` job to each `change_providers` entry. They are merged
+  (bounded, scrubbed) into `evidence_json.recent_changes`, with one
+  `change_correlated` event per source. A check with
+  `params.diagnose_loki_query` also gets a `log_query` job whose summary
+  becomes the incident's diagnosis (`triaged`).
+- **Tier 1.** A new root whose check names a `remediation` passes the
+  playbook's `allowed_params` (a refusal is a `denied`
+  `incident.remediate` audit row and nothing else), the circuit breaker
+  (an open circuit records a `circuit_open` action and escalates),
+  `cooldown` times `backoff_multiplier` per consecutive failure (capped at
+  7 days), and `max_attempts_per_window`. A still-failing `open` root re-runs
+  the gate on each failing patrol, so Tier 1 resumes once a cooldown or a
+  maintenance silence ends. By default it then opens one `hub_approvals` card
+  of kind `incident-remediate` (`target_ref`
+  `<incident_id>:<playbook>:<attempt>`, reused after a restart), sets the
+  incident `awaiting_approval` and sends `approval_pending`. An approval
+  dispatches the `remediate` job; a rejection records the action `rejected`
+  and escalates with no job, and an approval whose playbook was since removed
+  or disabled records the action `failed` and escalates with no job. Only `require_approval = false` dispatches
+  unattended. A result with PreCheck, Execute and PostVerify all passing
+  resolves the incident; any failure, an exhausted window or a deadline
+  abort opens the circuit for `circuit_breaker_duration` and escalates.
+- **Tier 2.** One bead per incident, labelled `incident-fp:<key>` (filed,
+  or commented when still unfinished), carrying the forensic summary and the
+  Tier 1 history. The incident becomes `escalated`, an `incident_escalated`
+  notification goes out, and the supervisor gets an `incident-escalated`
+  wake.
+- **Postmortem.** A root that resolves with a severity in `on_severities`,
+  or with `recurrence_threshold` resolutions within `recurrence_window`,
+  files or updates one `postmortem-fp:<key>` bead (`postmortem_bead_id`,
+  with `bead_labels`), logs `postmortem_requested`, wakes the supervisor
+  (`incident-postmortem`) and sends `postmortem_due`. The bead's blast
+  radius counts the root's child incidents at resolution.
+- **Self-monitor.** No connected runner with an enabled check's
+  `runner_tags` for `runner_offline_after` (counted from hub start, or from
+  when the last matching runner dropped) opens the sev1
+  `self:runner-offline:<tags>` incident (`source_kind = "self"`). A check
+  without a real probe result (`ok`, `degraded`, `failing` or `suppressed`;
+  a job that times out, is refused or errors does not count) for
+  `check_stale_multiplier` intervals opens the sev2
+  `self:check-stale:<check>` incident. Both resolve on recovery.
+
+The `NotifierHub` delivers to each enabled `[notifiers.*]` whose `events`,
+`min_severity` and `repos` match. A repeat of the same dedup key within
+`repeat_interval` is skipped. Inside `[watcher.quiet_hours]` a notification
+that is neither sev1 nor in `bypass_severities` is stored `held_quiet` until
+the window ends, then delivered (as one digest per notifier with
+`morning_digest`); held rows survive a restart. Every newly created pending
+`hub_approvals` card routes as `approval_pending` (deduplicated per
+`approval_id`). Thin-supervisor `needs_decision` escalations route as
+`escalation_needs_decision`, most severe first. Every delivery is a `hub_notification_log` row (`sent` or
+`failed`). Every event field (title, summary, service, runbook, URL, dedup
+key and field keys and values) is scrubbed before it is stored or delivered.
+
+**HTTP and SSE API.** Reads (`viewer`, `operator`, `admin`, or a `supervisor`
+token scoped to the repository): `GET /api/v1/repos/{repoId}/incidents`
+(`?status=&active=&roots=&service=&sourceKind=&parent=&limit=`),
+`GET .../incidents/{incidentId}` (evidence with recent changes, the event and
+action timeline and the blast-radius children),
+`GET .../watcher/checks` (the newest run of each check, or one check's history
+with `?check=&limit=`) and `GET /api/v1/watcher/runners` (the connected
+runners, each row shown only when the token covers its repository). Actions,
+for `operator`, `admin` and a scoped `supervisor`, each an audited row:
+`POST .../incidents/{incidentId}/resolve` and `.../suppress` (`{"note"?}`) and
+`POST .../watcher/run-check` (`{"check"}`; `202`, the result arrives as a
+check run; `409 check-in-flight`, `503 no-runner`, `404 check-not-found` for a
+check of another repository or a disabled one). Suppressing a resolved incident
+is `409 incident-resolved`; with `[watcher] enabled = false` run-check and
+remediate dispatch nothing and answer `503 unavailable`. `POST .../incidents/{incidentId}/remediate`
+(`{"params"?}`) runs the incident's Tier 1 playbook on request: it is
+`admin`-only, human-only (a `supervisor` or `worker` token gets `403`), needs a
+recent OIDC sign-in, and its call is the approval, so no card opens while the
+parameter allowlist, circuit breaker, cooldown and attempt window still apply
+(`400 invalid-params`, `409 not-remediable` or `remediation-held`, `503 no-runner`
+when no connected runner matches, which records no action, cooldown or
+escalation); audited as
+`incident.remediate.request`, recording the parameter names only. A `worker`
+token is refused `403` on every one of these routes. An `incident-remediate`
+card is decided with `POST /api/v1/approvals/{approvalId}/decide` like any
+card: approving needs the `admin` role and, for an OIDC session, a recent
+sign-in; an `operator` may reject; a `supervisor` or `worker` token gets `403`.
+The decision is queued to the incident engine (`Host.QueueApprovalDecided`),
+which dispatches the `remediate` job after an approval. Every write to the
+incident ledger publishes an `incidents` SSE event (`{"hubRepoId"}`) to the
+streams that cover the repository. The hub prunes the ledger once at start and
+daily by `[watcher] incident_retention_days`, `check_retention_days` and
+`notification_retention_days`. A hub with a `--supervisor-config` hosts the
+dispatcher, coordinator and notifier hub; open `needs_decision` escalations
+are offered to the notifiers every 30 seconds.
 
 ### Running the hub in k3s
 
@@ -1566,6 +1726,14 @@ hub store.
   `allow_no_checks` policy). It then merges server-side, moves the tracked
   `hub_release_prs` row to `verifying_release` (`failed` with `last_error` when
   the forge merge fails), and audits `approval.decide` and `pr.merge`.
+  Pending `release-pr-merge` cards returned by `GET /api/v1/approvals` include
+  optional `queued` (`true`) and `queuedReason` (for example
+  `queued behind release PR #658 (verifying_release)`) when another tracked
+  release PR of the same repository (excluding the card's own `pr_number`) is
+  `merging` or `verifying_release`; both fields are omitted when not queued, on
+  non-pending or non-`release-pr-merge` cards (including decide responses), or
+  if the in-flight lookup fails (clients fail open while approval enforcement
+  stays fail-closed).
 - `GET /api/v1/release-prs?repo=&state=`: the tracked Release Please PRs as
   `{"releasePrs":[...]}`, filtered by hub repo id and/or comma-separated
   lifecycle states (repeatable; `400` on an unknown state). A repository-scoped
@@ -1708,10 +1876,16 @@ state in `hub_release_prs` (migration v6):
   constant-time per-source Bearer token scoped strictly to that route and
   source (or an admin/authorized supervisor token; worker tokens are `403`),
   records an `alert.webhook` audit row, and returns
-  `{"source","received","processed","wakes"}`. When `[flows.defects]` is
-  enabled every repository is defect-managed: the batch goes exclusively to
-  the defects flow (an open `alert-fp:<key>` bead is adopted, never
-  duplicated) and `AlertsFlow` does not ingest it.
+  `{"source","received","processed","wakes"}`. `AlertsFlow` stays the owner
+  of every batch: with the incident engine hosted, each routed alert is first
+  recorded in `hub_incidents` (fingerprint `alert:<source>|<key>`, one row per
+  alert, a resolve resolves it; see
+  [The incident watcher on the hub](#the-incident-watcher-on-the-hub)). When
+  `[flows.defects]` is enabled every repository is defect-managed: the defects
+  flow subscribes to those incidents and owns their beads (an open
+  `alert-fp:<key>` bead is adopted, never duplicated), so the claimed alerts
+  skip `AlertsFlow`'s new-alert wake. A firing alert correlated under an open
+  root incident is suppressed (no bead, no wake).
 - The defect APIs answer `501 not-implemented` unless `[flows.defects]` is
   enabled. `POST /api/v1/defects/ingest/{source}` (registered only when
   `[defects.webhooks.*]` are configured; 1 MiB body, at most 100 events) maps
@@ -2135,7 +2309,11 @@ action disabled.
   `release-control-approve` card shows the plan, run and digest it binds, what
   changed since the last approval, and the release contents; a
   `release-promote` card shows the plan and the exact head SHA and RC tag it
-  promotes. Release contents list the planned items with their coupling (an
+  promotes; an `incident-remediate` card shows the service, severity, Tier 1
+  playbook with its action and plugin, attempt, incident, correlated change
+  count, runbook and the allowlisted parameters it runs with, says that
+  approving needs the admin role and a recent sign-in and that rejecting
+  escalates to Tier 2, and links to the repository's Incidents tab. Release contents list the planned items with their coupling (an
   undeclared one in red), companion pull requests, operator steps, host
   settings, the soak length and the database rollback proof; above them, in
   text before the Approve button, every operator target is named (as a
@@ -2200,7 +2378,7 @@ action disabled.
   **Return to supervisor** (both behind a confirmation dialog) updated live on
   `release-train` SSE events, and held PRs with `Update branch` and admin `Merge` override), a **Release
   PRs** panel below it for tracked Release Please PRs (`GET /api/v1/release-prs`
-  + `release-prs` SSE, hidden when none are tracked), and ten tabs:
+  + `release-prs` SSE, hidden when none are tracked), and eleven tabs:
   - *Active work*: runs needing attention first, each with a severity pill and,
     on a live standalone client, Clear exhausted; a run with a worker pane can
     be attached or killed (after a confirmation). Then the runs in progress,
@@ -2255,6 +2433,35 @@ action disabled.
     no resume, retro or rollback controls (`lotan defect`, `lotan rollback`).
     A standalone loop, a hub without `[flows.defects]` (`501`), an empty
     repository and a failed load (with Retry) each show their own state.
+  - *Incidents* (`/repos/{client}/incidents`): the incident watcher of the hub
+    repository. A **runner-offline** alert banner while a self-monitor
+    `sev1` (`source_kind = "self"`, runner offline) is active, with the runner
+    tags and the checks it starves. The **check health** strip: the newest
+    run of each patrol check with its status, failure streak, a
+    *Maintenance* badge and the silence that suppressed it, *No recent
+    result* while a check-stale self-monitor incident is active, the last
+    result, duration, plugin and runner, the number of connected watcher
+    runners of the repository, and **Run check** (`202`; the result arrives
+    as a check run). The **incident list**, filterable by status (active by
+    default), source kind and service: each root incident with its linked
+    blast-radius children nested under it, severity and status, occurrence
+    count, Tier 2 and postmortem beads and, while a Tier 1 card waits, a link
+    to Pending approvals, with **Resolve** and **Suppress** behind a
+    confirmation that records an optional note. **Timeline** opens a drawer
+    with the summary and diagnosis, the Tier 2 and postmortem beads and the
+    runbook, the correlated recent changes (`evidence.recent_changes`), the
+    blast-radius children (each opens in place; a child opens its root), the
+    event and Tier 1 action timeline (pre-check and post-verify results,
+    errors) and the incident's facts. It reads `GET .../incidents`,
+    `.../incidents/{incidentId}`, `.../watcher/checks` and
+    `GET /api/v1/watcher/runners`, re-fetched on the repository's `incidents`
+    events and on a reconnect. Resolve, Suppress and Run check are operator
+    actions on the hub: a `403` refusal shows its reason and turns them off on
+    the tab, while every read stays available; any other refusal (`409
+    check-in-flight`, `503 no-runner`) shows inline. Tier 1 remediation is
+    decided on its `incident-remediate` card, never here. A standalone loop, a
+    hub without the incident API (`404`), a quiet repository and a failed
+    load (with Retry) each show their own state.
   - *Releases* (`/repos/{client}/releases`): the agentic release pipeline of
     the hub repository. A banner when the release train is frozen (release
     hold, with its reason). Under release control the **release run** panel
@@ -2334,7 +2541,7 @@ output is committed**.
   Playwright with `@axe-core/playwright` in Chromium against WCAG 2.2 AA. The
   tests run `vite preview` on `dist/` and mock every hub REST and SSE call
   (`e2e/fixtures.ts`), so no `lotan-server` runs. Each spec (`shell`,
-  `overview-repos`, `supervisors`, `ops-screens`, `releases`, `velocity`) runs at desktop (1440 px) and
+  `overview-repos`, `supervisors`, `ops-screens`, `releases`, `velocity`, `incidents`) runs at desktop (1440 px) and
   mobile (390 px) widths in dark and light themes, and fails on a console or
   page error. Screenshots land in `internal/hubui/web/test-results/screenshots`
   and the HTML report in `playwright-report/`; both are gitignored.

@@ -24,6 +24,13 @@ type options struct {
 	// releaseOIDCKeys replaces the GitHub JWKS key set of the release step
 	// claim route's OIDC verifier; nil keeps GitHub's.
 	releaseOIDCKeys hubserver.OIDCKeySource
+	// watcherTickInterval overrides the WatcherCoordinator tick cadence and
+	// escalation notifier interval; zero keeps the production defaults.
+	watcherTickInterval time.Duration
+	// notifierAllowAddr is one loopback host:port allowed through the SSRF
+	// guard on server-side notifiers (seamserver only); empty enforces full
+	// SSRF blocking everywhere.
+	notifierAllowAddr string
 }
 
 // WithClock makes now the clock of release control: the release
@@ -53,6 +60,19 @@ func WithReleaseControlInterval(d time.Duration) Option {
 // route's GitHub OIDC verifier instead of GitHub's JWKS.
 func WithReleaseOIDCKeys(keys hubserver.OIDCKeySource) Option {
 	return func(o *options) { o.releaseOIDCKeys = keys }
+}
+
+// WithWatcherTickInterval overrides the WatcherCoordinator tick cadence and
+// escalation-notification interval (seamserver only).
+func WithWatcherTickInterval(d time.Duration) Option {
+	return func(o *options) { o.watcherTickInterval = d }
+}
+
+// WithNotifierAllowAddr permits server-side notifiers to dial one exact
+// loopback host:port while keeping the SSRF guard active for every other
+// address (seamserver only).
+func WithNotifierAllowAddr(addr string) Option {
+	return func(o *options) { o.notifierAllowAddr = addr }
 }
 
 func newOptions(opts []Option) options {

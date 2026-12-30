@@ -1,12 +1,14 @@
 package hubserver
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -76,12 +78,7 @@ func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 		if err != nil {
 			return fmt.Errorf("audit %s: encode detail: %w", ev.Action, err)
 		}
-		detail = redact.Secrets(string(b))
-		if !json.Valid([]byte(detail)) {
-			// A redaction that broke the JSON keeps the row's detail an object.
-			b, _ = json.Marshal(map[string]string{"redacted": detail})
-			detail = string(b)
-		}
+		detail = redactAuditJSON(b)
 	}
 	p, ok := PrincipalFrom(ctx)
 	actorName := strings.TrimSpace(p.Name)
@@ -92,8 +89,8 @@ func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 	}
 	_, err := s.opts.Store.AppendAudit(ctx, hubstore.AuditEntry{
 		At: s.auth.now(), ActorRole: p.Role, ActorName: actorName, ActorTokenID: p.TokenID, ActorSubject: p.Subject,
-		HubRepoID: s.auditRepoRef(ctx, ev.Repo), Action: ev.Action, Target: ev.Target,
-		Outcome: ev.Outcome, Reason: redact.Secrets(ev.Reason), DetailJSON: detail,
+		HubRepoID: s.auditRepoRef(ctx, ev.Repo), Action: ev.Action, Target: security.ScrubLine(ev.Target, 0),
+		Outcome: ev.Outcome, Reason: security.ScrubLine(ev.Reason, 0), DetailJSON: detail,
 	})
 	if err != nil {
 		return fmt.Errorf("audit %s: %w", ev.Action, err)
@@ -192,6 +189,63 @@ func (s *Server) auditRequestTarget(r *http.Request) string {
 		}
 	}
 	return r.Method + " /" + strings.Join(parts, "/")
+}
+
+// redactAuditJSON redacts each string (and key) inside the JSON document b and
+// re-encodes it. Redacting the encoded text instead lets a pattern such as
+// "Bearer <token>" run on past the closing quote and corrupt the document. A
+// document that cannot be decoded is redacted whole and wrapped, so the row's
+// detail stays valid JSON.
+func redactAuditJSON(b []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err == nil {
+		if out, err := json.Marshal(redactJSONStrings(v)); err == nil {
+			return string(out)
+		}
+	}
+	out, _ := json.Marshal(map[string]string{"redacted": security.ScrubText(string(b), 0)})
+	return string(out)
+}
+
+func redactJSONStrings(v any) any {
+	switch t := v.(type) {
+	case string:
+		return security.ScrubText(t, 0)
+	case []any:
+		for i := range t {
+			t[i] = redactJSONStrings(t[i])
+		}
+		return t
+	case map[string]any:
+		// Keys visit in order so a collision after scrubbing keeps the first
+		// value and suffixes later ones instead of dropping a field.
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out := make(map[string]any, len(t))
+		for _, k := range keys {
+			sk := security.ScrubLine(k, 0)
+			for n := 2; ; n++ {
+				if _, taken := out[sk]; !taken {
+					break
+				}
+				sk = fmt.Sprintf("%s#%d", security.ScrubLine(k, 0), n)
+			}
+			// A credential-named key hides its string value whatever the
+			// value looks like (as redact.Secrets did on the encoded text).
+			if s, ok := t[k].(string); ok && s != "" && redact.Secrets(k+"=x") != redact.Secrets(k)+"=x" {
+				out[sk] = redact.Placeholder
+			} else {
+				out[sk] = redactJSONStrings(t[k])
+			}
+		}
+		return out
+	}
+	return v
 }
 
 func encodeAuditDetail(v any, declared string) ([]byte, error) {

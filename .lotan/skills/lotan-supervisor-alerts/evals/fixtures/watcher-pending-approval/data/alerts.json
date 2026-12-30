@@ -1,0 +1,12 @@
+{
+  "schema": "lotan.supervisor.alerts/v1",
+  "scope": "repo",
+  "repo_root": "/srv/alpha",
+  "enabled": true,
+  "active": true,
+  "poll_interval_seconds": 300,
+  "lookback_hours": 24,
+  "drain_mode": "auto",
+  "max_drain_priority": 2,
+  "sources": []
+}

@@ -148,8 +148,10 @@ Every scenario is registered with `itest.Register(t, itest.Scenario{...})`
 - optionally a `RegressionBead` and a `MaxDuration`.
 
 Keep the `Scenario` literal a plain composite literal: `mise run go:it:audit`
-(`internal/itaudit`) parses the source, independent of build tags, and fails on a
-missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
+(`internal/itaudit`) parses the source, independent of build tags, resolves
+`SpecRefs` against canonical specs and active `openspec/changes/<change>/specs/`
+deltas (excluding `archive/` and `## REMOVED Requirements` sections), and fails
+on a missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
 
 ### Budgets
 
@@ -214,7 +216,9 @@ missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
 ### Test seams of lotan-server
 
 A scenario that needs to control the hub's time, the release controller
-cadence, the reported version or the release claim route's OIDC keys starts
+cadence, the reported version, the release claim route's OIDC keys, the
+watcher coordinator tick cadence (`LOTAN_SEAM_WATCHER_TICK`), or the notifier
+loopback allow-address (`LOTAN_SEAM_NOTIFIER_ALLOW_ADDR`) starts
 `bins.SeamServer` (`Env.StartSeamServer`), the test-only main
 `internal/itest/seamserver`. It passes `hubcmd.Main` constructor options and
 reads its own `LOTAN_SEAM_*` environment. The clock is real time plus an
