@@ -513,7 +513,11 @@ func (e *StandaloneEngine) runCheck(
 	}
 
 	// Tier 1 remediation evaluation.
-	if !childSuppressed && chk.Remediation != "" {
+	// Only open incidents may trigger a new remediation; awaiting_approval and
+	// remediating incidents may still surface their in-flight action in the run
+	// report, while escalated/suppressed incidents stay hands-off until a new
+	// episode resolves and reopens the incident.
+	if !childSuppressed && chk.Remediation != "" && (inc.Status == "open" || inc.Status == "awaiting_approval" || inc.Status == "remediating") {
 		if remCfg, ok := e.cfg.Remediations[chk.Remediation]; ok && remCfg.Enabled {
 			actID, actStatus, isPending := e.evaluateRemediation(ctx, repoID, inc, chk.Remediation, remCfg, now)
 			rep.ActionID = actID
@@ -546,6 +550,9 @@ func (e *StandaloneEngine) evaluateRemediation(
 		if a.Playbook == remName && (a.Status == "pending_approval" || a.Status == "approved" || a.Status == "dispatched") {
 			return a.ActionID, a.Status, a.Status == "pending_approval"
 		}
+	}
+	if inc.Status != "open" {
+		return "", "", false
 	}
 
 	targetRef := inc.Service

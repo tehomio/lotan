@@ -420,3 +420,148 @@ func TestDecideLocalActionApproveDuringResolveKeepsIncidentResolved(t *testing.T
 		t.Fatalf("expected 0 remediation executions on resolved incident, got %d", rem.executed.Load())
 	}
 }
+
+func TestStandaloneRejectionDoesNotReopenApprovalUntilNewEpisode(t *testing.T) {
+	ctx := context.Background()
+	st, err := hubstore.Open(ctx, hubstore.Config{
+		Driver: hubstore.DriverSQLite,
+		DSN:    filepath.Join(t.TempDir(), "hub.sqlite"),
+	})
+	if err != nil {
+		t.Fatalf("hubstore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	probe := &fakeProbePlugin{name: "fake-probe", status: watcher.StatusFailing}
+	rem := &fakeRemediationPlugin{name: "fake-rem"}
+	notifier := &fakeNotifierPlugin{name: "fake-notifier"}
+
+	reg := watcher.NewRegistry()
+	for _, p := range []watcher.Plugin{probe, rem, notifier} {
+		if err := reg.Register(p); err != nil {
+			t.Fatalf("Register(%s): %v", p.Name(), err)
+		}
+	}
+
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	eng, err := watcher.NewStandaloneEngine(watcher.StandaloneEngineOptions{
+		Store: st,
+		Reg:   reg,
+		Config: watcher.StandaloneConfig{
+			HubRepoID: "standalone",
+			Checks: map[string]watcher.StandaloneCheckConfig{
+				"api_health": {
+					Enabled:          true,
+					Service:          "api",
+					Plugin:           "fake-probe",
+					FailureThreshold: 1,
+					Severity:         watcher.SeveritySev2,
+					Remediation:      "restart_api",
+				},
+			},
+			Remediations: map[string]watcher.StandaloneRemediationConfig{
+				"restart_api": {
+					Enabled:         true,
+					Plugin:          "fake-rem",
+					Action:          "restart",
+					RequireApproval: true,
+				},
+			},
+			Notifiers: map[string]watcher.StandaloneNotifierConfig{
+				"ops": {
+					Enabled: true,
+					Plugin:  "fake-notifier",
+				},
+			},
+		},
+		Now: func() time.Time {
+			now = now.Add(time.Minute)
+			return now
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewStandaloneEngine: %v", err)
+	}
+
+	// Cycle 1: failing check opens incident and requests Tier 1 approval.
+	rep, err := eng.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("RunOnce cycle 1: %v", err)
+	}
+	if rep.PendingApprovals != 1 || len(rep.Checks) != 1 || rep.Checks[0].ActionID == "" {
+		t.Fatalf("cycle 1 expected 1 pending approval, got %+v", rep)
+	}
+	actA := rep.Checks[0].ActionID
+	incID := rep.Checks[0].IncidentID
+	if got := notifier.countKind("approval_pending"); got != 1 {
+		t.Fatalf("cycle 1 approval_pending notifications = %d, want 1", got)
+	}
+
+	// Operator rejects the pending approval -> action rejected, incident escalated.
+	dec, err := watcher.DecideLocalAction(ctx, st, eng, actA, false, "operator", "handle manually", now.Add(10*time.Second))
+	if err != nil {
+		t.Fatalf("DecideLocalAction(reject): %v", err)
+	}
+	if dec.Action.Status != "rejected" || dec.Incident.Status != "escalated" {
+		t.Fatalf("reject result = action:%q incident:%q, want rejected/escalated", dec.Action.Status, dec.Incident.Status)
+	}
+
+	// Cycle 2: check is still failing; must NOT re-open approval, flip status, or re-notify.
+	rep, err = eng.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("RunOnce cycle 2: %v", err)
+	}
+	if rep.PendingApprovals != 0 || rep.Checks[0].ActionID != "" || rep.Checks[0].ActionStatus != "" {
+		t.Fatalf("cycle 2 after rejection unexpectedly opened/reported action: %+v", rep)
+	}
+	inc, err := st.GetIncident(ctx, incID)
+	if err != nil {
+		t.Fatalf("GetIncident after cycle 2: %v", err)
+	}
+	if inc.Status != "escalated" || inc.ApprovalID != "" {
+		t.Fatalf("incident after cycle 2 = status:%q approval_id:%q, want escalated/empty", inc.Status, inc.ApprovalID)
+	}
+	actions, err := st.ListIncidentActions(ctx, hubstore.IncidentActionFilter{IncidentID: incID, Limit: 20})
+	if err != nil {
+		t.Fatalf("ListIncidentActions after cycle 2: %v", err)
+	}
+	if len(actions) != 1 || actions[0].ActionID != actA || actions[0].Status != "rejected" {
+		t.Fatalf("actions after cycle 2 = %+v, want only rejected %s", actions, actA)
+	}
+	if got := notifier.countKind("approval_pending"); got != 1 {
+		t.Fatalf("cycle 2 approval_pending notifications = %d, want 1", got)
+	}
+	if rem.executed.Load() != 0 {
+		t.Fatalf("remediation executions = %d, want 0", rem.executed.Load())
+	}
+
+	// Cycle 3: check recovers -> incident resolves, ending the episode.
+	probe.status = watcher.StatusOK
+	rep, err = eng.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("RunOnce cycle 3 (recovery): %v", err)
+	}
+	if rep.Resolved != 1 {
+		t.Fatalf("cycle 3 Resolved = %d, want 1", rep.Resolved)
+	}
+
+	// Cycle 4: fresh failure starts a new episode -> remediation is evaluated again.
+	probe.status = watcher.StatusFailing
+	rep, err = eng.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("RunOnce cycle 4 (new episode): %v", err)
+	}
+	if rep.IncidentsOpened != 1 || rep.PendingApprovals != 1 || rep.Checks[0].ActionID == "" || rep.Checks[0].ActionID == actA {
+		t.Fatalf("cycle 4 new episode expected fresh pending approval != %s, got %+v", actA, rep)
+	}
+	inc, err = st.GetIncident(ctx, incID)
+	if err != nil {
+		t.Fatalf("GetIncident after cycle 4: %v", err)
+	}
+	if inc.Status != "awaiting_approval" || inc.ApprovalID != rep.Checks[0].ActionID {
+		t.Fatalf("incident after cycle 4 = status:%q approval_id:%q, want awaiting_approval/%s", inc.Status, inc.ApprovalID, rep.Checks[0].ActionID)
+	}
+	if got := notifier.countKind("approval_pending"); got != 2 {
+		t.Fatalf("cycle 4 approval_pending notifications = %d, want 2", got)
+	}
+}
