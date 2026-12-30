@@ -173,6 +173,12 @@ def main(argv: list[str]) -> int:
         raw_version, current_minor = detect_lotan_version()
 
     if args.record:
+        if current_minor is None:
+            print(
+                "perf_review_cadence: warning: could not read lotan --version minor; "
+                "saved minor_version is empty",
+                file=sys.stderr,
+            )
         write_state(state_path, now, raw_version, current_minor)
         result = {
             "recorded": True,
@@ -229,7 +235,7 @@ def main(argv: list[str]) -> int:
             + "; ".join(reasons)
             + "). Run the read-only skill `/skill:lotan-agent-army-performance-review` "
             "(recommendations only — never auto-apply). After reviewing, acknowledge with "
-            f"`python3 {Path(__file__).name} --record`."
+            f"`python3 {Path(__file__).resolve()} --record`."
         )
 
     return 1 if due else 0

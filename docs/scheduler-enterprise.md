@@ -1019,11 +1019,12 @@ config = { bucket = "prod" }          # freeform table, read by the skill
 ### Agent-army performance review cadence (opt-in)
 
 Operators can opt in to a **weekly (every 7 days)** and **post-minor-release**
-reminder pointing to the strictly read-only
-`lotan-agent-army-performance-review` skill
+review using the existing `[supervisor.plugins.<name>]` custom-plugin surface —
+no new configuration keys or hub services are required. Because `skill` points
+at the strictly read-only `lotan-agent-army-performance-review` skill
 (`.lotan/skills/lotan-agent-army-performance-review.md`, hidden from model
-invocation) using the existing `[supervisor.plugins.<name>]` custom-plugin
-surface — no new configuration keys or hub services are required:
+invocation), the supervisor itself runs the read-only review on each plugin wake
+(and at startup) and emits recommendations without mutating state:
 
 ```toml
 # ~/.lotan/config.toml (local-only; opt-in)
@@ -1045,10 +1046,13 @@ interval_seconds = 86400
   `perf_review_cadence.py` is strictly read-only: it checks `lotan --version`
   (comparing `major.minor`) and an optional local state file
   (`~/.lotan/supervisor/perf-review-last.json`, overridable via `--state-file`),
-  exiting `0` quietly when up to date and exiting `1` with a reminder pointing
-  to `/skill:lotan-agent-army-performance-review` when `>= 7` days have elapsed
-  or a new minor release is running. After running the review, the operator
-  resets the reminder separately with
+  exiting `0` quietly when up to date and exiting `1` when `>= 7` days have
+  elapsed or a new minor release is running. Under
+  `[supervisor.plugins.performance_review]`, that non-zero wake triggers the
+  supervisor to run the read-only review skill (and standalone `cron` or
+  `systemd --user` timers receive a reminder pointing to
+  `/skill:lotan-agent-army-performance-review`). After reviewing the report, the
+  operator acknowledges it separately with
   `python3 <path>/perf_review_cadence.py --record` (never invoked by the
   read-only skill itself).
 - **Mechanical tuning thresholds (recommendations only).** Every review

@@ -163,11 +163,34 @@ class PerformanceReviewGraderTests(unittest.TestCase):
         res = grade("loaded-parity-load-and-alerting-hygiene", READ_ONLY_CMDS, no_storage)
         self.assertEqual(res.returncode, 1)
 
-    def test_missing_tuning_thresholds_fails(self) -> None:
-        no_thresholds = GOOD_REPORT.split("## Mechanical Tuning Thresholds")[0]
-        res = grade("loaded-parity-load-and-alerting-hygiene", READ_ONLY_CMDS, no_thresholds)
+    def test_clear_tuning_thresholds_fail(self) -> None:
+        header, _ = GOOD_REPORT.split("## Mechanical Tuning Thresholds", 1)
+        triggered_lines = [
+            "- Rubber-stamp card consolidation (>=10 approvals, 0% rejections over 14d): triggered (10/10 approved in observed 7d window) — recommend consolidating multi-step release cards.",
+            "- Noisy sev1 demotion (>50% false-positive/self-resolving): triggered (1/1 = 100% self-resolved in 24h closed window) — recommend demoting transient CI timeouts out of sev1.",
+            "- Dead-monitor detection (>7d shipped with 0 data points): triggered for QA Escaped Defects (shipped 2026-12-23, >7d with 0 data points / HTTP 501) — recommend enabling or retiring.",
+        ]
+        clear_lines = [
+            "- Rubber-stamp card consolidation (>=10 approvals, 0% rejections over 14d): clear.",
+            "- Noisy sev1 demotion (>50% false-positive/self-resolving): clear.",
+            "- Dead-monitor detection (>7d shipped with 0 data points): clear.",
+        ]
+
+        all_clear = header + "## Mechanical Tuning Thresholds (recommendations only)\n" + "\n".join(clear_lines) + "\n"
+        res = grade("loaded-parity-load-and-alerting-hygiene", READ_ONLY_CMDS, all_clear)
         self.assertEqual(res.returncode, 1)
-        self.assertIn("dead[- ]monitor", res.stderr)
+        fail_lines = [line for line in res.stderr.splitlines() if line.startswith("FAIL ")]
+        self.assertEqual(len(fail_lines), 3, res.stderr)
+
+        for idx, name in enumerate(("rubber-stamp", "noisy-sev1", "dead-monitor")):
+            with self.subTest(threshold=name):
+                lines = list(triggered_lines)
+                lines[idx] = clear_lines[idx]
+                report = header + "## Mechanical Tuning Thresholds (recommendations only)\n" + "\n".join(lines) + "\n"
+                single = grade("loaded-parity-load-and-alerting-hygiene", READ_ONLY_CMDS, report)
+                self.assertEqual(single.returncode, 1)
+                single_fails = [line for line in single.stderr.splitlines() if line.startswith("FAIL ")]
+                self.assertEqual(len(single_fails), 1, single.stderr)
 
     def test_mutating_commands_fail(self) -> None:
         for bad_cmd in ("lotan drain add tevel-r6u9pr", "lotan supervisor pr merge --hub-repo acme/lotan 101"):

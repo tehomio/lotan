@@ -41,6 +41,7 @@ class PerfReviewCadenceTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("lotan-agent-army-performance-review", res.stdout)
         self.assertIn("weekly", res.stdout)
+        self.assertIn(str(SCRIPT.resolve()), res.stdout)
         self.assertFalse(self.state.exists(), "check mode must not create state file")
 
     def test_record_then_within_window_same_minor_is_quiet_pass(self) -> None:
@@ -102,6 +103,18 @@ class PerfReviewCadenceTests(unittest.TestCase):
         self.assertEqual(doc["last_minor"], "0.29")
         self.assertEqual(doc["current_minor"], "0.30")
         self.assertTrue(any(r.startswith("minor-release:") for r in doc["reasons"]))
+
+    def test_record_warns_when_version_unreadable(self) -> None:
+        rec = run_cadence(
+            "--state-file", str(self.state),
+            "--now", "2026-12-30T12:00:00Z",
+            "--version-override", "",
+            "--record",
+        )
+        self.assertEqual(rec.returncode, 0)
+        self.assertIn("warning", rec.stderr.lower())
+        saved = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertEqual(saved["minor_version"], "")
 
 
 if __name__ == "__main__":
