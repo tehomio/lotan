@@ -17,6 +17,7 @@ trusted `--supervisor-config`. Repository files cannot set any of it.
 ```toml
 [repos."tehomio/lotan".release_control]
 enabled = true                 # needs [release_pipeline] for this repository and a server forge
+approval_mode = "per_step"     # "per_step" (default) | "single_gate"
 max_attempts = 3               # 1..3
 soak_minutes = 60              # 15..1440
 soak_minutes_high_risk = 120   # not below soak_minutes
@@ -89,6 +90,24 @@ A release run carries the plan's `lotan.release.control/v1` document:
 - `databaseRollback` is `proven` only on evidence: the RC sandbox's
   `pg_downgrade` stage (below). Anything else is `unproven`, and an unproven
   database rollback is never automatic.
+- **Single-gate approval mode (`approval_mode = "single_gate"`):** By default
+  (`approval_mode = "per_step"`), a controlled run asks separately for
+  `relplan-*`, `relctl-*` (when not pinned on the plan card), `relprom-*`, and
+  any human-gated `release-pr-merge`. With `approval_mode = "single_gate"`, a
+  human's approval of `relplan-*` creates a persisted attempt-1 `approval_grant`
+  bound to the control digest and item/main head SHAs that automatically
+  authorizes `relctl-*`, `relprom-*`, and non-major `release-pr-merge` end to
+  end (each auto-approval is audited with the grant's `plan_approval_id` and
+  `approved_by`). Major Release Please PRs still require an explicit human
+  `release-pr-merge` card. The grant fails closed (atomically transitioning
+  `succeeded -> cancelled`, audited as `release_run.grant_revoked`) and never
+  self-heals if RC qualification fails, soak breaches, a new commit invalidates
+  an approved planned-PR or default-branch head SHA, the control digest mutates,
+  or a human rejects a card; after invalidation, all subsequent gates —
+  including every Release Please PR for the plan, even when
+  `release_pr_merge = "auto"` — open explicit human approval cards. Auto-admitted
+  patch plans without a human `relplan-*` card do not receive a single-gate
+  grant.
 
 **Attaching the document.** An approved plan without a run wakes the
 supervisor `release-plan-needed`. The supervisor proposes the contents and

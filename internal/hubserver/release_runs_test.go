@@ -154,6 +154,49 @@ func TestReleaseRunRoutesLetSupervisorsReadReviewAndJudgeSoaksButKeepSteeringHum
 	}
 }
 
+func TestReleaseRunGetOmitsApprovalGrantStepButKeepsCIRerun(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	run, _ := seedSoakingRun(t, st)
+	if _, err := st.CreateReleaseStep(ctx, hubstore.ReleaseStep{
+		StepID: run.RunID + ":grant", RunID: run.RunID, Attempt: 1, Seq: -2,
+		Kind: string(releasecontrol.StepApprovalGrant), Status: hubstore.ReleaseStepSucceeded,
+		ExternalRef: "relplan-1", DetailJSON: `{"grant":{"plan_approval_id":"relplan-1"}}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateReleaseStep(ctx, hubstore.ReleaseStep{
+		StepID: run.RunID + ":a1:ci-rerun", RunID: run.RunID, Attempt: 1, Seq: -1,
+		Kind: string(releasecontrol.StepCIRerun), Status: hubstore.ReleaseStepSucceeded,
+		ExternalRef: "99", DetailJSON: `{}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, ReleaseRuns: &fakeReleaseRuns{},
+		ReleaseControlEnabled: func(hubstore.Repo) bool { return true },
+	})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	code, body := apiJSON(t, http.MethodGet, base+actionRepoURL+"/release-runs/"+run.RunID, sup, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET release run = %d %v, want 200", code, body)
+	}
+	gotSteps := listOf(body, "steps")
+	var kinds []string
+	for _, s := range gotSteps {
+		if k, _ := s["kind"].(string); k != "" {
+			kinds = append(kinds, k)
+		}
+	}
+	if slices.Contains(kinds, string(releasecontrol.StepApprovalGrant)) {
+		t.Fatalf("GET release run steps = %v, must omit %s", kinds, releasecontrol.StepApprovalGrant)
+	}
+	if !slices.Contains(kinds, string(releasecontrol.StepCIRerun)) {
+		t.Fatalf("GET release run steps = %v, must retain %s", kinds, releasecontrol.StepCIRerun)
+	}
+}
+
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 func TestReleaseRunUnfreezeIsAPersonsAndOnlyForAFinishedRun(t *testing.T) {
 	ctx := context.Background()

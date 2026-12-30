@@ -40,6 +40,14 @@ func parseRepoReleaseControl(prefix, id string, t repoReleaseControlTable) (hubs
 	if t.Enabled != nil {
 		p.Enabled = *t.Enabled
 	}
+	if t.ApprovalMode != "" {
+		switch t.ApprovalMode {
+		case hubsupervisor.ReleaseApprovalModePerStep, hubsupervisor.ReleaseApprovalModeSingleGate:
+			p.ApprovalMode = t.ApprovalMode
+		default:
+			return p, fmt.Errorf("%s.approval_mode must be %q or %q", prefix, hubsupervisor.ReleaseApprovalModePerStep, hubsupervisor.ReleaseApprovalModeSingleGate)
+		}
+	}
 	if t.MaxAttempts != nil {
 		v := *t.MaxAttempts
 		if v < releasecontrol.MinAttempts || v > releasecontrol.MaxAttemptLimit {

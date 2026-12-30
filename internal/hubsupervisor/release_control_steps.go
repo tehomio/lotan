@@ -524,6 +524,7 @@ func (r *rcRun) execPrepare(s *rcStep) {
 		return
 	}
 	var waiting []string
+	preparedHeads := map[string]string{}
 	for _, it := range r.control.Items {
 		n, err := r.itemPR(s, it)
 		if err != nil {
@@ -534,18 +535,24 @@ func (r *rcRun) execPrepare(s *rcStep) {
 			waiting = append(waiting, it.Name()+" has no open pull request yet")
 			continue
 		}
-		pr, open, merged, _, err := r.prState(r.repo, n)
+		pr, open, merged, mergeSHA, err := r.prState(r.repo, n)
 		if err != nil {
 			r.fail("run %s: reading #%d: %w", r.run.RunID, n, err)
 			return
 		}
 		if merged {
+			if sha := strings.ToLower(strings.TrimSpace(cmp.Or(mergeSHA, pr.HeadSHA))); sha != "" {
+				preparedHeads[prKey(n)] = sha
+			}
 			continue
 		}
 		if !open {
 			r.failStep(s, fmt.Sprintf("planned pull request #%d was closed without merging", n), true,
 				releasecontrol.Stop{Code: stopPlanClosed, Detail: fmt.Sprintf("#%d is closed", n)})
 			return
+		}
+		if sha := strings.ToLower(strings.TrimSpace(pr.HeadSHA)); sha != "" {
+			preparedHeads[prKey(n)] = sha
 		}
 		if why, stop := r.prepareConflict(s, auth, pr); stop {
 			return
@@ -575,6 +582,15 @@ func (r *rcRun) execPrepare(s *rcStep) {
 	if len(waiting) > 0 {
 		r.wait(s, strings.Join(waiting, "; "))
 		return
+	}
+	if r.pol.SingleGate() && r.run.Attempt == 1 && len(preparedHeads) > 0 {
+		if _, err := r.updateSingleGateGrant(func(g *rcSingleGateGrant) bool {
+			g.ItemHeads = preparedHeads
+			return true
+		}); err != nil {
+			r.fail("run %s: updating single-gate item heads: %w", r.run.RunID, err)
+			return
+		}
 	}
 	r.succeed(s)
 }
@@ -756,7 +772,39 @@ func (r *rcRun) execMerge(s *rcStep) {
 			return
 		}
 	}
+	if r.pol.SingleGate() && r.run.Attempt == 1 && strings.TrimSpace(s.detail.LastMerge) != "" {
+		last := strings.ToLower(strings.TrimSpace(s.detail.LastMerge))
+		if _, err := r.updateSingleGateGrant(func(g *rcSingleGateGrant) bool {
+			changed := false
+			if g.ApprovedHeadSHA == "" {
+				g.ApprovedHeadSHA = last
+				changed = true
+			}
+			if g.ApprovedMainSHA == "" {
+				g.ApprovedMainSHA = last
+				changed = true
+			}
+			return changed
+		}); err != nil {
+			r.fail("run %s: latching single-gate merge SHA: %w", r.run.RunID, err)
+			return
+		}
+	}
 	r.succeed(s)
+}
+
+func (r *rcRun) checkSingleGateItemHead(n int, actualSHA string) {
+	if !r.pol.SingleGate() || r.run.Attempt != 1 || strings.TrimSpace(actualSHA) == "" {
+		return
+	}
+	grantStep, ok, err := r.getSingleGateGrant()
+	if err != nil || !ok || grantStep.row.Status != hubstore.ReleaseStepSucceeded || grantStep.detail.Grant == nil {
+		return
+	}
+	pinned := strings.TrimSpace(grantStep.detail.Grant.ItemHeads[prKey(n)])
+	if pinned != "" && !strings.EqualFold(strings.TrimSpace(actualSHA), pinned) {
+		r.revokeSingleGate(fmt.Sprintf("new commit on planned PR #%d invalidated approved head SHA", n))
+	}
 }
 
 // mergeOne merges pull request n of repo on the plan's authority at its
@@ -775,7 +823,11 @@ func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanA
 		return false, false
 	}
 	if isMerged {
-		r.recordMerge(s, key, n, mergeSHA, "adopted", item)
+		actualHead := cmp.Or(mergeSHA, pr.HeadSHA)
+		if item {
+			r.checkSingleGateItemHead(n, actualHead)
+		}
+		r.recordMerge(s, key, n, actualHead, mergeSHA, "adopted", item)
 		return true, true
 	}
 	if !open {
@@ -847,6 +899,9 @@ func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanA
 		r.wait(s, fmt.Sprintf("%s is held: %s", key, scrubError(err)))
 		return false, false
 	}
+	if item {
+		r.checkSingleGateItemHead(n, pr.HeadSHA)
+	}
 	s.detail.Merging = &rcMergeIntent{PR: n, HeadSHA: pr.HeadSHA}
 	if !r.putStep(s) {
 		return false, false
@@ -860,7 +915,7 @@ func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanA
 	if err != nil {
 		r.fail("run %s: re-reading %s: %w", r.run.RunID, key, err)
 	}
-	r.recordMerge(s, key, n, mergeSHA, "merged", item)
+	r.recordMerge(s, key, n, pr.HeadSHA, mergeSHA, "merged", item)
 	r.audit(AuditActionReleaseRunMerge, key, hubstore.AuditOK, "merged on release plan "+r.plan.PlanID,
 		map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "authority": "release-plan", "head_sha": pr.HeadSHA, "merge_sha": mergeSHA})
 	return true, true
@@ -868,11 +923,17 @@ func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanA
 
 // recordMerge records pull request key as merged; LastMerge is only ever a
 // merge into the plan's own repository (item), never a companion's.
-func (r *rcRun) recordMerge(s *rcStep, key string, n int, mergeSHA, how string, item bool) {
+func (r *rcRun) recordMerge(s *rcStep, key string, n int, headSHA, mergeSHA, how string, item bool) {
 	if s.detail.Merged == nil {
 		s.detail.Merged = map[string]string{}
 	}
 	s.detail.Merged[key] = cmp.Or(mergeSHA, how)
+	if strings.TrimSpace(headSHA) != "" {
+		if s.detail.MergedHeads == nil {
+			s.detail.MergedHeads = map[string]string{}
+		}
+		s.detail.MergedHeads[key] = strings.ToLower(strings.TrimSpace(headSHA))
+	}
 	if mergeSHA != "" && item {
 		s.detail.LastMerge = mergeSHA
 	}
@@ -926,6 +987,13 @@ func (r *rcRun) execMainCI(steps []rcStep, s *rcStep) {
 		s.detail.HeadSHA = sha
 		if !r.putStep(s) {
 			return
+		}
+	}
+	if r.pol.SingleGate() && r.run.Attempt == 1 && strings.TrimSpace(s.detail.HeadSHA) != "" {
+		if grantStep, ok, gerr := r.getSingleGateGrant(); gerr == nil && ok && grantStep.row.Status == hubstore.ReleaseStepSucceeded && grantStep.detail.Grant != nil {
+			if pinned := strings.TrimSpace(grantStep.detail.Grant.ApprovedMainSHA); pinned != "" && !strings.EqualFold(strings.TrimSpace(s.detail.HeadSHA), pinned) {
+				r.revokeSingleGate(fmt.Sprintf("new commit on %s invalidated approved head SHA", r.defaultBranch()))
+			}
 		}
 	}
 	runs, err := r.c.o.Forge.WorkflowRunsForSHA(r.ctx, r.repo, s.detail.HeadSHA)
@@ -1075,9 +1143,25 @@ func (r *rcRun) execQualification(steps []rcStep, s *rcStep) {
 		// A failed qualification is a failed attempt: the run's attempts
 		// replace the RC cycle cap.
 		s.detail.QualID, s.detail.HeadSHA = q.QualID, q.HeadSHA
+		r.revokeSingleGate(fmt.Sprintf("RC qualification failed at %s (cycle %d)", shortSHA(q.HeadSHA), q.Cycle))
 		r.diagnose(s, fmt.Sprintf("RC qualification failed at %s (cycle %d)", shortSHA(q.HeadSHA), q.Cycle))
 	case planPastQualification(r.plan.State) && (q.Status == hubstore.ReleaseQualPassed || q.Status == hubstore.ReleaseQualWaived):
 		s.detail.QualID, s.detail.HeadSHA = q.QualID, q.HeadSHA
+		if r.pol.SingleGate() && r.run.Attempt == 1 && r.archetype() == releasecontrol.ArchetypeContinuousGitOps && strings.TrimSpace(q.HeadSHA) != "" {
+			qHead := strings.ToLower(strings.TrimSpace(q.HeadSHA))
+			_, _ = r.updateSingleGateGrant(func(g *rcSingleGateGrant) bool {
+				if g.ApprovedHeadSHA != "" {
+					return false
+				}
+				for _, sha := range g.ItemHeads {
+					if strings.EqualFold(strings.TrimSpace(sha), qHead) {
+						g.ApprovedHeadSHA = qHead
+						return true
+					}
+				}
+				return false
+			})
+		}
 		r.succeed(s)
 	case r.plan.State == hubstore.ReleasePlanCancelled || r.plan.State == hubstore.ReleasePlanFrozen:
 		r.failStep(s, "release plan "+r.plan.PlanID+" is "+r.plan.State, true,
@@ -1094,7 +1178,16 @@ func (r *rcRun) execPromote(s *rcStep) {
 		if card, err := r.c.o.Store.GetApproval(r.ctx, r.plan.PromoteApprovalID); err == nil && r.c.personDecided(card) {
 			by = card.DecidedBy
 		} else if r.run.Attempt <= 1 {
-			by = "admin promotion"
+			if r.pol.SingleGate() {
+				if grantStep, ok, gerr := r.getSingleGateGrant(); gerr == nil && ok && grantStep.row.Status == hubstore.ReleaseStepSucceeded && grantStep.detail.Grant != nil {
+					by = grantStep.detail.Grant.ApprovedBy + " (single_gate)"
+					s.detail.AutoApproved = true
+				} else {
+					by = "admin promotion"
+				}
+			} else {
+				by = "admin promotion"
+			}
 		}
 		s.detail.ApprovedBy = by
 		r.succeed(s)
@@ -2300,9 +2393,11 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 		}
 		r.succeed(s)
 	case releasesoak.OutcomeFailed:
+		r.revokeSingleGate("soak failed: " + state.Reason)
 		r.recordSoakFailed(state.Reason)
 		r.diagnose(s, "the soak failed: "+state.Reason)
 	case releasesoak.OutcomeEscalate:
+		r.revokeSingleGate("soak escalated: " + state.Reason)
 		r.recordSoakFailed(state.Reason)
 		r.failStep(s, "the soak escalated: "+state.Reason, true, releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: cmp.Or(state.Reason, "soak reached twice its planned length")})
 	default:

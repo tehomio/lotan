@@ -1,6 +1,7 @@
 package hubsupervisor
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -385,32 +386,51 @@ func (r *prRun) refresh(ctx context.Context) error {
 
 // stillAllowed re-reads, directly before a merge under a release plan, what
 // a person may have decided since the pass took its snapshot, and reports
-// "" when the merge of pr may still go ahead, otherwise why it is held. A
-// pass without a plan keeps its snapshot (release control off: unchanged).
-func (r *prRun) stillAllowed(ctx context.Context, pr supervisorforge.PRSummary, class releasetrain.Classification) (string, error) {
+// "" when the merge of pr may still go ahead, otherwise why it is held.
+// openCard is true when a single_gate invalidation or base-SHA mismatch
+// requires failing closed to an explicit human release-pr-merge card. A pass
+// without a plan keeps its snapshot (release control off: unchanged).
+func (r *prRun) stillAllowed(ctx context.Context, pr supervisorforge.PRSummary, class releasetrain.Classification) (why string, openCard bool, err error) {
 	if r.plan == nil {
-		return "", nil
+		return "", false, nil
 	}
 	before := r.plan
 	role := before.RoleOf(pr.Number, pr.HeadRef, pr.Labels)
 	if err := r.refresh(ctx); err != nil {
-		return "", err
+		return "", false, err
 	}
 	switch {
 	case r.owner != nil:
-		return "release owned by " + r.owner.OwnerName, nil
+		return "release owned by " + r.owner.OwnerName, false, nil
 	case r.plan == nil || r.plan.PlanID != before.PlanID || r.plan.RunID != before.RunID:
-		return "release plan " + before.PlanID + " changed since this pass began", nil
+		return "release plan " + before.PlanID + " changed since this pass began", false, nil
 	}
 	if ok, _ := releasetrain.CheckHold(r.hold, r.plan.RunIDFor(r.plan.RoleOf(pr.Number, pr.HeadRef, pr.Labels))); !ok {
-		return "release hold is set", nil
+		return "release hold is set", false, nil
+	}
+	component := releasetrain.ReleasePleaseComponent(pr.HeadRef)
+	if class != releasetrain.ClassReleaseMajor && strings.TrimSpace(r.plan.SingleGateRevokedReason) != "" &&
+		(role == releasetrain.PlanRoleRelease || strings.EqualFold(component, strings.TrimSpace(r.plan.Component))) {
+		return "single-gate invalidated: " + r.plan.SingleGateRevokedReason, true, nil
 	}
 	if role == releasetrain.PlanRoleRelease && class != releasetrain.ClassReleaseMajor {
-		if _, ok, why := releasetrain.CheckPlanAuthorization(r.plan, r.planPR(pr, class)); !ok {
-			return "release plan " + r.plan.PlanID + ": " + why, nil
+		if r.plan.SingleGate {
+			liveBase, err := r.m.Forge.BranchHeadSHA(ctx, r.repo, pr.BaseRef)
+			if err != nil {
+				return "", false, err
+			}
+			if strings.TrimSpace(pr.BaseSHA) == "" ||
+				!strings.EqualFold(strings.TrimSpace(liveBase), strings.TrimSpace(pr.BaseSHA)) ||
+				!strings.EqualFold(strings.TrimSpace(pr.BaseSHA), strings.TrimSpace(r.plan.SingleGateMainSHA)) {
+				return "single-gate base SHA mismatch", true, nil
+			}
+		}
+		if _, ok, reason := releasetrain.CheckPlanAuthorization(r.plan, r.planPR(pr, class)); !ok {
+			needCard := reason == releasetrain.ReasonSingleGateRevoked || reason == releasetrain.ReasonSingleGateHeadMismatch
+			return "release plan " + r.plan.PlanID + ": " + reason, needCard, nil
 		}
 	}
-	return "", nil
+	return "", false, nil
 }
 
 func (r *prRun) notify() {
@@ -908,11 +928,37 @@ func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error 
 		return err
 	}
 
+	// Post-revocation fail-closed: once a single_gate grant is invalidated,
+	// every non-major Release PR for that plan opens an explicit human card
+	// even under release_pr_merge = "auto".
+	if class != releasetrain.ClassReleaseMajor && r.plan != nil && strings.TrimSpace(r.plan.SingleGateRevokedReason) != "" &&
+		(role == releasetrain.PlanRoleRelease || strings.EqualFold(component, strings.TrimSpace(r.plan.Component))) {
+		return r.requestApproval(ctx, pr, &next, "single-gate-invalidated")
+	}
+
 	// The release run's own release PR merges on its approved plan's
 	// authority, card or not; a major release still asks a person.
 	if role == releasetrain.PlanRoleRelease && class != releasetrain.ClassReleaseMajor {
+		if r.plan.SingleGate {
+			liveBase, err := r.m.Forge.BranchHeadSHA(ctx, r.repo, pr.BaseRef)
+			if err != nil {
+				if rateLimit(err) != nil {
+					return r.m.forgeError(err, r.now)
+				}
+				next.State, next.LastError = hubstore.ReleasePRHeld, "single-gate base verification unavailable: "+scrubError(err)
+				return err
+			}
+			if strings.TrimSpace(pr.BaseSHA) == "" ||
+				!strings.EqualFold(strings.TrimSpace(liveBase), strings.TrimSpace(pr.BaseSHA)) ||
+				!strings.EqualFold(strings.TrimSpace(pr.BaseSHA), strings.TrimSpace(r.plan.SingleGateMainSHA)) {
+				return r.requestApproval(ctx, pr, &next, "single-gate-invalidated")
+			}
+		}
 		_, planOK, planReason := releasetrain.CheckPlanAuthorization(r.plan, r.planPR(pr, class))
 		if !planOK {
+			if planReason == releasetrain.ReasonSingleGateRevoked || planReason == releasetrain.ReasonSingleGateHeadMismatch {
+				return r.requestApproval(ctx, pr, &next, "single-gate-invalidated")
+			}
 			next.State, next.LastError = hubstore.ReleasePRHeld, "release plan "+r.plan.PlanID+": "+planReason
 			return nil
 		}
@@ -1052,7 +1098,7 @@ const readyChecks = "SUCCESS"
 // planPR is pr, ready to merge, as the release plan authorization checks it.
 func (r *prRun) planPR(pr supervisorforge.PRSummary, class releasetrain.Classification) releasetrain.PlanPR {
 	return releasetrain.PlanPR{
-		Number: pr.Number, HeadRef: pr.HeadRef, Labels: pr.Labels, HeadSHA: pr.HeadSHA, Class: class, ChecksState: readyChecks,
+		Number: pr.Number, HeadRef: pr.HeadRef, Labels: pr.Labels, HeadSHA: pr.HeadSHA, BaseSHA: pr.BaseSHA, Class: class, ChecksState: readyChecks,
 	}
 }
 
@@ -1065,9 +1111,15 @@ func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *h
 	}
 	// The snapshot is older than the forge reads: a person may have held,
 	// taken or frozen the release since.
-	why, err := r.stillAllowed(ctx, pr, class)
+	why, openCard, err := r.stillAllowed(ctx, pr, class)
 	if err != nil {
+		if rateLimit(err) != nil {
+			return r.m.forgeError(err, r.now)
+		}
 		return fmt.Errorf("re-reading the release's holds, plan and owner: %w", err)
+	}
+	if openCard {
+		return r.requestApproval(ctx, pr, next, "single-gate-invalidated")
 	}
 	if why != "" {
 		next.State, next.LastError = hubstore.ReleasePRHeld, why
@@ -1075,7 +1127,8 @@ func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *h
 	}
 	req := hubcloseout.MergeRequest{
 		Number: pr.Number, HeadSHA: pr.HeadSHA, Method: r.pol.method(), Title: pr.Title, PRLabels: pr.Labels,
-		HeadRef: pr.HeadRef, Mode: releasetrain.Mode(r.rt.Mode), ReleaseHold: r.rt.ReleaseHold,
+		HeadRef: pr.HeadRef, BaseRef: pr.BaseRef, BaseSHA: pr.BaseSHA,
+		Mode: releasetrain.Mode(r.rt.Mode), ReleaseHold: r.rt.ReleaseHold,
 		HoldRunID: r.hold.RunID, HoldSetByHub: r.hold.SetByHub,
 		Plan: r.plan, ChecksState: readyChecks,
 		ReleaseReadiness: readiness,
@@ -1117,6 +1170,18 @@ func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *h
 		detail := map[string]any{"head_sha": pr.HeadSHA}
 		if r.plan.RoleOf(pr.Number, pr.HeadRef, pr.Labels) == releasetrain.PlanRoleRelease {
 			detail["authority"], detail["plan_id"], detail["run_id"] = "release-plan", r.plan.PlanID, r.plan.RunID
+			if r.plan.SingleGate {
+				detail["authority"] = "release-plan-single-gate"
+				detail["approval_mode"] = ReleaseApprovalModeSingleGate
+				detail["auto_approved"] = true
+				detail["grant_approval_id"] = r.plan.SingleGatePlanApprovalID
+				detail["approved_by"] = r.plan.SingleGateApprovedBy
+				detail["approved_main_sha"] = r.plan.SingleGateMainSHA
+				cmp.Or(r.m.Log, slog.Default()).Info("single-gate release PR auto-merged",
+					"repo", r.repo.HubRepoID, "pr", pr.Number, "plan_id", r.plan.PlanID,
+					"grant_approval_id", r.plan.SingleGatePlanApprovalID, "approved_by", r.plan.SingleGateApprovedBy,
+					"approved_main_sha", r.plan.SingleGateMainSHA)
+			}
 		}
 		r.audit(ctx, AuditActionReleasePRMerge, pr.Number, hubstore.AuditOK, "merged "+class.String(), detail)
 	case errors.Is(err, hubcloseout.ErrMergeBlocked):
