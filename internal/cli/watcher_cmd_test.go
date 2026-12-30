@@ -335,7 +335,7 @@ command_name = "ApplicationIndexerSync"
 		Incident struct {
 			IncidentID string `json:"incidentId"`
 		} `json:"incident"`
-		Actions []hubstore.IncidentAction `json:"actions"`
+		Actions []watcherIncidentActionDoc `json:"actions"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &showDoc); err != nil {
 		t.Fatalf("decode show json: %v (raw=%s)", err, stdout.String())
@@ -1314,6 +1314,107 @@ func TestWatcherLocalAndHubJSONShapeParity(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Seed events and actions on rootUp exercising both valid/empty JSON
+	// payloads and present/omitted optional fields for watcher show parity.
+	if err := st.AppendIncidentEvent(ctx, hubstore.IncidentEvent{
+		EventID:    "evt-rich",
+		IncidentID: rootUp.Incident.IncidentID,
+		HubRepoID:  repoID,
+		Kind:       "triaged",
+		Actor:      "watcher",
+		Summary:    "port unreachable",
+		DetailJSON: `{"port":5432,"retryable":true}`,
+		OccurredAt: now.Add(-2 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendIncidentEvent(ctx, hubstore.IncidentEvent{
+		EventID:    "evt-empty-detail",
+		IncidentID: rootUp.Incident.IncidentID,
+		HubRepoID:  repoID,
+		Kind:       "comment",
+		Actor:      "operator",
+		Summary:    "checked manually",
+		DetailJSON: "",
+		OccurredAt: now.Add(-time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	preOK := true
+	postOK := false
+	deadlineAt := now.Add(5 * time.Minute)
+	completedAt := now.Add(-30 * time.Second)
+	if err := st.UpsertIncidentAction(ctx, hubstore.IncidentAction{
+		ActionID:       "act-rich",
+		IncidentID:     rootUp.Incident.IncidentID,
+		HubRepoID:      repoID,
+		Playbook:       "restart_postgres",
+		Plugin:         "systemd",
+		TargetRef:      "svc:postgres",
+		Tier:           1,
+		Status:         "failed",
+		ApprovalID:     "appr-act-1",
+		JobID:          "job-act-1",
+		RunnerClientID: "runner-1",
+		PreCheckOK:     &preOK,
+		PostVerifyOK:   &postOK,
+		Actor:          "admin",
+		ErrorMessage:   "post-verify failed",
+		ParamsJSON:     `{"unit":"postgresql.service"}`,
+		ResultJSON:     `{"exitCode":1}`,
+		StartedAt:      now.Add(-3 * time.Minute),
+		DeadlineAt:     &deadlineAt,
+		CompletedAt:    &completedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertIncidentAction(ctx, hubstore.IncidentAction{
+		ActionID:   "act-minimal",
+		IncidentID: rootUp.Incident.IncidentID,
+		HubRepoID:  repoID,
+		Playbook:   "check_disk",
+		Plugin:     "shell",
+		TargetRef:  "host:db-1",
+		Tier:       0,
+		Status:     "pending_approval",
+		Actor:      "watcher",
+		ParamsJSON: "",
+		ResultJSON: "",
+		StartedAt:  now.Add(-time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed an incident with 0 events, 0 actions, and 0 children so empty arrays
+	// serialize as [] (never null) in both --local and --hub modes.
+	emptyUp, err := st.UpsertIncident(ctx, hubstore.Incident{
+		HubRepoID:   repoID,
+		Fingerprint: "check:empty_incident",
+		Source:      "empty_check",
+		SourceKind:  "probe",
+		Service:     "cache",
+		CheckName:   "empty_check",
+		Severity:    "sev3",
+		Status:      "open",
+		Title:       "cache warm",
+		Summary:     "no timeline yet",
+		FirstSeenAt: now.Add(-4 * time.Minute),
+		LastSeenAt:  now.Add(-4 * time.Minute),
+		UpdatedAt:   now.Add(-4 * time.Minute),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rawDB.Close() })
+	if _, err := rawDB.ExecContext(ctx, `DELETE FROM hub_incident_events WHERE incident_id = ?`, emptyUp.Incident.IncidentID); err != nil {
+		t.Fatal(err)
+	}
+
 	hub := hubserver.New(hubserver.Options{
 		AuthToken: adminTok,
 		Store:     st,
@@ -1425,4 +1526,108 @@ func TestWatcherLocalAndHubJSONShapeParity(t *testing.T) {
 	localHist := runMode("checks", "--local", dbPath, "--hub-repo", repoID, "--check", "api_health", "--json")
 	hubHist := runMode("checks", "--hub", ts.URL, "--token-file", tokFile, "--hub-repo", repoID, "--check", "api_health", "--json")
 	assertParity("checks --check", watcherSchemaChecks, "checks", localHist, hubHist)
+
+	assertShowParity := func(name string, localDoc, hubDoc map[string]any) (events, actions, children []map[string]any) {
+		t.Helper()
+		if !slices.Equal(sortedKeys(localDoc), sortedKeys(hubDoc)) {
+			t.Fatalf("%s: top-level keys diverge: local=%v hub=%v", name, sortedKeys(localDoc), sortedKeys(hubDoc))
+		}
+		if localDoc["schema"] != watcherSchemaShow || hubDoc["schema"] != watcherSchemaShow {
+			t.Fatalf("%s: schema mismatch: local=%v hub=%v want=%q", name, localDoc["schema"], hubDoc["schema"], watcherSchemaShow)
+		}
+		if localDoc["target"] != "local" || hubDoc["target"] != "hub" {
+			t.Fatalf("%s: unexpected targets: local=%v hub=%v", name, localDoc["target"], hubDoc["target"])
+		}
+
+		localIncObj, okL := localDoc["incident"].(map[string]any)
+		hubIncObj, okH := hubDoc["incident"].(map[string]any)
+		if !okL || !okH {
+			t.Fatalf("%s: incident must be a JSON object (local=%T hub=%T)", name, localDoc["incident"], hubDoc["incident"])
+		}
+		if !slices.Equal(sortedKeys(localIncObj), sortedKeys(hubIncObj)) {
+			t.Fatalf("%s: incident keys diverge:\nlocal=%v\nhub  =%v", name, sortedKeys(localIncObj), sortedKeys(hubIncObj))
+		}
+		if !reflect.DeepEqual(localIncObj, hubIncObj) {
+			t.Fatalf("%s: incident values diverge:\nlocal=%#v\nhub  =%#v", name, localIncObj, hubIncObj)
+		}
+
+		compareArray := func(field string) []map[string]any {
+			t.Helper()
+			localArr, ok1 := localDoc[field].([]any)
+			hubArr, ok2 := hubDoc[field].([]any)
+			if !ok1 || !ok2 {
+				t.Fatalf("%s: %s must be a JSON array (not null): local=%T hub=%T", name, field, localDoc[field], hubDoc[field])
+			}
+			if len(localArr) != len(hubArr) {
+				t.Fatalf("%s: %s length mismatch: local=%d hub=%d", name, field, len(localArr), len(hubArr))
+			}
+			out := make([]map[string]any, 0, len(localArr))
+			for i := range localArr {
+				lm, okL := localArr[i].(map[string]any)
+				hm, okH := hubArr[i].(map[string]any)
+				if !okL || !okH {
+					t.Fatalf("%s.%s[%d]: expected JSON objects, got local=%T hub=%T", name, field, i, localArr[i], hubArr[i])
+				}
+				if !slices.Equal(sortedKeys(lm), sortedKeys(hm)) {
+					t.Fatalf("%s.%s[%d]: keys diverge:\nlocal=%v\nhub  =%v", name, field, i, sortedKeys(lm), sortedKeys(hm))
+				}
+				if !reflect.DeepEqual(lm, hm) {
+					t.Fatalf("%s.%s[%d]: values diverge:\nlocal=%#v\nhub  =%#v", name, field, i, lm, hm)
+				}
+				out = append(out, lm)
+			}
+			return out
+		}
+
+		return compareArray("events"), compareArray("actions"), compareArray("children")
+	}
+
+	// 4. lotan.watcher.show/v1 (populated: events, actions, children, optional fields & JSON payloads)
+	localShowPop := runMode("show", rootUp.Incident.IncidentID, "--local", dbPath, "--json")
+	hubShowPop := runMode("show", rootUp.Incident.IncidentID, "--hub", ts.URL, "--token-file", tokFile, "--hub-repo", repoID, "--json")
+	popEvents, popActions, popChildren := assertShowParity("show populated", localShowPop, hubShowPop)
+	if len(popEvents) < 2 || len(popActions) != 2 || len(popChildren) != 1 {
+		t.Fatalf("show populated: unexpected counts events=%d actions=%d children=%d", len(popEvents), len(popActions), len(popChildren))
+	}
+	for i, ev := range popEvents {
+		for _, wantKey := range []string{"eventId", "kind", "actor", "summary", "detail", "occurredAt"} {
+			if _, ok := ev[wantKey]; !ok {
+				t.Fatalf("show.events[%d]: missing canonical key %q: %v", i, wantKey, sortedKeys(ev))
+			}
+		}
+		for _, badKey := range []string{"incidentId", "hubRepoId", "EventID", "DetailJSON", "OccurredAt"} {
+			if _, bad := ev[badKey]; bad {
+				t.Fatalf("show.events[%d]: unexpected key %q: %v", i, badKey, sortedKeys(ev))
+			}
+		}
+		if _, isObj := ev["detail"].(map[string]any); !isObj {
+			t.Fatalf("show.events[%d]: detail must be a JSON object, got %T (%v)", i, ev["detail"], ev["detail"])
+		}
+	}
+	for i, act := range popActions {
+		for _, wantKey := range []string{"actionId", "playbook", "plugin", "targetRef", "tier", "status", "actor", "params", "result", "startedAt"} {
+			if _, ok := act[wantKey]; !ok {
+				t.Fatalf("show.actions[%d]: missing canonical key %q: %v", i, wantKey, sortedKeys(act))
+			}
+		}
+		for _, badKey := range []string{"incidentId", "hubRepoId", "ActionID", "ErrorMessage", "ParamsJSON", "ResultJSON", "StartedAt"} {
+			if _, bad := act[badKey]; bad {
+				t.Fatalf("show.actions[%d]: unexpected key %q: %v", i, badKey, sortedKeys(act))
+			}
+		}
+		if _, isObj := act["params"].(map[string]any); !isObj {
+			t.Fatalf("show.actions[%d]: params must be a JSON object, got %T (%v)", i, act["params"], act["params"])
+		}
+		if _, isObj := act["result"].(map[string]any); !isObj {
+			t.Fatalf("show.actions[%d]: result must be a JSON object, got %T (%v)", i, act["result"], act["result"])
+		}
+	}
+
+	// 5. lotan.watcher.show/v1 (empty: 0 events, 0 actions, 0 children -> [] not null)
+	localShowEmpty := runMode("show", emptyUp.Incident.IncidentID, "--local", dbPath, "--json")
+	hubShowEmpty := runMode("show", emptyUp.Incident.IncidentID, "--hub", ts.URL, "--token-file", tokFile, "--hub-repo", repoID, "--json")
+	emptyEvents, emptyActions, emptyChildren := assertShowParity("show empty", localShowEmpty, hubShowEmpty)
+	if len(emptyEvents) != 0 || len(emptyActions) != 0 || len(emptyChildren) != 0 {
+		t.Fatalf("show empty: expected 0 events/actions/children, got %d/%d/%d", len(emptyEvents), len(emptyActions), len(emptyChildren))
+	}
 }
