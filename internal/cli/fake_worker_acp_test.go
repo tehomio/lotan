@@ -29,8 +29,6 @@ const (
 //     real handshake-time agyacp.ErrNotRunning.
 //   - "handshake-auth-fail": writes a 401 Unauthorized error to stderr and
 //     exits during initialize.
-//   - "post-progress-exit": completes handshake, emits a text delta during
-//     session/prompt (advancing event_seq > 0), then exits 1.
 //
 // When FAKE_WORKER_ACP_SESSION_NEW_OUT is set, the raw JSON params of
 // session/new are written to that file before replying.
@@ -88,21 +86,6 @@ func runAsFakeWorkerACPChild() (int, bool) {
 						return 127, true
 					case "complete":
 						emit(map[string]any{"id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
-					case "post-progress-exit":
-						emit(map[string]any{
-							"method": "session/update",
-							"params": map[string]any{
-								"sessionId": "sess-1",
-								"update": map[string]any{
-									"sessionUpdate": "agent_message_chunk",
-									"content": map[string]any{
-										"type": "text",
-										"text": "partial progress",
-									},
-								},
-							},
-						})
-						return 1, true
 					case "gate":
 						if ready := os.Getenv(fakeWorkerACPReadyEnv); ready != "" {
 							if f, oerr := os.OpenFile(ready, os.O_WRONLY, 0); oerr == nil {

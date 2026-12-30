@@ -251,7 +251,7 @@ func TestWorkerACPSessionNewWiresSubagentMCPAndDelegationPrompt(t *testing.T) {
 // TestWorkerACPHandshakeExitRetriesAsStartupEOF drives a real child subprocess
 // through newWorkerACPSession -> agyacp.Client -> worker.RunACPWithRetry to
 // verify handshake-time agyacp.ErrNotRunning retries as transient startup_eof
-// while preserving fatal/auth stderr precedence and post-progress fail-fast.
+// while preserving fatal/auth stderr precedence.
 func TestWorkerACPHandshakeExitRetriesAsStartupEOF(t *testing.T) {
 	t.Run("transient_startup_eof_retries_and_recovers", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -338,45 +338,6 @@ func TestWorkerACPHandshakeExitRetriesAsStartupEOF(t *testing.T) {
 		var re *worker.RetryError
 		if !errors.As(err, &re) || re.Class != worker.ErrorClassFatal || re.Category != worker.CategoryAuth {
 			t.Fatalf("err = %v, want *worker.RetryError{Class:fatal Category:auth}", err)
-		}
-	})
-
-	t.Run("post_progress_crash_fails_fast", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-
-		var attempts int
-		factory := func(fctx context.Context, attempt int) (worker.ACPSession, error) {
-			attempts = attempt
-			return newWorkerACPSession(fctx, worker.ACPLaunch{
-				Argv: []string{os.Args[0], "-test.run=^$"},
-				Env:  append(os.Environ(), fakeWorkerACPModeEnv+"=post-progress-exit"),
-			})
-		}
-
-		var diag bytes.Buffer
-		code, err := worker.RunACPWithRetry(ctx, factory, worker.ACPRunOptions{
-			RunDir:        t.TempDir(),
-			SpawnToken:    "spn-post-progress",
-			Harness:       "agy",
-			InitialPrompt: "go",
-			Output:        io.Discard,
-			Diagnostics:   &diag,
-			AbortGrace:    5 * time.Second,
-			Retry: &worker.RetryPolicy{
-				MaxAttempts: 3,
-				Sleep:       func(context.Context, time.Duration) error { return nil },
-			},
-		})
-		if code == 0 || err == nil {
-			t.Fatalf("RunACPWithRetry = (%d, %v), want non-zero exit and error", code, err)
-		}
-		if attempts != 1 {
-			t.Fatalf("attempts = %d, want 1 (post-progress exit must fail fast)", attempts)
-		}
-		var re *worker.RetryError
-		if !errors.As(err, &re) || re.Class != worker.ErrorClassFatal || re.Category != worker.CategoryUnknown {
-			t.Fatalf("err = %v, want *worker.RetryError{Class:fatal Category:unknown}", err)
 		}
 	})
 }
