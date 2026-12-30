@@ -849,6 +849,15 @@ which journals the agent's lifetime and forwards signals.
   sit beside the scratch, not in it, and host code touching the scratch after
   Pi ran never follows a symlink out of it (the agent may plant any).
   `PiRunner.UnsafeNoSandbox` is the only opt-out.
+- **Eval provider-refusal waivers.** `internal/cli` (`lotan skill eval waive`)
+  refuses to run whenever `$LOTAN_RUN` (`worker.EnvRun`) is set. Only a human
+  operator outside a worker pane may waive a `provider-refused` trial.
+  `internal/skilleval` (`Waive`, `WaiveSuite`) writes tamper-checked
+  `lotan.skill.eval.waiver/v1` files under `waivers/<trial>.json`, bound to the
+  frozen `plan.json`, `case_digest`, and `record_sha256` from `run.json`.
+  Single-skill runs write `run.json` alongside `records/` so record digests stay
+  pinned. Corpus reuse carries and re-verifies `waivers_sha256` and never reuses
+  unwaived refusals.
 - **QA probe isolation.** `.lotan/scripts/qa_probe.py` runs each adversarial QA
   probe in a scrubbed scratch environment. It strips inherited `LOTAN_*`,
   `BEADS_*`, `DOLT_*`, `SHACHAR_*`, and `TEVEL_SCHEDULER_*` variables so the
@@ -1927,6 +1936,16 @@ unavailable instead of running the agent unsandboxed.
   skips with 0 only when `[spec_tests]` is disabled and no flag forces the
   check. CI runs it on every pull request against the base branch and on
   every push to `main`.
+- `internal/evalcore` records a Pi trial whose `rawStopReason` or `stopReason`
+  is `refusal` as `provider-refused` (`StatusProviderRefused`), distinct from
+  `invalid`. It never retries or judges a refused trial, and `evalcore.Decide`
+  returns `run-more` for any unwaived refusal. `lotan skill eval run` and
+  `lotan skill eval score` exit 1 on any unwaived `provider-refused` trial.
+  `internal/skilleval` refuses (`ErrRefused`) waivers for non-refused trials,
+  reused suite skills, symlinks, missing manifests, or mismatched `plan.json`,
+  `record_sha256`, or `waivers_sha256` digests. `Score` and `ScoreSuite`
+  exclude verified waived refusals from pass-rate denominators and surface
+  their waiver metadata in score reports.
 - The alert webhook route answers `401` to a missing or unmatched secret,
   `403` to a worker or out-of-scope supervisor, `413` to a body over 1 MiB,
   `400` to invalid JSON, a missing `alerts` array, more than 200 alerts, or an

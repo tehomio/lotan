@@ -50,6 +50,7 @@ type ReuseCandidate struct {
 	Dir               string `json:"dir"`
 	PlanSHA256        string `json:"plan_sha256"`
 	ManifestSHA256    string `json:"manifest_sha256"`
+	WaiversSHA256     string `json:"waivers_sha256,omitempty"`
 	ReuseKey          string `json:"reuse_key"`
 	SourceSuite       string `json:"source_suite"`
 	SourceCommit      string `json:"source_commit"`
@@ -334,7 +335,7 @@ func fileDigest(path string, limit int64) (string, error) {
 }
 
 // writeRunManifest writes a run unit's run.json after its trials and
-// judgments.
+// judgments. For a single-skill plan, suite is nil and u.name is empty.
 func writeRunManifest(u *runUnit, suiteDir string, suite *SuitePlan, id RunIdentity, completed string) error {
 	files, err := evidenceFiles(u.dir)
 	if err != nil {
@@ -348,9 +349,63 @@ func writeRunManifest(u *runUnit, suiteDir string, suite *SuitePlan, id RunIdent
 	if err != nil {
 		return err
 	}
-	m := RunManifest{Schema: RunManifestSchema, Skill: u.name, Identity: id, Files: files, PlanSHA256: planSum,
-		MappingSHA256: mapSum, Suite: filepath.Base(suiteDir), SuiteCommit: suite.Commit, CompletedAt: completed}
+	skill := u.name
+	if skill == "" {
+		skill = u.plan.Skill
+	}
+	var suiteName, suiteCommit string
+	if suite != nil {
+		suiteName = filepath.Base(suiteDir)
+		suiteCommit = suite.Commit
+	}
+	m := RunManifest{Schema: RunManifestSchema, Skill: skill, Identity: id, Files: files, PlanSHA256: planSum,
+		MappingSHA256: mapSum, Suite: suiteName, SuiteCommit: suiteCommit, CompletedAt: completed}
 	return writePrivateJSON(filepath.Join(u.dir, runManifestFile), m)
+}
+
+// readRunManifest reads <planDir>/run.json and verifies its schema, skill name,
+// and frozen plan_sha256. Returns fs.ErrNotExist when run.json is absent.
+func readRunManifest(planDir string, plan *Plan) (*RunManifest, error) {
+	var m RunManifest
+	err := readJSON(filepath.Join(planDir, runManifestFile), maxManifestBytes, &m)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, refusef("run manifest: %v", err)
+	}
+	if m.Schema != RunManifestSchema {
+		return nil, refusef("run manifest: not a %s manifest", RunManifestSchema)
+	}
+	if m.Skill != plan.Skill {
+		return nil, refusef("run manifest: skill %q does not match plan %q", m.Skill, plan.Skill)
+	}
+	planSum, err := planDigest(planDir)
+	if err != nil {
+		return nil, err
+	}
+	if planSum != m.PlanSHA256 {
+		return nil, refusef("run manifest: plan.json does not match run manifest")
+	}
+	return &m, nil
+}
+
+// verifyRecordAgainstManifest verifies that records/<trialID>.json matches the
+// digest pinned in m.Files and returns that SHA-256 digest.
+func verifyRecordAgainstManifest(planDir string, m *RunManifest, trialID string) (string, error) {
+	rel := "records/" + trialID + ".json"
+	want, ok := m.Files[rel]
+	if !ok || want == "" {
+		return "", refusef("record %s: missing from run manifest", trialID)
+	}
+	got, err := fileDigest(filepath.Join(planDir, "records", trialID+".json"), maxRecordBytes)
+	if err != nil {
+		return "", err
+	}
+	if got != want {
+		return "", refusef("record %s: digest does not match run manifest", trialID)
+	}
+	return got, nil
 }
 
 // verifyEvidence reads a child plan's run.json and checks it still matches
@@ -403,7 +458,9 @@ func observedModels(dir string) (trial, judge map[string]bool, err error) {
 				if err := readJSON(p, maxRecordBytes, &rec); err != nil {
 					return nil, nil, refusef("%s: %v", dir, err)
 				}
-				trial[usageModel(&rec.Usage)] = true
+				if m := usageModel(&rec.Usage); m != "" || rec.Status != StatusProviderRefused {
+					trial[m] = true
+				}
 				continue
 			}
 			var j Judgment
@@ -456,7 +513,13 @@ func candidateModels(dir string) (string, string, bool) {
 // skillPasses is the suite pass rule of one child score.
 func skillPasses(sr ScoreReport) bool {
 	a := sr.Arms[ArmWithSkill]
-	return sr.Invalid == 0 && sr.Missing == 0 && a != nil && a.PassRate == 1.0 && sr.Verdict != VerdictReject
+	if sr.Invalid != 0 || sr.Missing != 0 || sr.UnwaivedProviderRefused() != 0 || a == nil || sr.Verdict == VerdictReject {
+		return false
+	}
+	if a.Valid == 0 {
+		return a.Runs > 0 && sr.Waived > 0
+	}
+	return a.PassRate == 1.0
 }
 
 // checkCandidate verifies that dir holds reusable evidence for e: its run
@@ -598,7 +661,7 @@ func findCandidate(sources []reuseSource, e SuiteSkillEntry, key string) (string
 
 // reuseCopyTops are the top-level entries of a child plan copied as reused
 // evidence.
-var reuseCopyTops = map[string]bool{planFile: true, "private": true, "inputs": true, "records": true, "judgments": true, runManifestFile: true}
+var reuseCopyTops = map[string]bool{planFile: true, "private": true, "inputs": true, "records": true, "judgments": true, waiversDir: true, runManifestFile: true}
 
 // copyEvidence copies a candidate child plan to dst (0700 dirs, 0600 or
 // 0700 files), refusing symlinks and special files.
@@ -682,7 +745,11 @@ func stageReuse(out string, suite *SuitePlan, sources []reuseSource) error {
 		if err != nil {
 			return err
 		}
-		e.ReuseCandidate = &ReuseCandidate{Dir: rel, PlanSHA256: planSum, ManifestSHA256: manSum, ReuseKey: key,
+		waiversSum, err := waiversDigest(dst)
+		if err != nil {
+			return err
+		}
+		e.ReuseCandidate = &ReuseCandidate{Dir: rel, PlanSHA256: planSum, ManifestSHA256: manSum, WaiversSHA256: waiversSum, ReuseKey: key,
 			SourceSuite: m.Suite, SourceCommit: m.SuiteCommit, SourceCompletedAt: m.CompletedAt}
 	}
 	return nil
@@ -735,7 +802,11 @@ func verifyReusedCopy(suiteDir string, e SuiteSkillEntry) (string, *RunManifest,
 	if err != nil {
 		return "", nil, err
 	}
-	if planSum != c.PlanSHA256 || manSum != c.ManifestSHA256 {
+	waiversSum, err := waiversDigest(dir)
+	if err != nil {
+		return "", nil, err
+	}
+	if planSum != c.PlanSHA256 || manSum != c.ManifestSHA256 || waiversSum != c.WaiversSHA256 {
 		return "", nil, refusef("%s: reused %s does not match its frozen digests", suiteDir, e.Name)
 	}
 	m, err := verifyEvidence(dir)

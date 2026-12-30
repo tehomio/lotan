@@ -1,4 +1,4 @@
-// The `skill eval` actions: prepare, run, score and calibrate.
+// The `skill eval` actions: prepare, run, waive, score and calibrate.
 //
 // The blank line below keeps this header out of package-doc position:
 // main.go owns this package's doc comment.
@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"os/user"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -20,11 +21,13 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/evalcore"
 	"github.com/tehomio/lotan/internal/skilleval"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 const (
 	evalPrepareAction   = "prepare"
 	evalRunAction       = "run"
+	evalWaiveAction     = "waive"
 	evalScoreAction     = "score"
 	evalCalibrateAction = "calibrate"
 
@@ -82,6 +85,8 @@ func runSkillEval(argv []string, opts options, stdout, stderr io.Writer) int {
 		return runEvalPrepare(rest, opts, stdout, stderr)
 	case evalRunAction:
 		return runEvalRun(rest, opts, stdout, stderr)
+	case evalWaiveAction:
+		return runEvalWaive(rest, opts, stdout, stderr)
 	case evalScoreAction:
 		return runEvalScore(rest, opts, stdout, stderr)
 	case evalCalibrateAction:
@@ -292,7 +297,11 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	if err != nil {
 		return admissionError(stderr, err)
 	}
-	text := fmt.Sprintf("%d trials, %d invalid, %d judged, %d judge invalid\n", sum.Trials, sum.Invalid, sum.Judged, sum.JudgeInvalid)
+	text := fmt.Sprintf("%d trials, %d invalid, %d judged, %d judge invalid", sum.Trials, sum.Invalid, sum.Judged, sum.JudgeInvalid)
+	if sum.ProviderRefused > 0 {
+		text += fmt.Sprintf(", %d provider-refused", sum.ProviderRefused)
+	}
+	text += "\n"
 	if sum.BudgetExceeded {
 		text += fmt.Sprintf("budget exceeded: %s; unstarted trials are missing\n", sum.BudgetReason)
 	}
@@ -375,10 +384,69 @@ func runEvalScore(argv []string, opts options, stdout, stderr io.Writer) int {
 	if !evalEmit(f.json(opts), rep, rep.Text(), stdout, stderr) {
 		return exitError
 	}
-	if rep.Invalid > 0 || rep.Missing > 0 {
+	if rep.Invalid > 0 || rep.Missing > 0 || rep.UnwaivedProviderRefused() > 0 {
 		return exitLintFindings
 	}
 	return exitOK
+}
+
+func runEvalWaive(argv []string, opts options, stdout, stderr io.Writer) int {
+	f := newSkillFlags(evalWaiveAction)
+	var plan, trial, caseID, skill, reason, by string
+	f.fs.StringVar(&plan, "plan", "", "the plan or suite directory")
+	f.fs.StringVar(&trial, "trial", "", "the provider-refused trial id to waive")
+	f.fs.StringVar(&caseID, "case", "", "waive all provider-refused trials of this case id")
+	f.fs.StringVar(&skill, "skill", "", "suite mode: the skill name (required with --case)")
+	f.fs.StringVar(&reason, "reason", "", "human reason for waiving the provider-refused trial(s)")
+	f.fs.StringVar(&by, "by", "", "human operator recording the waiver (default: current OS user)")
+	if code, ok := evalParse(f, argv, []requiredFlag{{"plan", &plan}, {"reason", &reason}}, stdout, stderr); !ok {
+		return code
+	}
+	if os.Getenv(worker.EnvRun) != "" {
+		scrubbedPrintf(stderr, "%s: skill eval waive: refused: $%s is set; only a human operator outside a worker pane may waive a provider-refused trial\n", config.Program, worker.EnvRun)
+		return exitUsage
+	}
+	if strings.TrimSpace(by) == "" {
+		by = currentOperatorName()
+		if by == "" {
+			scrubbedPrintf(stderr, "%s: skill eval waive: cannot determine current OS user; pass --by <name>\n", config.Program)
+			return exitUsage
+		}
+	}
+	isSuite, err := skilleval.IsSuite(plan)
+	if err != nil {
+		return admissionError(stderr, err)
+	}
+	wo := skilleval.WaiveOptions{
+		Trial:  trial,
+		Case:   caseID,
+		Skill:  skill,
+		Reason: reason,
+		Actor:  by,
+	}
+	var res skilleval.WaiveResult
+	if isSuite {
+		res, err = skilleval.WaiveSuite(plan, wo)
+	} else {
+		res, err = skilleval.Waive(plan, wo)
+	}
+	if err != nil {
+		return admissionError(stderr, err)
+	}
+	if !evalEmit(f.json(opts), res, res.Text(), stdout, stderr) {
+		return exitError
+	}
+	return exitOK
+}
+
+// currentOperatorName returns the current OS username for default --by attribution.
+func currentOperatorName() string {
+	if u, err := user.Current(); err == nil {
+		if name := strings.TrimSpace(u.Username); name != "" {
+			return name
+		}
+	}
+	return strings.TrimSpace(os.Getenv("USER"))
 }
 
 func runEvalCalibrate(argv []string, opts options, stdout, stderr io.Writer) int {

@@ -90,7 +90,11 @@ func Judge(ctx context.Context, r Runner, model string, timeout time.Duration, r
 	j.Usage = &usage
 	switch {
 	case out.Status != StatusOK:
-		j.Error = "judge run " + out.Status + ": " + out.InvalidReason
+		reason := out.InvalidReason
+		if reason == "" {
+			reason = out.RefusalReason
+		}
+		j.Error = "judge run " + out.Status + ": " + reason
 		return j
 	}
 	reply, err := parseJudgeReply(out.FinalText, req.Rubric)
