@@ -251,34 +251,41 @@ func runAnswerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		return questionError(stderr, err)
 	}
 	st := store.New(cfg, questionClock)
-	if isSupervisorRuntime() {
-		q, err := resolveSupervisorAnswerQuestion(st, runID, values.questionID)
-		if err != nil {
-			return questionError(stderr, err)
-		}
-		if q.AdminOnly {
-			return questionError(stderr, fmt.Errorf("%s/%s: answering an admin-only question needs an admin", runID, q.ID))
-		}
-		actor := cmp.Or(supervisorDeclaredActor(stderr, true, ""), events.RoleSupervisor)
-		if err := worker.AnswerBy(st.JournalPath(runID), runID, q.ID, values.answer.value, events.ActorHuman, actor, events.RoleSupervisor, questionClock); err != nil {
-			return questionError(stderr, err)
-		}
-		if _, err := fmt.Fprintf(stdout, "answered %s/%s\n", runID, q.ID); err != nil {
-			return exitUsage
-		}
-		return exitOK
-	}
-	questionID, err := answerQuestionID(st, runID, values.questionID)
+	questionID, err := submitQuestionAnswer(st, runID, values.questionID, values.answer.value, stderr)
 	if err != nil {
-		return questionError(stderr, err)
-	}
-	if err := worker.Answer(st.JournalPath(runID), runID, questionID, values.answer.value, events.ActorHuman, questionClock); err != nil {
 		return questionError(stderr, err)
 	}
 	if _, err := fmt.Fprintf(stdout, "answered %s/%s\n", runID, questionID); err != nil {
 		return exitUsage
 	}
 	return exitOK
+}
+
+// submitQuestionAnswer records an answer to a pending question, enforcing the
+// supervisor admin-only gate and role attribution whenever LOTAN_SUPERVISOR_RUNTIME=1.
+func submitQuestionAnswer(st *store.Store, runID, explicitQID, answer string, stderr io.Writer) (string, error) {
+	if isSupervisorRuntime() {
+		q, err := resolveSupervisorAnswerQuestion(st, runID, explicitQID)
+		if err != nil {
+			return "", err
+		}
+		if q.AdminOnly {
+			return "", fmt.Errorf("%s/%s: answering an admin-only question needs an admin", runID, q.ID)
+		}
+		actor := cmp.Or(supervisorDeclaredActor(stderr, true, ""), events.RoleSupervisor)
+		if err := worker.AnswerBy(st.JournalPath(runID), runID, q.ID, answer, events.ActorHuman, actor, events.RoleSupervisor, questionClock); err != nil {
+			return "", err
+		}
+		return q.ID, nil
+	}
+	questionID, err := answerQuestionID(st, runID, explicitQID)
+	if err != nil {
+		return "", err
+	}
+	if err := worker.Answer(st.JournalPath(runID), runID, questionID, answer, events.ActorHuman, questionClock); err != nil {
+		return "", err
+	}
+	return questionID, nil
 }
 
 func parseAnswerFlags(argv []string, stdout, stderr io.Writer) (answerFlags, int, bool) {

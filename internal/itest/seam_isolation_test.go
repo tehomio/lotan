@@ -1266,16 +1266,19 @@ func isoFrontmatterKey(fm, key string) string {
 // the qa-breaker review persona for every harness with its shell kept and its
 // edit, write and spawn tools masked: Pi through `lotan init` (excludeTools
 // without bash) and Agy (run_command granted by the review_shell allowlist
-// while write_to_file, replace_file_content and invoke_subagent stay masked,
-// and every other reviewer stays shell-less), Claude and Codex through
-// a consumer `lotan init` with [worker] harness set to each, rendered into
-// ~/.lotan/repos/<hash>/rendered/ and never the checkout. personaaudit
-// refuses run_command on a reviewer outside review_shell, the tier floor
-// refuses qa-breaker below capable, the installed payload carries no skill
-// evals/, and the lifecycle [qa] table is resolved as data with layer
-// sources, never executed, and refused when a path escapes the repository.
+// while write_file, edit_file, write_to_file, replace_file_content and
+// invoke_subagent stay masked, and every other reviewer stays shell-less),
+// Claude and Codex through a consumer `lotan init` with [worker] harness set
+// to each, rendered into ~/.lotan/repos/<hash>/rendered/ and never the
+// checkout. personaaudit refuses run_command on a reviewer outside
+// review_shell, the tier floor refuses qa-breaker below capable, the installed
+// payload carries no skill evals/, and the lifecycle [qa] table is resolved as
+// data with layer sources, never executed, and refused when a path escapes the
+// repository.
 func TestITIsoQABreakerHarnessIsolationAndQAPolicy(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=agy-full-orchestration
+	// itaudit:drift-reviewed=lotan-3ou1
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-ISO-07",
 		Boundary: "isolation",
@@ -1313,7 +1316,7 @@ func TestITIsoQABreakerHarnessIsolationAndQAPolicy(t *testing.T) {
 	if !strings.Contains(qa, "run_command") {
 		t.Errorf("Agy qa-breaker tools = %s, want run_command from review_shell", qa)
 	}
-	for _, mutating := range []string{"write_to_file", "replace_file_content", "invoke_subagent"} {
+	for _, mutating := range []string{"write_file", "edit_file", "write_to_file", "replace_file_content", "invoke_subagent"} {
 		if strings.Contains(qa, mutating) {
 			t.Errorf("Agy qa-breaker tools = %s grants %s", qa, mutating)
 		}
@@ -1340,7 +1343,7 @@ func TestITIsoQABreakerHarnessIsolationAndQAPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, tvPath, strings.Replace(string(tvBody), "find_by_name]", "find_by_name, run_command]", 1), 0o644)
+	writeFile(t, tvPath, strings.Replace(string(tvBody), "tools: [read_file]", "tools: [read_file, run_command]", 1), 0o644)
 	res := lotan(e.Repo, "persona", "audit", ".", "--json")
 	var audit struct {
 		Findings []struct {

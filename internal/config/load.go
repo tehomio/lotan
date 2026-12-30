@@ -27,6 +27,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -209,6 +210,7 @@ func loadLayers(layout Layout, layers []configLayer, repoRoot string, opts LoadO
 	orchestratorPersonaLayer, researchPersonaLayer := "", ""
 	selectionModeLayer := ""
 	var usageLayers usageKeyLayers
+	workerHarnessLayer, workerHarnessesLayer := "", ""
 	var supervisorSeen supervisorDefinedKeys
 	// policyInfo identifies the committed policy file by the descriptor its bytes were read from,
 	// so an environment or explicit layer that is an alias of it (a symlink or hardlink) is still
@@ -272,6 +274,12 @@ func loadLayers(layout Layout, layers []configLayer, repoRoot string, opts LoadO
 		if md.IsDefined("top_tier", "tier") {
 			cfg.TopTier.TierSet = true
 		}
+		if md.IsDefined("worker", "harness") {
+			workerHarnessLayer = path
+		}
+		if md.IsDefined("worker", "harnesses") {
+			workerHarnessesLayer = path
+		}
 		if md.IsDefined("usage", "mode") {
 			usageLayers.mode = path
 		}
@@ -292,6 +300,10 @@ func loadLayers(layout Layout, layers []configLayer, repoRoot string, opts LoadO
 		if err := requirePolicyUnchanged(policyPath, policyInfo); err != nil {
 			return Config{}, err
 		}
+	}
+
+	if err = reconcileWorkerHarnesses(&cfg.Worker, workerHarnessLayer, workerHarnessesLayer); err != nil {
+		return Config{}, err
 	}
 
 	if raw := os.Getenv(WorkerCmdEnv); raw != "" {
@@ -406,14 +418,18 @@ func processConfigLayer(cfg *Config, layer configLayer, read layerRead, policyIn
 		}
 	}
 	if md.IsDefined("worker", "harness") {
-		switch cfg.Worker.Harness {
-		case WorkerHarnessPi, WorkerHarnessClaude, WorkerHarnessCodex, WorkerHarnessGeneric:
-		case WorkerHarnessAgy:
-			_, _ = fmt.Fprintf(retiredKeyWarnings, "%s: warning: %s: [worker] harness = %q is ignored; scheduler orchestration uses %s\n", Program, path, WorkerHarnessAgy, WorkerHarnessPi)
-			cfg.Worker.Harness = WorkerHarnessPi
-		default:
-			return toml.MetaData{}, nil, false, errs.Configf("%s: [worker] harness must be %q, %q, %q or %q, not %q", path,
-				WorkerHarnessPi, WorkerHarnessClaude, WorkerHarnessCodex, WorkerHarnessGeneric, cfg.Worker.Harness)
+		if !slices.Contains(workerHarnessNames, cfg.Worker.Harness) {
+			return toml.MetaData{}, nil, false, errs.Configf("%s: [worker] harness must be %s, not %q", path, quotedList(workerHarnessNames), cfg.Worker.Harness)
+		}
+	}
+	if md.IsDefined("worker", "harnesses") {
+		if err := validateHarnessList(cfg.Worker.Harnesses, path); err != nil {
+			return toml.MetaData{}, nil, false, err
+		}
+	}
+	if md.IsDefined("antigravity", "claude_review_order") {
+		if err := validateClaudeReviewOrder(cfg.Antigravity.ClaudeReviewOrder, path); err != nil {
+			return toml.MetaData{}, nil, false, err
 		}
 	}
 	if family := cfg.Antigravity.DefaultFamily; md.IsDefined("antigravity", "default_family") && family != "gemini" && family != "claude" {
@@ -961,6 +977,9 @@ func validate(cfg Config, unknown []unknownKey, repoRoot, orchestratorPersonaLay
 	if err = refuseUnknown("worker"); err != nil {
 		return Config{}, err
 	}
+	if err = validateWorkerHarnesses(cfg.Worker); err != nil {
+		return Config{}, err
+	}
 	if err = validateLimits(cfg.Worker.Limits); err != nil {
 		return Config{}, err
 	}
@@ -1036,11 +1055,15 @@ func validate(cfg Config, unknown []unknownKey, repoRoot, orchestratorPersonaLay
 	if err = refuseUnknown("usage"); err != nil {
 		return Config{}, err
 	}
-	if cfg.Usage, err = validateUsage(cfg.Usage, repoRoot, usageLayers); err != nil {
+	if cfg.Usage, err = validateUsage(cfg.Usage, cfg.Worker.HarnessList(), repoRoot, usageLayers); err != nil {
 		return Config{}, err
 	}
 	if err = validateAPIBudget(cfg.Usage.APIBudget); err != nil {
 		return Config{}, err
+	}
+	if cfg.Worker.HasHarness(WorkerHarnessAgy) && cfg.Usage.APIBudget.HasCaps() {
+		return Config{}, errs.Configf("usage.api_budget sets a spend cap, but worker.harnesses lists %q: agy is billed through the Antigravity subscription and cannot be metered, so a hard budget cannot be enforced; "+
+			"remove the usage.api_budget caps or remove %q from worker.harnesses", WorkerHarnessAgy, WorkerHarnessAgy)
 	}
 	if err = refuseUnknown("update"); err != nil {
 		return Config{}, err

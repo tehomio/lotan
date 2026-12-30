@@ -18,8 +18,7 @@
 // the synthetic "Operation aborted" result (agent-loop.js:430-437, :497-501, :519-523), which the
 // text check identifies even if a later reader saw no signal. Reading ctx.signal can throw on a
 // stale context (runner.js:488-491 assertActive); that counts as "no signal".
-import { SpanStatusCode, type Attributes, type Context, type Span, type Tracer } from "@opentelemetry/api";
-import { SeverityNumber } from "@opentelemetry/api-logs";
+import { SeverityNumber, SpanStatusCode, type Attributes, type Context, type Span, type Tracer } from "@opentelemetry/api";
 import type { HarnessContext } from "./adapter.ts";
 import * as A from "./attrs.ts";
 import { spanContextOf } from "./otel.ts";

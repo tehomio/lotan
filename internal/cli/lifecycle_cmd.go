@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"math"
+	"syscall"
 
 	"github.com/spf13/pflag"
 
@@ -15,6 +18,7 @@ import (
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/term"
 	"github.com/tehomio/lotan/internal/terminate"
+	"github.com/tehomio/lotan/internal/worker"
 	"github.com/tehomio/lotan/internal/worktrees"
 	"github.com/tehomio/lotan/internal/zellij"
 )
@@ -108,6 +112,9 @@ func (c briefContext) execute(runFlag, text string) int {
 	if err != nil {
 		return lifecycleError(c.stderr, err.Error())
 	}
+	if handled, code := c.tryBriefACP(st, runID, run, text); handled {
+		return code
+	}
 	if code := c.validateRun(runID, run); code != exitOK {
 		return code
 	}
@@ -144,6 +151,60 @@ func (c briefContext) execute(runFlag, text string) int {
 		return exitUsage
 	}
 	return exitOK
+}
+
+// tryBriefACP delivers text via run-dir steering IPC when runID is an active,
+// started, non-exited run with a live worker-acp.json marker matching the run's
+// spawn token, bypassing multiplexer WriteChars entirely. Returns handled=false
+// when the run is not an active live ACP worker so the caller falls back to
+// validateRun and the multiplexer pane path.
+func (c briefContext) tryBriefACP(st *store.Store, runID string, run model.RunState, text string) (bool, int) {
+	if !run.Active() || !run.WorkerStarted || run.WorkerExited() {
+		return false, exitOK
+	}
+	runDir := c.cfg.RunDir(runID)
+	if !hasLiveACPWorker(runDir, run.SpawnToken) {
+		return false, exitOK
+	}
+	msg, err := worker.WriteSteerFile(runDir, "brief", text)
+	if err != nil {
+		return true, lifecycleError(c.stderr, err.Error())
+	}
+	if _, err := st.Record(runID, events.RunBriefed, map[string]any{"text": text, "fingerprint": ""}, events.ActorScheduler); err != nil {
+		return true, lifecycleError(c.stderr, err.Error())
+	}
+	if _, err := fmt.Fprintf(c.stdout, "%s: briefed ACP worker (steer %s)\n", runID, msg.ID); err != nil {
+		return true, exitUsage
+	}
+	return true, exitOK
+}
+
+// hasLiveACPWorker reports whether runDir holds a valid worker-acp.json whose
+// spawn token matches spawnToken (when non-empty) and whose recorded PID is
+// alive in the caller's PID namespace.
+func hasLiveACPWorker(runDir, spawnToken string) bool {
+	marker, err := worker.ReadACPMarker(runDir)
+	if err != nil {
+		return false
+	}
+	if spawnToken != "" && marker.Spawn != spawnToken {
+		return false
+	}
+	return pidAlive(marker.PID)
+}
+
+// pidAlive reports whether pid exists in the caller's pid namespace.
+func pidAlive(pid int) bool {
+	if pid <= 1 || pid > math.MaxInt32 {
+		return false
+	}
+	proc, err := lifecycleOpenProcess(pid)
+	if err != nil {
+		return !errors.Is(err, syscall.ESRCH)
+	}
+	defer func() { _ = proc.Close() }()
+	err = proc.Signal(0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 // workerPaneIn finds paneID in snapshot and reports whether it is a worker pane: a worker candidate in

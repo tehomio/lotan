@@ -24,7 +24,7 @@ import (
 	"github.com/tehomio/lotan/internal/tiers"
 )
 
-// HarnessKind names a harness: "pi", "claude", "codex" or "generic".
+// HarnessKind names a harness: "pi", "claude", "codex", "agy" or "generic".
 type HarnessKind string
 
 // The harness kinds, equal to the [worker] harness values.
@@ -32,6 +32,7 @@ const (
 	KindPi      HarnessKind = config.WorkerHarnessPi
 	KindClaude  HarnessKind = config.WorkerHarnessClaude
 	KindCodex   HarnessKind = config.WorkerHarnessCodex
+	KindAgy     HarnessKind = config.WorkerHarnessAgy
 	KindGeneric HarnessKind = config.WorkerHarnessGeneric
 )
 
@@ -72,12 +73,13 @@ type Adapter interface {
 	ParseUsage(runDir string) (map[string]any, error)
 }
 
-// For returns the Adapter of the [worker] harness kind. "" and the retired
-// "agy" are pi.
+// For returns the Adapter of the [worker] harness kind. "" is pi.
 func For(kind string) (Adapter, error) {
 	switch kind {
-	case "", config.WorkerHarnessPi, config.WorkerHarnessAgy:
+	case "", config.WorkerHarnessPi:
 		return piAdapter{}, nil
+	case config.WorkerHarnessAgy:
+		return agyAdapter{}, nil
 	case config.WorkerHarnessClaude:
 		return claudeAdapter{}, nil
 	case config.WorkerHarnessCodex:
@@ -90,11 +92,14 @@ func For(kind string) (Adapter, error) {
 
 // LaunchEnv is the extra environment kind's adapter gives a pane routed to
 // lc.ProviderConfig, without building an argv: what `shachar worker` exports
-// to the agent.
+// to the agent. agy's is env-only: it needs no command template.
 func LaunchEnv(kind string, lc LaunchContext) (map[string]string, error) {
 	a, err := For(kind)
 	if err != nil {
 		return nil, err
+	}
+	if a.Kind() == KindAgy {
+		return agyEnv(lc), nil
 	}
 	_, env, err := a.BuildLaunch([]string{string(a.Kind())}, lc)
 	return env, err

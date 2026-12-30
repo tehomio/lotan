@@ -252,6 +252,7 @@ func (s *Scheduler) releaseDeadWorker(
 	); err != nil {
 		return err
 	}
+	s.recordFleetRelease(run.RunID, run.BeadID, run.WorkerHarness, run.Provider, releaseReasonDeadWorker, reason)
 	// Before the archive, exactly as in reap: a released run is one of the
 	// more interesting shapes in the log, and it is the shape that
 	// disappears if the session is finished after the journal has moved.

@@ -32,31 +32,42 @@ const StatusMissing = evalcore.StatusMissing
 
 // ScoreReport is Score's result (schema lotan.skill.eval.score/v1).
 type ScoreReport struct {
-	Schema  string               `json:"schema"`
-	Kind    string               `json:"kind"`
-	Skill   string               `json:"skill"`
-	Verdict string               `json:"verdict"`
-	Reason  string               `json:"reason"`
-	Trials  int                  `json:"trials"`
-	Invalid int                  `json:"invalid"`
-	Missing int                  `json:"missing"`
-	Arms    map[string]*ArmStats `json:"arms"`
-	Lift    Lift                 `json:"lift"`
-	Digests map[string]string    `json:"digests"`
-	Results []TrialResult        `json:"results"`
-	Catalog []string             `json:"catalog"`
-	Repeats int                  `json:"repeats"`
-	Rubrics map[string]string    `json:"rubric_digests"`
+	Schema          string               `json:"schema"`
+	Kind            string               `json:"kind"`
+	Skill           string               `json:"skill"`
+	Verdict         string               `json:"verdict"`
+	Reason          string               `json:"reason"`
+	Trials          int                  `json:"trials"`
+	Invalid         int                  `json:"invalid"`
+	Missing         int                  `json:"missing"`
+	ProviderRefused int                  `json:"provider_refused"`
+	Waived          int                  `json:"waived"`
+	Arms            map[string]*ArmStats `json:"arms"`
+	Lift            Lift                 `json:"lift"`
+	Digests         map[string]string    `json:"digests"`
+	Results         []TrialResult        `json:"results"`
+	Catalog         []string             `json:"catalog"`
+	Repeats         int                  `json:"repeats"`
+	Rubrics         map[string]string    `json:"rubric_digests"`
+}
+
+// UnwaivedProviderRefused returns the number of provider-refused trials that
+// do not carry a verified waiver.
+func (r ScoreReport) UnwaivedProviderRefused() int {
+	return r.ProviderRefused - r.Waived
 }
 
 // TrialResult is one trial's blind grade, joined with its arm.
 type TrialResult struct {
-	Trial  string `json:"trial"`
-	Case   string `json:"case"`
-	Mode   string `json:"mode"`
-	Arm    string `json:"arm"`
-	Pair   int    `json:"pair"`
-	Status string `json:"status"`
+	Trial         string       `json:"trial"`
+	Case          string       `json:"case"`
+	Mode          string       `json:"mode"`
+	Arm           string       `json:"arm"`
+	Pair          int          `json:"pair"`
+	Status        string       `json:"status"`
+	RefusalReason string       `json:"refusal_reason,omitempty"`
+	Waived        bool         `json:"waived,omitempty"`
+	Waiver        *TrialWaiver `json:"waiver,omitempty"`
 	// Quality is task-comparable: outcome, style and the process
 	// assertions other than skill_read, identical for every arm.
 	Quality    bool `json:"quality_pass"`
@@ -167,6 +178,11 @@ func Score(planDir string) (ScoreReport, error) {
 			rep.Missing++
 		case StatusInvalid:
 			rep.Invalid++
+		case StatusProviderRefused:
+			rep.ProviderRefused++
+			if r.Waived {
+				rep.Waived++
+			}
 		}
 	}
 	rep.Results, rep.Trials = results, len(results)
@@ -176,15 +192,37 @@ func Score(planDir string) (ScoreReport, error) {
 	return rep, nil
 }
 
-// gradeBlind grades every trial from plan.json, records and judgments only.
+// gradeBlind grades every trial from plan.json, records, judgments, run.json
+// and waivers only.
 func gradeBlind(planDir string, plan *Plan) ([]TrialResult, error) {
+	waivers, err := loadWaivers(planDir, plan)
+	if err != nil {
+		return nil, err
+	}
+	manifest, err := readRunManifest(planDir, plan)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		manifest = nil
+	}
+	if manifest == nil && len(waivers) > 0 {
+		return nil, refusef("waivers require a valid run manifest")
+	}
 	out := make([]TrialResult, 0, len(plan.Trials))
 	for _, t := range plan.Trials {
 		c, _ := plan.caseByID(t.Case)
 		r := TrialResult{Trial: t.ID, Case: c.ID, Mode: c.Mode, Pair: t.Pair, Status: StatusOK, Failures: []Failure{}}
+		w, hasWaiver := waivers[t.ID]
 		rec, err := readRecord(planDir, t.ID)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
+			if hasWaiver {
+				return nil, refusef("waiver %s: record is missing", t.ID)
+			}
+			if manifest != nil && manifest.Files["records/"+t.ID+".json"] != "" {
+				return nil, refusef("record %s: missing from disk but present in run manifest", t.ID)
+			}
 			r.Status = StatusMissing
 			out = append(out, r)
 			continue
@@ -193,7 +231,39 @@ func gradeBlind(planDir string, plan *Plan) ([]TrialResult, error) {
 		case rec.Trial != t.ID || rec.Case != c.ID || rec.CaseDigest != plan.CaseDigests[c.ID]:
 			return nil, refusef("record %s does not match the frozen case %s", t.ID, c.ID)
 		}
+		var recSum string
+		if manifest != nil {
+			recSum, err = verifyRecordAgainstManifest(planDir, manifest, t.ID)
+			if err != nil {
+				return nil, err
+			}
+		}
 		r.record, r.SkillRead = &rec, rec.SkillRead
+		if hasWaiver {
+			if rec.Status != StatusProviderRefused {
+				return nil, refusef("waiver %s: trial status is %q, not %q", t.ID, rec.Status, StatusProviderRefused)
+			}
+			if recSum != w.RecordSHA256 {
+				return nil, refusef("waiver %s: record digest does not match waiver", t.ID)
+			}
+			r.Status = StatusProviderRefused
+			r.RefusalReason = rec.RefusalReason
+			r.Waived = true
+			r.Waiver = &TrialWaiver{
+				Reason:       w.Reason,
+				Actor:        w.Actor,
+				WaivedAt:     w.WaivedAt,
+				RecordSHA256: w.RecordSHA256,
+			}
+			out = append(out, r)
+			continue
+		}
+		if rec.Status == StatusProviderRefused {
+			r.Status = StatusProviderRefused
+			r.RefusalReason = rec.RefusalReason
+			out = append(out, r)
+			continue
+		}
 		if rec.Status != StatusOK {
 			r.Status = StatusInvalid
 			out = append(out, r)
@@ -382,12 +452,13 @@ func modeMetric(kind string, m *ModeStats) float64 {
 func lift(rep *ScoreReport) Lift {
 	cn, bn := arms(rep.Kind)
 	c, b := rep.Arms[cn], rep.Arms[bn]
-	l := Lift{Candidate: cn, Baseline: bn, DeltaPassRate: map[string]float64{},
-		DeltaQualityPassRate: c.QualityPassRate - b.QualityPassRate,
-		DeltaTokens:          c.Efficiency.MeanTokens - b.Efficiency.MeanTokens,
-		DeltaTurns:           c.Efficiency.MeanTurns - b.Efficiency.MeanTurns,
-		DeltaWallMS:          c.Efficiency.MeanWallMS - b.Efficiency.MeanWallMS,
-		DeltaEfficiency:      c.Efficiency.PassRate - b.Efficiency.PassRate,
+	l := Lift{Candidate: cn, Baseline: bn, DeltaPassRate: map[string]float64{}}
+	if c.Valid > 0 && b.Valid > 0 {
+		l.DeltaQualityPassRate = c.QualityPassRate - b.QualityPassRate
+		l.DeltaTokens = c.Efficiency.MeanTokens - b.Efficiency.MeanTokens
+		l.DeltaTurns = c.Efficiency.MeanTurns - b.Efficiency.MeanTurns
+		l.DeltaWallMS = c.Efficiency.MeanWallMS - b.Efficiency.MeanWallMS
+		l.DeltaEfficiency = c.Efficiency.PassRate - b.Efficiency.PassRate
 	}
 	if c.Efficiency.CacheHitRatio != nil && b.Efficiency.CacheHitRatio != nil {
 		v := *c.Efficiency.CacheHitRatio - *b.Efficiency.CacheHitRatio
@@ -437,7 +508,8 @@ func lift(rep *ScoreReport) Lift {
 // ActivationThreshold.
 func verdict(rep *ScoreReport) (string, string) {
 	l := rep.Lift
-	in := evalcore.VerdictInput{Incomplete: rep.Invalid + rep.Missing, Paired: rep.Kind == KindAB, Subject: "skill",
+	in := evalcore.VerdictInput{Incomplete: rep.Invalid + rep.Missing, UnwaivedRefusals: rep.UnwaivedProviderRefused(),
+		Paired: rep.Kind == KindAB, Subject: "skill",
 		DeltaQuality: l.DeltaQualityPassRate, DeltaTokens: l.DeltaTokens, DeltaTurns: l.DeltaTurns,
 		KeepNote: " and activation holding"}
 	modes := make([]string, 0, len(l.DeltaPassRate))
@@ -471,7 +543,11 @@ func verdict(rep *ScoreReport) (string, string) {
 // Text renders the report for a terminal.
 func (r ScoreReport) Text() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s plan for %s: %d trials, %d invalid, %d missing\n", r.Kind, r.Skill, r.Trials, r.Invalid, r.Missing)
+	fmt.Fprintf(&b, "%s plan for %s: %d trials, %d invalid, %d missing", r.Kind, r.Skill, r.Trials, r.Invalid, r.Missing)
+	if r.ProviderRefused > 0 {
+		fmt.Fprintf(&b, ", %d provider-refused (%d waived)", r.ProviderRefused, r.Waived)
+	}
+	b.WriteByte('\n')
 	names := make([]string, 0, len(r.Arms))
 	for n := range r.Arms {
 		names = append(names, n)

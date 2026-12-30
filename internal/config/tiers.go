@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/tiers"
 )
 
@@ -85,9 +86,41 @@ func validateTierRefs(cfg Config, opts tiers.LoadOptions, authKeysLayer string) 
 	}
 	providers := l.Providers()
 	for _, p := range cfg.Usage.AuthKeys {
+		if family, ok := agyProviderFamily(p); ok {
+			if err := validateAgyFamily(l, p, family, authKeysLayer); err != nil {
+				return err
+			}
+			continue
+		}
 		if !slices.Contains(providers, p) {
 			return errs.Configf("%s: usage.auth_keys provider %q is bound by no tier in the tier ladder", layerLabel(authKeysLayer), p)
 		}
+	}
+	return nil
+}
+
+// agyProviderFamily is the agy-tiers.toml family an agy provider serves.
+func agyProviderFamily(provider string) (string, bool) {
+	switch provider {
+	case events.ProviderAgyGemini:
+		return "gemini", true
+	case events.ProviderAgyClaude:
+		return "claude", true
+	}
+	return "", false
+}
+
+// validateAgyFamily refuses an agy provider whose family the layered
+// agy-tiers.toml ladder does not define (or when that ladder is invalid).
+func validateAgyFamily(l *tiers.Ladder, provider, family, authKeysLayer string) error {
+	if err := l.ValidateAgy(); err != nil {
+		if errors.Is(err, errs.ErrConfig) {
+			return err
+		}
+		return errs.Configf("%v", err)
+	}
+	if !slices.Contains(l.AgyFamilies(), family) {
+		return errs.Configf("%s: usage.auth_keys provider %q needs the %q family, which no layer of agy-tiers.toml defines", layerLabel(authKeysLayer), provider, family)
 	}
 	return nil
 }

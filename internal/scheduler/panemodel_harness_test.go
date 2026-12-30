@@ -218,6 +218,7 @@ func bedrockLadder() string {
 // ladder that binds only bedrock starts there — run.spawned carries provider
 // bedrock with the bedrock model and effort, and the argv carries that model.
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Multi-harness worker execution
+// @spec-drift-reviewed: lotan-3ou1
 func TestPaneModelHarnessStartsOnTheLadderDefaultProvider(t *testing.T) {
 	w := harnessWorld(t, config.WorkerHarnessClaude, []string{"claude", "--model", "{model}", "--effort", "{effort}", "/build {bead}"}, bedrockLadder())
 	w.tickOne()

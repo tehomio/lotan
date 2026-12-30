@@ -243,3 +243,15 @@ func TestWorkerIdentityDescribesTheRepositoryToTheHub(t *testing.T) {
 		})
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
+func TestWorkerIdentityAdvertisesEveryConfiguredHarness(t *testing.T) {
+	local := "[worker]\nharnesses = [\"agy\", \"pi\"]\n" +
+		"[worker.profiles.agy]\ncommand = [\"agy\", \"acp\"]\n[worker.profiles.pi]\ncommand = [\"pi\"]\n"
+	cfg := workerIdentityRepo(t, "", local, "", "", "", "")
+	req := &hubpb.RegisterRequest{}
+	workerIdentity(req, cfg, serverFor(cfg))
+	if got := req.GetCapabilities().GetHarnesses(); !slices.Equal(got, []string{"agy", "pi"}) {
+		t.Errorf("harnesses = %v, want [agy pi]", got)
+	}
+}

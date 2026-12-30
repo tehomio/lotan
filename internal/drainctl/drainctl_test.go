@@ -48,15 +48,15 @@ func TestMain(m *testing.M) {
 		} else {
 			signal.Ignore(syscall.SIGTERM)
 		}
+		if space, set := os.LookupEnv(herdrcore.EnvSpace); set {
+			_, _ = os.Stdout.WriteString(herdrcore.EnvSpace + "=" + space + "\n")
+		}
 		el, err := election.New(os.Getenv(fakeStateEnv))
 		if err != nil {
 			os.Exit(4)
 		}
 		if ok, err := el.TryAcquire(); err != nil || !ok {
 			os.Exit(5)
-		}
-		if space, set := os.LookupEnv(herdrcore.EnvSpace); set {
-			_, _ = os.Stdout.WriteString(herdrcore.EnvSpace + "=" + space + "\n")
 		}
 		<-ch            // blocks forever in ignore-term mode
 		syscall.Exit(0) // os.Exit can hang under -race with the signal goroutine running

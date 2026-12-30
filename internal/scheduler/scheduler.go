@@ -114,6 +114,16 @@
 //     activity and holds the pane (paneactivity.go). After the stall and
 //     wedge checks, BEFORE the
 //     snapshot re-read so phases 9 and 10 see the pane it released;
+//   - 8.6. worker health — a live run whose wrapper process is gone without
+//     ever reporting an exit (crashed), or whose ACP worker heartbeat has not
+//     advanced for stall.grace_seconds with no other sign of life
+//     (unresponsive), has its pane ended and is journalled run.respawned (by
+//     watchdog) so revive replaces it with a fresh spawn token; a bounded
+//     number of times, then — or at a merge or deploy step, with revive off,
+//     or when its pane cannot be ended — run.exhausted (reason
+//     worker-watchdog) and park takes it to a person. Never judges a worker
+//     that reported its exit (phases 9 and 10). After 8.5, before the
+//     snapshot re-read (workerhealth.go);
 //   - 9. dead workers — release a run whose worker exited while zellij
 //     kept its pane on screen, and block its bead once that has happened
 //     too often. Every side of its position is load-bearing: AFTER

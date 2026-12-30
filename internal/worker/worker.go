@@ -134,6 +134,17 @@ const FlagSpawnBudget = "spawn-budget"
 // like FlagSpawnBudget.
 const FlagTargetBranch = "target-branch"
 
+// FlagHarness is the `worker` subcommand flag (without its leading "--")
+// naming the listed [worker] harnesses entry the pane runs (Options.Harness).
+// The scheduler emits it with the harness harness.Select chose for the pane's
+// provider when [worker] harnesses lists more than one.
+const FlagHarness = "harness"
+
+// FlagOneshot is the `worker` subcommand flag (without its leading "--")
+// asking for Options.Oneshot: one ACP session with no run journal, as the
+// main-sync pane launches on agy.
+const FlagOneshot = "oneshot"
+
 // FlagExternalRef is the `worker` subcommand flag (without its leading "--")
 // carrying the bead's external tracker reference, exported to the agent as
 // EnvExternalRef. Shared by the scheduler's argv and the subcommand's flag set
@@ -414,6 +425,22 @@ type Options struct {
 	// --close-on-exit, so a wrapper that returned early would take the pane
 	// with it.
 	Linger bool
+	// Harness is the listed harness this pane runs (the worker subcommand's
+	// --harness, else [worker] harness). config.WorkerHarnessAgy drives the
+	// agent over ACP (see runACPPane) instead of exec'ing it on the pane's
+	// terminal; any other value, "" included, execs Argv as before.
+	Harness string
+	// Oneshot runs one ACP session (Harness must be agy) with no journal, no
+	// run directory, no sandbox and no limits — the main-sync pane, which
+	// has no bead run and used to run its agent bare. See runOneshot.
+	Oneshot bool
+	// NewACPSession builds a fresh ACPSession for each attempt of an ACP
+	// pane. nil fails the pane closed (exit 127).
+	NewACPSession ACPSessionFactory
+	// acpRetry overrides the ACP retry policy; nil is DefaultRetryPolicy.
+	// Unexported: a seam for this package's own tests.
+	acpRetry *RetryPolicy
+
 	// stdin, stdout and stderr are the child's streams. UNEXPORTED, for the
 	// same reason afterStart below is: they are a seam for this package's
 	// own tests, not part of the API.
@@ -473,6 +500,9 @@ type Options struct {
 // escaping error would kill the wrapper and, with close_on_exit, the pane and
 // the agent still running inside it).
 func Run(opts Options) int {
+	if opts.Oneshot {
+		return runOneshot(opts)
+	}
 	clock := opts.Clock
 	errw, childOut, childErr := childStdio(opts)
 
@@ -521,7 +551,24 @@ func Run(opts Options) int {
 	// STEP 5. The sandbox wraps the agent; the limits prefix wraps the sandbox.
 	// cleanup is idempotent: it runs as soon as the agent is gone (so a
 	// lingering wrapper holds no temp profile) and again on the way out.
-	wrapped, sbx, sbErr := wrapSandbox(opts, argv, env)
+	// An ACP pane wraps only the real `agy acp` subprocess argv: its model and
+	// prompt travel over ACP, not argv.
+	childArgv, acpSpec, acpErr := acpChildArgv(opts, argv)
+	if acpErr != nil {
+		appendEvent(errw, opts.RunID, opts.JournalFile, events.WorkerFailed, map[string]any{
+			"error": fmt.Sprintf("could not start %s acp: %v", opts.Harness, acpErr),
+			"spawn": opts.SpawnToken,
+		}, clock)
+		guard.Cleanup()
+		if opts.VaultTokenFile != "" {
+			_ = os.Remove(opts.VaultTokenFile)
+		}
+		if opts.Linger {
+			term.wait()
+		}
+		return exitCouldNotStart
+	}
+	wrapped, sbx, sbErr := wrapSandbox(opts, childArgv, env)
 	cleanup := func() {
 		wrapped.Cleanup()
 		guard.Cleanup()
@@ -552,6 +599,37 @@ func Run(opts Options) int {
 		}, clock)
 	}
 	launch := launchArgv(wrapped.Argv, plan)
+	if opts.acp() {
+		launch = appendAgySandboxDirFlags(launch, wrapped.EnvOverrides)
+		// An ACP pane: RunACPWithRetry drives the session (worker-acp.json,
+		// worker-heartbeat.json, worker-stream.jsonl, steer-*.json) and
+		// stops it on a terminating signal. There is no child pid here to
+		// read limits back for, so worker.limits is not journalled.
+		exitCode, acpErr := runACPPane(opts, acpSpec, launch, applyEnvDelta(env, wrapped.EnvOverrides, wrapped.EnvUnset),
+			childOut, errw, term.notify)
+		cleanup()
+		if exitCode == exitCouldNotStart && acpErr != nil {
+			// The agent never started: worker.failed carries why, as the
+			// exec branch's start failure does.
+			appendEvent(errw, opts.RunID, opts.JournalFile, events.WorkerFailed, map[string]any{
+				"error": fmt.Sprintf("could not start %s acp: %v", opts.Harness, acpErr),
+				"spawn": opts.SpawnToken,
+			}, clock)
+			if opts.Linger {
+				term.wait()
+			}
+			return exitCouldNotStart
+		}
+		foldUsage(errw, opts, clock)
+		appendLateEvent(errw, opts.RunID, opts.JournalFile, events.WorkerFinished, map[string]any{
+			"exit_code": exitCode,
+			"spawn":     opts.SpawnToken,
+		}, clock)
+		if opts.Linger {
+			term.wait()
+		}
+		return exitCode
+	}
 	cmd := exec.Command(launch[0], launch[1:]...) //nolint:gosec // the argv is the operator's own [worker] command
 	cmd.Env = applyEnvDelta(env, wrapped.EnvOverrides, wrapped.EnvUnset)
 	if wrapped.ProcessGroup {
@@ -672,13 +750,19 @@ func wrapSandbox(opts Options, argv, env []string) (sandbox.WrapResult, sandbox.
 		return bare, nil, err
 	}
 	spec := opts.SandboxSpec
+	if spec.Harness == "" {
+		spec.Harness = opts.Harness
+	}
 	if spec.WorktreeDir == "" {
 		if wd, err := os.Getwd(); err == nil {
 			spec.WorktreeDir = wd
 		}
 	}
-	if spec.StateRunDir == "" {
+	if spec.StateRunDir == "" && opts.JournalFile != "" {
 		spec.StateRunDir = filepath.Dir(filepath.Clean(opts.JournalFile))
+	}
+	if spec.Harness == config.WorkerHarnessAgy && spec.AgyAppDataDir == "" && spec.StateRunDir != "" && filepath.IsAbs(spec.StateRunDir) {
+		spec.AgyAppDataDir = filepath.Join(spec.StateRunDir, "agy-data")
 	}
 	if spec.SchedulerRunDir == "" && opts.StateDir != "" {
 		spec.SchedulerRunDir = filepath.Join(opts.StateDir, "runs", config.SchedulerRunID)
@@ -1098,6 +1182,10 @@ type terminating struct {
 	ch   chan os.Signal
 	stop chan struct{}
 	once sync.Once
+	// notify receives a copy of every terminating signal (dropped when its
+	// buffer is full): the ACP runner's stop channel, since an ACP pane has
+	// no published child to forward to.
+	notify chan os.Signal
 
 	mu       sync.Mutex
 	child    *os.Process
@@ -1112,9 +1200,10 @@ func installTerminating() *terminating {
 	t := &terminating{
 		// Buffered: signal.Notify never blocks, so an unbuffered channel with
 		// the goroutine mid-forward would drop the second of two signals.
-		ch:   make(chan os.Signal, 4),
-		stop: make(chan struct{}),
-		done: make(chan struct{}),
+		ch:     make(chan os.Signal, 4),
+		stop:   make(chan struct{}),
+		done:   make(chan struct{}),
+		notify: make(chan os.Signal, 4),
 	}
 	signal.Notify(t.ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
@@ -1132,6 +1221,10 @@ func installTerminating() *terminating {
 			pgid := t.pgid
 			t.mu.Unlock()
 			t.once.Do(func() { close(t.stop) })
+			select {
+			case t.notify <- sig:
+			default:
+			}
 			if child != nil {
 				signalChild(child, pgid, sig)
 			}

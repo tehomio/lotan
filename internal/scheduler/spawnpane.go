@@ -185,7 +185,9 @@ func (s *Scheduler) spawnPaneWithAcceptance(
 	if run != nil {
 		targetBranch, gate, externalRef, baseRef = run.TargetBranch, run.TerminalGate, run.ExternalRef, run.BaseRef
 	}
-	route := launchRoute{provider: pm.launchProvider(), persona: pm.Persona, externalRef: externalRef, vault: vault}
+	route := launchRoute{
+		provider: pm.launchProvider(), persona: pm.Persona, externalRef: externalRef, vault: vault, harness: pm.Harness,
+	}
 	if workflow == events.WorkflowAcceptance {
 		route.workflow = events.WorkflowAcceptance
 		route.acceptanceOutput = acceptanceReportPath(s.Config, beadID)
@@ -321,6 +323,9 @@ func (s *Scheduler) workerArgvFor(
 // reference ({external_ref}, --external-ref) and, for a hub lease, its Vault
 // access; the zero value is none of them.
 type launchRoute struct {
+	// harness is the listed harness the pane launches on ("" for [worker]
+	// harness): its profile command and adapter build the agent argv.
+	harness                                       string
 	provider, persona, externalRef                string
 	workflow, acceptanceHeadSHA, acceptanceOutput string
 	vault                                         *paneVault
@@ -332,7 +337,11 @@ func (s *Scheduler) workerArgvWith(
 	beadID, title, worktree, spawnToken string, linger bool, workflow, model, effort string, budgetSeconds int64,
 	targetBranch, gate string, route launchRoute,
 ) ([]string, error) {
-	command, grants, err := s.agentCommand(workflow, gate)
+	harnessName := route.harness
+	if harnessName == "" {
+		harnessName = s.Config.Worker.Harness
+	}
+	command, grants, err := s.agentCommand(workflow, gate, harnessName)
 	if err != nil {
 		return nil, err
 	}
@@ -345,7 +354,7 @@ func (s *Scheduler) workerArgvWith(
 		substitutions["base_branch"] = refresh.BranchOf(s.Config.Worktree.BaseRef)
 	}
 	substitutions["external_ref"] = route.externalRef
-	adapter, err := harness.For(s.Config.Worker.Harness)
+	adapter, err := harness.For(harnessName)
 	if err != nil {
 		return nil, errs.Configf("[worker] harness: %v", err)
 	}
@@ -393,6 +402,12 @@ func (s *Scheduler) wrapAgentArgv(
 	)
 	if linger {
 		argv = append(argv, "--linger")
+	}
+	// The selected harness rides on argv only when [worker] harnesses lists
+	// more than one: a single-harness fleet's wrapper defaults to it, and its
+	// argv stays byte-identical.
+	if route.harness != "" && len(s.Config.Worker.HarnessList()) > 1 {
+		argv = append(argv, "--"+worker.FlagHarness, route.harness)
 	}
 	if s.ReserveExtra > 0 {
 		argv = append(argv, "--reserve-extra", strconv.Itoa(s.ReserveExtra))
@@ -464,16 +479,20 @@ func (s *Scheduler) workerSubstitutions(
 //
 // gate is the run's recorded terminal gate, which picks the Build {grants}
 // sentence (see grantsFor); a Research run has no gate.
-func (s *Scheduler) agentCommand(workflow, gate string) ([]string, string, error) {
+//
+// harnessName is the listed harness the pane launches on: its
+// [worker.profiles.<name>] argv (the first harness's falls back to the
+// top-level keys, see config.Config.RequireWorkerCommandFor).
+func (s *Scheduler) agentCommand(workflow, gate, harnessName string) ([]string, string, error) {
 	if workflow == events.WorkflowResearch {
-		command, err := s.Config.RequireResearchCommand()
+		command, err := s.Config.RequireResearchCommandFor(harnessName)
 		return command, config.ResearchGrantsSentence, err
 	}
 	if workflow == events.WorkflowAcceptance {
-		command, err := s.Config.RequireAcceptanceCommand()
+		command, err := s.Config.RequireAcceptanceCommandFor(harnessName)
 		return command, config.AcceptanceGrantsSentence, err
 	}
-	command, err := s.Config.RequireWorkerCommand()
+	command, err := s.Config.RequireWorkerCommandFor(harnessName)
 	if err != nil {
 		return command, "", err
 	}

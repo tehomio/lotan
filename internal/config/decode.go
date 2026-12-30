@@ -62,6 +62,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -417,6 +418,8 @@ func decodeLayer(cfg *Config, md toml.MetaData, top map[string]toml.Primitive, p
 			err = decodeSupervisor(&cfg.Supervisor, md, p)
 		case "tracker":
 			err = decodeTracker(&cfg.Tracker, md, p, identityLayer)
+		case "worker":
+			err = decodeWorker(&cfg.Worker, md, p)
 		default:
 			err = md.PrimitiveDecode(p, d.dst)
 		}
@@ -429,6 +432,41 @@ func decodeLayer(cfg *Config, md toml.MetaData, top map[string]toml.Primitive, p
 		normalizeDrains(cfg)
 	}
 	return captureTelemetryAttributes(cfg, md, top, path, committed)
+}
+
+// decodeWorker decodes one layer's [worker] table into dst. The struct decoder
+// replaces a whole Profiles map entry with a zeroed struct, dropping the
+// fields a lower layer set, so the entries the layer names are decoded again
+// field by field over the earlier layer's value.
+func decodeWorker(dst *Worker, md toml.MetaData, p toml.Primitive) error {
+	earlier := maps.Clone(dst.Profiles)
+	if err := md.PrimitiveDecode(p, dst); err != nil {
+		return err
+	}
+	var top map[string]toml.Primitive
+	if err := md.PrimitiveDecode(p, &top); err != nil {
+		return err
+	}
+	pp, ok := top["profiles"]
+	if !ok {
+		return nil
+	}
+	var layer map[string]toml.Primitive
+	if err := md.PrimitiveDecode(pp, &layer); err != nil {
+		return err
+	}
+	for name, ep := range layer {
+		prof := earlier[name]
+		var fields map[string]toml.Primitive
+		if err := md.PrimitiveDecode(ep, &fields); err != nil {
+			return err
+		}
+		if err := decodeFields(md, fields, reflect.ValueOf(&prof).Elem()); err != nil {
+			return err
+		}
+		dst.Profiles[name] = prof
+	}
+	return nil
 }
 
 // decodeTracker decodes one layer's [tracker] table into section. Outside the user layers

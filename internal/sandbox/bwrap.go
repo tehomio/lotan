@@ -66,6 +66,14 @@ func (b bwrap) Wrap(argv []string, spec Spec) (WrapResult, error) {
 	if err != nil {
 		return failed(err)
 	}
+	var agy *agyPlan
+	if isAgyHarness(spec.Harness) {
+		plan, err := buildAgyPlan(spec)
+		if err != nil {
+			return failed(err)
+		}
+		agy = &plan
+	}
 	var (
 		pastaDNSArgs   []string
 		resolvBindPath string
@@ -123,6 +131,9 @@ func (b bwrap) Wrap(argv []string, spec Spec) (WrapResult, error) {
 	// "~" or "~/.config") must not re-expose it.
 	for _, p := range sensitivePaths(spec) {
 		args = appendMask(args, p)
+	}
+	if agy != nil {
+		args = appendBwrapAgy(args, *agy)
 	}
 	// 7. Read-only, never --bind, even when ExtraRW names it too.
 	for _, p := range ps.creds {
