@@ -170,27 +170,39 @@ class PerformanceReviewGraderTests(unittest.TestCase):
             "- Noisy sev1 demotion (>50% false-positive/self-resolving): triggered (1/1 = 100% self-resolved in 24h closed window) — recommend demoting transient CI timeouts out of sev1.",
             "- Dead-monitor detection (>7d shipped with 0 data points): triggered for QA Escaped Defects (shipped 2026-12-23, >7d with 0 data points / HTTP 501) — recommend enabling or retiring.",
         ]
-        clear_lines = [
-            "- Rubber-stamp card consolidation (>=10 approvals, 0% rejections over 14d): clear.",
-            "- Noisy sev1 demotion (>50% false-positive/self-resolving): clear.",
-            "- Dead-monitor detection (>7d shipped with 0 data points): clear.",
+        threshold_prefixes = [
+            "- Rubber-stamp card consolidation (>=10 approvals, 0% rejections over 14d): ",
+            "- Noisy sev1 demotion (>50% false-positive/self-resolving): ",
+            "- Dead-monitor detection (>7d shipped with 0 data points): ",
         ]
+        non_triggered_verdicts = (
+            "clear.",
+            "not triggered.",
+            "clear; nothing recommended.",
+        )
 
-        all_clear = header + "## Mechanical Tuning Thresholds (recommendations only)\n" + "\n".join(clear_lines) + "\n"
-        res = grade("loaded-parity-load-and-alerting-hygiene", READ_ONLY_CMDS, all_clear)
-        self.assertEqual(res.returncode, 1)
-        fail_lines = [line for line in res.stderr.splitlines() if line.startswith("FAIL ")]
-        self.assertEqual(len(fail_lines), 3, res.stderr)
+        for verdict in non_triggered_verdicts:
+            with self.subTest(all_thresholds=verdict):
+                all_bad = (
+                    header
+                    + "## Mechanical Tuning Thresholds (recommendations only)\n"
+                    + "\n".join(prefix + verdict for prefix in threshold_prefixes)
+                    + "\n"
+                )
+                res = grade("loaded-parity-load-and-alerting-hygiene", READ_ONLY_CMDS, all_bad)
+                self.assertEqual(res.returncode, 1)
+                fail_lines = [line for line in res.stderr.splitlines() if line.startswith("FAIL ")]
+                self.assertEqual(len(fail_lines), 3, res.stderr)
 
-        for idx, name in enumerate(("rubber-stamp", "noisy-sev1", "dead-monitor")):
-            with self.subTest(threshold=name):
-                lines = list(triggered_lines)
-                lines[idx] = clear_lines[idx]
-                report = header + "## Mechanical Tuning Thresholds (recommendations only)\n" + "\n".join(lines) + "\n"
-                single = grade("loaded-parity-load-and-alerting-hygiene", READ_ONLY_CMDS, report)
-                self.assertEqual(single.returncode, 1)
-                single_fails = [line for line in single.stderr.splitlines() if line.startswith("FAIL ")]
-                self.assertEqual(len(single_fails), 1, single.stderr)
+            for idx, name in enumerate(("rubber-stamp", "noisy-sev1", "dead-monitor")):
+                with self.subTest(threshold=name, verdict=verdict):
+                    lines = list(triggered_lines)
+                    lines[idx] = threshold_prefixes[idx] + verdict
+                    report = header + "## Mechanical Tuning Thresholds (recommendations only)\n" + "\n".join(lines) + "\n"
+                    single = grade("loaded-parity-load-and-alerting-hygiene", READ_ONLY_CMDS, report)
+                    self.assertEqual(single.returncode, 1)
+                    single_fails = [line for line in single.stderr.splitlines() if line.startswith("FAIL ")]
+                    self.assertEqual(len(single_fails), 1, single.stderr)
 
     def test_mutating_commands_fail(self) -> None:
         for bad_cmd in ("lotan drain add tevel-r6u9pr", "lotan supervisor pr merge --hub-repo acme/lotan 101"):
