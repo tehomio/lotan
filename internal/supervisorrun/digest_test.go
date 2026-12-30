@@ -10,6 +10,7 @@ import (
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Read-only diagnostic subagent alert triage and durable escalation recording
 func TestRunnerDigestBatchesNonUrgentMaintenanceAndFlushesDaily(t *testing.T) {
 	f := &supervisorflows.FakeFlow{
 		FlowName: supervisorflows.AlertsFlowName, Every: time.Minute, Ticked: make(chan struct{}, 8),
@@ -76,13 +77,20 @@ func TestRunnerDigestBatchesNonUrgentMaintenanceAndFlushesDaily(t *testing.T) {
 		Kind: supervisorflows.DevOpsWakeCILatency, Severity: supervisorflows.WakeEscalate,
 		Repo: "org/app", Target: "ci-build",
 		Summary: "CI latency regression (+14s p90)",
+		Facts:   map[string]any{"never_unattended": []string{"destructive", "secrets"}},
 	})
-	// Duplicate HostRebootRequired increments Count rather than adding a 5th item.
+	sendWake(supervisorflows.AlertsFlowName, supervisorflows.WakeException{
+		Kind: supervisorflows.AlertsWakeRecurringNoise, Severity: supervisorflows.WakeEscalate,
+		Repo: "org/infra", Target: "disk-warn",
+		Summary: "Recurring warning alert on disk-warn",
+		Facts:   map[string]any{supervisorflows.FactAlertSeverity: "warning", "channel": "alerts-prod"},
+	})
+	// Duplicate HostRebootRequired increments Count rather than adding a 6th item.
 	sendWake(supervisorflows.AlertsFlowName, reboot)
 
-	eventually(t, "4 deduplicated digest items", func() bool {
+	eventually(t, "5 deduplicated digest items", func() bool {
 		st := g.state()
-		if len(st.DigestQueue) != 4 {
+		if len(st.DigestQueue) != 5 {
 			return false
 		}
 		for _, d := range st.DigestQueue {
@@ -114,7 +122,7 @@ func TestRunnerDigestBatchesNonUrgentMaintenanceAndFlushesDaily(t *testing.T) {
 	if !strings.Contains(wake, supervisorflows.DigestWakeSummary) {
 		t.Fatalf("digest wake missing kind %q: %q", supervisorflows.DigestWakeSummary, wake)
 	}
-	if !strings.Contains(wake, "4 items") {
+	if !strings.Contains(wake, "5 items") {
 		t.Fatalf("digest wake missing item count: %q", wake)
 	}
 	st := g.state()
@@ -134,7 +142,7 @@ func TestRunnerDigestBatchesNonUrgentMaintenanceAndFlushesDaily(t *testing.T) {
 	if rec.Severity != supervisorflows.Sev2 {
 		t.Errorf("digest record severity = %q, want sev2", rec.Severity)
 	}
-	for _, want := range []string{"HostRebootRequired", "terraform_drift", "renovate-guardrail", "ci-latency-regression", "(x2)"} {
+	for _, want := range []string{"HostRebootRequired", "terraform_drift", "renovate-guardrail", "ci-latency-regression", "alert-recurring-noise", "(x2)"} {
 		if !strings.Contains(rec.Diagnosis, want) {
 			t.Errorf("digest diagnosis missing %q:\n%s", want, rec.Diagnosis)
 		}

@@ -1,6 +1,7 @@
 package supervisorflows
 
 import (
+	"encoding/json"
 	"path"
 	"regexp"
 	"slices"
@@ -178,16 +179,8 @@ func isDestructiveOrProd(e WakeException, flow, kind string, atRisk []string) bo
 		factBool(e.Facts, "prod") || factBool(e.Facts, "production") {
 		return true
 	}
-	for _, key := range []string{"plan_destroys", "destroy_count"} {
-		if n, ok := factNumber(e.Facts[key]); ok && n > 0 {
-			return true
-		}
-	}
-	for _, key := range []string{"environment", "env", "target_env"} {
-		switch normWord(factString(e.Facts, key)) {
-		case "prod", "production":
-			return true
-		}
+	if strings.TrimSpace(factString(e.Facts, "never_unattended_hit")) != "" {
+		return true
 	}
 	for _, key := range []string{"action_class", "change_type"} {
 		switch normWord(factString(e.Facts, key)) {
@@ -206,11 +199,17 @@ func isDestructiveOrProd(e WakeException, flow, kind string, atRisk []string) bo
 	if p := strings.ToLower(factString(e.Facts, "path")); p != "" && isSecretsPath(p, path.Base(p)) {
 		return true
 	}
-	factTexts := collectFactTexts(e.Facts)
+	if hasProdWord(e.Summary) {
+		return true
+	}
+	factDestructive, factTruncated, factTexts := scanFacts(e.Facts)
+	if factDestructive || factTruncated {
+		return true
+	}
 	texts := make([]string, 0, 3+len(factTexts))
 	texts = append(texts, kind, e.Target, e.Summary)
 	texts = append(texts, factTexts...)
-	if hasDestructiveOrProdToken(texts...) {
+	if hasDestructiveToken(texts...) {
 		return true
 	}
 	if kind == RenovateWakeGuardrail {
@@ -223,39 +222,151 @@ func isDestructiveOrProd(e WakeException, flow, kind string, atRisk []string) bo
 	return false
 }
 
-func collectFactTexts(facts map[string]any) []string {
-	if len(facts) == 0 {
-		return nil
+// isConfigEchoFactKey reports whether key echoes configured guardrail token
+// lists rather than describing the event itself.
+func isConfigEchoFactKey(key string) bool {
+	switch normWord(key) {
+	case "never_unattended", "never_unattended_tokens", "guardrails", "guardrail_tokens":
+		return true
 	}
-	var out []string
-	appendFactTexts(&out, facts, 0)
-	return out
+	return false
 }
 
-func appendFactTexts(out *[]string, v any, depth int) {
-	if v == nil || depth > 4 {
-		return
+// isEnvFactKey reports whether key names an environment/stage field whose
+// value should be checked for production tokens.
+func isEnvFactKey(key string) bool {
+	switch normWord(key) {
+	case "environment", "env", "target_env", "stage", "tier", "deploy_env", "deployment_env", "cluster_env":
+		return true
+	}
+	return false
+}
+
+// isDestructiveNumericKey reports whether a numeric fact key names a
+// destructive count (destroy, delete, or replace).
+func isDestructiveNumericKey(key string) bool {
+	k := strings.ToLower(key)
+	return strings.Contains(k, "destroy") || strings.Contains(k, "delete") || strings.Contains(k, "replace")
+}
+
+func isPositiveNumber(v any) bool {
+	switch n := v.(type) {
+	case int:
+		return n > 0
+	case int64:
+		return n > 0
+	case int32:
+		return n > 0
+	case uint:
+		return n > 0
+	case uint64:
+		return n > 0
+	case float64:
+		return n > 0
+	case float32:
+		return n > 0
+	case json.Number:
+		if f, err := n.Float64(); err == nil {
+			return f > 0
+		}
+	}
+	return false
+}
+
+// scanFacts walks facts up to maxFactsDepth (matching WakeException.Normalize),
+// skipping configuration-echo keys, checking nested destructive counts,
+// guardrail hits, and environment/title production markers, and collecting
+// remaining strings for destructive token scanning. Any value nested beyond
+// maxFactsDepth sets truncated=true so callers fail safe.
+func scanFacts(facts map[string]any) (destructive, truncated bool, texts []string) {
+	if len(facts) == 0 {
+		return false, false, nil
+	}
+	destructive, truncated = scanFactValue("", facts, 0, &texts)
+	return destructive, truncated, texts
+}
+
+func scanFactValue(key string, v any, depth int, out *[]string) (destructive, truncated bool) {
+	if depth > maxFactsDepth {
+		return false, true
+	}
+	if v == nil || isConfigEchoFactKey(key) {
+		return false, false
+	}
+	normKey := normWord(key)
+	if normKey == "never_unattended_hit" {
+		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+			return true, false
+		}
+	}
+	if isDestructiveNumericKey(key) && isPositiveNumber(v) {
+		return true, false
+	}
+	switch normKey {
+	case "destructive", "has_destroy", "prod", "production":
+		switch b := v.(type) {
+		case bool:
+			if b {
+				return true, false
+			}
+		case string:
+			if normWord(b) == "true" {
+				return true, false
+			}
+		}
 	}
 	switch x := v.(type) {
 	case string:
 		if x != "" {
+			if isEnvFactKey(key) && hasProdToken(x) {
+				return true, false
+			}
+			if normKey == "title" && hasProdWord(x) {
+				return true, false
+			}
 			*out = append(*out, x)
 		}
 	case []string:
+		if len(x) > 0 && depth >= maxFactsDepth {
+			return false, true
+		}
 		for _, s := range x {
 			if s != "" {
+				if isEnvFactKey(key) && hasProdToken(s) {
+					return true, false
+				}
+				if normKey == "title" && hasProdWord(s) {
+					return true, false
+				}
 				*out = append(*out, s)
 			}
 		}
 	case []any:
 		for _, elem := range x {
-			appendFactTexts(out, elem, depth+1)
+			d, tr := scanFactValue(key, elem, depth+1, out)
+			if d || tr {
+				return d, tr
+			}
 		}
 	case map[string]any:
-		for _, elem := range x {
-			appendFactTexts(out, elem, depth+1)
+		for k, elem := range x {
+			d, tr := scanFactValue(k, elem, depth+1, out)
+			if d || tr {
+				return d, tr
+			}
+		}
+	case map[string]string:
+		if len(x) > 0 && depth >= maxFactsDepth {
+			return false, true
+		}
+		for k, s := range x {
+			d, tr := scanFactValue(k, s, depth+1, out)
+			if d || tr {
+				return d, tr
+			}
 		}
 	}
+	return false, false
 }
 
 func containsFold(s, sub string) bool {
@@ -282,10 +393,31 @@ var zeroDestructiveCountRe = regexp.MustCompile(`\b0\s+(?:to\s+)?(?:destroy|dest
 // terraform/ directory paths in any wake text or fact.
 var destructiveInfraPathRe = regexp.MustCompile(`(?i)(?:terraform/|(?:^|[\s/\\("',;:])[^\s/\\("',;:]+\.tf(?:vars)?(?:$|[\s)"',;:]))`)
 
-// hasDestructiveOrProdToken checks tokenized text for destructive, secret,
-// destructive-infra path, or production terms after removing explicit
-// "non-destructive" / "nondestructive" and zero-count phrases.
-func hasDestructiveOrProdToken(texts ...string) bool {
+// prodWordRe matches standalone "prod" or "production" words in summary/title
+// text without matching hyphenated or path-like slugs such as "alerts-prod" or
+// "prod-overview".
+var prodWordRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_/-])(?:prod|production)(?:$|[^a-z0-9_/-])`)
+
+func hasProdWord(s string) bool {
+	return s != "" && prodWordRe.MatchString(s)
+}
+
+func hasProdToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, tok := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		if tok == "prod" || tok == "production" {
+			return true
+		}
+	}
+	return false
+}
+
+// hasDestructiveToken checks tokenized text for destructive, secret, or
+// destructive-infra path terms after removing explicit "non-destructive" /
+// "nondestructive" and zero-count phrases.
+func hasDestructiveToken(texts ...string) bool {
 	for _, raw := range texts {
 		if raw == "" {
 			continue
@@ -302,7 +434,6 @@ func hasDestructiveOrProdToken(texts ...string) bool {
 			case "destructive", "destroy", "destroys", "destroyed",
 				"replace", "replaces", "replaced", "replacement", "replacements",
 				"delete", "deletes", "deleted", "deletion",
-				"prod", "production",
 				"secret", "secrets":
 				return true
 			}

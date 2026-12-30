@@ -1513,9 +1513,13 @@ the queue into a timestamped `daily-ops-digest` summary escalation (`sev2` or
 items evicted if a single burst exceeds the 64-item cap are counted in
 `digest_dropped`, logged, and surfaced in the digest summary. `sev1`
 escalations, active worker questions (`question` flow), owner-only decisions
-(`IsOwnerDecisionKind`), Renovate major merge approvals, and any wake whose
-summary, target, or facts indicate destructive changes/infra (`.tf`,
-`terraform/`, `destroy`/`replace`/`delete`), secrets, or production always
+(`IsOwnerDecisionKind`), Renovate major merge approvals, guardrail hits
+(`never_unattended_hit`), and any wake whose summary, target, or facts
+(scanned to full `WakeException` depth, failing safe on deeper truncation,
+excluding echoed guardrail config lists such as `never_unattended`) indicate
+destructive changes/infra (`.tf`, `terraform/`, `destroy`/`replace`/`delete`
+tokens or positive numeric counts), secrets, or production (environment/stage
+fields or standalone `prod`/`production` words in summary/title) always
 escalate immediately and are never batched. Wakes on a subject already covered
 by an open escalation are skipped, and worsening a queued item to `sev1` or
 clearing its cause removes it from `digest_queue`.
