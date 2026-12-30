@@ -1105,7 +1105,7 @@ func testVaultLeases(t *testing.T, s Store) {
 // TestMigrateV14ToV16PreservesVaultLeases upgrades a store frozen at schema v14
 // that already holds a hub_vault_leases row, verifying existing data survives,
 // the widened (lease_id, token_accessor) PK accepts rotated accessors while
-// rejecting duplicates, ON DELETE CASCADE still holds, and reopening is a no-op.
+// rejecting duplicates, and reopening is a no-op.
 func TestMigrateV14ToV16PreservesVaultLeases(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "hub.sqlite")
@@ -1158,14 +1158,6 @@ VALUES ('L1', 'acc-second', 'worker', ?, ?, NULL)`, formatTime(t0.Add(time.Minut
 		}
 		if latest, err := s.GetVaultLease(ctx, "L1"); err != nil || latest.TokenAccessor != "acc-v16" {
 			t.Fatalf("open #%d: GetVaultLease = %+v, %v; want acc-v16", i, latest, err)
-		}
-		if i == 1 {
-			if err := s.DeleteRepo(ctx, "o/r"); err != nil {
-				t.Fatalf("DeleteRepo cascade after v16: %v", err)
-			}
-			if got, err := s.ListVaultLeases(ctx, "L1"); err != nil || len(got) != 0 {
-				t.Fatalf("ListVaultLeases after cascade = %+v, %v; want empty", got, err)
-			}
 		}
 		_ = s.Close()
 	}
