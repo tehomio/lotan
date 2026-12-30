@@ -251,9 +251,11 @@ func scrubEvent(ev NotifyEvent) NotifyEvent {
 }
 
 // enqueue persists one hub_notification_log row per matching route without
-// acquiring n.mu (dedup is atomic inside EnqueueNotification). It returns the
-// normalized event, all newly created rows (pending or held_quiet), and any
-// per-route store errors.
+// acquiring n.mu. EnqueueNotification deduplicates via SELECT-then-INSERT on
+// MySQL/Dolt, which is safe here because approval keys fire once per
+// PutApproval and coordinator calls hold c.mu, so no concurrent callers share
+// a dedup key. It returns the normalized event, all newly created rows
+// (pending or held_quiet), and any per-route store errors.
 func (n *NotifierHub) enqueue(ctx context.Context, ev NotifyEvent) (NotifyEvent, []hubstore.NotificationLog, error) {
 	if n == nil || n.o.Store == nil {
 		return ev, nil, nil
@@ -576,16 +578,6 @@ func approvalEvent(a hubstore.Approval, repoName string) NotifyEvent {
 		DedupKey:   NotifyApprovalPending + "|" + a.ApprovalID,
 		OccurredAt: a.CreatedAt,
 	}
-}
-
-// NotifyApproval routes a newly created pending hub_approvals card as an
-// approval_pending notification, deduplicated per approval_id within each
-// matching notifier's repeat_interval.
-func (n *NotifierHub) NotifyApproval(ctx context.Context, a hubstore.Approval, repoName string) ([]hubstore.NotificationLog, error) {
-	if n == nil || a.ApprovalID == "" || (a.Status != "" && a.Status != hubstore.ApprovalPending) {
-		return nil, nil
-	}
-	return n.Notify(ctx, approvalEvent(a, repoName))
 }
 
 // NotifyApprovalAsync durably persists the approval_pending notification rows

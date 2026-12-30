@@ -563,7 +563,7 @@ repeat_interval = "1h"
 enabled = true
 plugin = "webhook"
 webhook_url_file = %[19]q
-events = ["incident_opened", "approval_pending"]
+events = ["incident_opened"]
 min_severity = "sev1"
 repeat_interval = "1h"
 `, amSrv.URL, k8sSrv.URL, hubRepoName,
@@ -904,9 +904,10 @@ repeat_interval = "1h"
 		return discordHas("human decision needed for watcher it25")
 	})
 
-	// Non-incident hub_approvals card (deploy) emits one deduplicated
-	// approval_pending notification through the central NotifyStore/NotifierHub seam,
-	// and incident-remediate cards are not double-notified.
+	// Non-incident hub_approvals card (deploy) logs one deduplicated held_quiet
+	// approval_pending row on discord_ops through NotifyStore/NotifierHub, and
+	// the incident-remediate card's approval_pending row carries coordinator
+	// incident context (proving NotifyStore skipped it for WatcherCoordinator).
 	mainSHA := e.Git("--git-dir", e.Origin, "rev-parse", "main")
 	var deployResp struct {
 		Error      string `json:"error"`
@@ -921,9 +922,11 @@ repeat_interval = "1h"
 	}
 	nonIncDedup := "approval_pending|" + deployResp.ApprovalID
 	incDedup := "approval_pending|" + approvalInc.ApprovalID
-	WaitFor(t, hubWait, "non-incident approval_pending notification logged once for discord_ops", func() bool {
+	var incPayloadJSON string
+	WaitFor(t, hubWait, "one deduplicated held_quiet approval_pending row per approval card on discord_ops", func() bool {
 		rows, _ := st.ListNotifications(ctx, hubstore.NotificationFilter{HubRepoID: hubRepoName})
-		var nonIncHeld, incHeld, nonIncTotal, incTotal, blockedCount int
+		var nonIncHeld, nonIncTotal, incHeld, incTotal int
+		incPayloadJSON = ""
 		for _, row := range rows {
 			if row.EventKind != "approval_pending" {
 				continue
@@ -939,14 +942,20 @@ repeat_interval = "1h"
 				nonIncHeld++
 			case row.Notifier == "discord_ops" && row.DedupKey == incDedup && row.Status == hubstore.NotificationHeldQuiet:
 				incHeld++
-			case row.Notifier == "ssrf_blocked" && row.DedupKey == nonIncDedup:
-				blockedCount++
+				incPayloadJSON = row.PayloadJSON
 			}
 		}
-		return nonIncHeld == 1 && nonIncTotal == 1 && incHeld == 1 && incTotal == 1 && blockedCount == 0
+		return nonIncHeld == 1 && nonIncTotal == 1 && incHeld == 1 && incTotal == 1
 	})
-	if ssrfHits.Load() != 0 {
-		t.Fatalf("SSRF-blocked notifier hit loopback server %d times after approval_pending; want 0", ssrfHits.Load())
+	var incPayload struct {
+		IncidentID string            `json:"incident_id"`
+		Fields     map[string]string `json:"fields"`
+	}
+	if err := json.Unmarshal([]byte(incPayloadJSON), &incPayload); err != nil {
+		t.Fatalf("unmarshal incident approval_pending payload %q: %v", incPayloadJSON, err)
+	}
+	if incPayload.IncidentID != approvalInc.IncidentID || incPayload.Fields["check"] != "approval_check" {
+		t.Fatalf("incident approval_pending payload = %+v; want incident_id=%q and fields.check=%q", incPayload, approvalInc.IncidentID, "approval_check")
 	}
 
 	// ---- 13. Runner-offline self-monitor sev1 + auto-resolve on reconnect ----

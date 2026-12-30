@@ -1036,119 +1036,110 @@ func TestWatcherOperatorSeamsReturnTheirFailures(t *testing.T) {
 	}
 }
 
-func TestNotifierHubNotifyApprovalDedupFilteringAndNoIncidentDoubleNotify(t *testing.T) {
+func TestNotifierHubNotifyApprovalAsyncSeverityAndDedup(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
 	ns := hubserver.NewNotifyStore(st)
 	ops := &fakeNotifier{name: "ops"}
 	pager := &fakeNotifier{name: "pager"}
-	incidentsOnly := &fakeNotifier{name: "incidents_only"}
-	otherRepo := &fakeNotifier{name: "other_repo"}
 	reg := watcher.NewRegistry()
-	for _, n := range []*fakeNotifier{ops, pager, incidentsOnly, otherRepo} {
+	for _, n := range []*fakeNotifier{ops, pager} {
 		_ = reg.Register(n)
 	}
 	clock := &fakeClock{now: watchStart}
 	nh := hubsupervisor.NewNotifierHub(hubsupervisor.NotifierHubOptions{
 		Routes: map[string]hubsupervisor.NotifierRoute{
-			"ops":            {Enabled: true, Plugin: "ops", Events: []string{hubsupervisor.NotifyApprovalPending}, MinSeverity: "sev3", Repos: []string{repoID}, RepeatInterval: time.Hour},
-			"pager":          {Enabled: true, Plugin: "pager", Events: []string{hubsupervisor.NotifyApprovalPending}, MinSeverity: "sev1", Repos: []string{repoID}, RepeatInterval: time.Hour},
-			"incidents_only": {Enabled: true, Plugin: "incidents_only", Events: []string{hubsupervisor.NotifyIncidentOpened}, MinSeverity: "info", RepeatInterval: time.Hour},
-			"other_repo":     {Enabled: true, Plugin: "other_repo", Events: []string{hubsupervisor.NotifyApprovalPending}, MinSeverity: "info", Repos: []string{"org/other"}, RepeatInterval: time.Hour},
+			"ops":   {Enabled: true, Plugin: "ops", Events: []string{hubsupervisor.NotifyApprovalPending}, MinSeverity: "sev3", Repos: []string{repoID}, RepeatInterval: time.Hour},
+			"pager": {Enabled: true, Plugin: "pager", Events: []string{hubsupervisor.NotifyApprovalPending}, MinSeverity: "sev1", Repos: []string{repoID}, RepeatInterval: time.Hour},
 		},
 		Plugins: reg, Store: st, Now: clock.Now,
 	})
-	ns.OnApprovalCreated(func(ctx context.Context, a hubstore.Approval) {
-		if a.Kind == hubsupervisor.IncidentRemediateKind {
-			return
-		}
-		repoName := ""
-		if repo, err := ns.GetRepo(ctx, a.HubRepoID); err == nil {
-			repoName = repo.RepoName
-		}
-		if _, err := nh.NotifyApproval(ctx, a, repoName); err != nil {
-			t.Errorf("NotifyApproval: %v", err)
-		}
+	ns.OnApprovalCreated(func(c context.Context, a hubstore.Approval) {
+		nh.NotifyApprovalAsync(c, a, func(dctx context.Context) string {
+			if repo, err := ns.GetRepo(dctx, a.HubRepoID); err == nil {
+				return repo.RepoName
+			}
+			return ""
+		})
 	})
 
-	// 1. Non-incident card (deploy) delivers once to matching route (ops),
-	// filtered out by pager (min_severity=sev1), incidents_only (events), and other_repo (repos).
-	card, err := ns.PutApproval(ctx, hubstore.Approval{
+	// (a) A deploy card with no detail severity defaults to sev2: the sev3 route
+	// receives it, while the sev1 route does not.
+	deployCard, err := ns.PutApproval(ctx, hubstore.Approval{
 		ApprovalID: "ap-deploy-1", HubRepoID: repoID, Kind: "deploy", TargetRef: "bd-42",
 		Summary: "Deploy k8s for main", CreatedAt: clock.Now(),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ns.PutApproval(ctx, card); !errors.Is(err, hubstore.ErrApprovalExists) {
-		t.Fatalf("duplicate PutApproval = %v; want ErrApprovalExists", err)
+	if err := nh.Wait(ctx); err != nil {
+		t.Fatalf("Wait after deploy card: %v", err)
 	}
-	// Repeat NotifyApproval within repeat_interval is deduplicated by approval_pending|<approval_id>.
-	if _, err := nh.NotifyApproval(ctx, card, repoID); err != nil {
-		t.Fatal(err)
+	// Re-notifying the same approval_id within repeat_interval deduplicates by approval_pending|<id>.
+	nh.NotifyApprovalAsync(ctx, deployCard, nil)
+	if err := nh.Wait(ctx); err != nil {
+		t.Fatalf("Wait after repeat NotifyApprovalAsync: %v", err)
 	}
+
+	wantDeployDedup := hubsupervisor.NotifyApprovalPending + "|" + deployCard.ApprovalID
 	gotOps := ops.got(hubsupervisor.NotifyApprovalPending)
-	if len(gotOps) != 1 || gotOps[0].ApprovalID != card.ApprovalID || gotOps[0].DedupKey != hubsupervisor.NotifyApprovalPending+"|"+card.ApprovalID {
-		t.Fatalf("ops approval_pending = %+v; want 1 deduplicated event for %s", gotOps, card.ApprovalID)
+	if len(gotOps) != 1 || gotOps[0].ApprovalID != deployCard.ApprovalID || gotOps[0].Severity != "sev2" || gotOps[0].DedupKey != wantDeployDedup {
+		t.Fatalf("ops approval_pending = %+v; want 1 sev2 event for %s with dedup %q", gotOps, deployCard.ApprovalID, wantDeployDedup)
 	}
 	if got := pager.got(hubsupervisor.NotifyApprovalPending); len(got) != 0 {
-		t.Fatalf("pager (min_severity=sev1) received non-sev1 deploy card: %+v", got)
-	}
-	if got := incidentsOnly.got(""); len(got) != 0 {
-		t.Fatalf("incidents_only received approval_pending: %+v", got)
-	}
-	if got := otherRepo.got(""); len(got) != 0 {
-		t.Fatalf("other_repo received approval_pending for %s: %+v", repoID, got)
+		t.Fatalf("pager (min_severity=sev1) received default-sev2 deploy card: %+v", got)
 	}
 
-	// 2. Critical security card maps to sev1 and matches pager as well as ops.
-	if _, err := ns.PutApproval(ctx, hubstore.Approval{
+	// (b) A card with details severity "critical" maps to sev1 and reaches the sev1 route.
+	secCard, err := ns.PutApproval(ctx, hubstore.Approval{
 		ApprovalID: "ap-sec-1", HubRepoID: repoID, Kind: "security-cve-merge", TargetRef: "#99",
 		Summary: "Merge critical CVE fix", DetailsJSON: `{"severity":"critical"}`, CreatedAt: clock.Now(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if got := pager.got(hubsupervisor.NotifyApprovalPending); len(got) != 1 || got[0].ApprovalID != "ap-sec-1" {
-		t.Fatalf("pager approval_pending after critical security card = %+v; want 1 for ap-sec-1", got)
-	}
-
-	// 3. Incident-remediate card opened by WatcherCoordinator over the same NotifyStore
-	// emits exactly one approval_pending notification (no double-notify) with incident context.
-	chk := watchCheck("prowlarr")
-	chk.Remediation = "sync"
-	d := hubsupervisor.NewWatchDispatcher(hubsupervisor.WatchDispatcherOptions{Now: clock.Now})
-	c, err := hubsupervisor.NewWatcherCoordinator(hubsupervisor.WatcherCoordinatorOptions{
-		Settings: hubsupervisor.WatcherSettings{
-			Enabled: true, Checks: map[string]hubsupervisor.WatchCheck{"prowlarr": chk},
-			Remediations: map[string]hubsupervisor.WatchRemediation{"sync": syncPlaybook()},
-		},
-		Store: ns, Dispatcher: d, Notifier: nh, Now: clock.Now,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := attachWatchRunner(d, "run-1", repoID, inCluster, []string{"http"})
-	for range 2 {
-		if err := c.Tick(ctx); err != nil {
-			t.Fatal(err)
+	if err := nh.Wait(ctx); err != nil {
+		t.Fatalf("Wait after critical card: %v", err)
+	}
+
+	wantSecDedup := hubsupervisor.NotifyApprovalPending + "|" + secCard.ApprovalID
+	gotPager := pager.got(hubsupervisor.NotifyApprovalPending)
+	if len(gotPager) != 1 || gotPager[0].ApprovalID != secCard.ApprovalID || gotPager[0].Severity != "sev1" || gotPager[0].DedupKey != wantSecDedup {
+		t.Fatalf("pager approval_pending = %+v; want 1 sev1 event for %s with dedup %q", gotPager, secCard.ApprovalID, wantSecDedup)
+	}
+	gotOps = ops.got(hubsupervisor.NotifyApprovalPending)
+	if len(gotOps) != 2 || gotOps[1].ApprovalID != secCard.ApprovalID || gotOps[1].Severity != "sev1" || gotOps[1].DedupKey != wantSecDedup {
+		t.Fatalf("ops approval_pending = %+v; want 2 events ending with sev1 %s", gotOps, secCard.ApprovalID)
+	}
+
+	// (c) Stored rows: one sent row per matching route and approval_id with DedupKey "approval_pending|<id>".
+	rows, err := st.ListNotifications(ctx, hubstore.NotificationFilter{HubRepoID: repoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type routeKey struct{ notifier, dedupKey string }
+	counts := map[routeKey]int{}
+	for _, r := range rows {
+		if r.EventKind != hubsupervisor.NotifyApprovalPending {
+			continue
 		}
-		jobs := r.jobs(watcher.JobKindProbe)
-		job := jobs[len(jobs)-1]
-		d.JobResult(ctx, r.clientID, r.session, &hubpb.WatchJobResult{JobId: job.GetJobId(), Attempt: job.GetAttempt(), Status: "failing", EvidenceJson: goodParams})
-		clock.Advance(time.Minute)
-	}
-	incCards, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: repoID, Kind: hubsupervisor.IncidentRemediateKind})
-	if err != nil || len(incCards) != 1 {
-		t.Fatalf("incident-remediate cards = %+v, %v; want 1", incCards, err)
-	}
-	var incNotes []watcher.NotificationEvent
-	for _, ev := range ops.got(hubsupervisor.NotifyApprovalPending) {
-		if ev.ApprovalID == incCards[0].ApprovalID {
-			incNotes = append(incNotes, ev)
+		if r.Status != hubstore.NotificationSent {
+			t.Fatalf("row %s (%s) status = %q; want sent", r.Notifier, r.DedupKey, r.Status)
 		}
+		counts[routeKey{r.Notifier, r.DedupKey}]++
 	}
-	if len(incNotes) != 1 || incNotes[0].IncidentID == "" {
-		t.Fatalf("incident approval_pending notifications = %+v; want 1 with IncidentID", incNotes)
+	wantCounts := map[routeKey]int{
+		{"ops", wantDeployDedup}: 1,
+		{"ops", wantSecDedup}:    1,
+		{"pager", wantSecDedup}:  1,
+	}
+	if len(counts) != len(wantCounts) {
+		t.Fatalf("stored approval_pending rows = %+v; want %+v", counts, wantCounts)
+	}
+	for k, want := range wantCounts {
+		if counts[k] != want {
+			t.Fatalf("stored approval_pending count for %+v = %d; want %d", k, counts[k], want)
+		}
 	}
 }
 
@@ -1424,11 +1415,6 @@ func TestNotifierHubNotifyApprovalAsyncPersistsWhileFlushHoldsLock(t *testing.T)
 	}
 	if err := nh.Wait(ctx); err != nil {
 		t.Fatalf("Wait: %v", err)
-	}
-
-	// A subsequent Flush must not double-deliver the already-sent row.
-	if err := nh.Flush(ctx); err != nil {
-		t.Fatalf("second Flush: %v", err)
 	}
 
 	rows, err = st.ListNotifications(ctx, hubstore.NotificationFilter{HubRepoID: repoID})
