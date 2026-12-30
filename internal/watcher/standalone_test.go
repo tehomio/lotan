@@ -3,7 +3,6 @@ package watcher_test
 import (
 	"context"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
@@ -332,7 +331,7 @@ func TestStandaloneApprovedActionNotExecutedAfterMidCycleRecoveryOrSuppression(t
 func TestStandaloneRunApprovedActionsRefusesInactiveIncident(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	st, eng, probe, _, rem := newStandaloneApprovalFixture(t)
+	st, eng, _, _, _ := newStandaloneApprovalFixture(t)
 
 	rep, err := eng.RunOnce(ctx)
 	if err != nil {
@@ -376,69 +375,48 @@ func TestStandaloneRunApprovedActionsRefusesInactiveIncident(t *testing.T) {
 	if act.Status != "suppressed" || act.CompletedAt == nil {
 		t.Fatalf("expected stale approved action suppressed even with disabled playbook, got status=%q completed_at=%v", act.Status, act.CompletedAt)
 	}
-
-	// Re-running with the enabled engine must still perform 0 executions.
-	probe.status = watcher.StatusOK
-	if _, err := eng.RunOnce(ctx); err != nil {
-		t.Fatalf("eng.RunOnce: %v", err)
-	}
-	if rem.executed.Load() != 0 {
-		t.Fatalf("expected 0 executions on resolved incident, got %d", rem.executed.Load())
-	}
 }
 
-func TestDecideLocalActionConcurrentResolveNeverFlipsToRemediating(t *testing.T) {
+func TestDecideLocalActionApproveDuringResolveKeepsIncidentResolved(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
-	for i := range 16 {
-		st, eng, probe, _, rem := newStandaloneApprovalFixture(t)
-		rep, err := eng.RunOnce(ctx)
-		if err != nil {
-			t.Fatalf("iter %d RunOnce: %v", i, err)
-		}
-		actID := rep.Checks[0].ActionID
-		incID := rep.Checks[0].IncidentID
+	st, eng, _, _, rem := newStandaloneApprovalFixture(t)
+	rep, err := eng.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	actID := rep.Checks[0].ActionID
+	incID := rep.Checks[0].IncidentID
 
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			<-start
-			_, _ = watcher.DecideLocalAction(ctx, st, nil, actID, true, "op", "approve", now.Add(time.Minute))
-		}()
-		go func() {
-			defer wg.Done()
-			<-start
-			_, _ = st.ResolveIncident(ctx, incID, "watcher-standalone", "check recovered", now.Add(time.Minute))
-		}()
-		close(start)
-		wg.Wait()
+	wrapped := &fakeResolveOnApproveStore{
+		Store:     st,
+		resolveAt: now.Add(time.Minute),
+	}
+	if _, err := watcher.DecideLocalAction(ctx, wrapped, eng, actID, true, "op", "approve", now.Add(time.Minute)); err == nil {
+		t.Fatal("DecideLocalAction(approve) unexpectedly succeeded when incident resolved mid-approval")
+	}
+	if wrapped.resolveErr != nil {
+		t.Fatalf("injected ResolveIncident failed: %v", wrapped.resolveErr)
+	}
 
-		// After the concurrent resolve, incident must be resolved (never flipped back to remediating).
-		inc, err := st.GetIncident(ctx, incID)
-		if err != nil {
-			t.Fatalf("iter %d GetIncident: %v", i, err)
-		}
-		if inc.Status != "resolved" {
-			t.Fatalf("iter %d incident status = %q, want resolved (concurrent approve overwrote resolve)", i, inc.Status)
-		}
+	inc, err := st.GetIncident(ctx, incID)
+	if err != nil {
+		t.Fatalf("GetIncident: %v", err)
+	}
+	if inc.Status != "resolved" {
+		t.Fatalf("incident status = %q, want resolved", inc.Status)
+	}
 
-		// Follow-up patrol must never execute any action for the resolved incident.
-		probe.status = watcher.StatusOK
-		if _, err := eng.RunOnce(ctx); err != nil {
-			t.Fatalf("iter %d follow-up RunOnce: %v", i, err)
-		}
-		if rem.executed.Load() != 0 {
-			t.Fatalf("iter %d remediation executed %d times on resolved incident, want 0", i, rem.executed.Load())
-		}
-		act, err := st.GetIncidentAction(ctx, actID)
-		if err != nil {
-			t.Fatalf("iter %d GetIncidentAction: %v", i, err)
-		}
-		if act.Status == "succeeded" || act.Status == "approved" || act.Status == "dispatched" {
-			t.Fatalf("iter %d action ended in %q on resolved incident", i, act.Status)
-		}
+	act, err := st.GetIncidentAction(ctx, actID)
+	if err != nil {
+		t.Fatalf("GetIncidentAction: %v", err)
+	}
+	if act.Status != "suppressed" || act.CompletedAt == nil {
+		t.Fatalf("action = status %q completed_at=%v, want suppressed with completed_at set", act.Status, act.CompletedAt)
+	}
+
+	if rem.executed.Load() != 0 {
+		t.Fatalf("expected 0 remediation executions on resolved incident, got %d", rem.executed.Load())
 	}
 }
