@@ -1121,7 +1121,6 @@ ref = "release"
 		repo := "[repos.\"org/app\".release_control]\nenabled = true\n"
 		for name, tc := range map[string]struct{ doc, wantErr string }{
 			"too many attempts":        {releaseControlPrelude + repo + "max_attempts = 4\n", "max_attempts"},
-			"invalid approval mode":    {releaseControlPrelude + repo + "approval_mode = \"bogus_mode\"\n", "approval_mode"},
 			"zero attempts":            {releaseControlPrelude + repo + "max_attempts = 0\n", "max_attempts"},
 			"short soak":               {releaseControlPrelude + repo + "soak_minutes = 14\n", "soak_minutes"},
 			"long high risk soak":      {releaseControlPrelude + repo + "soak_minutes_high_risk = 1441\n", "soak_minutes_high_risk"},

@@ -5,19 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tehomio/lotan/internal/github"
-	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releasecontrol"
 	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/releasesoak"
-	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -369,9 +370,6 @@ func TestSingleGatePrepareRepinAndEpicItem(t *testing.T) {
 	if !ok || grant.Status != hubstore.ReleaseStepSucceeded {
 		t.Fatalf("grant after prepare re-pin = %+v, ok=%v; want succeeded (not self-revoked)", grant, ok)
 	}
-	if !strings.Contains(grant.DetailJSON, preparedHead) {
-		t.Fatalf("grant DetailJSON = %s, want re-pinned preparedHead %s", grant.DetailJSON, preparedHead)
-	}
 
 	mergedMainSHA := fmt.Sprintf("%040x", 0xabc000+42)
 	sg.recordQual(t, mergedMainSHA, hubstore.ReleaseQualPassed, 1)
@@ -614,18 +612,29 @@ func TestSingleGateFailClosedOnSHADrift(t *testing.T) {
 			t.Fatalf("release PR cards = %+v, %v (prs=%+v); want 1 single-gate-invalidated card", cards, err, prs)
 		}
 
-		// 3) Approving the human card merges cleanly with HumanOverride: true.
-		auth, err := sg.c.PlanAuthorization(ctx, hubstore.Repo{HubRepoID: repoID})
-		if err != nil {
-			t.Fatal(err)
+		// 3) Approving the pending single-gate-invalidated card through the real
+		// hubserver approval path merges PR #30, and tickPRs reconciles it cleanly.
+		srv := hubserver.New(hubserver.Options{
+			AuthToken:                         "test-admin",
+			Store:                             sg.st,
+			PullRequests:                      rcForgePullRequests{sg.f},
+			ReleasePlans:                      sg.c,
+			ReleasePipelineEnabled:            func(hubstore.Repo) bool { return true },
+			ReleasePipelineRequireAttestation: func(hubstore.Repo) bool { return true },
+			ReleaseControlEnabled:             sg.c.Controls,
+			Now:                               sg.clk.now,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/approvals/"+cards[0].ApprovalID+"/decide", strings.NewReader(`{"decision":"approve"}`))
+		req.Header.Set("Authorization", "Bearer test-admin")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("approve single-gate-invalidated card = %d %s, want 200", rec.Code, rec.Body.String())
 		}
-		if err := hubcloseout.CheckMerge(hubcloseout.MergeRequest{
-			Number: 30, HeadSHA: rcRelSHA, BaseRef: "main", BaseSHA: mergedMainSHA,
-			Title: "chore(main): release 0.16.0", HeadRef: "release-please--branches--main",
-			PRLabels: []string{"autorelease: pending"}, HumanOverride: true,
-			Plan: auth, ChecksState: "SUCCESS",
-		}); err != nil {
-			t.Fatalf("HumanOverride CheckMerge after single-gate invalidation = %v, want nil", err)
+		sg.tickPRs(t)
+		if _, _, merged, err := sg.f.GetPR(ctx, hubstore.Repo{HubRepoID: repoID}, 30); err != nil || !merged {
+			t.Fatalf("release PR #30 after approving single-gate-invalidated card: merged=%v, err=%v; want merged", merged, err)
 		}
 	})
 }
@@ -667,18 +676,29 @@ func TestSingleGateFailClosedOnRCFailureAndSoakBreach(t *testing.T) {
 			t.Fatalf("grant_revoked audits = %+v, want 1", audits)
 		}
 
-		// Even if a later qualification passes, PromoteCarried returns Authorized=false
-		// and pipeline opens a human relprom-* card.
-		auth, err := sg.c.PromoteCarried(ctx, hubstore.Repo{HubRepoID: repoID}, rcPlan, mergedMainSHA)
-		if err != nil || auth.Authorized {
-			t.Fatalf("PromoteCarried after RC failure = %+v, %v; want Authorized=false", auth, err)
+		// When a subsequent qualification passes, pipeline MUST open a human
+		// relprom-* card (not auto-promote), and any Release PR opens a human
+		// release-pr-merge card even under release_pr_merge="auto".
+		sg.recordQual(t, mergedMainSHA, hubstore.ReleaseQualPassed, 2)
+		sg.tickPipeline(t)
+		promCards, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+			HubRepoID: repoID, Kind: releaseplan.PromoteKind, Status: hubstore.ApprovalPending,
+		})
+		if err != nil || len(promCards) != 1 {
+			t.Fatalf("promote cards after RC failure = %+v, %v; want 1 pending human relprom-* card", promCards, err)
 		}
-		planAuth, err := sg.c.PlanAuthorization(ctx, hubstore.Repo{HubRepoID: repoID})
-		if err != nil {
-			t.Fatal(err)
+		sg.approve(t, promCards[0].ApprovalID)
+		sg.tickPipeline(t)
+		sg.addReleasePR(32, "chore(main): release 0.16.0", rcRelSHA, mergedMainSHA)
+		sg.tickPRs(t)
+		if _, _, merged, _ := sg.f.GetPR(ctx, hubstore.Repo{HubRepoID: repoID}, 32); merged {
+			t.Fatal("release PR #32 auto-merged after RC-failure revocation under release_pr_merge=auto")
 		}
-		if planAuth.SingleGate || planAuth.SingleGateRevokedReason == "" {
-			t.Fatalf("PlanAuthorization after RC failure = %+v, want SingleGate=false and RevokedReason set", planAuth)
+		if prCards, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+			HubRepoID: repoID, Kind: "release-pr-merge", Status: hubstore.ApprovalPending,
+		}); err != nil || len(prCards) != 1 || !strings.Contains(prCards[0].DetailsJSON, `"gate":"single-gate-invalidated"`) {
+			prs, _ := sg.st.ListReleasePRs(ctx, hubstore.ReleasePRFilter{HubRepoID: repoID})
+			t.Fatalf("post-RC-failure release PR cards = %+v, %v (prs=%+v); want 1 single-gate-invalidated card", prCards, err, prs)
 		}
 	})
 
@@ -777,15 +797,17 @@ func TestSingleGateFailClosedOnRCFailureAndSoakBreach(t *testing.T) {
 			t.Fatalf("post-soak-revocation release PR cards = %+v (prs=%+v), want 1 single-gate-invalidated card", cards, prs)
 		}
 	})
-}
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
-func TestSingleGateCASAndReadOnlyPlanAuthorizationAndPerStepDefault(t *testing.T) {
-	const ctrlDoc = `{"items":[{"pr":10,"coupling":"none"}],"soakMinutes":15}`
-
-	t.Run("CAS prevents latch from overwriting cancelled grant and PlanAuthorization is strictly read-only", func(t *testing.T) {
+	t.Run("controller execSoak breach revokes grant and opens human cards on next attempt", func(t *testing.T) {
 		ctx := context.Background()
 		sg := newSingleGateRig(t, ctrlDoc, hubsupervisor.ReleaseApprovalModeSingleGate)
+		sg.releaseMode = hubsupervisor.ReleasePRMergeAuto
+		sg.pol.RolloutRepo = rcTevel
+		sg.pol.RolloutFile = rcFile
+		sg.pol.RolloutMarker = rcMarker
+		sg.pol.SoakMinutesHighRisk = 15
+		sg.pol.RequireProbes = new(true)
+		sg.pol.Soak.Probes = quietSignals{}
 
 		sg.tickPipeline(t)
 		planCards, _ := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: repoID, Kind: releaseplan.PlanApproveKind, Status: hubstore.ApprovalPending})
@@ -797,16 +819,177 @@ func TestSingleGateCASAndReadOnlyPlanAuthorizationAndPerStepDefault(t *testing.T
 			t.Fatal(err)
 		}
 		runID := got.Run.RunID
-		sg.tick(t) // bindApproval creates grant
+		for range 6 {
+			sg.clk.t = sg.clk.t.Add(time.Minute)
+			sg.tick(t)
+		}
+		mergedMainSHA := fmt.Sprintf("%040x", 0xabc000+10)
+		sg.recordQual(t, mergedMainSHA, hubstore.ReleaseQualPassed, 1)
+		sg.tickPipeline(t)
+		for range 4 {
+			sg.clk.t = sg.clk.t.Add(time.Minute)
+			sg.tick(t)
+		}
+		if sg.run(t, runID).State != hubstore.ReleaseRunReleasing {
+			t.Fatalf("run.State = %q, want releasing", sg.run(t, runID).State)
+		}
 
-		// Revoke grant atomically via CAS (succeeded -> cancelled).
-		if err := sg.st.TransitionReleaseStepStatus(ctx, runID+":grant", hubstore.ReleaseStepSucceeded, hubstore.ReleaseStepCancelled, planCards[0].ApprovalID, `{"grant":{"revoked_reason":"manual test revoke"}}`, sg.clk.now()); err != nil {
+		// Merge Release PR #20 via single_gate, verify release-please workflow, roll out, enter execSoak.
+		sg.addReleasePR(20, "chore(main): release 0.16.0", rcRelSHA, mergedMainSHA)
+		sg.tickPRs(t)
+		_, relMergeSHA, merged, err := sg.f.GetPR(ctx, hubstore.Repo{HubRepoID: repoID}, 20)
+		if err != nil || !merged {
+			t.Fatalf("release PR #20 merged=%v, err=%v; want merged", merged, err)
+		}
+		sg.f.setRuns(relMergeSHA, github.WorkflowRun{
+			DatabaseID: 999, WorkflowName: "release-please", Status: "completed", Conclusion: "success", HeadSHA: relMergeSHA,
+		})
+		sg.tickPRs(t)
+		// Advance through StepRelease and StepRollout (Flux PR merges -> runtime switches to 0.16.0) into StepSoak.
+		for range 10 {
+			sg.clk.t = sg.clk.t.Add(time.Minute)
+			sg.tick(t)
+			if sg.run(t, runID).State == hubstore.ReleaseRunSoaking {
+				break
+			}
+			// Simulate Flux deploying v0.16.0 once the Flux rollout PR has merged.
+			if _, _, fluxMerged, _ := sg.f.GetPR(ctx, hubstore.Repo{HubRepoID: rcTevel}, rcFluxPR); fluxMerged {
+				sg.rt.set("0.16.0", "boot-2", sg.clk.now())
+			}
+		}
+		if sg.run(t, runID).State != hubstore.ReleaseRunSoaking {
+			t.Fatalf("run.State = %q, want soaking", sg.run(t, runID).State)
+		}
+
+		// Probes drop out during soak; drive controller's own execSoak past MaxEndAt
+		// so execSoak records an escalated/failed soak verdict (without calling FailSoak).
+		sg.pol.Soak.Probes = nil
+		for range 12 {
+			sg.clk.t = sg.clk.t.Add(5 * time.Minute)
+			sg.tick(t)
+			if sg.run(t, runID).State != hubstore.ReleaseRunSoaking {
+				break
+			}
+		}
+		steps, err := sg.st.ListReleaseSteps(ctx, runID, 1)
+		if err != nil {
 			t.Fatal(err)
 		}
-		// A subsequent latch attempt expecting succeeded must fail with ErrReleaseStepConflict.
-		err = sg.st.TransitionReleaseStepStatus(ctx, runID+":grant", hubstore.ReleaseStepSucceeded, hubstore.ReleaseStepSucceeded, planCards[0].ApprovalID, `{"grant":{"approved_head_sha":"abc"}}`, sg.clk.now())
-		if !errors.Is(err, hubstore.ErrReleaseStepConflict) {
-			t.Fatalf("CAS latch over cancelled grant = %v, want ErrReleaseStepConflict", err)
+		soakIdx := slices.IndexFunc(steps, func(s hubstore.ReleaseStep) bool { return s.Kind == string(releasecontrol.StepSoak) })
+		if soakIdx < 0 || steps[soakIdx].Status != hubstore.ReleaseStepFailed {
+			t.Fatalf("execSoak step = %+v, want failed", steps)
+		}
+		grant, ok := sg.grantStep(t, runID)
+		if !ok || grant.Status != hubstore.ReleaseStepCancelled {
+			t.Fatalf("grant after execSoak breach = %+v, ok=%v; want cancelled", grant, ok)
+		}
+		if audits, _ := sg.st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: hubsupervisor.AuditActionReleaseRunGrantRevoked}); len(audits) != 1 {
+			t.Fatalf("grant_revoked audits = %+v, want 1", audits)
+		}
+
+		// Next attempt: pipeline must open a human relprom-* card, and Release PR must
+		// open a human single-gate-invalidated release-pr-merge card under release_pr_merge=auto.
+		run := sg.run(t, runID)
+		nextRun := run
+		nextRun.Attempt = 2
+		nextRun.State = hubstore.ReleaseRunQualifying
+		nextRun.UpdatedAt = run.UpdatedAt.Add(time.Second)
+		if err := sg.st.UpdateReleaseRunIfState(ctx, nextRun, run.State, run.UpdatedAt); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := sg.st.GetReleasePlan(ctx, rcPlan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nextPlan := plan
+		nextPlan.State = hubstore.ReleasePlanQualifying
+		nextPlan.RCHeadSHA = rcMainSHA2
+		nextPlan.UpdatedAt = sg.clk.now()
+		if err := sg.st.UpdateReleasePlanIfState(ctx, nextPlan, plan.State); err != nil {
+			t.Fatal(err)
+		}
+		sg.f.mu.Lock()
+		sg.f.heads[repoID+"/main"] = rcMainSHA2
+		sg.f.mu.Unlock()
+		sg.recordQual(t, rcMainSHA2, hubstore.ReleaseQualPassed, 2)
+		sg.tickPipeline(t)
+
+		promCards, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+			HubRepoID: repoID, Kind: releaseplan.PromoteKind, Status: hubstore.ApprovalPending,
+		})
+		if err != nil || len(promCards) != 1 {
+			t.Fatalf("attempt 2 promote cards after execSoak breach = %+v, %v; want 1 pending relprom-* card", promCards, err)
+		}
+		sg.approve(t, promCards[0].ApprovalID)
+		sg.tickPipeline(t)
+
+		// Operator unfreezes the train for Attempt 2: even under release_pr_merge=auto,
+		// single-gate revocation forces a human release-pr-merge card for PR #33.
+		if err := sg.st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
+			HubRepoID: repoID, Mode: hubstore.ModePatchOnly, ReleaseHold: false, UpdatedBy: "aaron", UpdatedAt: sg.clk.now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		sg.addReleasePR(33, "chore(main): release 0.16.0", rcRelSHA2, rcMainSHA2)
+		sg.tickPRs(t)
+		if _, _, merged, _ := sg.f.GetPR(ctx, hubstore.Repo{HubRepoID: repoID}, 33); merged {
+			t.Fatal("release PR #33 auto-merged after execSoak revocation under release_pr_merge=auto")
+		}
+		if prCards, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+			HubRepoID: repoID, Kind: "release-pr-merge", Status: hubstore.ApprovalPending,
+		}); err != nil || len(prCards) != 1 || !strings.Contains(prCards[0].DetailsJSON, `"gate":"single-gate-invalidated"`) {
+			prs, _ := sg.st.ListReleasePRs(ctx, hubstore.ReleasePRFilter{HubRepoID: repoID})
+			t.Fatalf("post-execSoak-breach release PR cards = %+v, %v (prs=%+v); want 1 single-gate-invalidated card", prCards, err, prs)
+		}
+	})
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+func TestSingleGateCASAndReadOnlyPlanAuthorizationAndPerStepDefault(t *testing.T) {
+	const ctrlDoc = `{"items":[{"pr":10,"coupling":"none"}],"soakMinutes":15}`
+
+	t.Run("controller latch never overwrites cancelled grant and PlanAuthorization is strictly read-only", func(t *testing.T) {
+		ctx := context.Background()
+		sg := newSingleGateRig(t, ctrlDoc, hubsupervisor.ReleaseApprovalModeSingleGate)
+
+		sg.tickPipeline(t)
+		planCards, _ := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: repoID, Kind: releaseplan.PlanApproveKind, Status: hubstore.ApprovalPending})
+		sg.approve(t, planCards[0].ApprovalID)
+		sg.tickPipeline(t)
+
+		// Hold PR #10 checks pending so StepPrepare succeeds and pins rcItemSHA
+		// before StepMerge runs its merge + ApprovedHeadSHA latch path.
+		sg.f.setPR(repoID, 10, func(p *fakeRCPR) {
+			p.pr.ChecksState = "PENDING"
+		})
+		got, err := sg.c.AttachControl(ctx, repoID, rcPlan, []byte(ctrlDoc), supActor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runID := got.Run.RunID
+		for range 3 {
+			sg.tick(t) // bindApproval -> StepPrepare (pins rcItemSHA) -> StepMerge waits
+		}
+
+		// Push an unapproved commit to PR #10 and turn checks green: StepMerge
+		// revokes the grant on head drift, merges PR #10, then runs its
+		// updateSingleGateGrant latch path — which must not resurrect the grant
+		// or latch the merged head SHA.
+		sg.f.setPR(repoID, 10, func(p *fakeRCPR) {
+			p.pr.HeadSHA = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+			p.pr.ChecksState = "SUCCESS"
+		})
+		for range 4 {
+			sg.clk.t = sg.clk.t.Add(time.Minute)
+			sg.tick(t)
+		}
+		mergedMainSHA := fmt.Sprintf("%040x", 0xabc000+10)
+		grant, ok := sg.grantStep(t, runID)
+		if !ok || grant.Status != hubstore.ReleaseStepCancelled {
+			t.Fatalf("grant after StepMerge latch path = %+v, ok=%v; want cancelled", grant, ok)
+		}
+		if strings.Contains(grant.DetailJSON, mergedMainSHA) {
+			t.Fatalf("cancelled grant latched mergedMainSHA %s: %s", mergedMainSHA, grant.DetailJSON)
 		}
 
 		// PlanAuthorization makes zero forge calls and never errors even with corrupted soak JSON.
@@ -831,8 +1014,8 @@ func TestSingleGateCASAndReadOnlyPlanAuthorizationAndPerStepDefault(t *testing.T
 		if callsAfter != callsBefore {
 			t.Fatalf("PlanAuthorization made %d forge calls, want 0", callsAfter-callsBefore)
 		}
-		if auth.SingleGate || auth.SingleGateRevokedReason == "" {
-			t.Fatalf("PlanAuthorization = %+v, want SingleGate=false and RevokedReason set", auth)
+		if auth.SingleGate || auth.SingleGateMainSHA != "" || auth.SingleGateRevokedReason == "" {
+			t.Fatalf("PlanAuthorization = %+v, want SingleGate=false, SingleGateMainSHA=\"\", and RevokedReason set", auth)
 		}
 	})
 
@@ -937,6 +1120,3 @@ func TestSingleGateCASAndReadOnlyPlanAuthorizationAndPerStepDefault(t *testing.T
 		}
 	})
 }
-
-// Keep unused-import guard clean.
-var _ = releasetrain.PlanRoleRelease

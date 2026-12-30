@@ -153,8 +153,8 @@ func TestCheckPlanAuthorization(t *testing.T) {
 		{"single-gate base SHA mismatch refuses release PR", plan(func(a *PlanAuthorization) {
 			a.SingleGate, a.SingleGateMainSHA = true, head
 		}), with(feat, func(p *PlanPR) { p.Number, p.HeadRef, p.BaseSHA, p.Class = 3, rpRef, moved, ClassReleaseMinor }), PlanRoleRelease, ReasonSingleGateHeadMismatch},
-		{"single-gate empty base SHA refuses release PR", plan(func(a *PlanAuthorization) {
-			a.SingleGate, a.SingleGateMainSHA = true, head
+		{"single-gate empty grant main SHA refuses release PR", plan(func(a *PlanAuthorization) {
+			a.SingleGate, a.SingleGateMainSHA = true, ""
 		}), with(feat, func(p *PlanPR) { p.Number, p.HeadRef, p.BaseSHA, p.Class = 3, rpRef, "", ClassReleaseMinor }), PlanRoleRelease, ReasonSingleGateHeadMismatch},
 	}
 	for _, tc := range tests {

@@ -839,3 +839,41 @@ func (s *stepWriteErrStore) TransitionReleaseStepStatus(ctx context.Context, ste
 	}
 	return s.Store.TransitionReleaseStepStatus(ctx, stepID, expectedStatus, newStatus, externalRef, detailJSON, now)
 }
+
+// rcForgePullRequests adapts fakeRCForge to hubserver.PullRequests and
+// hubserver.ReleasePRContentForge so tests can exercise the real hubserver
+// approval-decide merge path against the same forge.
+type rcForgePullRequests struct{ f *fakeRCForge }
+
+var (
+	_ hubserver.PullRequests          = rcForgePullRequests{}
+	_ hubserver.ReleasePRContentForge = rcForgePullRequests{}
+)
+
+func (a rcForgePullRequests) ListOpenPRs(ctx context.Context, repo hubstore.Repo) ([]supervisorforge.PRSummary, error) {
+	return a.f.ListOpenPRs(ctx, repo, nil, nil)
+}
+
+func (a rcForgePullRequests) MergePR(ctx context.Context, repo hubstore.Repo, req hubcloseout.MergeRequest) error {
+	return a.f.MergePR(ctx, repo, req)
+}
+
+func (a rcForgePullRequests) PRFiles(ctx context.Context, repo hubstore.Repo, number int) ([]string, error) {
+	return a.f.PRFiles(ctx, repo, number)
+}
+
+func (a rcForgePullRequests) BranchHeadSHA(ctx context.Context, repo hubstore.Repo, branch string) (string, error) {
+	return a.f.BranchHeadSHA(ctx, repo, branch)
+}
+
+func (a rcForgePullRequests) ReadRepoFile(ctx context.Context, repo hubstore.Repo, ref, path string) ([]byte, bool, error) {
+	return a.f.ReadRepoFile(ctx, repo, ref, path)
+}
+
+func (rcForgePullRequests) UpdateBranch(context.Context, hubstore.Repo, int, string) error {
+	return nil
+}
+
+func (rcForgePullRequests) MarkPRReady(context.Context, hubstore.Repo, int, string) error {
+	return nil
+}
