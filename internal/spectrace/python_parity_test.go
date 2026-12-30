@@ -261,6 +261,24 @@ func TestPythonParityTraceabilityFixtures(t *testing.T) {
 		}
 	})
 
+	t.Run("diff mode invalid UTF-8 in changed spec", func(t *testing.T) {
+		dir := t.TempDir()
+		parityGitInit(t, dir, parityBaseRepo())
+
+		badAuth := strings.Replace(authSrc, "Tokens rotate.", "Tokens rotate \xff\xfe.", 1)
+		parityGitCommit(t, dir, map[string]string{
+			authSpec: badAuth,
+		}, "add invalid utf-8 to auth spec")
+
+		goRep, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			DiffBase:     "HEAD~1",
+			CoverageMode: spectrace.CoverageDiff,
+		})
+		if goRep.ExitCode != spectrace.ExitFindings || len(goRep.Findings) != 1 || goRep.Findings[0].Rule != spectrace.RuleSpecDrift {
+			t.Fatalf("expected 1 spec-drift finding, got %+v", goRep.Findings)
+		}
+	})
+
 	t.Run("uncovered-requirement", func(t *testing.T) {
 		dir := t.TempDir()
 		parityGitInit(t, dir, with(parityBaseRepo(), map[string]string{
@@ -497,6 +515,36 @@ func TestPythonStructuralLintAndConfigDiscovery(t *testing.T) {
 		repSkip, exitSkip, stderrSkip := runPythonChecker(t, py, script, dir, "--json")
 		if exitSkip != spectrace.ExitClean || repSkip.Enabled || !repSkip.Skipped {
 			t.Fatalf("expected skipped report from disabled lifecycle.toml, got exit=%d stderr=%q rep=%+v", exitSkip, stderrSkip, repSkip)
+		}
+	})
+
+	t.Run("binary test fixture and invalid UTF-8 spec file do not crash", func(t *testing.T) {
+		dir := t.TempDir()
+		specPath := "openspec/specs/app/core/spec.md"
+		writeRepo(t, dir, map[string]string{
+			specPath:                       "# Core\n\n## Purpose\nCore \xff\xfe.\n\n## Requirements\n\n### Requirement: Core rule\nCore SHALL work.\n\n#### Scenario: ok\n- **WHEN** x\n- **THEN** y\n",
+			"tests/test_core.py":           "# @spec-ref: " + specPath + "#Core rule\n",
+			"tests/fixtures/test_logo.png": "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+		})
+
+		goRes, err := spectrace.Check(spectrace.Options{
+			FS:               os.DirFS(dir),
+			SpecGlob:         spectrace.DefaultSpecGlob,
+			TestGlobs:        []string{"tests/**/test_*.*"},
+			CoverageMode:     spectrace.CoverageAll,
+			RequireEverySpec: true,
+		})
+		if err != nil {
+			t.Fatalf("Go Check failed: %v", err)
+		}
+		if goRes.ExitCode != spectrace.ExitClean || len(goRes.Findings) != 0 {
+			t.Fatalf("Go Check expected clean 0 findings, got exit=%d findings=%+v", goRes.ExitCode, goRes.Findings)
+		}
+
+		rep, exitCode, stderr := runPythonChecker(t, py, script, dir,
+			"--all", "--test-glob", "tests/**/test_*.*", "--json")
+		if exitCode != spectrace.ExitClean || rep.ExitCode != spectrace.ExitClean || len(rep.Findings) != 0 {
+			t.Fatalf("Python checker expected clean 0 findings, got exit=%d stderr=%q rep=%+v", exitCode, stderr, rep)
 		}
 	})
 }

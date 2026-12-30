@@ -458,8 +458,8 @@ def delta_target(path_str: str) -> tuple[str, bool]:
 
 def read_text(root: Path, rel: str) -> str:
     try:
-        return (root / rel).read_text(encoding="utf-8")
-    except OSError as exc:
+        return (root / rel).read_bytes().decode("utf-8", errors="replace")
+    except (OSError, UnicodeDecodeError) as exc:
         raise CheckerError(f"read {rel}: {exc}") from exc
 
 
@@ -723,18 +723,17 @@ def run_git(root: Path, *args: str) -> str:
             ["git", "-C", str(root), *args],
             env=_scrubbed_git_env(),
             capture_output=True,
-            text=True,
             check=False,
         )
     except OSError as exc:
         raise CheckerError(f"git {' '.join(args)}: {exc}") from exc
     if proc.returncode != 0:
-        stderr = proc.stderr.strip()
+        stderr = proc.stderr.decode("utf-8", errors="replace").strip()
         suffix = f": {stderr}" if stderr else ""
         raise CheckerError(
             f"git {' '.join(args)}: exit status {proc.returncode}{suffix}"
         )
-    return proc.stdout
+    return proc.stdout.decode("utf-8", errors="replace")
 
 
 def git_show(root: Path, rev: str, rel: str) -> str:
@@ -743,12 +742,11 @@ def git_show(root: Path, rev: str, rel: str) -> str:
             ["git", "-C", str(root), "show", f"{rev}:{rel}"],
             env=_scrubbed_git_env(),
             capture_output=True,
-            text=True,
             check=False,
         )
     except OSError:
         return ""
-    return proc.stdout if proc.returncode == 0 else ""
+    return proc.stdout.decode("utf-8", errors="replace") if proc.returncode == 0 else ""
 
 
 def _line_range(start_str: str, count_str: str | None) -> list[int]:
