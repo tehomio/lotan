@@ -21,11 +21,13 @@ import (
 )
 
 // fakeAlertBeads is an in-memory bead store keyed by repo; it records every
-// comment.
+// comment and close.
 type fakeAlertBeads struct {
 	open     map[string][]AlertBead
 	comments []string // "repo|bead|text"
+	closed   []string // "repo|bead|reason"
 	listErr  error
+	closeErr error
 }
 
 func (f *fakeAlertBeads) OpenAlertBeads(_ context.Context, repo, _ string) ([]AlertBead, error) {
@@ -34,6 +36,15 @@ func (f *fakeAlertBeads) OpenAlertBeads(_ context.Context, repo, _ string) ([]Al
 
 func (f *fakeAlertBeads) CommentBead(_ context.Context, repo, id, text string) error {
 	f.comments = append(f.comments, repo+"|"+id+"|"+text)
+	return nil
+}
+
+func (f *fakeAlertBeads) CloseBead(_ context.Context, repo, id, reason string) error {
+	if f.closeErr != nil {
+		return f.closeErr
+	}
+	f.closed = append(f.closed, repo+"|"+id+"|"+reason)
+	f.open[repo] = slices.DeleteFunc(f.open[repo], func(b AlertBead) bool { return b.ID == id })
 	return nil
 }
 
@@ -515,15 +526,16 @@ func TestAlertsRecurringNoiseThresholdCooldownResetAndDisabled(t *testing.T) {
 			t.Fatalf("pre-resolution firings below threshold woke: %+v", w)
 		}
 
-		// Resolution comments on the bead and clears episode counters.
+		// Resolution comments on and auto-closes the auto-filed bead and clears episode counters.
 		h.now = h.now.Add(time.Minute)
 		h.feed = AlertsFeed{Messages: []AlertsFeedMessage{msg("m11", "resolved")}}
 		if w := h.mustTick(); len(w) != 0 {
 			t.Fatalf("resolution woke: %+v", w)
 		}
 
-		// After resolution and cooldown, 2 firings on the still-open bead do not
-		// re-wake (counter was reset to 0 rather than carrying over from 2).
+		// Re-open a bead for the next episode: after resolution and cooldown, 2 firings
+		// on the open bead do not re-wake (counter was reset to 0 rather than carrying over from 2).
+		h.beads.open["/repos/app"] = []AlertBead{{ID: "app-42", Title: "PostgreSQL lag", Labels: []string{label}}}
 		h.now = h.now.Add(2 * time.Hour)
 		h.feed = AlertsFeed{Messages: []AlertsFeedMessage{msg("m12", "firing"), msg("m13", "firing")}}
 		if w := h.mustTick(); len(w) != 0 {
@@ -1450,4 +1462,92 @@ func TestStorageAndBackupFaultsAreSev1WhateverTheirSeverityWord(t *testing.T) {
 			t.Errorf("%s (%q): Classify = sev1, want no sev1 for a non-fault warning", title, word)
 		}
 	}
+}
+
+func TestAlertsResolvedReconcilesLinkedBead(t *testing.T) {
+	t.Run("auto-closes auto-filed non-needs-human bead on resolved state", func(t *testing.T) {
+		h := newAlertsHarness(t)
+		h.beads.open["/repos/app"] = []AlertBead{{
+			ID:     "app-auto",
+			Title:  "PostgreSQL replication lag",
+			Labels: []string{"alert", "source:prod"},
+		}}
+		h.feed = AlertsFeed{Cursor: "c1", Messages: []AlertsFeedMessage{alertMsg("m1", "alerts-prod", "resolved")}}
+		if w := h.mustTick(); len(w) != 0 {
+			t.Fatalf("auto-closed resolution woke the LLM: %+v", w)
+		}
+		if len(h.beads.comments) != 1 || !strings.Contains(h.beads.comments[0], "Resolved") {
+			t.Fatalf("comments = %q, want resolution comment", h.beads.comments)
+		}
+		if len(h.beads.closed) != 1 || !strings.HasPrefix(h.beads.closed[0], "/repos/app|app-auto|") {
+			t.Fatalf("closed = %q, want app-auto auto-closed", h.beads.closed)
+		}
+		if len(h.beads.open["/repos/app"]) != 0 {
+			t.Fatalf("open beads = %+v, want empty", h.beads.open["/repos/app"])
+		}
+	})
+
+	t.Run("needs-human bead stays open with resolution note and actionable recheck wake", func(t *testing.T) {
+		h := newAlertsHarness(t)
+		h.beads.open["/repos/app"] = []AlertBead{{
+			ID:     "app-p0",
+			Title:  "Pool leviathan DEGRADED: disk sdh SMART failed",
+			Labels: []string{"alert", "source:prod", "needs-human"},
+		}}
+		resolved := AlertsFeedMessage{
+			ID: "m-res", ChannelID: "id-storage", ChannelName: "alerts-storage",
+			Timestamp: testNow.Format(time.RFC3339), Severity: "critical",
+			State: "", // omitted state; [RESOLVED] prefix carries resolution
+			Title: "[RESOLVED] Pool leviathan DEGRADED: disk sdh SMART failed",
+			Body:  "pool leviathan is ONLINE",
+		}
+		h.feed = AlertsFeed{Cursor: "c2", Messages: []AlertsFeedMessage{resolved}}
+		w := h.mustTick()
+		if len(h.beads.closed) != 0 {
+			t.Fatalf("needs-human bead was closed: %q", h.beads.closed)
+		}
+		if len(h.beads.comments) != 1 || !strings.Contains(h.beads.comments[0], "Resolved") {
+			t.Fatalf("comments = %q, want resolution note on app-p0", h.beads.comments)
+		}
+		if len(w) != 1 || w[0].Kind != AlertsWakeResolvedRecheck || w[0].Severity != WakeActionable || w[0].Target != "app-p0" {
+			t.Fatalf("wakes = %+v, want one actionable %s wake for app-p0", w, AlertsWakeResolvedRecheck)
+		}
+		if sev, _, _ := Classify(AlertsFlowName, w[0].Kind, w[0].Severity, w[0].Facts); sev == Sev1 {
+			t.Fatalf("recheck wake classified as %s, want non-sev1 so it does not seed a new escalation", sev)
+		}
+	})
+
+	t.Run("FIRING and RESOLVED title prefixes share fingerprint and clear cause", func(t *testing.T) {
+		flow := &AlertsFlow{StateStore: &FakeAlertsStateStore{}, Beads: &fakeAlertBeads{open: map[string][]AlertBead{
+			"hub-1": {{ID: "bd-1", Title: "Disk sdh SMART failed", Labels: []string{"alert", "source:truenas"}}},
+		}}}
+		cfg := config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}
+		env := Env{Config: cfg, Now: testNow, Guardrails: config.DefaultGuardrails()}
+		src := webhookSource()
+		src.TargetRepo = "hub-1"
+
+		firing := AlertsFeedMessage{
+			ID: "f-1", ChannelName: "alerts-truenas", Timestamp: testNow.Format(time.RFC3339),
+			Severity: "critical", State: "firing", Title: "[FIRING:1] Disk sdh SMART failed",
+		}
+		if _, err := flow.IngestMessages(context.Background(), env, "truenas", "webhook:truenas", src, []AlertsFeedMessage{firing}); err != nil {
+			t.Fatalf("firing ingest: %v", err)
+		}
+		resolved := AlertsFeedMessage{
+			ID: "r-1", ChannelName: "alerts-truenas", Timestamp: testNow.Add(time.Minute).Format(time.RFC3339),
+			Severity: "critical", State: "", Title: "[RESOLVED] Disk sdh SMART failed",
+		}
+		res, err := flow.IngestMessages(context.Background(), env, "truenas", "webhook:truenas", src, []AlertsFeedMessage{resolved})
+		if err != nil {
+			t.Fatalf("resolved ingest: %v", err)
+		}
+		wantCause := AlertIncidentFingerprint("truenas", firing)
+		if !slices.Equal(res.Cleared, []string{wantCause}) {
+			t.Fatalf("Cleared = %v, want [%s]", res.Cleared, wantCause)
+		}
+		fb := flow.Beads.(*fakeAlertBeads)
+		if len(fb.closed) != 1 || !strings.HasPrefix(fb.closed[0], "hub-1|bd-1|") {
+			t.Fatalf("closed = %q, want bd-1 auto-closed", fb.closed)
+		}
+	})
 }

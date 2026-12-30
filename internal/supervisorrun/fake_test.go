@@ -346,6 +346,45 @@ func (p *fakePlugins) Snapshot(context.Context) (PluginSnapshot, error) {
 
 var errBoom = errors.New("boom")
 
+// fakeBackingChecker implements BackingStateChecker for tests.
+type fakeBackingChecker struct {
+	mu              sync.Mutex
+	closedApprovals map[string]string
+	closedRuns      map[string]string
+	closedBeads     map[string]string
+	err             error
+}
+
+func (f *fakeBackingChecker) ApprovalClosed(_ context.Context, _, id string) (bool, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return false, "", f.err
+	}
+	why, ok := f.closedApprovals[id]
+	return ok, why, nil
+}
+
+func (f *fakeBackingChecker) DeployRunClosed(_ context.Context, _, id string) (bool, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return false, "", f.err
+	}
+	why, ok := f.closedRuns[id]
+	return ok, why, nil
+}
+
+func (f *fakeBackingChecker) BeadClosed(_ context.Context, _, id string) (bool, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return false, "", f.err
+	}
+	why, ok := f.closedBeads[id]
+	return ok, why, nil
+}
+
 func mustReceive[T any](t *testing.T, ch <-chan T, what string) T {
 	t.Helper()
 	select {

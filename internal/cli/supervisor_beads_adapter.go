@@ -16,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
 // alertSourceLabelPrefix prefixes the label an alert bead carries to name the
@@ -96,7 +97,10 @@ func (r *repoBeads) client(repo string) (*beads.CLI, string, error) {
 // comments on them. It never creates a bead; the LLM does.
 type bdAlertBeads struct{ repoBeads }
 
-var _ supervisorflows.AlertBeads = (*bdAlertBeads)(nil)
+var (
+	_ supervisorflows.AlertBeads      = (*bdAlertBeads)(nil)
+	_ supervisorflows.AlertBeadCloser = (*bdAlertBeads)(nil)
+)
 
 // OpenAlertBeads implements supervisorflows.AlertBeads: the beads `bd list`
 // reports unfinished (open, in progress or blocked; closed ones are excluded
@@ -140,6 +144,60 @@ func (b *bdAlertBeads) CommentBead(_ context.Context, repo, id, text string) err
 		return fmt.Errorf("alert beads: %w", err)
 	}
 	return cli.Comment(id, text)
+}
+
+// CloseBead implements supervisorflows.AlertBeadCloser.
+func (b *bdAlertBeads) CloseBead(_ context.Context, repo, id, reason string) error {
+	if !beads.ValidID(id) {
+		return fmt.Errorf("alert beads: %q is not a bead id", supervisorflows.Scrub(id, 64))
+	}
+	cli, _, err := b.client(repo)
+	if err != nil {
+		return fmt.Errorf("alert beads: %w", err)
+	}
+	return cli.Close(id, reason)
+}
+
+// bdBackingChecker implements supervisorrun.BackingStateChecker over local bd
+// trackers so answered escalations referencing closed beads close automatically
+// in local supervisor mode.
+type bdBackingChecker struct {
+	repoBeads
+	defaultRepo string
+}
+
+var _ supervisorrun.BackingStateChecker = (*bdBackingChecker)(nil)
+
+func (*bdBackingChecker) ApprovalClosed(context.Context, string, string) (bool, string, error) {
+	return false, "", nil
+}
+
+func (*bdBackingChecker) DeployRunClosed(context.Context, string, string) (bool, string, error) {
+	return false, "", nil
+}
+
+func (c *bdBackingChecker) BeadClosed(_ context.Context, repo, beadID string) (bool, string, error) {
+	if !beads.ValidID(beadID) {
+		return false, "", nil
+	}
+	if strings.TrimSpace(repo) == "" {
+		repo = c.defaultRepo
+	}
+	if strings.TrimSpace(repo) == "" {
+		return false, "", nil
+	}
+	cli, _, err := c.client(repo)
+	if err != nil {
+		return false, "", err
+	}
+	rec, err := cli.Show(beadID)
+	if err != nil {
+		return false, "", err
+	}
+	if strings.EqualFold(strings.TrimSpace(rec.Status), beads.StatusClosed) {
+		return true, "bead " + beadID + " is closed", nil
+	}
+	return false, "", nil
 }
 
 // bdChoreBeads is the supervisorflows.ChoreBeads over the repositories' bd

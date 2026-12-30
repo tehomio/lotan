@@ -162,6 +162,12 @@ type RunnerConfig struct {
 	// (see PromptConfig.Launcher).
 	Prompts PromptConfig
 
+	// BackingChecker, when set, checks whether an answered escalation's
+	// referenced approval card, deploy/release run, or bead has closed so the
+	// runner closes it automatically on reconcile ticks. Even when nil, the
+	// runner still reconciles against local RuntimeState.ResolvedApprovals.
+	BackingChecker BackingStateChecker
+
 	// Bootstrap builds the prompt that re-hydrates a new or restarted
 	// session from state; default DefaultBootstrapPrompt.
 	Bootstrap func(RuntimeState) string
@@ -429,6 +435,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		return err
 	}
 	r.reconcilePrompts(ctx)
+	r.reconcileAnswered(ctx)
 	if vaultC != nil && ctx.Err() == nil {
 		// Renew once at the start, not a whole interval later: a supervisor
 		// restarted more often than renew_interval_minutes would otherwise
@@ -480,6 +487,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		case <-promptC:
 			r.reconcileTriage()
 			r.reconcilePrompts(ctx)
+			r.reconcileAnswered(ctx)
 		case <-questionDeadlineC:
 			r.questionDeadlineTimer = nil
 			r.questionDeadlineAt = time.Time{}
@@ -513,6 +521,20 @@ func (r *Runner) vaultInterval() time.Duration {
 		return time.Duration(m) * time.Minute
 	}
 	return VaultRenewInterval
+}
+
+// reconcileAnswered closes open DispositionAnswered escalations whose
+// referenced approval card, deploy/release run, or bead has closed.
+func (r *Runner) reconcileAnswered(ctx context.Context) {
+	r.pass(ctx, func(c context.Context) {
+		closed, err := NewEscalationStore(r.cfg.Store, r.clock).ReconcileAnswered(c, r.cfg.BackingChecker)
+		if err != nil {
+			r.cfg.Logf("reconciling answered escalations: %v", err)
+		}
+		for _, rec := range closed {
+			r.cfg.Logf("answered escalation %s closed: %s", rec.ID, rec.CloseReason)
+		}
+	})
 }
 
 // renewVault runs one Vault renewal pass and raises its anomalies.
@@ -935,6 +957,15 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 // once instead of waiting for the next reconcile tick.
 func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeException) {
 	if e.Flow == supervisorflows.ReleaseRunFlowName && e.Kind == wakeKindReleaseState {
+		if snap, ok := releaseRunFromWake(e, r.clock.Now()); ok && isClearReleaseState(snap.State) {
+			var closed []EscalationRecord
+			r.update(func(s *RuntimeState) {
+				closed = closeAnsweredForRun(s, snap.RunID, snap.Repo, "release run "+snap.RunID+" "+snap.State, r.clock.Now())
+			})
+			for _, c := range closed {
+				r.cfg.Logf("release run %s %s: answered escalation %s closed", snap.RunID, snap.State, c.ID)
+			}
+		}
 		return
 	}
 	isWorkerQuestion := e.Flow == QuestionWakeFlow && e.Kind == QuestionWakeKind

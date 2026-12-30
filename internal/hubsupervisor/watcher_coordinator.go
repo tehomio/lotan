@@ -44,6 +44,9 @@ const (
 	WakeIncidentEscalated = "incident-escalated"
 	// WakeIncidentPostmortem asks the supervisor to enrich a postmortem bead.
 	WakeIncidentPostmortem = "incident-postmortem"
+	// WakeIncidentResolvedRecheck asks the supervisor to recheck a needs-human
+	// bead linked to a resolved incident and close it if recovered.
+	WakeIncidentResolvedRecheck = "incident-resolved-recheck"
 	// IncidentActor is the actor of the coordinator's own events.
 	IncidentActor = "lotan-watcher"
 	// DefaultWatcherTick is how often Host runs the coordinator.
@@ -225,6 +228,24 @@ type IncidentBeads interface {
 	FileIncidentBead(ctx context.Context, hubRepoID string, spec IncidentBeadSpec) (id string, created bool, err error)
 }
 
+// IncidentBeadReconciliation summarizes how a resolved incident's linked bead
+// was reconciled.
+type IncidentBeadReconciliation struct {
+	// Found is true when the linked bead was still open in the tracker.
+	Found bool
+	// Closed is true when an auto-filed non-needs-human bead was auto-closed.
+	Closed bool
+	// NeedsHuman is true when the bead carries needs-human (kept open with a
+	// resolution comment so a recheck can be triggered).
+	NeedsHuman bool
+}
+
+// IncidentBeadReconciler is optionally implemented by IncidentBeads backends
+// that reconcile a linked bead when its incident resolves.
+type IncidentBeadReconciler interface {
+	ReconcileResolvedBead(ctx context.Context, hubRepoID, beadID, note, closeReason string) (IncidentBeadReconciliation, error)
+}
+
 // IncidentBeadTracker is the Dolt tracker subset DoltIncidentBeads uses;
 // *doltbeads.Client implements it.
 type IncidentBeadTracker interface {
@@ -278,6 +299,66 @@ func (b *DoltIncidentBeads) FileIncidentBead(ctx context.Context, hubRepoID stri
 		return "", false, fmt.Errorf("incident beads: creating bead: %w", err)
 	}
 	return rec.ID, true, nil
+}
+
+var _ IncidentBeadReconciler = (*DoltIncidentBeads)(nil)
+
+// ReconcileResolvedBead implements IncidentBeadReconciler: comments note on an
+// open linked bead, auto-closes auto-filed beads that do not carry needs-human,
+// and reports needs-human beads so the coordinator can trigger a recheck wake.
+func (b *DoltIncidentBeads) ReconcileResolvedBead(ctx context.Context, hubRepoID, beadID, note, closeReason string) (IncidentBeadReconciliation, error) {
+	if b == nil || b.Trackers == nil {
+		return IncidentBeadReconciliation{}, errors.New("incident beads: no tracker opener configured")
+	}
+	if !beads.ValidID(beadID) {
+		return IncidentBeadReconciliation{}, fmt.Errorf("incident beads: %q is not a bead id", supervisorflows.Scrub(beadID, 64))
+	}
+	repo, err := resolveRepo(ctx, b.Repos, hubRepoID)
+	if err != nil {
+		return IncidentBeadReconciliation{}, fmt.Errorf("incident beads: %w", err)
+	}
+	cli, err := b.Trackers(repo)
+	if err != nil {
+		return IncidentBeadReconciliation{}, fmt.Errorf("incident beads: opening tracker for %s: %w", repo.HubRepoID, err)
+	}
+	open, err := cli.Unfinished()
+	if err != nil {
+		return IncidentBeadReconciliation{}, fmt.Errorf("incident beads: %w", err)
+	}
+	idx := slices.IndexFunc(open, func(r beads.Record) bool { return r.ID == beadID })
+	if idx < 0 {
+		return IncidentBeadReconciliation{}, nil
+	}
+	rec := open[idx]
+	if note != "" {
+		if err := cli.Comment(beadID, note); err != nil {
+			return IncidentBeadReconciliation{Found: true}, fmt.Errorf("incident beads: commenting resolution on %s: %w", beadID, err)
+		}
+	}
+	if supervisorflows.NeverUnattendedLabelToken(rec.Labels, []string{"needs-human"}) != "" {
+		return IncidentBeadReconciliation{Found: true, NeedsHuman: true}, nil
+	}
+	if isAutoFiledIncidentBead(rec.Labels) {
+		if closer, ok := cli.(interface {
+			Close(beadID, reason string) error
+		}); ok {
+			if err := closer.Close(beadID, closeReason); err != nil {
+				return IncidentBeadReconciliation{Found: true}, fmt.Errorf("incident beads: closing %s: %w", beadID, err)
+			}
+			return IncidentBeadReconciliation{Found: true, Closed: true}, nil
+		}
+	}
+	return IncidentBeadReconciliation{Found: true}, nil
+}
+
+func isAutoFiledIncidentBead(labels []string) bool {
+	for _, l := range labels {
+		if l == "incident" || l == "source:watcher" || l == "alert" ||
+			strings.HasPrefix(l, "incident-fp:") || strings.HasPrefix(l, "alert-fp:") || strings.HasPrefix(l, "source:") {
+			return true
+		}
+	}
+	return false
 }
 
 // WatcherCoordinatorOptions configures a WatcherCoordinator.
@@ -1735,10 +1816,57 @@ func (c *WatcherCoordinator) resolve(ctx context.Context, inc hubstore.Incident,
 			c.reevaluate[k.IncidentID] = true
 		}
 	}
+	if out.BeadID != "" {
+		c.reconcileResolvedBead(ctx, out, why)
+	}
 	if out.ParentIncidentID == "" {
 		c.postmortem(ctx, out, repo.RepoName, len(kids))
 	}
 	return out, nil
+}
+
+// reconcileResolvedBead reconciles an incident's linked bead on resolution:
+// auto-filed non-needs-human beads are auto-closed with a resolution note;
+// needs-human beads get a resolution note and an actionable recheck wake so
+// recovered faults do not linger open.
+func (c *WatcherCoordinator) reconcileResolvedBead(ctx context.Context, inc hubstore.Incident, why string) {
+	if c.o.Beads == nil || inc.BeadID == "" {
+		return
+	}
+	rec, ok := c.o.Beads.(IncidentBeadReconciler)
+	if !ok {
+		return
+	}
+	note := watcher.ScrubSummary(fmt.Sprintf("[watcher] Incident %s resolved: %s", inc.IncidentID, why))
+	closeReason := watcher.ScrubSummary(fmt.Sprintf("incident %s resolved: %s", inc.IncidentID, why))
+	res, err := rec.ReconcileResolvedBead(ctx, inc.HubRepoID, inc.BeadID, note, closeReason)
+	if err != nil {
+		c.o.Log.Warn("watcher: reconciling resolved incident bead failed", "incident", inc.IncidentID, "bead", inc.BeadID, "err", err)
+		return
+	}
+	if !res.Found {
+		return
+	}
+	switch {
+	case res.Closed:
+		c.event(ctx, inc, "comment", "Tier 2 bead "+inc.BeadID+" auto-closed on resolution", map[string]any{"action": "bead_closed", "bead_id": inc.BeadID})
+	case res.NeedsHuman:
+		c.event(ctx, inc, "comment", "needs-human bead "+inc.BeadID+" noted resolved; recheck triggered", map[string]any{"action": "bead_recheck", "bead_id": inc.BeadID})
+		c.wake(ctx, supervisorflows.WakeException{
+			Flow: WatcherFlowName, Kind: WakeIncidentResolvedRecheck, Severity: supervisorflows.WakeActionable, Repo: inc.HubRepoID,
+			Target:  inc.BeadID,
+			Summary: fmt.Sprintf("Incident %s resolved on needs-human bead %s; recheck and close if recovered", inc.IncidentID, inc.BeadID),
+			Facts: map[string]any{
+				"incident_id":                  inc.IncidentID,
+				supervisorflows.FactBead:       inc.BeadID,
+				supervisorflows.FactAlertState: "resolved",
+				"severity":                     inc.Severity,
+				"service":                      inc.Service,
+				"reason":                       why,
+			},
+			DedupKey: strings.Join([]string{WatcherFlowName, WakeIncidentResolvedRecheck, inc.IncidentID, inc.BeadID, strconv.Itoa(inc.ResolvedCount)}, "|"),
+		})
+	}
 }
 
 // postmortem files or updates one deduplicated toil-reduction bead, logs

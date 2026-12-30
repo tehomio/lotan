@@ -1023,7 +1023,10 @@ The `WatcherCoordinator` runs every hub tick:
   or commented when still unfinished), carrying the forensic summary and the
   Tier 1 history. The incident becomes `escalated`, an `incident_escalated`
   notification goes out, and the supervisor gets an `incident-escalated`
-  wake.
+  wake. When the incident resolves, its linked bead is reconciled: auto-filed
+  beads without `needs-human` get a resolution note and are auto-closed;
+  `needs-human` beads stay open with a resolution note and an actionable
+  `incident-resolved-recheck` wake.
 - **Postmortem.** A root that resolves with a severity in `on_severities`,
   or with `recurrence_threshold` resolutions within `recurrence_window`,
   files or updates one `postmortem-fp:<key>` bead (`postmortem_bead_id`,

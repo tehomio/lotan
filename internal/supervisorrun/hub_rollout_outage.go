@@ -301,12 +301,14 @@ func (b *HubBridge) ObserveReleaseRun(snap ReleaseRunSnapshot) {
 	b.mu.Unlock()
 
 	if st := b.store(); st != nil {
+		now := b.clock.Now().UTC()
 		_, _ = st.Update(func(s *RuntimeState) {
 			if clear {
 				delete(s.ReleaseRuns, key)
 				if len(s.ReleaseRuns) == 0 {
 					s.ReleaseRuns = nil
 				}
+				closeAnsweredForRun(s, snap.RunID, snap.Repo, "release run "+snap.RunID+" "+snap.State, now)
 				return
 			}
 			if s.ReleaseRuns == nil {

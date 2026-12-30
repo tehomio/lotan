@@ -39,6 +39,10 @@ const (
 	// recurring-noise threshold after its cooldown; the LLM re-triages and
 	// escalates it.
 	AlertsWakeRecurringNoise = "alert-recurring-noise"
+	// AlertsWakeResolvedRecheck: a tracked alert resolved while its linked bead
+	// carries needs-human; the flow posts a resolution note and wakes the LLM to
+	// recheck and close the bead if recovered, without auto-closing it.
+	AlertsWakeResolvedRecheck = "alert-resolved-recheck"
 	// AlertsWakeMCPPoll: a transport "mcp" source is due; Go does not speak
 	// MCP, so the LLM polls it on the flow's cadence.
 	AlertsWakeMCPPoll = "alerts-mcp-poll"
@@ -110,6 +114,14 @@ type AlertBeads interface {
 	OpenAlertBeads(ctx context.Context, repo, source string) ([]AlertBead, error)
 	// CommentBead appends a comment to bead id in the repository at repo.
 	CommentBead(ctx context.Context, repo, id, text string) error
+}
+
+// AlertBeadCloser is optionally implemented by AlertBeads backends that can
+// auto-close auto-filed alert beads (excluding needs-human beads) when their
+// alert resolves.
+type AlertBeadCloser interface {
+	// CloseBead closes bead id in the repository at repo with reason.
+	CloseBead(ctx context.Context, repo, id, reason string) error
 }
 
 // AlertsPoller polls one feed source from since; PollAlertsFeed is the default.
@@ -1052,6 +1064,18 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) (bool, error
 			if err := r.flow.Beads.CommentBead(ctx, repo, bead.ID, text); err != nil {
 				return false, fmt.Errorf("commenting resolution on %s: %w", bead.ID, err)
 			}
+			switch {
+			case isNeedsHumanAlertBead(bead.Labels):
+				r.wakes = append(r.wakes, r.resolvedRecheckWake(m, channel, repo, fp, key, bead, as))
+			case isAutoFiledAlertBead(bead, r.name):
+				if closer, ok := r.flow.Beads.(AlertBeadCloser); ok {
+					reason := fmt.Sprintf("[alert-watch] alert resolved: %s (%s)", Scrub(m.Title, alertsFieldBytes), as.LastSeen)
+					if err := closer.CloseBead(ctx, repo, bead.ID, reason); err != nil {
+						return false, fmt.Errorf("closing resolved alert bead %s: %w", bead.ID, err)
+					}
+					r.dropOpenBead(repo, bead.ID)
+				}
+			}
 		}
 		delete(r.ss.Alerts, key)
 		r.env.ClearCause(alertCause(r.name, key))
@@ -1224,6 +1248,71 @@ func (r *alertsRun) recurringNoiseWake(m AlertsFeedMessage, channel, repo, fp, k
 		Facts:    facts,
 		DedupKey: strings.Join([]string{AlertsFlowName, AlertsWakeRecurringNoise, r.name, bead.ID, key, nowStr}, "|"),
 	}
+}
+
+// resolvedRecheckWake builds the actionable wake asking the supervisor to
+// recheck a needs-human bead whose tracked alert just resolved, so recovered
+// hardware or manual faults do not linger open without ever auto-closing a
+// needs-human bead. Setting FactAlertState to "resolved" keeps Classify at
+// sev3 so the wake never opens a new escalation.
+func (r *alertsRun) resolvedRecheckWake(m AlertsFeedMessage, channel, repo, fp, key string, bead *AlertBead, as *alertState) WakeException {
+	facts := map[string]any{
+		FactSource:        r.name,
+		"provider":        r.src.Provider,
+		"channel":         channel,
+		"channel_id":      m.ChannelID,
+		"message_id":      m.ID,
+		"timestamp":       m.Timestamp,
+		"fingerprint":     fp,
+		FactBead:          bead.ID,
+		"bead_label":      alertBeadLabelPrefix + key,
+		FactAlertSeverity: m.Severity,
+		FactAlertState:    "resolved",
+		FactCause:         alertCause(r.name, key),
+		FactAlertKey:      key,
+		"title":           m.Title,
+		"body":            m.Body,
+		"url":             m.URL,
+		"resolved_at":     as.LastSeen,
+	}
+	return WakeException{
+		Kind:     AlertsWakeResolvedRecheck,
+		Severity: WakeActionable,
+		Repo:     repo,
+		Target:   bead.ID,
+		Summary:  fmt.Sprintf("Alert %s on %s/%s resolved on needs-human bead %s; recheck and close if recovered", m.Title, r.name, channel, bead.ID),
+		Facts:    facts,
+		DedupKey: strings.Join([]string{AlertsFlowName, AlertsWakeResolvedRecheck, r.name, bead.ID, key, as.LastSeen}, "|"),
+	}
+}
+
+// dropOpenBead removes id from the per-run open-bead cache after auto-closing
+// it so a later firing alert in the same batch does not match the closed bead.
+func (r *alertsRun) dropOpenBead(repo, id string) {
+	open := r.beads[repo]
+	for i := range open {
+		if open[i].ID == id {
+			r.beads[repo] = slices.Delete(open, i, i+1)
+			return
+		}
+	}
+}
+
+func isNeedsHumanAlertBead(labels []string) bool {
+	return NeverUnattendedLabelToken(labels, []string{"needs-human"}) != ""
+}
+
+func isAutoFiledAlertBead(b *AlertBead, source string) bool {
+	if b == nil {
+		return false
+	}
+	wantSource := "source:" + source
+	for _, l := range b.Labels {
+		if l == wantSource || l == "alert" || strings.HasPrefix(l, alertBeadLabelPrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // addSeverityFacts stamps the facts Classify, Subject and Cause read: the
@@ -1460,13 +1549,20 @@ func AlertBeadMatch(open []AlertBead, source string, m AlertsFeedMessage) *Alert
 	return matchAlertBead(open, alertKey(source, fp), m, fp)
 }
 
+var alertStatePrefixRE = regexp.MustCompile(`(?i)^\s*\[(?:resolved|firing(?::\d+)?)\]\s*`)
+
+func stripAlertStatePrefix(s string) string {
+	return alertStatePrefixRE.ReplaceAllString(s, "")
+}
+
 // alertFingerprint is the stable dedup key of a message: its Fingerprint, else
-// the normalized source, channel and title.
+// the normalized source, channel and title (with any leading [FIRING]/[RESOLVED]
+// prefix stripped so firing and resolved messages share one key).
 func alertFingerprint(source string, m AlertsFeedMessage, channel string) string {
 	if m.Fingerprint != "" {
 		return m.Fingerprint
 	}
-	return strings.Join([]string{source, normalizeAlertText(channel), normalizeAlertText(m.Title)}, "|")
+	return strings.Join([]string{source, normalizeAlertText(channel), normalizeAlertText(stripAlertStatePrefix(m.Title))}, "|")
 }
 
 // alertKey is the short hash a bead's alert-fp:<key> label carries.
@@ -1483,7 +1579,7 @@ func normalizeAlertText(s string) string {
 // alert-fp:<key>, one naming the feed's own fingerprint or the key, or one
 // whose title or description carries the alert's title.
 func matchAlertBead(open []AlertBead, key string, m AlertsFeedMessage, fp string) *AlertBead {
-	title := normalizeAlertText(m.Title)
+	title := normalizeAlertText(stripAlertStatePrefix(m.Title))
 	for i := range open {
 		b := &open[i]
 		if slices.Contains(b.Labels, alertBeadLabelPrefix+key) {
@@ -1503,7 +1599,14 @@ func matchAlertBead(open []AlertBead, key string, m AlertsFeedMessage, fp string
 }
 
 func alertResolved(m AlertsFeedMessage) bool {
-	return strings.EqualFold(strings.TrimSpace(m.State), "resolved")
+	if strings.EqualFold(strings.TrimSpace(m.State), "resolved") {
+		return true
+	}
+	// Chat/webhook relays sometimes omit state and prefix the title with [RESOLVED].
+	if strings.TrimSpace(m.State) == "" && strings.Contains(strings.ToUpper(m.Title), "[RESOLVED]") {
+		return true
+	}
+	return false
 }
 
 func alertURL(m AlertsFeedMessage) string {
