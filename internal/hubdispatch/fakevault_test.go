@@ -61,7 +61,10 @@ func (b *fakeBroker) MintForLease(_ context.Context, leaseID, hubRepoID, _ strin
 	}, nil
 }
 
-func (b *fakeBroker) RevokeAccessor(_ context.Context, accessor string) error {
+func (b *fakeBroker) RevokeAccessor(ctx context.Context, accessor string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	b.mu.Lock()
 	gate, entered := b.revokeGate, b.revokeEntered
 	b.revokeEntered = nil
@@ -71,6 +74,9 @@ func (b *fakeBroker) RevokeAccessor(_ context.Context, accessor string) error {
 	}
 	if gate != nil {
 		<-gate
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()

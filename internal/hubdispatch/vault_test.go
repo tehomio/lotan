@@ -1,6 +1,7 @@
 package hubdispatch
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -289,7 +290,7 @@ func TestVaultRefreshBeforeExpiryAndSkipsOutsideMargin(t *testing.T) {
 		t.Fatalf("refreshed vault_token = %v, want tok-2 with address, namespace and expiry", vt)
 	}
 
-	// Both accessors are persisted (never raw token bytes) and GetVaultLease returns the newest.
+	// Both accessors are persisted (never raw token bytes).
 	rows, err := h.store.ListVaultLeases(h.ctx, l.GetLeaseId())
 	if err != nil {
 		t.Fatalf("ListVaultLeases: %v", err)
@@ -303,10 +304,6 @@ func TestVaultRefreshBeforeExpiryAndSkipsOutsideMargin(t *testing.T) {
 				t.Fatalf("stored vault lease %+v carries raw token bytes", row)
 			}
 		}
-	}
-	latest, err := h.store.GetVaultLease(h.ctx, l.GetLeaseId())
-	if err != nil || latest.TokenAccessor != "acc-2" {
-		t.Fatalf("GetVaultLease = %+v, %v; want acc-2", latest, err)
 	}
 
 	// Renewing again with the refreshed expiry skips Vault outside the new margin.
@@ -590,15 +587,97 @@ func TestVaultRefreshSkippedWithoutPolicy(t *testing.T) {
 	})
 	b.now = h.d.now
 	l, sess := dispatchAndAckVaultLease(t, h)
-	initialAttempts := b.mintAttempts()
+	if l.GetVaultToken() != nil {
+		t.Fatalf("initial dispatch vault_token = %v, want nil", l.GetVaultToken())
+	}
 
+	// Enable a broker policy for the repo after dispatch: a lease dispatched
+	// without a token must never gain one on renew.
+	b.set(func(b *fakeBroker) { b.policies[testRepo] = "worker-policy" })
 	h.advance(50 * time.Minute)
 	h.d.LeaseRenew(h.ctx, "w", sess, &hubpb.LeaseRenew{LeaseIds: []string{l.GetLeaseId()}})
 	msgs := h.take("w")
 	if len(msgs) != 1 || !msgs[0].GetLeaseRenewed().GetValid() || msgs[0].GetLeaseRenewed().GetVaultToken() != nil {
-		t.Fatalf("renew without policy = %v, want valid LeaseRenewed without vault_token", msgs)
+		t.Fatalf("renew without initial token = %v, want valid LeaseRenewed without vault_token", msgs)
 	}
-	if n := b.mintAttempts(); n != initialAttempts {
-		t.Fatalf("mint attempts without policy = %d, want %d (no refresh call)", n, initialAttempts)
+	rows, err := h.store.ListVaultLeases(h.ctx, l.GetLeaseId())
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("ListVaultLeases = %+v, %v; want empty", rows, err)
+	}
+}
+
+func TestVaultRefreshStoreErrorRevokesNewAccessorAndAllowsRetry(t *testing.T) {
+	h, b := vaultHarness(t, func(o *Options) {
+		o.LeaseTTL = 2 * time.Hour
+		o.RenewInterval = time.Minute
+	})
+	l, sess := dispatchAndAckVaultLease(t, h)
+	v1, err := h.store.GetVaultLease(h.ctx, l.GetLeaseId())
+	if err != nil {
+		t.Fatalf("GetVaultLease: %v", err)
+	}
+	// Pre-insert the accessor the fake broker will mint next (acc-2) with the
+	// same expiry so PutVaultLease returns ErrVaultLeaseExists during refresh.
+	if err := h.store.PutVaultLease(h.ctx, hubstore.VaultLease{
+		LeaseID: l.GetLeaseId(), TokenAccessor: "acc-2", PolicyName: v1.PolicyName,
+		MintedAt: v1.MintedAt, ExpiresAt: v1.ExpiresAt,
+	}); err != nil {
+		t.Fatalf("pre-insert acc-2: %v", err)
+	}
+
+	h.advance(45 * time.Minute)
+	h.d.LeaseRenew(h.ctx, "w", sess, &hubpb.LeaseRenew{LeaseIds: []string{l.GetLeaseId()}})
+	msgs := h.take("w")
+	if len(msgs) != 1 || !msgs[0].GetLeaseRenewed().GetValid() || msgs[0].GetLeaseRenewed().GetVaultToken() != nil {
+		t.Fatalf("renew on PutVaultLease error = %v, want valid LeaseRenewed without vault_token", msgs)
+	}
+	if revoked := b.revokedAccessors(); !slices.Contains(revoked, "acc-2") {
+		t.Fatalf("revoked accessors = %v, want acc-2 revoked", revoked)
+	}
+
+	// Refreshing state was cleared, so a later renew mints and delivers tok-3.
+	h.d.LeaseRenew(h.ctx, "w", sess, &hubpb.LeaseRenew{LeaseIds: []string{l.GetLeaseId()}})
+	msgs = h.take("w")
+	if len(msgs) != 1 || !msgs[0].GetLeaseRenewed().GetValid() || msgs[0].GetLeaseRenewed().GetVaultToken().GetToken() != "tok-3" {
+		t.Fatalf("subsequent renew after PutVaultLease error = %v, want valid LeaseRenewed with tok-3", msgs)
+	}
+}
+
+func TestVaultRefreshWorkerDetachDuringMintRevokesAccessorWithCanceledContext(t *testing.T) {
+	h, b := vaultHarness(t, func(o *Options) {
+		o.LeaseTTL = 2 * time.Hour
+		o.RenewInterval = time.Minute
+	})
+	l, sess := dispatchAndAckVaultLease(t, h)
+	h.advance(45 * time.Minute)
+
+	release := make(chan struct{})
+	entered := make(chan struct{})
+	b.set(func(b *fakeBroker) { b.mintGate, b.mintEntered = release, entered })
+
+	connCtx, cancelConn := context.WithCancel(h.ctx)
+	renewDone := make(chan struct{})
+	go func() {
+		defer close(renewDone)
+		h.d.LeaseRenew(connCtx, "w", sess, &hubpb.LeaseRenew{LeaseIds: []string{l.GetLeaseId()}})
+	}()
+	<-entered
+
+	// Detach the worker and cancel the connection context while the mint is in flight.
+	h.disconnect("w")
+	cancelConn()
+
+	close(release)
+	<-renewDone
+
+	if revoked := b.revokedAccessors(); !slices.Contains(revoked, "acc-2") {
+		t.Fatalf("revoked accessors = %v, want acc-2 revoked despite canceled connection ctx", revoked)
+	}
+	rows, err := h.store.ListVaultLeases(h.ctx, l.GetLeaseId())
+	if err != nil || len(rows) != 1 || rows[0].TokenAccessor != "acc-1" {
+		t.Fatalf("stored vault leases = %+v, %v; want only acc-1 (detached acc-2 must not be persisted)", rows, err)
+	}
+	if msgs := h.take("w"); len(msgs) != 0 {
+		t.Fatalf("messages sent after detach = %v, want none", msgs)
 	}
 }

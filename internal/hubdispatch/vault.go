@@ -51,10 +51,16 @@ func (d *Dispatcher) mintVaultTokenLocked(
 	}, nil
 }
 
+const unrecordedVaultRevokeTimeout = 5 * time.Second
+
 // revokeUnrecordedVaultAccessor revokes a freshly minted token accessor that
-// could not be persisted or delivered. It never logs raw token material.
+// could not be persisted or delivered. It detaches from the caller's context
+// with a bounded timeout so connection cancellation cannot strand the token,
+// and never logs raw token material.
 func (d *Dispatcher) revokeUnrecordedVaultAccessor(ctx context.Context, leaseID, accessor string) {
-	if err := d.opts.VaultBroker.RevokeAccessor(ctx, accessor); err != nil {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unrecordedVaultRevokeTimeout)
+	defer cancel()
+	if err := d.opts.VaultBroker.RevokeAccessor(rctx, accessor); err != nil {
 		// Not recorded, so the sweep cannot find it; the TTL bounds it.
 		d.log.Warn("hub dispatch: revoking unrecorded vault token", "lease", leaseID, "err", err)
 	}
@@ -143,44 +149,40 @@ func (d *Dispatcher) refreshLeaseVaultToken(ctx context.Context, cand vaultRefre
 	d.mu.Lock()
 	delete(d.refreshing, cand.lease.LeaseID)
 	w := d.worker(cand.clientID, cand.sessionID)
-	cur, err := d.store.GetLease(ctx, cand.lease.LeaseID)
-	reason := staleReason(cur, err, cand.clientID, cand.lease.FencingToken)
-	switch {
-	case reason != "":
-		if w != nil {
+	if w == nil {
+		revoke = true
+	} else {
+		cur, err := d.store.GetLease(ctx, cand.lease.LeaseID)
+		reason := staleReason(cur, err, cand.clientID, cand.lease.FencingToken)
+		switch {
+		case reason != "":
 			d.renewedLocked(w, cand.lease, false, "", reason, nil)
 			d.abortLocked(w, cand.lease.LeaseID, cand.lease.FencingToken, reason)
-		}
-		revoke = true
-	case err != nil:
-		d.log.Warn("hub dispatch: re-reading lease after vault refresh", "lease", cand.lease.LeaseID, "err", err)
-		if w != nil {
-			d.renewedLocked(w, cand.lease, true, wireTime(cand.expiresAt), "", nil)
-		}
-		revoke = true
-	case cur.State != hubstore.LeaseActive:
-		// Lease moved to completing (or another non-active live state) while
-		// the mint was in flight: keep Valid:true without delivering a token
-		// and revoke the newly minted accessor outside d.mu.
-		if w != nil {
-			d.renewedLocked(w, cur, true, wireTime(cur.ExpiresAt), "", nil)
-		}
-		revoke = true
-	case w == nil:
-		revoke = true
-	default:
-		if perr := d.store.PutVaultLease(ctx, hubstore.VaultLease{
-			LeaseID: cand.lease.LeaseID, TokenAccessor: t.Accessor, PolicyName: t.Policy,
-			MintedAt: t.MintedAt, ExpiresAt: t.ExpiresAt,
-		}); perr != nil {
-			d.log.Warn("hub dispatch: recording refreshed vault token", "lease", cand.lease.LeaseID, "err", perr)
-			d.renewedLocked(w, cur, true, wireTime(cand.expiresAt), "", nil)
 			revoke = true
-		} else {
-			vt := &hubpb.LeaseVaultToken{
-				Token: t.Token, Address: t.Address, Namespace: t.Namespace, ExpiresAt: wireTime(t.ExpiresAt),
+		case err != nil:
+			d.log.Warn("hub dispatch: re-reading lease after vault refresh", "lease", cand.lease.LeaseID, "err", err)
+			d.renewedLocked(w, cand.lease, true, wireTime(cand.expiresAt), "", nil)
+			revoke = true
+		case cur.State != hubstore.LeaseActive:
+			// Lease moved to completing (or another non-active live state) while
+			// the mint was in flight: keep Valid:true without delivering a token
+			// and revoke the newly minted accessor outside d.mu.
+			d.renewedLocked(w, cur, true, wireTime(cur.ExpiresAt), "", nil)
+			revoke = true
+		default:
+			if perr := d.store.PutVaultLease(ctx, hubstore.VaultLease{
+				LeaseID: cand.lease.LeaseID, TokenAccessor: t.Accessor, PolicyName: t.Policy,
+				MintedAt: t.MintedAt, ExpiresAt: t.ExpiresAt,
+			}); perr != nil {
+				d.log.Warn("hub dispatch: recording refreshed vault token", "lease", cand.lease.LeaseID, "err", perr)
+				d.renewedLocked(w, cur, true, wireTime(cand.expiresAt), "", nil)
+				revoke = true
+			} else {
+				vt := &hubpb.LeaseVaultToken{
+					Token: t.Token, Address: t.Address, Namespace: t.Namespace, ExpiresAt: wireTime(t.ExpiresAt),
+				}
+				d.renewedLocked(w, cur, true, wireTime(cand.expiresAt), "", vt)
 			}
-			d.renewedLocked(w, cur, true, wireTime(cand.expiresAt), "", vt)
 		}
 	}
 	d.mu.Unlock()
