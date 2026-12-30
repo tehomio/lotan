@@ -7,13 +7,15 @@ import (
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
-// ClassifySeverity returns SeveritySev1 when texts or evidence describe a
-// SMART/disk/ZFS/PBS storage or backup fault (ProxmoxSmart*,
-// TruenasPoolUnhealthy, TruenasScrubErrors, TruenasCriticalAlerts,
-// PbsBackupStale, PbsVerifyFailed, or general storage/backup integrity faults)
-// or when evidence carries an at_risk value containing redundancy or data,
-// regardless of the base severity word (for example warning, sev2, or sev3).
-// Otherwise it returns base unchanged.
+// ClassifySeverity returns SeveritySev1 when explicit alert-name texts or
+// structured alert evidence (alertname/alert_name/title fields on evidence,
+// labels, or breaches) describe a SMART/disk/ZFS/PBS storage or backup fault
+// (ProxmoxSmart*, TruenasPoolUnhealthy / TrueNASPoolUnhealthy,
+// TruenasScrubErrors / TrueNASScrubErrors, TruenasCriticalAlerts /
+// TrueNASCriticalAlerts, PbsBackupStale, PbsVerifyFailed, or general
+// storage/backup integrity faults) or when evidence carries an at_risk token
+// matching "redundancy" or "data", regardless of the base severity word (for
+// example warning, sev2, or sev3). Otherwise it returns base unchanged.
 func ClassifySeverity(base Severity, texts []string, evidence map[string]any, evidenceJSON string) Severity {
 	if base == SeveritySev1 {
 		return SeveritySev1
@@ -23,17 +25,18 @@ func ClassifySeverity(base Severity, texts []string, evidence map[string]any, ev
 		_ = json.Unmarshal([]byte(evidenceJSON), &ev)
 	}
 	atRisk, evTexts := extractEvidenceSeveritySignals(ev)
-	for _, r := range atRisk {
-		lower := strings.ToLower(strings.TrimSpace(r))
-		if strings.Contains(lower, supervisorflows.AtRiskRedundancy) || strings.Contains(lower, supervisorflows.AtRiskData) {
+	if supervisorflows.HasRedundancyOrDataAtRisk(atRisk) {
+		return SeveritySev1
+	}
+	for _, t := range texts {
+		if strings.TrimSpace(t) != "" && supervisorflows.IsStorageBackupFault(false, t) {
 			return SeveritySev1
 		}
 	}
-	allTexts := make([]string, 0, len(texts)+len(evTexts))
-	allTexts = append(allTexts, texts...)
-	allTexts = append(allTexts, evTexts...)
-	if supervisorflows.IsStorageBackupFault(false, allTexts...) {
-		return SeveritySev1
+	for _, t := range evTexts {
+		if strings.TrimSpace(t) != "" && supervisorflows.IsStorageBackupFault(false, t) {
+			return SeveritySev1
+		}
 	}
 	return base
 }
@@ -61,9 +64,19 @@ func extractEvidenceSeveritySignals(ev map[string]any) (atRisk []string, texts [
 		}
 		return nil
 	}
+	collectLabelsStringMap := func(labels map[string]string) {
+		if v := strings.TrimSpace(labels["at_risk"]); v != "" {
+			atRisk = append(atRisk, v)
+		}
+		for _, k := range []string{"alertname", "alert_name", "title"} {
+			if v := strings.TrimSpace(labels[k]); v != "" {
+				texts = append(texts, v)
+			}
+		}
+	}
 	collectMap := func(m map[string]any) {
 		atRisk = append(atRisk, collectStrings(m["at_risk"])...)
-		for _, k := range []string{"alertname", "alert_name", "title", "fingerprint_hint"} {
+		for _, k := range []string{"alertname", "alert_name", "title"} {
 			texts = append(texts, collectStrings(m[k])...)
 		}
 		if labels, ok := m["labels"].(map[string]any); ok {
@@ -73,22 +86,20 @@ func extractEvidenceSeveritySignals(ev map[string]any) (atRisk []string, texts [
 			}
 		}
 		if labels, ok := m["labels"].(map[string]string); ok {
-			if v := strings.TrimSpace(labels["at_risk"]); v != "" {
-				atRisk = append(atRisk, v)
-			}
-			for _, k := range []string{"alertname", "alert_name", "title"} {
-				if v := strings.TrimSpace(labels[k]); v != "" {
-					texts = append(texts, v)
-				}
-			}
+			collectLabelsStringMap(labels)
 		}
 	}
 	collectMap(ev)
-	if breaches, ok := ev["breaches"].([]any); ok {
+	switch breaches := ev["breaches"].(type) {
+	case []any:
 		for _, b := range breaches {
 			if bm, ok := b.(map[string]any); ok {
 				collectMap(bm)
 			}
+		}
+	case []MetricSample:
+		for _, b := range breaches {
+			collectLabelsStringMap(b.Labels)
 		}
 	}
 	return atRisk, texts

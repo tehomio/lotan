@@ -377,8 +377,8 @@ func (e *StandaloneEngine) runCheck(
 	if sev == "" {
 		sev = SeveritySev3
 	}
-	if status != string(StatusOK) {
-		sev = ClassifySeverity(sev, []string{name, chk.Service, summary, probeRes.FingerprintHint}, probeRes.Evidence, evJSON)
+	if probeErr == nil && status != string(StatusOK) {
+		sev = ClassifySeverity(sev, nil, probeRes.Evidence, evJSON)
 	}
 	summary = ScrubSummary(summary, secrets...)
 	evJSON, _ = ScrubEvidence(evJSON, secrets...)

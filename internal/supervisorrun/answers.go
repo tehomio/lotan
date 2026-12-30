@@ -137,6 +137,15 @@ func recordFacts(r EscalationRecord) map[string]any {
 	if r.SuggestedAction != "" {
 		f[supervisorflows.FactSuggestedAction] = r.SuggestedAction
 	}
+	if r.Cause != "" {
+		f[supervisorflows.FactCause] = r.Cause
+	}
+	if r.Summary != "" {
+		f["title"] = r.Summary
+	}
+	if r.Target != "" {
+		f["alert_name"] = r.Target
+	}
 	return f
 }
 

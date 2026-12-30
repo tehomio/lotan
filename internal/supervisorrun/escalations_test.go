@@ -374,6 +374,56 @@ func TestParkRefusesSilentlyParkingSev1WithoutExpiryOrOperatorAck(t *testing.T) 
 	}
 }
 
+func TestRecordClassifiesAlertStorageFaultsAndScopesOutNonAlerts(t *testing.T) {
+	ctx := context.Background()
+	es := NewEscalationStore(NewStore(testHome(t)), newFakeClock())
+
+	alertRec, _, err := es.Record(ctx, EscalationFields{
+		Flow:          supervisorflows.AlertsFlowName,
+		Kind:          supervisorflows.AlertsWakeNewAlert,
+		Target:        "alert-1",
+		Summary:       "alert fired",
+		AlertSeverity: "warning",
+		Cause:         "alert:prom|TruenasCriticalAlerts",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alertRec.Severity != supervisorflows.Sev1 {
+		t.Fatalf("manual storage alert severity = %q, want sev1", alertRec.Severity)
+	}
+
+	sourceLeakRec, _, err := es.Record(ctx, EscalationFields{
+		Flow:          supervisorflows.AlertsFlowName,
+		Kind:          supervisorflows.AlertsWakeNewAlert,
+		Target:        "alert-2",
+		Summary:       "HighErrorRate",
+		AlertSeverity: "warning",
+		Cause:         "alert:pbs|HighErrorRate",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sourceLeakRec.Severity != supervisorflows.Sev2 {
+		t.Fatalf("pbs source HighErrorRate severity = %q, want sev2", sourceLeakRec.Severity)
+	}
+
+	choreRec, _, err := es.Record(ctx, EscalationFields{
+		Flow:    supervisorflows.ChoresFlowName,
+		Kind:    supervisorflows.WakeChoreOverdue,
+		Target:  "c-1",
+		BeadID:  "c-1",
+		Cause:   "bead:c-1",
+		Summary: "Replace failing disk in pve01",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if choreRec.Severity != supervisorflows.Sev2 {
+		t.Fatalf("chore failing-disk severity = %q, want sev2", choreRec.Severity)
+	}
+}
+
 func TestEscalationCapEvictsOldestParkedBeforeActive(t *testing.T) {
 	ctx := context.Background()
 	clock := newFakeClock()
