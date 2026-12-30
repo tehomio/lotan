@@ -499,4 +499,34 @@ func TestPythonStructuralLintAndConfigDiscovery(t *testing.T) {
 			t.Fatalf("expected skipped report from disabled lifecycle.toml, got exit=%d stderr=%q rep=%+v", exitSkip, stderrSkip, repSkip)
 		}
 	})
+
+	t.Run("binary test fixture and invalid UTF-8 spec file do not crash", func(t *testing.T) {
+		dir := t.TempDir()
+		specPath := "openspec/specs/app/core/spec.md"
+		writeRepo(t, dir, map[string]string{
+			specPath:                       "# Core\n\n## Purpose\nCore \xff\xfe.\n\n## Requirements\n\n### Requirement: Core rule\nCore SHALL work.\n\n#### Scenario: ok\n- **WHEN** x\n- **THEN** y\n",
+			"tests/test_core.py":           "# @spec-ref: " + specPath + "#Core rule\n",
+			"tests/fixtures/test_logo.png": "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+		})
+
+		goRes, err := spectrace.Check(spectrace.Options{
+			FS:               os.DirFS(dir),
+			SpecGlob:         spectrace.DefaultSpecGlob,
+			TestGlobs:        []string{"tests/**/test_*.*"},
+			CoverageMode:     spectrace.CoverageAll,
+			RequireEverySpec: true,
+		})
+		if err != nil {
+			t.Fatalf("Go Check failed: %v", err)
+		}
+		if goRes.ExitCode != spectrace.ExitClean || len(goRes.Findings) != 0 {
+			t.Fatalf("Go Check expected clean 0 findings, got exit=%d findings=%+v", goRes.ExitCode, goRes.Findings)
+		}
+
+		rep, exitCode, stderr := runPythonChecker(t, py, script, dir,
+			"--all", "--test-glob", "tests/**/test_*.*", "--json")
+		if exitCode != spectrace.ExitClean || rep.ExitCode != spectrace.ExitClean || len(rep.Findings) != 0 {
+			t.Fatalf("Python checker expected clean 0 findings, got exit=%d stderr=%q rep=%+v", exitCode, stderr, rep)
+		}
+	})
 }

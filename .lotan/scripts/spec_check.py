@@ -458,8 +458,8 @@ def delta_target(path_str: str) -> tuple[str, bool]:
 
 def read_text(root: Path, rel: str) -> str:
     try:
-        return (root / rel).read_text(encoding="utf-8")
-    except OSError as exc:
+        return (root / rel).read_bytes().decode("utf-8", errors="replace")
+    except (OSError, UnicodeDecodeError) as exc:
         raise CheckerError(f"read {rel}: {exc}") from exc
 
 
