@@ -1576,32 +1576,30 @@ func (r *rcRun) bindApproval() {
 		if r.pol.SingleGate() {
 			ok, err := r.singleGateBindablePreconditions(digest)
 			if err != nil {
-				r.fail("run %s: %w", r.run.RunID, err)
-				return
-			}
-			if ok {
+				r.c.o.Log.Warn("single-gate grant creation failed; falling back to per_step",
+					"repo", r.repo.HubRepoID, "run_id", r.run.RunID, "plan_id", r.plan.PlanID, "err", err)
+			} else if ok {
 				grant, err := r.createSingleGateGrant(card, digest)
 				if err != nil {
-					r.fail("run %s: creating single-gate grant: %w", r.run.RunID, err)
-					return
+					r.c.o.Log.Warn("single-gate grant creation failed; falling back to per_step",
+						"repo", r.repo.HubRepoID, "run_id", r.run.RunID, "plan_id", r.plan.PlanID, "err", err)
+				} else {
+					grantInfo = grant
 				}
-				grantInfo = grant
 			}
 		}
 	case errors.Is(err, hubstore.ErrApprovalNotFound) || err == nil:
 		if err == nil && r.c.personDecided(card) && pinned == "" && r.pol.SingleGate() {
 			ok, err := r.singleGateBindablePreconditions(digest)
 			if err != nil {
-				r.fail("run %s: %w", r.run.RunID, err)
-				return
-			}
-			if ok && r.planCoversControlItems() {
+				r.c.o.Log.Warn("single-gate grant creation failed; falling back to per_step",
+					"repo", r.repo.HubRepoID, "run_id", r.run.RunID, "plan_id", r.plan.PlanID, "err", err)
+			} else if ok && r.planCoversControlItems() {
 				grant, err := r.createSingleGateGrant(card, digest)
 				if err != nil {
-					r.fail("run %s: creating single-gate grant: %w", r.run.RunID, err)
-					return
-				}
-				if grant != nil {
+					r.c.o.Log.Warn("single-gate grant creation failed; falling back to per_step",
+						"repo", r.repo.HubRepoID, "run_id", r.run.RunID, "plan_id", r.plan.PlanID, "err", err)
+				} else if grant != nil {
 					by = card.DecidedBy
 					singleGateAuto = true
 					grantInfo = grant
@@ -2353,19 +2351,15 @@ func (r *rcRun) createSingleGateGrant(card hubstore.Approval, digest string) (*r
 	for _, it := range r.control.Items {
 		switch {
 		case it.PR > 0:
-			pr, mergeSHA, merged, err := r.c.o.Forge.GetPR(r.ctx, r.repo, it.PR)
+			pr, _, merged, err := r.c.o.Forge.GetPR(r.ctx, r.repo, it.PR)
 			if err != nil {
 				return nil, fmt.Errorf("reading planned #%d: %w", it.PR, err)
 			}
-			if merged {
-				if sha := strings.ToLower(strings.TrimSpace(cmp.Or(mergeSHA, pr.HeadSHA))); sha != "" {
-					grant.ItemHeads[prKey(it.PR)] = sha
-				}
-			} else {
+			if !merged {
 				allMerged = false
-				if sha := strings.ToLower(strings.TrimSpace(pr.HeadSHA)); sha != "" {
-					grant.ItemHeads[prKey(it.PR)] = sha
-				}
+			}
+			if sha := strings.ToLower(strings.TrimSpace(pr.HeadSHA)); sha != "" {
+				grant.ItemHeads[prKey(it.PR)] = sha
 			}
 		case strings.TrimSpace(it.Epic) != "":
 			allMerged = false
@@ -2686,14 +2680,11 @@ func (r *rcRun) evaluateSingleGate(candidateHeadSHA string, checkLiveMain bool) 
 		if mergeStep != nil && mergeStep.detail.Merged[mergeKey] != "" {
 			continue
 		}
-		pr, mergeSHA, merged, err := r.c.o.Forge.GetPR(r.ctx, r.repo, prNum)
+		pr, _, _, err := r.c.o.Forge.GetPR(r.ctx, r.repo, prNum)
 		if err != nil {
 			return SingleGateDecision{}, err
 		}
 		actual := strings.TrimSpace(pr.HeadSHA)
-		if merged && strings.TrimSpace(mergeSHA) != "" {
-			actual = strings.TrimSpace(mergeSHA)
-		}
 		if actual != "" && !strings.EqualFold(actual, pinnedSHA) {
 			why := fmt.Sprintf("new commit on planned PR #%d invalidated approved head SHA", prNum)
 			r.revokeSingleGate(why)

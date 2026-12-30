@@ -312,7 +312,7 @@ func TestSingleGateHappyPathBothBindBranches(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
-func TestSingleGateHeadChangeDuringPrepareRevokesGrant(t *testing.T) {
+func TestSingleGateHeadChangeAfterBindRevokesGrantBeforePromotion(t *testing.T) {
 	ctx := context.Background()
 	const ctrlDoc = `{"items":[{"epic":"lotan-ep1","coupling":"none"}],"soakMinutes":15}`
 	sg := newSingleGateRig(t, ctrlDoc, hubsupervisor.ReleaseApprovalModeSingleGate)
@@ -351,16 +351,16 @@ func TestSingleGateHeadChangeDuringPrepareRevokesGrant(t *testing.T) {
 		t.Fatalf("grant after bind = %+v, ok=%v; want succeeded", grant, ok)
 	}
 
-	// A new commit lands on planned epic PR #42 between bind and prepare.
+	// A new commit lands on planned epic PR #42 after the grant binds.
 	sg.f.setPR(repoID, 42, func(p *fakeRCPR) {
 		p.pr.HeadSHA = changedHead
 	})
 
-	// StepPrepare sees the changed head and revokes the grant before merge can run under single_gate authority.
+	// The next tick detects the changed head and revokes the grant before promotion.
 	sg.tick(t)
 	grant, ok := sg.grantStep(t, runID)
 	if !ok || grant.Status != hubstore.ReleaseStepCancelled {
-		t.Fatalf("grant after prepare head change = %+v, ok=%v; want cancelled", grant, ok)
+		t.Fatalf("grant after head change = %+v, ok=%v; want cancelled", grant, ok)
 	}
 	if audits, _ := sg.st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: hubsupervisor.AuditActionReleaseRunGrantRevoked}); len(audits) != 1 {
 		t.Fatalf("grant_revoked audits = %+v, want 1", audits)

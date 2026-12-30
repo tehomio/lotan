@@ -534,13 +534,13 @@ func (r *rcRun) execPrepare(s *rcStep) {
 			waiting = append(waiting, it.Name()+" has no open pull request yet")
 			continue
 		}
-		pr, open, merged, mergeSHA, err := r.prState(r.repo, n)
+		pr, open, merged, _, err := r.prState(r.repo, n)
 		if err != nil {
 			r.fail("run %s: reading #%d: %w", r.run.RunID, n, err)
 			return
 		}
 		if merged {
-			r.checkSingleGateItemHead(n, cmp.Or(mergeSHA, pr.HeadSHA))
+			r.checkSingleGateItemHead(n, pr.HeadSHA)
 			continue
 		}
 		if !open {
@@ -809,11 +809,10 @@ func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanA
 		return false, false
 	}
 	if isMerged {
-		actualHead := cmp.Or(mergeSHA, pr.HeadSHA)
 		if item {
-			r.checkSingleGateItemHead(n, actualHead)
+			r.checkSingleGateItemHead(n, pr.HeadSHA)
 		}
-		r.recordMerge(s, key, n, actualHead, mergeSHA, "adopted", item)
+		r.recordMerge(s, key, n, pr.HeadSHA, mergeSHA, "adopted", item)
 		return true, true
 	}
 	if !open {

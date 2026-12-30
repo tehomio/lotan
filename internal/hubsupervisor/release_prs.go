@@ -1130,7 +1130,7 @@ func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *h
 	// taken or frozen the release since.
 	why, openCard, err := r.stillAllowed(ctx, pr, class)
 	if err != nil {
-		if rateLimit(err) != nil {
+		if r.plan != nil && r.plan.SingleGate && rateLimit(err) != nil {
 			return r.m.forgeError(err, r.now)
 		}
 		return fmt.Errorf("re-reading the release's holds, plan and owner: %w", err)
