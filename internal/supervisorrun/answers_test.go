@@ -812,3 +812,74 @@ func TestUnattributedReanswerPreservesOperatorAttributionAndAdminOverrides(t *te
 		t.Fatalf("memory after admin override = %+v, want oidc:boss/admin", mem)
 	}
 }
+
+func TestReleaseFailedInProgressTriagesSev2AndPromotesToSev1OnFailure(t *testing.T) {
+	ctx := context.Background()
+	g := newTriageRig(t)
+	g.prompt() // bootstrap
+	g.settle()
+	send := func(e supervisorflows.WakeException) {
+		t.Helper()
+		if err := g.runner.Send(ctx, Input{Kind: InputWake, Exception: &e}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Non-blocking release-failed (in-progress CI past 5m wait) seeds as triaging sev2.
+	send(supervisorflows.WakeException{
+		Kind: supervisorflows.WakeReleaseFailed, Severity: supervisorflows.WakeEscalate,
+		Repo: "hub-1", Target: "20", Summary: "Release Please PR #20: CI is still running after 5 minutes",
+		DedupKey: "closeout|release-failed|hub-1|20|sha1|pending",
+		Facts: map[string]any{
+			"pr": 20, "head_sha": "sha1", "ci_state": "pending",
+			supervisorflows.FactAtRisk: []any{supervisorflows.AtRiskRelease},
+			supervisorflows.FactImpact: "Release Please PR #20 is still waiting for CI to finish before it can merge",
+		},
+	}.Normalize(supervisorflows.CloseoutFlowName, g.clock.Now()))
+	if wake := g.prompt(); !strings.Contains(wake, "[triaging escalation ") {
+		t.Fatalf("in-progress release-failed wake = %q, want triaging escalation", wake)
+	}
+	g.settle()
+	rec := g.escalation()
+	if rec.Severity != supervisorflows.Sev2 || !rec.IsTriaging() || rec.Blocking {
+		t.Fatalf("seeded in-progress = %+v, want sev2 triaging non-blocking", rec)
+	}
+
+	// Subsequent actual CI failure on the same PR subject promotes the triaging record to sev1 needs_decision.
+	send(supervisorflows.WakeException{
+		Kind: supervisorflows.WakeReleaseFailed, Severity: supervisorflows.WakeEscalate,
+		Repo: "hub-1", Target: "20", Summary: "Release Please PR #20: CI is red on the Release Please PR",
+		DedupKey: "closeout|release-failed|hub-1|20|sha1",
+		Facts: map[string]any{
+			"pr": 20, "head_sha": "sha1", "ci_state": "failure",
+			supervisorflows.FactAtRisk:   []any{supervisorflows.AtRiskRelease},
+			supervisorflows.FactBlocking: true,
+			supervisorflows.FactImpact:   "Release Please PR #20 cannot merge: the release is stuck and nothing behind it ships",
+		},
+	}.Normalize(supervisorflows.CloseoutFlowName, g.clock.Now()))
+	if wake := g.prompt(); strings.Contains(wake, "[triaging") || !strings.Contains(wake, "[escalation "+rec.ID+"]") {
+		t.Fatalf("promoted failure wake = %q, want untriaged escalation %s", wake, rec.ID)
+	}
+	g.settle()
+	got := escalationByID(t, g.state(), rec.ID)
+	if got.Severity != supervisorflows.Sev1 || !got.NeedsDecision() || !got.Blocking {
+		t.Fatalf("after CI failure = %+v, want sev1 needs_decision blocking", got)
+	}
+
+	// A direct sev1 release-failed on another PR skips triage immediately.
+	send(supervisorflows.WakeException{
+		Kind: supervisorflows.WakeReleaseFailed, Severity: supervisorflows.WakeEscalate,
+		Repo: "hub-1", Target: "21", Summary: "Release Please PR #21: CI is red on the Release Please PR",
+		DedupKey: "closeout|release-failed|hub-1|21|sha2",
+		Facts: map[string]any{
+			"pr": 21, "head_sha": "sha2", "ci_state": "failure",
+			supervisorflows.FactAtRisk:   []any{supervisorflows.AtRiskRelease},
+			supervisorflows.FactBlocking: true,
+			supervisorflows.FactImpact:   "Release Please PR #21 cannot merge: the release is stuck and nothing behind it ships",
+		},
+	}.Normalize(supervisorflows.CloseoutFlowName, g.clock.Now()))
+	if wake := g.prompt(); strings.Contains(wake, "[triaging") || !strings.Contains(wake, "[escalation ") {
+		t.Fatalf("direct sev1 release-failed wake = %q, want untriaged escalation", wake)
+	}
+	g.settle()
+}

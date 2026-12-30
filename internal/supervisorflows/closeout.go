@@ -47,6 +47,10 @@ const (
 	// closeoutNudgeAfter is how long a Release Please PR may sit with no CI
 	// before the one close/reopen nudge (GITHUB_TOKEN pushes start no CI).
 	closeoutNudgeAfter = 60 * time.Second
+	// releasePleaseHangCeiling is how long a Release Please PR's CI may remain
+	// unfinished before it escalates from a transient sev2 wait to a blocking
+	// sev1 release-failed escalation.
+	releasePleaseHangCeiling = 30 * time.Minute
 	// releasePleaseHeadPrefix is the head ref prefix of a Release Please PR.
 	releasePleaseHeadPrefix = "release-please--"
 	// closeoutDefaultBase is the base ref when a CloseoutEpic names none.
@@ -812,7 +816,7 @@ func (r *closeoutRun) release(ctx context.Context) ([]WakeException, error) {
 	case model.CiSuccess:
 		return r.mergeReleasePR(ctx, rp)
 	case model.CiFailure:
-		return r.releasePRFailed(rp, "CI is red on the Release Please PR"), nil
+		return r.releasePRFailed(rp, ci, "CI is red on the Release Please PR"), nil
 	}
 	waited := r.env.Now.Sub(firstSeen)
 	nudgeKey := r.key("rp-nudge", pr)
@@ -827,18 +831,46 @@ func (r *closeoutRun) release(ctx context.Context) ([]WakeException, error) {
 		return nil, r.env.Forge.ReopenPR(ctx, r.e.Repo, rp.Number)
 	}
 	wait := time.Duration(r.env.Config.Closeout.ReleasePleaseWaitMins) * time.Minute
+	ceiling := max(releasePleaseHangCeiling, wait)
+	if waited > ceiling {
+		return r.releasePRFailed(rp, ci, fmt.Sprintf("CI did not finish within %d minutes", int(ceiling/time.Minute))), nil
+	}
 	if waited > wait {
-		return r.releasePRFailed(rp, fmt.Sprintf("CI did not finish within %d minutes", r.env.Config.Closeout.ReleasePleaseWaitMins)), nil
+		why := fmt.Sprintf("CI is still running after %d minutes", r.env.Config.Closeout.ReleasePleaseWaitMins)
+		if ci == model.CiUnknown {
+			why = fmt.Sprintf("CI has not reported after %d minutes", r.env.Config.Closeout.ReleasePleaseWaitMins)
+		}
+		return r.releasePRPending(rp, ci, why), nil
 	}
 	return nil, nil
 }
 
-func (r *closeoutRun) releasePRFailed(rp *supervisorforge.PRSummary, why string) []WakeException {
+// releasePRPending emits a non-blocking (sev2) release-failed wake when a
+// Release Please PR's CI is still in progress past release_please_wait_minutes
+// but below releasePleaseHangCeiling. Using a distinct dedup suffix ensures a
+// later actual CI failure or hang-ceiling breach on the same head is not
+// suppressed and merges into the same PR subject as a sev1 upgrade.
+func (r *closeoutRun) releasePRPending(rp *supervisorforge.PRSummary, ci model.CiState, why string) []WakeException {
+	target := strconv.Itoa(rp.Number)
+	return r.wake(WakeReleaseFailed, WakeEscalate, target,
+		fmt.Sprintf("Release Please PR #%d: %s", rp.Number, why),
+		strings.Join([]string{CloseoutFlowName, WakeReleaseFailed, r.e.Repo, target, rp.HeadSHA, "pending"}, "|"),
+		map[string]any{
+			"pr":       rp.Number,
+			"head_sha": rp.HeadSHA,
+			"url":      rp.URL,
+			"ci_state": string(ci),
+			FactAtRisk: []string{AtRiskRelease},
+			FactImpact: fmt.Sprintf("Release Please PR #%d is still waiting for CI to finish before it can merge", rp.Number),
+		})
+}
+
+func (r *closeoutRun) releasePRFailed(rp *supervisorforge.PRSummary, ci model.CiState, why string) []WakeException {
 	target := strconv.Itoa(rp.Number)
 	return r.wake(WakeReleaseFailed, WakeEscalate, target,
 		fmt.Sprintf("Release Please PR #%d: %s", rp.Number, why),
 		strings.Join([]string{CloseoutFlowName, WakeReleaseFailed, r.e.Repo, target, rp.HeadSHA}, "|"),
-		blockingRelease(map[string]any{"pr": rp.Number, "head_sha": rp.HeadSHA, "url": rp.URL},
+		blockingRelease(map[string]any{"pr": rp.Number, "head_sha": rp.HeadSHA, "url": rp.URL, "ci_state": string(ci)},
 			fmt.Sprintf("Release Please PR #%d cannot merge: the release is stuck and nothing behind it ships", rp.Number)))
 }
 

@@ -805,7 +805,7 @@ enabled = false
 max_rebase_rounds = 3             # 1..10
 max_fix_rounds = 3                # 0..10
 auto_close_research_epics = true
-release_please_wait_minutes = 5   # 1..30; counted from the first sight of the PR's current head
+release_please_wait_minutes = 5   # 1..30; counted from the first sight of the PR's current head (sev2 until 30m hang ceiling)
 
 [supervisor.deploy]
 enabled = false
@@ -1635,8 +1635,10 @@ verified (sev1), else nothing (sev2). A CVE or rotation approval names nothing
 (sev2): its card asks the person. The hub's Vault token
 needing a person (`reauth-required`) and a rollback that left no verified
 runtime (`rollback-failed`) put production at risk (sev1); a closeout
-`release-failed` and a `release-soak-freeze` name the release as `blocking`
-(sev1). A record an older binary wrote without a severity carries no facts:
+`release-failed` for a failed release run, failed Release Please PR CI, or CI
+hung past the 30-minute ceiling and a `release-soak-freeze` name the release as
+`blocking` (sev1), while Release Please PR CI still in progress past
+`release_please_wait_minutes` names only the release (sev2, triaging). A record an older binary wrote without a severity carries no facts:
 on load a `needs_decision` one that is not Renovate's stays sev1 until a write
 gives it facts. A sev1 wake opens its record at once, even an `actionable` one,
 and never as `triaging`. The record also carries `impact`, `at_risk`, a

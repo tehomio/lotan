@@ -50,6 +50,7 @@ var JudgeableWakeKinds = []string{
 	supervisorflows.WakeNonTransientExhaustion,
 	supervisorflows.WakeEpicWedged,
 	supervisorflows.WakeBranchResetExhausted,
+	supervisorflows.WakeReleaseFailed,
 	"deploy-failed", // hubsupervisor.WakeDeployFailed, a heavy import
 	"blocked-run",
 }

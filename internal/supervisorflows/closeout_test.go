@@ -834,6 +834,106 @@ func TestStuckReleaseWakesAreSev1(t *testing.T) {
 	}
 }
 
+// TestReleasePRInProgressWaitIsSev2UntilHangCeilingOrFailure pins that a
+// Release Please PR whose CI is merely still running past
+// release_please_wait_minutes classifies sev2 (non-blocking), while actual CI
+// failure or a hang past the 30-minute ceiling escalates to sev1 (blocking)
+// with a distinct dedup key on the same PR subject, and green CI clears it.
+func TestReleasePRInProgressWaitIsSev2UntilHangCeilingOrFailure(t *testing.T) {
+	t.Run("pending past wait is sev2 then escalates to sev1 past hang ceiling", func(t *testing.T) {
+		h := newCoHarness(releaseEpic("auto"))
+		openReleasePR(h)
+		h.gh.CI[coHead] = model.CiPending
+		wantKinds(t, h.tick(t))
+
+		// Past the 5-minute wait window but under the 30-minute ceiling: sev2.
+		h.now = h.now.Add(time.Duration(h.cfg.Closeout.ReleasePleaseWaitMins)*time.Minute + time.Second)
+		pending := h.tick(t)
+		wantKinds(t, pending, WakeReleaseFailed)
+		sev, atRisk, impact := Classify(CloseoutFlowName, pending[0].Kind, pending[0].Severity, pending[0].Facts)
+		if sev != Sev2 || !slices.Equal(atRisk, []string{AtRiskRelease}) || impact == "" {
+			t.Fatalf("pending past wait: Classify = %s %v %q, want sev2 with release at risk and impact", sev, atRisk, impact)
+		}
+		if blocking, _ := pending[0].Facts[FactBlocking].(bool); blocking {
+			t.Fatalf("pending past wait: FactBlocking = true, want false")
+		}
+
+		// Still under the 30-minute ceiling at 28m: remains deduplicated on the
+		// pending key (no sev1 escalation yet).
+		h.now = h.now.Add(23 * time.Minute)
+		wantKinds(t, h.tick(t))
+
+		// Past the 30-minute hang ceiling: escalates to sev1 with a distinct dedup key on the same subject.
+		h.now = h.now.Add(2 * time.Minute)
+		hung := h.tick(t)
+		wantKinds(t, hung, WakeReleaseFailed)
+		hSev, hRisk, hImpact := Classify(CloseoutFlowName, hung[0].Kind, hung[0].Severity, hung[0].Facts)
+		if hSev != Sev1 || !slices.Equal(hRisk, []string{AtRiskRelease}) || hImpact == "" {
+			t.Fatalf("past hang ceiling: Classify = %s %v %q, want sev1 with release at risk and impact", hSev, hRisk, hImpact)
+		}
+		if hung[0].DedupKey == pending[0].DedupKey {
+			t.Fatalf("hang ceiling reused pending dedup key %q", hung[0].DedupKey)
+		}
+		pendingSubj := Subject(CloseoutFlowName, pending[0].Kind, pending[0].Repo, pending[0].Target, pending[0].Facts)
+		hungSubj := Subject(CloseoutFlowName, hung[0].Kind, hung[0].Repo, hung[0].Target, hung[0].Facts)
+		if pendingSubj != hungSubj {
+			t.Fatalf("subjects differ: pending=%q hung=%q", pendingSubj, hungSubj)
+		}
+		if worse, _ := Worse(NewSnapshot(sev, atRisk, pending[0].Facts), NewSnapshot(hSev, hRisk, hung[0].Facts)); !worse {
+			t.Fatalf("Worse(sev2 pending, sev1 hung) = false, want true")
+		}
+	})
+
+	t.Run("unknown CI past wait is sev2 and failed CI upgrades immediately to sev1", func(t *testing.T) {
+		h := newCoHarness(releaseEpic("auto"))
+		openReleasePR(h)
+		h.gh.CI[coHead] = model.CiUnknown
+		wantKinds(t, h.tick(t))
+
+		// Advance past 60s nudge, put PR back as GitHub reopens it, then past 5m wait.
+		h.now = h.now.Add(2 * time.Minute)
+		wantKinds(t, h.tick(t))
+		openReleasePR(h)
+		h.now = h.now.Add(time.Duration(h.cfg.Closeout.ReleasePleaseWaitMins) * time.Minute)
+		pending := h.tick(t)
+		wantKinds(t, pending, WakeReleaseFailed)
+		if sev, _, _ := Classify(CloseoutFlowName, pending[0].Kind, pending[0].Severity, pending[0].Facts); sev != Sev2 {
+			t.Fatalf("unknown past wait: Classify = %s, want sev2", sev)
+		}
+
+		// Actual CI failure immediately escalates to sev1.
+		h.gh.CI[coHead] = model.CiFailure
+		failed := h.tick(t)
+		wantKinds(t, failed, WakeReleaseFailed)
+		if sev, _, _ := Classify(CloseoutFlowName, failed[0].Kind, failed[0].Severity, failed[0].Facts); sev != Sev1 {
+			t.Fatalf("failed CI: Classify = %s, want sev1", sev)
+		}
+		if failed[0].DedupKey == pending[0].DedupKey {
+			t.Fatalf("failed CI reused pending dedup key %q", failed[0].DedupKey)
+		}
+	})
+
+	t.Run("green CI during sev2 wait merges with no release-failed wake", func(t *testing.T) {
+		h := newCoHarness(releaseEpic("auto"))
+		openReleasePR(h)
+		h.gh.CI[coHead] = model.CiPending
+		wantKinds(t, h.tick(t))
+
+		h.now = h.now.Add(time.Duration(h.cfg.Closeout.ReleasePleaseWaitMins)*time.Minute + time.Second)
+		pending := h.tick(t)
+		wantKinds(t, pending, WakeReleaseFailed)
+		if sev, _, _ := Classify(CloseoutFlowName, pending[0].Kind, pending[0].Severity, pending[0].Facts); sev != Sev2 {
+			t.Fatalf("pending past wait: Classify = %s, want sev2", sev)
+		}
+
+		h.gh.CI[coHead] = model.CiSuccess
+		wantKinds(t, h.tick(t))
+		if len(h.forge.Merges) != 1 {
+			t.Fatalf("merges = %+v, want Release Please PR merged once CI turned green", h.forge.Merges)
+		}
+	})
+}
+
 func TestCloseoutNeverMergesRenovateBranch(t *testing.T) {
 	h := newCoHarness(CloseoutEpic{
 		Repo: coRepo, Epic: "fix-1", Stage: model.CloseoutPROpen,
