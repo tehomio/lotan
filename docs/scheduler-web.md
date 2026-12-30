@@ -2160,7 +2160,7 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   `cause`, `whatChanged`, `answer`, `answeredAt`, `checkedAt` and the hub's
   `needsYou`), oldest first, and `recentlyClosed`: the escalations closed in
   the last 24 hours, newest first, with `closedAt` and `closeReason`. A judgeable server wake (`non-transient-exhaustion`,
-  `epic-wedged`, `branch-reset-exhausted`, `release-failed`, `deploy-failed`, `blocked-run`)
+  `epic-wedged`, `branch-reset-exhausted`, closeout's in-progress Release Please CI wait `release-failed`, `deploy-failed`, `blocked-run`)
   opens its escalation `triaging` while the supervisor's LLM verifies it: the
   deadline is the queue backstop (`triage_max_queue_wait_seconds`, 600 s)
   until the wake is delivered, then `triage_timeout_seconds` (240 s) from

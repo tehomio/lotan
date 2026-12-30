@@ -1319,7 +1319,9 @@ Please PR CI, or CI hung past the 30-minute ceiling (`max(30m, wait)`) and a
 `release-soak-freeze` SHALL carry `at_risk` release and `blocking` (sev1),
 whereas a closeout `release-failed` for Release Please PR CI still in progress
 or unknown past the wait window (within that ceiling) SHALL carry only `at_risk`
-release without `blocking` (sev2, `triaging` on the hub path). An alert naming a storage or backup
+release without `blocking` (sev2, `triaging` on the hub path; only closeout's
+in-progress Release Please CI wait triages, while other `release-failed` wakes
+open untriaged). An alert naming a storage or backup
 fault (a failing disk or its SMART errors or self-test, a degraded pool, scrub
 errors, a stale or failed backup or backup verification, for example
 `ProxmoxSmartSectorErrors`, `TruenasScrubErrors`, `PbsBackupStale`,

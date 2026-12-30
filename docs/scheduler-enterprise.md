@@ -1745,7 +1745,7 @@ stays: the harness, the attach socket, the hub bridge, the status collector
 reach the LLM as the same untrusted-data-framed exception prompt a local flow
 produced, and a non-actionable one also opens an escalation. A judgeable one
 (`non-transient-exhaustion`, `epic-wedged`, `branch-reset-exhausted`,
-`release-failed`, `deploy-failed`, `blocked-run`) opens it `triaging` instead, hidden from the
+closeout's in-progress Release Please CI wait `release-failed`, `deploy-failed`, `blocked-run`) opens it `triaging` instead, hidden from the
 operator's `needs_decision` queue while the LLM verifies it (the wake line
 reads `[triaging escalation <id>]`). Its deadline starts as
 `triage_max_queue_wait_seconds` (600) after seeding and is re-anchored to

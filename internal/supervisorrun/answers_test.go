@@ -813,6 +813,7 @@ func TestUnattributedReanswerPreservesOperatorAttributionAndAdminOverrides(t *te
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestReleaseFailedInProgressTriagesSev2AndPromotesToSev1OnFailure(t *testing.T) {
 	ctx := context.Background()
 	g := newTriageRig(t)
@@ -866,20 +867,29 @@ func TestReleaseFailedInProgressTriagesSev2AndPromotesToSev1OnFailure(t *testing
 		t.Fatalf("after CI failure = %+v, want sev1 needs_decision blocking", got)
 	}
 
-	// A direct sev1 release-failed on another PR skips triage immediately.
+	// A self_release release-failed wake (actual release.yml failure, sev2)
+	// is not closeout's pending CI wait and opens untriaged (needs_decision).
 	send(supervisorflows.WakeException{
 		Kind: supervisorflows.WakeReleaseFailed, Severity: supervisorflows.WakeEscalate,
-		Repo: "hub-1", Target: "21", Summary: "Release Please PR #21: CI is red on the Release Please PR",
-		DedupKey: "closeout|release-failed|hub-1|21|sha2",
+		Repo: "hub-1", Target: "v0.1.2", Summary: "self-release v0.1.2 failed: release.yml failure",
+		DedupKey: "self_release|release-failed|v0.1.2|https://example/run/7|release.yml failure",
 		Facts: map[string]any{
-			"pr": 21, "head_sha": "sha2", "ci_state": "failure",
-			supervisorflows.FactAtRisk:   []any{supervisorflows.AtRiskRelease},
-			supervisorflows.FactBlocking: true,
-			supervisorflows.FactImpact:   "Release Please PR #21 cannot merge: the release is stuck and nothing behind it ships",
+			"tag": "v0.1.2", "sha": "sha2", "detail": "release.yml failure", "run_url": "https://example/run/7",
 		},
-	}.Normalize(supervisorflows.CloseoutFlowName, g.clock.Now()))
+	}.Normalize(supervisorflows.SelfReleaseFlowName, g.clock.Now()))
 	if wake := g.prompt(); strings.Contains(wake, "[triaging") || !strings.Contains(wake, "[escalation ") {
-		t.Fatalf("direct sev1 release-failed wake = %q, want untriaged escalation", wake)
+		t.Fatalf("self_release release-failed wake = %q, want untriaged escalation", wake)
 	}
 	g.settle()
+	var selfRel *EscalationRecord
+	for i := range g.state().Escalations {
+		e := g.state().Escalations[i]
+		if e.Flow == supervisorflows.SelfReleaseFlowName && e.Target == "v0.1.2" {
+			selfRel = &e
+			break
+		}
+	}
+	if selfRel == nil || !selfRel.NeedsDecision() || selfRel.IsTriaging() {
+		t.Fatalf("self_release release-failed record = %+v, want open needs_decision (not triaging)", selfRel)
+	}
 }

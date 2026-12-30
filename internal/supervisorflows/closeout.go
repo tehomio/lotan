@@ -49,7 +49,8 @@ const (
 	closeoutNudgeAfter = 60 * time.Second
 	// releasePleaseHangCeiling is how long a Release Please PR's CI may remain
 	// unfinished before it escalates from a transient sev2 wait to a blocking
-	// sev1 release-failed escalation.
+	// sev1 release-failed escalation. Because ceiling = max(30m, wait), setting
+	// release_please_wait_minutes >= 30 removes the sev2 window entirely.
 	releasePleaseHangCeiling = 30 * time.Minute
 	// releasePleaseHeadPrefix is the head ref prefix of a Release Please PR.
 	releasePleaseHeadPrefix = "release-please--"

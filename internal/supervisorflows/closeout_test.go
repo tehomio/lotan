@@ -839,6 +839,8 @@ func TestStuckReleaseWakesAreSev1(t *testing.T) {
 // release_please_wait_minutes classifies sev2 (non-blocking), while actual CI
 // failure or a hang past the 30-minute ceiling escalates to sev1 (blocking)
 // with a distinct dedup key on the same PR subject, and green CI clears it.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestReleasePRInProgressWaitIsSev2UntilHangCeilingOrFailure(t *testing.T) {
 	t.Run("pending past wait is sev2 then escalates to sev1 past hang ceiling", func(t *testing.T) {
 		h := newCoHarness(releaseEpic("auto"))
