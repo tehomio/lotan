@@ -1003,14 +1003,31 @@ func testVaultLeases(t *testing.T, s Store) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.PutVaultLease(ctx, VaultLease{LeaseID: "L1", TokenAccessor: "other", PolicyName: "p", MintedAt: t0, ExpiresAt: t0}); !errors.Is(err, ErrVaultLeaseExists) {
-		t.Fatalf("second put = %v, want ErrVaultLeaseExists", err)
+	// Duplicate (lease_id, token_accessor) is rejected.
+	if err := s.PutVaultLease(ctx, VaultLease{LeaseID: "L1", TokenAccessor: "acc-L1", PolicyName: "p", MintedAt: t0, ExpiresAt: t0}); !errors.Is(err, ErrVaultLeaseExists) {
+		t.Fatalf("duplicate (lease_id, accessor) = %v, want ErrVaultLeaseExists", err)
 	}
-	if v, err := s.GetVaultLease(ctx, "L1"); err != nil || v.TokenAccessor != "acc-L1" || v.PolicyName != "worker" || v.RevokedAt != nil {
-		t.Fatalf("GetVaultLease = %+v, %v", v, err)
+	// Distinct rotated accessors for the same lease are allowed.
+	rotAt := t0.Add(10 * time.Second)
+	for _, acc := range []string{"acc-L1-v2", "acc-L1-v3"} {
+		if err := s.PutVaultLease(ctx, VaultLease{LeaseID: "L1", TokenAccessor: acc, PolicyName: "worker", MintedAt: rotAt, ExpiresAt: rotAt.Add(time.Hour)}); err != nil {
+			t.Fatalf("PutVaultLease %s: %v", acc, err)
+		}
+	}
+	// GetVaultLease returns the newest row (minted_at DESC, token_accessor DESC).
+	if v, err := s.GetVaultLease(ctx, "L1"); err != nil || v.TokenAccessor != "acc-L1-v3" || v.PolicyName != "worker" || v.RevokedAt != nil {
+		t.Fatalf("GetVaultLease = %+v, %v; want acc-L1-v3", v, err)
 	}
 	if _, err := s.GetVaultLease(ctx, "nope"); !errors.Is(err, ErrVaultLeaseNotFound) {
 		t.Fatalf("GetVaultLease missing = %v", err)
+	}
+	// ListVaultLeases returns all rows ordered by (minted_at, token_accessor).
+	listed, err := s.ListVaultLeases(ctx, "L1")
+	if err != nil || len(listed) != 3 || listed[0].TokenAccessor != "acc-L1" || listed[1].TokenAccessor != "acc-L1-v2" || listed[2].TokenAccessor != "acc-L1-v3" {
+		t.Fatalf("ListVaultLeases(L1) = %+v, %v", listed, err)
+	}
+	if empty, err := s.ListVaultLeases(ctx, "nope"); err != nil || len(empty) != 0 {
+		t.Fatalf("ListVaultLeases(nope) = %+v, %v", empty, err)
 	}
 	// Non-terminal leases are never swept.
 	if got, err := s.ListUnrevokedTerminalVaultLeases(ctx); err != nil || len(got) != 0 {
@@ -1025,23 +1042,124 @@ func testVaultLeases(t *testing.T, s Store) {
 		}
 	}
 	got, err := s.ListUnrevokedTerminalVaultLeases(ctx)
-	if err != nil || len(got) != 2 || got[0].LeaseID != "L1" || got[1].LeaseID != "L2" {
+	if err != nil || len(got) != 4 || got[0].TokenAccessor != "acc-L1" || got[1].TokenAccessor != "acc-L2" || got[2].TokenAccessor != "acc-L1-v2" || got[3].TokenAccessor != "acc-L1-v3" {
 		t.Fatalf("sweep set = %+v, %v", got, err)
 	}
-	if err := s.MarkVaultLeaseRevoked(ctx, "L1", t0.Add(time.Minute)); err != nil {
+	// Per-accessor revocation stamps only that row and keeps the first timestamp.
+	tRev1 := t0.Add(time.Minute)
+	if err := s.MarkVaultLeaseAccessorRevoked(ctx, "L1", "acc-L1", tRev1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkVaultLeaseAccessorRevoked(ctx, "L1", "acc-L1", t0.Add(2*time.Hour)); err != nil {
+		t.Fatalf("re-revoke accessor = %v, want no-op", err)
+	}
+	if err := s.MarkVaultLeaseAccessorRevoked(ctx, "L1", "missing-acc", t0); !errors.Is(err, ErrVaultLeaseNotFound) {
+		t.Fatalf("revoke missing accessor = %v, want ErrVaultLeaseNotFound", err)
+	}
+	if err := s.MarkVaultLeaseAccessorRevoked(ctx, "nope", "acc-L1", t0); !errors.Is(err, ErrVaultLeaseNotFound) {
+		t.Fatalf("revoke missing lease = %v, want ErrVaultLeaseNotFound", err)
+	}
+	listed, err = s.ListVaultLeases(ctx, "L1")
+	if err != nil || len(listed) != 3 {
+		t.Fatalf("ListVaultLeases after single revoke = %+v, %v", listed, err)
+	}
+	if listed[0].RevokedAt == nil || !listed[0].RevokedAt.Equal(tRev1) {
+		t.Fatalf("acc-L1 revoked_at = %v, want %v", listed[0].RevokedAt, tRev1)
+	}
+	if listed[1].RevokedAt != nil || listed[2].RevokedAt != nil {
+		t.Fatalf("sibling accessors unexpectedly stamped: %+v", listed)
+	}
+	// Lease-wide MarkVaultLeaseRevoked stamps remaining unrevoked rows without overwriting existing stamps.
+	tRev2 := t0.Add(2 * time.Minute)
+	if err := s.MarkVaultLeaseRevoked(ctx, "L1", tRev2); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.MarkVaultLeaseRevoked(ctx, "L1", t0.Add(time.Hour)); err != nil {
 		t.Fatalf("re-revoke = %v, want no-op", err)
 	}
-	if v, _ := s.GetVaultLease(ctx, "L1"); v.RevokedAt == nil || !v.RevokedAt.Equal(t0.Add(time.Minute)) {
-		t.Fatalf("revoked_at = %v, want first timestamp kept", v.RevokedAt)
+	listed, _ = s.ListVaultLeases(ctx, "L1")
+	if listed[0].RevokedAt == nil || !listed[0].RevokedAt.Equal(tRev1) {
+		t.Fatalf("acc-L1 revoked_at = %v, want first timestamp kept", listed[0].RevokedAt)
+	}
+	if listed[1].RevokedAt == nil || !listed[1].RevokedAt.Equal(tRev2) || listed[2].RevokedAt == nil || !listed[2].RevokedAt.Equal(tRev2) {
+		t.Fatalf("remaining L1 accessors revoked_at = %v / %v, want %v", listed[1].RevokedAt, listed[2].RevokedAt, tRev2)
 	}
 	if got, _ := s.ListUnrevokedTerminalVaultLeases(ctx); len(got) != 1 || got[0].LeaseID != "L2" {
 		t.Fatalf("sweep set after revoke = %+v", got)
 	}
 	if err := s.MarkVaultLeaseRevoked(ctx, "nope", t0); !errors.Is(err, ErrVaultLeaseNotFound) {
 		t.Fatalf("revoke unknown = %v", err)
+	}
+	// DeleteRepo cascades through hub_leases to hub_vault_leases.
+	if err := s.DeleteRepo(ctx, "o/r"); err != nil {
+		t.Fatalf("DeleteRepo: %v", err)
+	}
+	if got, err := s.ListVaultLeases(ctx, "L1"); err != nil || len(got) != 0 {
+		t.Fatalf("ListVaultLeases after DeleteRepo = %+v, %v; want empty", got, err)
+	}
+	if got, err := s.ListUnrevokedTerminalVaultLeases(ctx); err != nil || len(got) != 0 {
+		t.Fatalf("sweep set after DeleteRepo = %+v, %v; want empty", got, err)
+	}
+}
+
+// TestMigrateV14ToV16PreservesVaultLeases upgrades a store frozen at schema v14
+// that already holds a hub_vault_leases row, verifying existing data survives,
+// the widened (lease_id, token_accessor) PK accepts rotated accessors while
+// rejecting duplicates, and reopening is a no-op.
+func TestMigrateV14ToV16PreservesVaultLeases(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "hub.sqlite")
+	cfg := Config{DSN: path}
+	if err := MigrateTo(ctx, cfg, 14); err != nil {
+		t.Fatalf("MigrateTo(14): %v", err)
+	}
+	db, err := openSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_repos (hub_repo_id, repo_name, dolt_host, dolt_port, dolt_database, updated_at)
+VALUES ('o/r', 'o/r', 'dolt', 3306, 'db', ?)`, formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_leases (lease_id, hub_repo_id, bead_id, worker_client_id, worker_session_id, fencing_token, state, claimed_at, expires_at, updated_at)
+VALUES ('L1', 'o/r', 'bd-1', 'w1', 's1', 1, 'active', ?, ?, ?)`, formatTime(t0), formatTime(t0.Add(time.Hour)), formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_vault_leases (lease_id, token_accessor, policy_name, minted_at, expires_at, revoked_at)
+VALUES ('L1', 'acc-v14', 'worker', ?, ?, NULL)`, formatTime(t0), formatTime(t0.Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_vault_leases (lease_id, token_accessor, policy_name, minted_at, expires_at, revoked_at)
+VALUES ('L1', 'acc-second', 'worker', ?, ?, NULL)`, formatTime(t0.Add(time.Minute)), formatTime(t0.Add(2*time.Hour))); err == nil {
+		t.Fatal("v14 schema unexpectedly accepted a second accessor for the same lease_id")
+	}
+	_ = db.Close()
+
+	rotAt := t0.Add(time.Minute)
+	for i := 0; i < 2; i++ { // upgrade, then idempotent reopen
+		s, err := Open(ctx, cfg)
+		if err != nil {
+			t.Fatalf("open #%d: %v", i, err)
+		}
+		if i == 0 {
+			if v, err := s.GetVaultLease(ctx, "L1"); err != nil || v.TokenAccessor != "acc-v14" || v.PolicyName != "worker" || !v.MintedAt.Equal(t0) || v.RevokedAt != nil {
+				t.Fatalf("open #0: preserved v14 row = %+v, %v", v, err)
+			}
+			if err := s.PutVaultLease(ctx, VaultLease{LeaseID: "L1", TokenAccessor: "acc-v16", PolicyName: "worker", MintedAt: rotAt, ExpiresAt: rotAt.Add(time.Hour)}); err != nil {
+				t.Fatalf("open #0: PutVaultLease rotated accessor: %v", err)
+			}
+		}
+		if err := s.PutVaultLease(ctx, VaultLease{LeaseID: "L1", TokenAccessor: "acc-v14", PolicyName: "worker", MintedAt: t0, ExpiresAt: t0.Add(time.Hour)}); !errors.Is(err, ErrVaultLeaseExists) {
+			t.Fatalf("open #%d: duplicate (lease_id, token_accessor) = %v, want ErrVaultLeaseExists", i, err)
+		}
+		listed, err := s.ListVaultLeases(ctx, "L1")
+		if err != nil || len(listed) != 2 || listed[0].TokenAccessor != "acc-v14" || listed[1].TokenAccessor != "acc-v16" {
+			t.Fatalf("open #%d: ListVaultLeases = %+v, %v", i, listed, err)
+		}
+		if latest, err := s.GetVaultLease(ctx, "L1"); err != nil || latest.TokenAccessor != "acc-v16" {
+			t.Fatalf("open #%d: GetVaultLease = %+v, %v; want acc-v16", i, latest, err)
+		}
+		_ = s.Close()
 	}
 }
 

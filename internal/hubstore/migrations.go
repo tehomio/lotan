@@ -746,6 +746,42 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 			`ALTER TABLE hub_action_audit ADD COLUMN actor_subject TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		// v16, not v15: v15 is lotan-8hcu0 (hub_incidents). The runner applies
+		// each version by presence, so a store that reaches v16 first still
+		// takes v15 when it lands.
+		version: 16,
+		// Widen hub_vault_leases primary key from (lease_id) to
+		// (lease_id, token_accessor) so rotated per-lease Vault tokens can
+		// overlap safely and all unrevoked accessors are revoked on lease end.
+		// SQLite cannot alter a primary key in place, so the table is rebuilt
+		// with every row copied verbatim (nothing references hub_vault_leases).
+		// Rollback note: rolling back to a v14 binary against a v16 database is
+		// schema-safe (all v14 queries remain valid), but if a lease already
+		// holds multiple rotated accessors, a v14 binary's RevokeLease revokes
+		// only the single row returned by GetVaultLease and then stamps all
+		// rows for the lease, which can leave one non-renewable accessor live
+		// until lease_token_ttl (bounded by TTL).
+		sqlite: []string{
+			`CREATE TABLE hub_vault_leases_v16 (
+  lease_id       TEXT NOT NULL REFERENCES hub_leases(lease_id) ON DELETE CASCADE,
+  token_accessor TEXT NOT NULL,
+  policy_name    TEXT NOT NULL,
+  minted_at      TEXT NOT NULL,
+  expires_at     TEXT NOT NULL,
+  revoked_at     TEXT,
+  PRIMARY KEY (lease_id, token_accessor)
+)`,
+			`INSERT INTO hub_vault_leases_v16 (lease_id, token_accessor, policy_name, minted_at, expires_at, revoked_at)
+SELECT lease_id, token_accessor, policy_name, minted_at, expires_at, revoked_at FROM hub_vault_leases`,
+			`DROP TABLE hub_vault_leases`,
+			`ALTER TABLE hub_vault_leases_v16 RENAME TO hub_vault_leases`,
+		},
+		postgres: []string{
+			`ALTER TABLE hub_vault_leases DROP CONSTRAINT hub_vault_leases_pkey`,
+			`ALTER TABLE hub_vault_leases ADD PRIMARY KEY (lease_id, token_accessor)`,
+		},
+	},
 }
 
 // LatestSchemaVersion returns the highest migration version defined by hubstore.
