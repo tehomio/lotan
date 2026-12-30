@@ -246,11 +246,12 @@ type IncidentStore interface {
 	ListRecurringIncidents(ctx context.Context, hubRepoID string, since time.Time, minResolutions int) ([]RecurringIncident, error)
 
 	AppendIncidentCheck(ctx context.Context, c IncidentCheck) error
-	// ListIncidentChecks returns check runs newest first; an empty checkName
-	// matches every check of the repo.
+	// ListIncidentChecks returns check runs newest first; an empty hubRepoID
+	// matches every repo and an empty checkName matches every check.
 	ListIncidentChecks(ctx context.Context, hubRepoID, checkName string, limit int) ([]IncidentCheck, error)
 	LatestIncidentCheck(ctx context.Context, hubRepoID, checkName string) (IncidentCheck, bool, error)
-	// LatestIncidentChecks returns the newest run of each check of the repo.
+	// LatestIncidentChecks returns the newest run of each check; an empty
+	// hubRepoID matches every repo.
 	LatestIncidentChecks(ctx context.Context, hubRepoID string) ([]IncidentCheck, error)
 
 	UpsertIncidentAction(ctx context.Context, a IncidentAction) error
@@ -877,11 +878,19 @@ func (s *sqlStore) queryIncidentChecks(ctx context.Context, q string, args ...an
 }
 
 func (s *sqlStore) ListIncidentChecks(ctx context.Context, hubRepoID, checkName string, limit int) ([]IncidentCheck, error) {
-	q := `SELECT ` + incidentCheckCols + ` FROM hub_incident_checks WHERE hub_repo_id = ?`
-	args := []any{hubRepoID}
+	var where []string
+	var args []any
+	if hubRepoID != "" {
+		where = append(where, `hub_repo_id = ?`)
+		args = append(args, hubRepoID)
+	}
 	if checkName != "" {
-		q += ` AND check_name = ?`
+		where = append(where, `check_name = ?`)
 		args = append(args, checkName)
+	}
+	q := `SELECT ` + incidentCheckCols + ` FROM hub_incident_checks`
+	if len(where) > 0 {
+		q += ` WHERE ` + strings.Join(where, " AND ")
 	}
 	return s.queryIncidentChecks(ctx, q+` ORDER BY checked_at DESC, check_run_id DESC`+limitClause(limit), args...)
 }
@@ -895,6 +904,15 @@ func (s *sqlStore) LatestIncidentCheck(ctx context.Context, hubRepoID, checkName
 }
 
 func (s *sqlStore) LatestIncidentChecks(ctx context.Context, hubRepoID string) ([]IncidentCheck, error) {
+	if hubRepoID == "" {
+		return s.queryIncidentChecks(ctx, `
+SELECT `+incidentCheckCols+` FROM hub_incident_checks c
+WHERE NOT EXISTS (
+  SELECT 1 FROM hub_incident_checks n
+  WHERE n.hub_repo_id = c.hub_repo_id AND n.check_name = c.check_name
+    AND (n.checked_at > c.checked_at OR (n.checked_at = c.checked_at AND n.check_run_id > c.check_run_id)))
+ORDER BY c.hub_repo_id, c.check_name`)
+	}
 	return s.queryIncidentChecks(ctx, `
 SELECT `+incidentCheckCols+` FROM hub_incident_checks c
 WHERE c.hub_repo_id = ? AND NOT EXISTS (

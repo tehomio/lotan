@@ -1255,19 +1255,16 @@ func runWatcherStatus(argv []string, opts options, stdout, stderr io.Writer) int
 		}
 		defer func() { _ = st.Close() }()
 
-		active, err := st.ListIncidents(ctx, hubstore.IncidentFilter{ActiveOnly: true, Limit: watcherMaxLimit})
-		if err != nil {
-			scrubbedPrintf(stderr, "%s: watcher status: %v\n", config.Program, err)
-			return exitHubRefused
-		}
-		pending, err := st.ListIncidentActions(ctx, hubstore.IncidentActionFilter{Status: "pending_approval", Limit: watcherMaxLimit})
-		if err != nil {
-			scrubbedPrintf(stderr, "%s: watcher status: %v\n", config.Program, err)
-			return exitHubRefused
-		}
 		repoID := strings.TrimSpace(cf.hubRepo)
-		if repoID == "" {
-			repoID = watcher.DefaultStandaloneRepoID
+		active, err := st.ListIncidents(ctx, hubstore.IncidentFilter{HubRepoID: repoID, ActiveOnly: true, Limit: watcherMaxLimit})
+		if err != nil {
+			scrubbedPrintf(stderr, "%s: watcher status: %v\n", config.Program, err)
+			return exitHubRefused
+		}
+		pending, err := st.ListIncidentActions(ctx, hubstore.IncidentActionFilter{HubRepoID: repoID, Status: "pending_approval", Limit: watcherMaxLimit})
+		if err != nil {
+			scrubbedPrintf(stderr, "%s: watcher status: %v\n", config.Program, err)
+			return exitHubRefused
 		}
 		checks, err := st.LatestIncidentChecks(ctx, repoID)
 		if err != nil {
@@ -1622,9 +1619,6 @@ func runWatcherChecks(argv []string, opts options, stdout, stderr io.Writer) int
 		}
 		defer func() { _ = st.Close() }()
 		repoID := strings.TrimSpace(cf.hubRepo)
-		if repoID == "" {
-			repoID = watcher.DefaultStandaloneRepoID
-		}
 		var runs []hubstore.IncidentCheck
 		if *checkName != "" {
 			runs, err = st.ListIncidentChecks(ctx, repoID, *checkName, *limit)
@@ -1635,10 +1629,13 @@ func runWatcherChecks(argv []string, opts options, stdout, stderr io.Writer) int
 			scrubbedPrintf(stderr, "%s: watcher checks: %v\n", config.Program, err)
 			return exitHubRefused
 		}
+		if runs == nil {
+			runs = []hubstore.IncidentCheck{}
+		}
 		doc := struct {
 			Schema    string                   `json:"schema"`
 			Target    string                   `json:"target"`
-			HubRepoID string                   `json:"hub_repo_id"`
+			HubRepoID string                   `json:"hub_repo_id,omitempty"`
 			Checks    []hubstore.IncidentCheck `json:"checks"`
 		}{watcherSchemaChecks, "local", repoID, runs}
 		emitTo(stdout, stderr, doc, fmt.Sprintf("%d check(s)", len(runs)), t.asJSON)
@@ -1662,6 +1659,9 @@ func runWatcherChecks(argv []string, opts options, stdout, stderr io.Writer) int
 	}
 	if err := json.Unmarshal(raw, &reply); err != nil {
 		return hubUnreadable("watcher checks", stderr)
+	}
+	if reply.Checks == nil {
+		reply.Checks = []json.RawMessage{}
 	}
 	doc := struct {
 		Schema    string            `json:"schema"`
