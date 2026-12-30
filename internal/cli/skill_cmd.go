@@ -246,6 +246,7 @@ func skillUsage(w io.Writer) {
        %[1]s skill eval run --plan <dir> --approve-model-run [--runner pi] [--pi <path>] [--model <m>] [--judge-model <m>]
                             [--key-env <VAR>]... [--timeout <dur>] [--judge-only] [--parallel N] [--max-cost-usd F]
                             [--bead <id>] [--unsafe-no-sandbox] [--json]
+       %[1]s skill eval waive --plan <dir> (--trial <id> | --case <id> [--skill <name>]) --reason <text> [--by <name>] [--json]
        %[1]s skill eval score --plan <dir> [--json]
        %[1]s skill eval calibrate --plan <dir> --human <file> [--json]
        %[1]s skill eval budget --epic <id> [--set <usd>] [--json]
@@ -296,12 +297,20 @@ effective cap to the remaining epic budget and, if the estimate would exceed
 it (or remaining <= 0), asks an admin-only question in the run journal for a
 person to answer via %[1]s answer (refusing exit 2 without a journal or on
 any answer other than "approve"; there is no self-approval flag).
-eval score of a suite passes only when every skill has no invalid or missing
-trial, a with_skill pass rate of 1 and no reject verdict; a reused skill is
+Trials ended by a provider safety filter are recorded as provider-refused
+(distinct from invalid), never retried or judged, and fail eval score until a
+human operator outside a worker pane ($LOTAN_RUN unset) records a
+tamper-checked waiver under waivers/<trial>.json via eval waive. Verified
+waived refusals are excluded from pass-rate denominators and accepted by eval
+score and corpus reuse (with waivers_sha256 verification and visible waiver
+metadata); unwaived refusals are never reused.
+eval score of a suite passes only when every skill has no invalid, missing or
+unwaived provider-refused trial, a with_skill pass rate of 1 (or verified
+waived refusals with no failing case) and no reject verdict; a reused skill is
 re-verified against tamper and reported as reused with its source suite and
 commit.
-Exit 0: clean or warnings only; 1: error findings, failed tests or invalid
-trials; 2: usage, refusal or operational failure.
+Exit 0: clean or warnings only; 1: error findings, failed tests, or invalid or
+unwaived provider-refused trials; 2: usage, refusal or operational failure.
 `, config.Program)
 	_, _ = io.WriteString(w, text)
 }

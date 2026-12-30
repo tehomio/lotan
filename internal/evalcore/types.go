@@ -17,11 +17,12 @@ import (
 	"strings"
 )
 
-// Trial statuses. Anything but StatusOK is invalid and never retried.
+// Trial statuses. Anything other than StatusOK is not graded and never retried.
 const (
-	StatusOK      = "ok"
-	StatusInvalid = "invalid"
-	StatusTimeout = "timeout"
+	StatusOK              = "ok"
+	StatusInvalid         = "invalid"
+	StatusTimeout         = "timeout"
+	StatusProviderRefused = "provider-refused"
 	// StatusMissing is a planned trial with no record.
 	StatusMissing = "missing"
 )
@@ -189,11 +190,13 @@ type GraderResult struct {
 type TrialOutput struct {
 	Status         string         `json:"status"`
 	InvalidReason  string         `json:"invalid_reason,omitempty"`
+	RefusalReason  string         `json:"refusal_reason,omitempty"`
 	ExitCode       *int           `json:"exit_code"`
 	FinalText      string         `json:"final_text"`
 	WallMS         int64          `json:"wall_ms"`
 	Turns          int            `json:"turns"`
 	StopReason     string         `json:"stop_reason,omitempty"`
+	RawStopReason  string         `json:"raw_stop_reason,omitempty"`
 	Settled        bool           `json:"settled"`
 	SkillRead      bool           `json:"skill_read"`
 	SkillFilesRead []string       `json:"skill_files_read"`

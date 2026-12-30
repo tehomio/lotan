@@ -13,6 +13,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/disk"
+	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/hcrpc"
 	"github.com/tehomio/lotan/internal/hubclient"
@@ -241,7 +242,7 @@ func assembleStatus(statuses []repoStatus, skipQuestionAnomalies bool) (supervis
 				note("status:closeout:"+s.label+":"+d.GetId(), supervisorflows.Scrub(fmt.Sprintf(
 					"%s: closeout of %s is release-failed: %s", s.label, d.GetId(), d.GetCloseout().GetDetail()), statusDetailBytes))
 			}
-			if !d.GetDone() && d.GetWedged() && d.GetId() != "" {
+			if !d.GetDone() && d.GetWedged() && d.GetId() != "" && d.GetKind() != string(drains.KindBead) {
 				msg := fmt.Sprintf("%s: epic drain %s is wedged", s.label, d.GetId())
 				if reason := d.GetWedgedReason(); reason != "" {
 					msg += ": " + reason

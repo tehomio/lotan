@@ -37,7 +37,7 @@ import { ExportResultCode } from "@opentelemetry/core";
 import { JsonLogsSerializer, JsonMetricsSerializer, JsonTraceSerializer } from "@opentelemetry/otlp-transformer";
 import type { ReadableLogRecord, LogRecordExporter } from "@opentelemetry/sdk-logs";
 import type { PushMetricExporter, ResourceMetrics } from "@opentelemetry/sdk-metrics";
-import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
+import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace";
 import type { Env } from "./env.ts";
 import { nodeOTLPFs, resolvePrefix, SIGNALS, xdgAppPath } from "./otlpfile.ts";
 import type { OTLPFs, Signal } from "./otlpfile.ts";

@@ -520,6 +520,7 @@ type SuiteRunSummary struct {
 	Skills           int               `json:"skills"`
 	Trials           int               `json:"trials"`
 	Invalid          int               `json:"invalid"`
+	ProviderRefused  int               `json:"provider_refused"`
 	Judged           int               `json:"judged"`
 	JudgeInvalid     int               `json:"judge_invalid"`
 	CostUSD          float64           `json:"cost_usd"`
@@ -548,7 +549,7 @@ type SuiteSkillReuse struct {
 
 // Failed reports whether the suite run is not a clean, complete one.
 func (s SuiteRunSummary) Failed() bool {
-	return s.Invalid > 0 || s.JudgeInvalid > 0 || s.BudgetExceeded
+	return s.Invalid > 0 || s.ProviderRefused > 0 || s.JudgeInvalid > 0 || s.BudgetExceeded
 }
 
 // Text renders the summary for a terminal.
@@ -557,6 +558,9 @@ func (s SuiteRunSummary) Text() string {
 	fmt.Fprintf(&b, "%d skills (%d reused): %d trials, %d invalid, %d judged, %d judge invalid, $%.4f spent", s.Skills, len(s.Reused), s.Trials, s.Invalid, s.Judged, s.JudgeInvalid, s.CostUSD)
 	if s.MaxCostUSD > 0 {
 		fmt.Fprintf(&b, " of $%.4f", s.MaxCostUSD)
+	}
+	if s.ProviderRefused > 0 {
+		fmt.Fprintf(&b, ", %d provider-refused", s.ProviderRefused)
 	}
 	if s.EstimateBasis != "" {
 		if s.EstimateBasis == EstimateBasisUnknown {
@@ -677,6 +681,7 @@ func RunSuite(ctx context.Context, suiteDir string, opts RunOptions) (SuiteRunSu
 	for _, u := range run {
 		sum.Trials += u.sum.Trials
 		sum.Invalid += u.sum.Invalid
+		sum.ProviderRefused += u.sum.ProviderRefused
 		sum.Judged += u.sum.Judged
 		sum.JudgeInvalid += u.sum.JudgeInvalid
 		sum.PerSkill = append(sum.PerSkill, SuiteSkillRun{Name: u.name, RunSummary: u.sum})
@@ -738,22 +743,24 @@ func runEmptySuite(suiteDir string, suite *SuitePlan, opts RunOptions) error {
 // SuiteScoreReport is ScoreSuite's result (schema
 // lotan.skill.eval.suite.score/v1).
 type SuiteScoreReport struct {
-	Schema       string            `json:"schema"`
-	Passed       bool              `json:"passed"`
-	Skills       int               `json:"skills"`
-	PassedSkills int               `json:"passed_skills"`
-	FailedSkills int               `json:"failed_skills"`
-	Trials       int               `json:"trials"`
-	Invalid      int               `json:"invalid"`
-	Missing      int               `json:"missing"`
-	RunSkills    []string          `json:"run_skills"`
-	ReusedSkills []string          `json:"reused_skills"`
-	Results      []SuiteSkillScore `json:"results"`
+	Schema          string            `json:"schema"`
+	Passed          bool              `json:"passed"`
+	Skills          int               `json:"skills"`
+	PassedSkills    int               `json:"passed_skills"`
+	FailedSkills    int               `json:"failed_skills"`
+	Trials          int               `json:"trials"`
+	Invalid         int               `json:"invalid"`
+	Missing         int               `json:"missing"`
+	ProviderRefused int               `json:"provider_refused"`
+	Waived          int               `json:"waived"`
+	RunSkills       []string          `json:"run_skills"`
+	ReusedSkills    []string          `json:"reused_skills"`
+	Results         []SuiteSkillScore `json:"results"`
 }
 
 // SuiteSkillScore is one child plan's blind score and whether it passes:
-// no invalid or missing trial, every with_skill trial passing and no reject
-// verdict.
+// no invalid, missing, or unwaived provider-refused trial, every non-waived
+// with_skill trial passing and no reject verdict.
 type SuiteSkillScore struct {
 	Name              string      `json:"name"`
 	Passed            bool        `json:"passed"`
@@ -762,6 +769,8 @@ type SuiteSkillScore struct {
 	Trials            int         `json:"trials"`
 	Invalid           int         `json:"invalid"`
 	Missing           int         `json:"missing"`
+	ProviderRefused   int         `json:"provider_refused"`
+	Waived            int         `json:"waived"`
 	WithSkillPassRate float64     `json:"with_skill_pass_rate"`
 	FailingCases      []string    `json:"failing_cases"`
 	Evidence          Evidence    `json:"evidence"`
@@ -824,6 +833,8 @@ func ScoreSuite(suiteDir string) (SuiteScoreReport, error) {
 		rep.Trials += s.Trials
 		rep.Invalid += s.Invalid
 		rep.Missing += s.Missing
+		rep.ProviderRefused += s.ProviderRefused
+		rep.Waived += s.Waived
 		rep.Results = append(rep.Results, s)
 	}
 	sort.Slice(rep.Results, func(i, j int) bool { return rep.Results[i].Name < rep.Results[j].Name })
@@ -835,7 +846,8 @@ func ScoreSuite(suiteDir string) (SuiteScoreReport, error) {
 
 func suiteSkillScore(name string, sr ScoreReport, ev Evidence) SuiteSkillScore {
 	s := SuiteSkillScore{Name: name, Verdict: sr.Verdict, Reason: sr.Reason, Trials: sr.Trials,
-		Invalid: sr.Invalid, Missing: sr.Missing, FailingCases: failingCases(sr), Evidence: ev, Score: sr}
+		Invalid: sr.Invalid, Missing: sr.Missing, ProviderRefused: sr.ProviderRefused, Waived: sr.Waived,
+		FailingCases: failingCases(sr), Evidence: ev, Score: sr}
 	if a := sr.Arms[ArmWithSkill]; a != nil {
 		s.WithSkillPassRate = a.PassRate
 	}
@@ -887,10 +899,14 @@ func sameFreshModel(suiteDir string, suite *SuitePlan, run *SuiteRunManifest, re
 }
 
 // failingCases are the case IDs of with_skill trials that did not pass.
+// Waived provider-refused trials are excluded.
 func failingCases(sr ScoreReport) []string {
 	seen := map[string]bool{}
 	out := []string{}
 	for _, r := range sr.Results {
+		if r.Status == StatusProviderRefused && r.Waived {
+			continue
+		}
 		if r.Arm == ArmWithSkill && (r.Status != StatusOK || !r.Pass) && !seen[r.Case] {
 			seen[r.Case] = true
 			out = append(out, r.Case)
@@ -903,8 +919,12 @@ func failingCases(sr ScoreReport) []string {
 // Text renders the report for a terminal.
 func (r SuiteScoreReport) Text() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "suite: %d skills, %d passed, %d failed; %d trials, %d invalid, %d missing\n",
+	fmt.Fprintf(&b, "suite: %d skills, %d passed, %d failed; %d trials, %d invalid, %d missing",
 		r.Skills, r.PassedSkills, r.FailedSkills, r.Trials, r.Invalid, r.Missing)
+	if r.ProviderRefused > 0 {
+		fmt.Fprintf(&b, ", %d provider-refused (%d waived)", r.ProviderRefused, r.Waived)
+	}
+	b.WriteByte('\n')
 	for _, s := range r.Results {
 		state := "pass"
 		if !s.Passed {
@@ -919,6 +939,9 @@ func (r SuiteScoreReport) Text() string {
 		}
 		if s.Invalid+s.Missing > 0 {
 			fmt.Fprintf(&b, "  %d invalid, %d missing", s.Invalid, s.Missing)
+		}
+		if s.ProviderRefused > 0 {
+			fmt.Fprintf(&b, "  %d provider-refused (%d waived)", s.ProviderRefused, s.Waived)
 		}
 		if len(s.FailingCases) > 0 {
 			fmt.Fprintf(&b, "  failing: %s", strings.Join(s.FailingCases, ", "))

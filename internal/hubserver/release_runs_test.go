@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/releasecontrol"
@@ -103,8 +104,8 @@ func TestReleaseRunRoutesLetSupervisorsReadReviewAndJudgeSoaksButKeepSteeringHum
 		t.Fatalf("supervisor review = %d %v, want 200", code, body)
 	}
 
-	// Resume, cancel and confirm are a person's.
-	for _, path := range []string{"/resume", "/cancel", "/steps/" + steps[1].StepID + "/confirm"} {
+	// Cancel and confirm are a person's (resume is scoped for supervisors).
+	for _, path := range []string{"/cancel", "/steps/" + steps[1].StepID + "/confirm"} {
 		if code, _ := apiJSON(t, http.MethodPost, runURL+path, sup, `{}`); code != http.StatusForbidden {
 			t.Fatalf("supervisor %s = %d, want 403", path, code)
 		}
@@ -692,5 +693,435 @@ func TestReleasePlanUnfreezeRefusesAPlanOfAnotherRepository(t *testing.T) {
 	}
 	if p, err := st.GetReleasePlan(ctx, "plan-b"); err != nil || p.State != hubstore.ReleasePlanFrozen {
 		t.Fatalf("other repository's plan = %+v, %v; want still frozen", p, err)
+	}
+}
+
+func TestReleaseRunSupervisorResumeAndRerunFailedJobsMatrixAndAudit(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: otherRepo, RepoName: otherRepo}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := st.CreateReleaseRun(ctx, hubstore.ReleaseRun{
+		PlanID: "plan-1", HubRepoID: actionRepo, Attempt: 1, State: hubstore.ReleaseRunRetrying,
+		ControlJSON: testPlannedControl, ControlDigest: "sha256:approved",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	soakingRun, err := st.CreateReleaseRun(ctx, hubstore.ReleaseRun{
+		PlanID: "plan-2", HubRepoID: actionRepo, Attempt: 1, State: hubstore.ReleaseRunSoaking,
+		ControlJSON: testPlannedControl, ControlDigest: "sha256:approved",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := &fakeReleaseRuns{}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, ReleaseRuns: runs,
+		ReleaseControlEnabled: func(hubstore.Repo) bool { return true },
+	})
+	sup := mint(t, st, "sup-app", RoleSupervisor, actionRepo)
+	otherSup := mint(t, st, "sup-other", RoleSupervisor, otherRepo)
+	worker := mint(t, st, "worker-app", RoleWorker, actionRepo)
+	runURL := base + actionRepoURL + "/release-runs/" + run.RunID
+	soakingURL := base + actionRepoURL + "/release-runs/" + soakingRun.RunID
+
+	// --- Supervisor resume matrix ---
+	// 1. retry=true -> 403 audited with reason + refusal detail.
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/resume", sup, `{"retry":true,"reason":"want retry"}`); code != http.StatusForbidden || body["error"] != codeReleaseRunSupervisorDenied || body["message"] != "supervisor may not resume with retry=true" {
+		t.Fatalf("supervisor resume retry=true = %d %v, want 403 %s with refusal message", code, body, codeReleaseRunSupervisorDenied)
+	}
+	// 2. missing reason -> 400 audited.
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/resume", sup, `{}`); code != http.StatusBadRequest || body["error"] != "bad-request" {
+		t.Fatalf("supervisor resume empty reason = %d %v, want 400 bad-request", code, body)
+	}
+	// 3. wrong state (soaking) -> 403 audited with reason + refusal detail.
+	wantSoakingMsg := "release run " + soakingRun.RunID + " is in state soaking (supervisor may resume only from retrying or needs_human)"
+	if code, body := apiJSON(t, http.MethodPost, soakingURL+"/resume", sup, `{"reason":"gate green"}`); code != http.StatusForbidden || body["error"] != codeReleaseRunSupervisorDenied || body["message"] != wantSoakingMsg {
+		t.Fatalf("supervisor resume soaking = %d %v, want 403 %s with message %q", code, body, codeReleaseRunSupervisorDenied, wantSoakingMsg)
+	}
+	// 4. wrong repo -> 403; worker -> 403 (audited as api.request).
+	if code, _ := apiJSON(t, http.MethodPost, runURL+"/resume", otherSup, `{"reason":"gate green"}`); code != http.StatusForbidden {
+		t.Fatalf("foreign supervisor resume = %d, want 403", code)
+	}
+	if code, _ := apiJSON(t, http.MethodPost, runURL+"/resume", worker, `{"reason":"gate green"}`); code != http.StatusForbidden {
+		t.Fatalf("worker resume = %d, want 403", code)
+	}
+	// 5. controller refusal (409) -> verbatim message in body and audit detail.refusal, supervisor reason in ev.Reason.
+	runs.mu.Lock()
+	runs.err = &ReleaseRunRefusal{Status: http.StatusConflict, Code: "release-run-gate-not-green", Message: "main_ci is not green at failed commit abc1234"}
+	runs.mu.Unlock()
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/resume", sup, `{"reason":"checked ci"}`); code != http.StatusConflict || body["error"] != "release-run-gate-not-green" || body["message"] != "main_ci is not green at failed commit abc1234" {
+		t.Fatalf("supervisor resume gate not green = %d %v, want 409 with verbatim message", code, body)
+	}
+	// 6. allowed supervisor resume with reason -> 200 audited.
+	runs.mu.Lock()
+	runs.err = nil
+	runs.mu.Unlock()
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/resume", sup, `{"reason":"main_ci green at abc1234"}`); code != http.StatusOK {
+		t.Fatalf("supervisor resume allowed = %d %v, want 200", code, body)
+	}
+	// 7. admin resume still allows empty note (A5) and retry=true.
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/resume", testToken, `{}`); code != http.StatusOK {
+		t.Fatalf("admin resume empty note = %d %v, want 200", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/resume", testToken, `{"retry":true}`); code != http.StatusOK {
+		t.Fatalf("admin resume retry=true = %d %v, want 200", code, body)
+	}
+
+	resumeRows, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: actionReleaseRunResume})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resumeRows) != 7 {
+		t.Fatalf("resume audit rows = %d, want 7 (4 denials + 3 allows): %+v", len(resumeRows), resumeRows)
+	}
+	foundRetryRefusal := false
+	foundWrongStateRefusal := false
+	foundGateRefusal := false
+	foundSupOK := false
+	for _, row := range resumeRows {
+		var detail map[string]any
+		_ = json.Unmarshal([]byte(row.DetailJSON), &detail)
+		if row.Outcome == AuditDenied && row.Reason == "want retry" && detail["refusal"] == "supervisor may not resume with retry=true" {
+			foundRetryRefusal = true
+		}
+		if row.Outcome == AuditDenied && row.Reason == "gate green" && detail["refusal"] == wantSoakingMsg {
+			foundWrongStateRefusal = true
+		}
+		if row.Outcome == AuditDenied && row.Reason == "checked ci" && detail["refusal"] == "main_ci is not green at failed commit abc1234" {
+			foundGateRefusal = true
+		}
+		if row.Outcome == AuditOK && row.ActorName == "sup-app" && row.Reason == "main_ci green at abc1234" {
+			foundSupOK = true
+		}
+	}
+	if !foundRetryRefusal || !foundWrongStateRefusal || !foundGateRefusal {
+		t.Fatalf("resume audit missing denied rows (retry=%v wrongState=%v gate=%v): %+v", foundRetryRefusal, foundWrongStateRefusal, foundGateRefusal, resumeRows)
+	}
+	if !foundSupOK {
+		t.Fatalf("resume audit missing ok row for supervisor with reason: %+v", resumeRows)
+	}
+
+	// --- rerun-failed-jobs matrix ---
+	// 1. strict JSON rejects unknown fields -> 400.
+	if code, _ := apiJSON(t, http.MethodPost, runURL+"/rerun-failed-jobs", sup, `{"workflowRunId":900,"reason":"flaky","extra":1}`); code != http.StatusBadRequest {
+		t.Fatalf("rerun-failed-jobs unknown field = %d, want 400", code)
+	}
+	// 2. non-positive workflowRunId -> 400 audited.
+	if code, _ := apiJSON(t, http.MethodPost, runURL+"/rerun-failed-jobs", sup, `{"workflowRunId":0,"reason":"flaky"}`); code != http.StatusBadRequest {
+		t.Fatalf("rerun-failed-jobs workflowRunId=0 = %d, want 400", code)
+	}
+	// 3. missing reason -> 400 audited.
+	if code, _ := apiJSON(t, http.MethodPost, runURL+"/rerun-failed-jobs", sup, `{"workflowRunId":900,"reason":"  "}`); code != http.StatusBadRequest {
+		t.Fatalf("rerun-failed-jobs empty reason = %d, want 400", code)
+	}
+	// 4. wrong repo -> 403; worker -> 403.
+	if code, _ := apiJSON(t, http.MethodPost, runURL+"/rerun-failed-jobs", otherSup, `{"workflowRunId":900,"reason":"flaky"}`); code != http.StatusForbidden {
+		t.Fatalf("foreign supervisor rerun-failed-jobs = %d, want 403", code)
+	}
+	if code, _ := apiJSON(t, http.MethodPost, runURL+"/rerun-failed-jobs", worker, `{"workflowRunId":900,"reason":"flaky"}`); code != http.StatusForbidden {
+		t.Fatalf("worker rerun-failed-jobs = %d, want 403", code)
+	}
+	// 5. controller refusal -> 409 audited with reason + detail.refusal.
+	runs.mu.Lock()
+	runs.err = &ReleaseRunRefusal{Status: http.StatusConflict, Code: "release-run-rerun-exhausted", Message: "attempt 1 already reran workflow run 900"}
+	runs.mu.Unlock()
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/rerun-failed-jobs", sup, `{"workflowRunId":901,"reason":"retry ci"}`); code != http.StatusConflict || body["error"] != "release-run-rerun-exhausted" || body["message"] != "attempt 1 already reran workflow run 900" {
+		t.Fatalf("rerun-failed-jobs exhausted = %d %v, want 409 verbatim", code, body)
+	}
+	// 6. allowed for supervisor and admin -> 200 audited.
+	runs.mu.Lock()
+	runs.err = nil
+	runs.mu.Unlock()
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/rerun-failed-jobs", sup, `{"workflowRunId":900,"reason":"rc_qualify raced"}`); code != http.StatusOK {
+		t.Fatalf("supervisor rerun-failed-jobs allowed = %d %v, want 200", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/rerun-failed-jobs", testToken, `{"workflowRunId":900,"reason":"admin rerun"}`); code != http.StatusOK {
+		t.Fatalf("admin rerun-failed-jobs allowed = %d %v, want 200", code, body)
+	}
+
+	rerunRows, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: actionReleaseRunRerunFailedJobs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rerunRows) != 5 {
+		t.Fatalf("rerun-failed-jobs audit rows = %d, want 5 (3 denials + 2 allows): %+v", len(rerunRows), rerunRows)
+	}
+	foundRerunRefusal := false
+	foundRerunOK := false
+	for _, row := range rerunRows {
+		var detail map[string]any
+		_ = json.Unmarshal([]byte(row.DetailJSON), &detail)
+		if row.Outcome == AuditDenied && row.Reason == "retry ci" && detail["refusal"] == "attempt 1 already reran workflow run 900" {
+			foundRerunRefusal = true
+		}
+		if row.Outcome == AuditOK && row.ActorName == "sup-app" && row.Reason == "rc_qualify raced" {
+			foundRerunOK = true
+		}
+	}
+	if !foundRerunRefusal || !foundRerunOK {
+		t.Fatalf("rerun-failed-jobs audit missing expected refusal/ok rows: %+v", rerunRows)
+	}
+
+	// Worker attempts on release steering routes must write denied api.request audit rows.
+	reqRows, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: "api.request"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundWorkerResume := false
+	foundWorkerRerun := false
+	for _, row := range reqRows {
+		if row.Outcome != AuditDenied || row.ActorName != "worker-app" || row.ActorRole != RoleWorker || row.HubRepoID != actionRepo {
+			continue
+		}
+		if strings.HasSuffix(row.Target, "/resume") {
+			foundWorkerResume = true
+		}
+		if strings.HasSuffix(row.Target, "/rerun-failed-jobs") {
+			foundWorkerRerun = true
+		}
+	}
+	if !foundWorkerResume || !foundWorkerRerun {
+		t.Fatalf("worker steering api.request audit missing (resume=%v rerun=%v): %+v", foundWorkerResume, foundWorkerRerun, reqRows)
+	}
+}
+
+func TestReleaseRunSupervisorEarlyRefusalsPreserveReasonAndRefusalDetail(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	run, err := st.CreateReleaseRun(ctx, hubstore.ReleaseRun{
+		PlanID: "plan-1", HubRepoID: actionRepo, Attempt: 1, State: hubstore.ReleaseRunRetrying,
+		ControlJSON: testPlannedControl, ControlDigest: "sha256:approved",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var enabled atomic.Bool
+	enabled.Store(true)
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, ReleaseRuns: &fakeReleaseRuns{},
+		ReleaseControlEnabled: func(hubstore.Repo) bool { return enabled.Load() },
+	})
+	sup := mint(t, st, "sup-app", RoleSupervisor, actionRepo)
+	ownerAdmin := mint(t, st, "aaron", RoleAdmin)
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", ownerAdmin, `{"note":"taking over"}`); code != http.StatusOK {
+		t.Fatalf("take release owner = %d %v", code, body)
+	}
+
+	routes := []struct {
+		name   string
+		suffix string
+		action string
+		body   func(reason string) string
+	}{
+		{
+			name:   "resume",
+			suffix: "/resume",
+			action: actionReleaseRunResume,
+			body:   func(reason string) string { return `{"reason":"` + reason + `"}` },
+		},
+		{
+			name:   "rerun-failed-jobs",
+			suffix: "/rerun-failed-jobs",
+			action: actionReleaseRunRerunFailedJobs,
+			body:   func(reason string) string { return `{"workflowRunId":900,"reason":"` + reason + `"}` },
+		},
+	}
+
+	cases := []struct {
+		name          string
+		runID         string
+		controlOn     bool
+		wantStatus    int
+		wantCode      string
+		wantRefusal   string
+		wantOwnerName string
+	}{
+		{
+			name:          "owned-by-admin",
+			runID:         run.RunID,
+			controlOn:     true,
+			wantStatus:    http.StatusConflict,
+			wantCode:      codeReleaseOwnedByOther,
+			wantRefusal:   "owned by aaron",
+			wantOwnerName: "aaron",
+		},
+		{
+			name:        "run-not-found",
+			runID:       "no-such-run",
+			controlOn:   true,
+			wantStatus:  http.StatusNotFound,
+			wantCode:    "release-run-not-found",
+			wantRefusal: "no such release run: no-such-run",
+		},
+		{
+			name:        "control-disabled",
+			runID:       run.RunID,
+			controlOn:   false,
+			wantStatus:  http.StatusConflict,
+			wantCode:    "release-control-disabled",
+			wantRefusal: "release control is not enabled",
+		},
+	}
+
+	for _, route := range routes {
+		for _, tc := range cases {
+			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
+				enabled.Store(tc.controlOn)
+				reason := "sup reason " + route.name + " " + tc.name
+				url := base + actionRepoURL + "/release-runs/" + tc.runID + route.suffix
+				code, body := apiJSON(t, http.MethodPost, url, sup, route.body(reason))
+				if code != tc.wantStatus || body["error"] != tc.wantCode {
+					t.Fatalf("POST %s = %d %v, want %d %s", url, code, body, tc.wantStatus, tc.wantCode)
+				}
+				rows, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: route.action})
+				if err != nil || len(rows) == 0 {
+					t.Fatalf("ListAudit(%s) = %+v, %v", route.action, rows, err)
+				}
+				var matched *hubstore.AuditEntry
+				for i := range rows {
+					if rows[i].Reason == reason {
+						matched = &rows[i]
+						break
+					}
+				}
+				if matched == nil {
+					t.Fatalf("no audit row preserved supervisor reason %q; rows=%+v", reason, rows)
+				}
+				if matched.Outcome != AuditDenied {
+					t.Fatalf("outcome = %q, want %q", matched.Outcome, AuditDenied)
+				}
+				var detail map[string]any
+				if err := json.Unmarshal([]byte(matched.DetailJSON), &detail); err != nil {
+					t.Fatalf("unmarshal detail %q: %v", matched.DetailJSON, err)
+				}
+				refusal, _ := detail["refusal"].(string)
+				if !strings.Contains(refusal, tc.wantRefusal) {
+					t.Fatalf("detail.refusal = %q, want substring %q (detail=%v)", refusal, tc.wantRefusal, detail)
+				}
+				if tc.wantOwnerName != "" && detail["ownerName"] != tc.wantOwnerName {
+					t.Fatalf("detail.ownerName = %v, want %q (detail=%v)", detail["ownerName"], tc.wantOwnerName, detail)
+				}
+			})
+		}
+	}
+}
+
+func TestReleaseRunSupervisorOversizeNoteIsAudited(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	run, err := st.CreateReleaseRun(ctx, hubstore.ReleaseRun{
+		PlanID: "plan-1", HubRepoID: actionRepo, Attempt: 1, State: hubstore.ReleaseRunRetrying,
+		ControlJSON: testPlannedControl, ControlDigest: "sha256:approved",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, ReleaseRuns: &fakeReleaseRuns{},
+		ReleaseControlEnabled: func(hubstore.Repo) bool { return true },
+	})
+	sup := mint(t, st, "sup-app", RoleSupervisor, actionRepo)
+	oversize := strings.Repeat("a", maxReleaseReasonBytes+50)
+	runURL := base + actionRepoURL + "/release-runs/" + run.RunID
+
+	for _, tc := range []struct {
+		name   string
+		suffix string
+		action string
+		body   string
+	}{
+		{"resume", "/resume", actionReleaseRunResume, `{"reason":"` + oversize + `"}`},
+		{"rerun-failed-jobs", "/rerun-failed-jobs", actionReleaseRunRerunFailedJobs, `{"workflowRunId":900,"reason":"` + oversize + `"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, body := apiJSON(t, http.MethodPost, runURL+tc.suffix, sup, tc.body)
+			if code != http.StatusBadRequest || body["error"] != "bad-request" {
+				t.Fatalf("oversize %s = %d %v, want 400 bad-request", tc.name, code, body)
+			}
+			rows, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: tc.action})
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("audit rows for %s = %+v, %v; want 1 denied row", tc.action, rows, err)
+			}
+			row := rows[0]
+			if row.Outcome != AuditDenied || row.Reason == "" || len(row.Reason) > maxReleaseReasonBytes {
+				t.Fatalf("audit row = %+v, want denied with bounded non-empty reason", row)
+			}
+			var detail map[string]any
+			if err := json.Unmarshal([]byte(row.DetailJSON), &detail); err != nil {
+				t.Fatalf("unmarshal detail %q: %v", row.DetailJSON, err)
+			}
+			if refusal, _ := detail["refusal"].(string); !strings.Contains(refusal, "over 1024 bytes") {
+				t.Fatalf("detail.refusal = %q, want size-limit refusal", refusal)
+			}
+		})
+	}
+}
+
+func TestReleaseRunSupervisorReasonSanitizesControlChars(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	run, err := st.CreateReleaseRun(ctx, hubstore.ReleaseRun{
+		PlanID: "plan-1", HubRepoID: actionRepo, Attempt: 1, State: hubstore.ReleaseRunRetrying,
+		ControlJSON: testPlannedControl, ControlDigest: "sha256:approved",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := &fakeReleaseRuns{}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, ReleaseRuns: runs,
+		ReleaseControlEnabled: func(hubstore.Repo) bool { return true },
+	})
+	sup := mint(t, st, "sup-app", RoleSupervisor, actionRepo)
+	runURL := base + actionRepoURL + "/release-runs/" + run.RunID
+	rawReason := "flaky\x00job\nforged\r\x1b[31mred\u202eoverride"
+
+	resumePayload, _ := json.Marshal(map[string]any{"reason": rawReason})
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/resume", sup, string(resumePayload)); code != http.StatusOK {
+		t.Fatalf("resume with control chars = %d %v, want 200", code, body)
+	}
+	rerunPayload, _ := json.Marshal(map[string]any{"workflowRunId": 900, "reason": rawReason})
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/rerun-failed-jobs", sup, string(rerunPayload)); code != http.StatusOK {
+		t.Fatalf("rerun-failed-jobs with control chars = %d %v, want 200", code, body)
+	}
+
+	isUnsafe := func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }
+	for _, tc := range []struct {
+		action string
+		passed string
+	}{
+		{actionReleaseRunResume, runs.resumeNotes[0]},
+		{actionReleaseRunRerunFailedJobs, runs.rerunReasons[0]},
+	} {
+		rows, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: tc.action})
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("audit rows for %s = %+v, %v; want 1", tc.action, rows, err)
+		}
+		got := rows[0].Reason
+		if strings.ContainsFunc(got, isUnsafe) || !strings.Contains(got, "flaky") || !strings.Contains(got, "forged") || !strings.Contains(got, "override") {
+			t.Fatalf("%s audit Reason = %q, want control/format chars removed and text preserved", tc.action, got)
+		}
+		if tc.passed != got || strings.ContainsFunc(tc.passed, isUnsafe) {
+			t.Fatalf("%s controller reason = %q, audit Reason = %q; want both sanitized identically", tc.action, tc.passed, got)
+		}
+	}
+
+	// A reason containing only control or format characters sanitizes to empty and is rejected.
+	for _, raw := range []string{"\x00\n\x1b", "\u202e"} {
+		onlyCtrl, _ := json.Marshal(map[string]any{"reason": raw})
+		if code, _ := apiJSON(t, http.MethodPost, runURL+"/resume", sup, string(onlyCtrl)); code != http.StatusBadRequest {
+			t.Fatalf("resume control/format-only reason %q = %d, want 400", raw, code)
+		}
+		onlyCtrlRerun, _ := json.Marshal(map[string]any{"workflowRunId": 900, "reason": raw})
+		if code, _ := apiJSON(t, http.MethodPost, runURL+"/rerun-failed-jobs", sup, string(onlyCtrlRerun)); code != http.StatusBadRequest {
+			t.Fatalf("rerun-failed-jobs control/format-only reason %q = %d, want 400", raw, code)
+		}
 	}
 }

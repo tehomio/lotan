@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.29.0](https://github.com/tehomio/lotan/compare/v0.28.1...v0.29.0) (2026-12-28)
+
+
+### Features
+
+* **supervisor:** green-gate resume, no-fix-needed, approved PR hand-over and owner decisions (lotan-m2s7a) ([#914](https://github.com/tehomio/lotan/issues/914)) ([b47fcbe](https://github.com/tehomio/lotan/commit/b47fcbe310028cac7e51c7e08120dfa88395b65c))
+* **supervisor:** pr ready action to mark a handed-over draft PR ready for review ([#897](https://github.com/tehomio/lotan/issues/897)) ([0c3351f](https://github.com/tehomio/lotan/commit/0c3351f5489588b002030152945401824f2152c7))
+
+
+### Bug Fixes
+
+* **adapters:** publish all core skills and workflows to the agy plugin ([#911](https://github.com/tehomio/lotan/issues/911)) ([52eeeb0](https://github.com/tehomio/lotan/commit/52eeeb09e8b86b845dcc04c11f14e646341ed26e))
+* **conductor:** count agy-fallback Claude panes toward anthropic throttle cap and surface hold to hub (lotan-q81xw.6) ([#909](https://github.com/tehomio/lotan/issues/909)) ([e3f0fe1](https://github.com/tehomio/lotan/commit/e3f0fe176f1e0bde744e506af0a619ef35a7633c))
+* **hub:** let release control qualify the release PR and start Flux's rollout checks itself ([#889](https://github.com/tehomio/lotan/issues/889)) ([f7d9d62](https://github.com/tehomio/lotan/commit/f7d9d62386e7697bb1342d71f1bd4fb3a02291d0))
+* **hub:** let the supervisor continue a release run whose failed gate is green now (lotan-q81xw.19) ([#899](https://github.com/tehomio/lotan/issues/899)) ([3838e8f](https://github.com/tehomio/lotan/commit/3838e8f50a89699b3856b13fafd2add4aa5df285))
+* **supervisor:** keep renovate-fix beads non-merging and gate live majors ([#916](https://github.com/tehomio/lotan/issues/916)) ([912a7e2](https://github.com/tehomio/lotan/commit/912a7e25327a3949af66ea6fe88f965276786ab7))
+* **supervisor:** stop start-up recycle loop, persist pending wakes and report degraded status ([#896](https://github.com/tehomio/lotan/issues/896)) ([2ff2124](https://github.com/tehomio/lotan/commit/2ff2124846e7e2d241a3ae8712b80a14cbe446a3))
+* **supervisor:** surface all worker questions and owner decisions ([#887](https://github.com/tehomio/lotan/issues/887)) ([2eb7d01](https://github.com/tehomio/lotan/commit/2eb7d0181d696eb03679996485ae339acbe6d953))
+
 ## [0.28.1](https://github.com/tehomio/lotan/compare/v0.28.0...v0.28.1) (2026-12-26)
 
 

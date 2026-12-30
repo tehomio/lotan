@@ -203,8 +203,9 @@ func TestUnresolvableTargetIsAnError(t *testing.T) {
 }
 
 // A rendered wrapper (the user render below the user core root, or a
-// repository render below its repository home) pairs with the canonical source
-// its absolute pointer names; a rendered wrapper without one is standalone.
+// repository render below its repository home) or a user-scope Gemini plugin
+// wrapper pairs with the canonical source its absolute pointer names; a
+// rendered wrapper without one is standalone.
 func TestRenderedWrapperResolvesTheOwnedPair(t *testing.T) {
 	lotan := t.TempDir()
 	core := filepath.Join(lotan, "user-assets")
@@ -214,11 +215,13 @@ func TestRenderedWrapperResolvesTheOwnedPair(t *testing.T) {
 		"user-assets/.lotan/skills/alpha/references/one.md":   "# One\n",
 		"user-assets/rendered/.agents/skills/alpha/SKILL.md":  wrapper,
 		"repos/abc/rendered/.agents/skills/alpha/SKILL.md":    wrapper,
+		".gemini/config/plugins/lotan/skills/alpha/SKILL.md":  wrapper,
 		"user-assets/rendered/.agents/skills/orphan/SKILL.md": "---\nname: orphan\ndescription: Orphan.\n---\n\nNo source.\n",
 	})
 	for _, target := range []string{
 		"user-assets/rendered/.agents/skills/alpha/SKILL.md",
 		"repos/abc/rendered/.agents/skills/alpha/SKILL.md",
+		".gemini/config/plugins/lotan/skills/alpha/SKILL.md",
 		"user-assets/.lotan/skills/alpha.md",
 	} {
 		r, err := Lint(filepath.Join(lotan, filepath.FromSlash(target)))

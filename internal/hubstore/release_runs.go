@@ -27,6 +27,36 @@ const (
 	ReleaseRunCancelled         = "cancelled"
 )
 
+// RenovateHoldReleaseRunStates returns every non-terminal post-merge release
+// run state during which Renovate merges must be held (rollout, soak, fleet
+// update, rollback, or an escalated/retrying/fixing run).
+func RenovateHoldReleaseRunStates() []string {
+	return []string{
+		ReleaseRunRollingOut,
+		ReleaseRunSoaking,
+		ReleaseRunUpdatingFleet,
+		ReleaseRunRollingBack,
+		ReleaseRunNeedsHuman,
+		ReleaseRunFixing,
+		ReleaseRunRetrying,
+	}
+}
+
+// ReleaseRunHoldsRenovate reports whether a release run in state must hold
+// Renovate merges. Pre-rollout and terminal states return false; every
+// non-terminal post-merge state (and any unknown state, failing closed)
+// returns true.
+func ReleaseRunHoldsRenovate(state string) bool {
+	switch state {
+	case "", ReleaseRunPreparing, ReleaseRunMerging, ReleaseRunQualifying,
+		ReleaseRunAwaitingPromotion, ReleaseRunReleasing,
+		ReleaseRunReleased, ReleaseRunCancelled:
+		return false
+	default:
+		return true
+	}
+}
+
 // ReleaseStep status values allowed in hub_release_steps.status (design §3, §6).
 const (
 	ReleaseStepPending    = "pending"
