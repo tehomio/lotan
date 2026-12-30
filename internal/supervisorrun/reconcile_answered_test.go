@@ -118,7 +118,7 @@ func TestAnsweredEscalationAutoClosesOnBackingResolution(t *testing.T) {
 		}
 	})
 
-	t.Run("ObserveReleaseRun and onServerWake close answered escalation only on terminal state, not soak_ended", func(t *testing.T) {
+	t.Run("ObserveReleaseRun and Runner release-state wake close answered escalation only on terminal state, not soak_ended", func(t *testing.T) {
 		ctx := context.Background()
 		clock := newFakeClock()
 		store := NewStore(testHome(t))
@@ -159,21 +159,57 @@ func TestAnsweredEscalationAutoClosesOnBackingResolution(t *testing.T) {
 			t.Fatalf("open escalations after soak_ended = %+v (err=%v), want answered escalation kept open", open, err)
 		}
 
-		r := &Runner{
-			cfg:   RunnerConfig{Store: store, Logf: func(string, ...any) {}},
-			clock: clock,
-		}
-		r.onServerWake(ctx, supervisorflows.WakeException{
-			Flow: supervisorflows.ReleaseRunFlowName, Kind: wakeKindReleaseState, Repo: "o/r", Target: "rel-7",
-			Facts: map[string]any{"run_id": "rel-7", "state": stateSoakEnded},
-		})
-		if open, err := es.List(ctx); err != nil || len(open) != 1 {
-			t.Fatalf("open escalations after onServerWake soak_ended = %+v (err=%v), want answered escalation kept open", open, err)
-		}
-
 		bridge.ObserveReleaseRun(ReleaseRunSnapshot{RunID: "rel-7", Repo: "o/r", State: "released"})
 		if open, err := es.List(ctx); err != nil || len(open) != 0 {
 			t.Fatalf("open escalations after released = %+v (err=%v), want none", open, err)
+		}
+
+		g := newRig(t, nil)
+		g.prompt() // bootstrap
+		g.settle()
+		ges := NewEscalationStore(g.store, g.clock)
+		gRec, _, err := ges.Record(ctx, EscalationFields{
+			Flow: supervisorflows.ReleaseRunFlowName, Kind: "release-needs-human",
+			Repo: "o/r", Target: "rel-7", RunID: "rel-7", Summary: "release paused",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ges.Answer(ctx, gRec.ID, "resumed manually", "", "alice", "admin"); err != nil {
+			t.Fatal(err)
+		}
+
+		sendReleaseState := func(state string) {
+			t.Helper()
+			if err := g.runner.Send(ctx, Input{
+				Kind: InputWake,
+				Exception: &supervisorflows.WakeException{
+					Flow:   supervisorflows.ReleaseRunFlowName,
+					Kind:   wakeKindReleaseState,
+					Repo:   "o/r",
+					Target: "rel-7",
+					Facts:  map[string]any{"run_id": "rel-7", "state": state},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// Round-trip a follow-up input on the same FIFO channel so the
+			// preceding InputWake has been processed before asserting state.
+			if err := g.runner.Send(ctx, Input{Kind: InputMessage, Text: "sync-" + state}); err != nil {
+				t.Fatal(err)
+			}
+			g.prompt()
+			g.settle()
+		}
+
+		sendReleaseState(stateSoakEnded)
+		if open, err := ges.List(ctx); err != nil || len(open) != 1 {
+			t.Fatalf("open escalations after runner soak_ended wake = %+v (err=%v), want answered escalation kept open", open, err)
+		}
+
+		sendReleaseState("released")
+		if open, err := ges.List(ctx); err != nil || len(open) != 0 {
+			t.Fatalf("open escalations after runner released wake = %+v (err=%v), want none", open, err)
 		}
 	})
 
