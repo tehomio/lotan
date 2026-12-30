@@ -10,6 +10,7 @@ package scheduler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -142,8 +143,11 @@ type hubLease struct {
 	prURL            string
 	branch           string
 	// vaultFile is the path of this lease's own Vault token file; "" when it
-	// has none (no token, or a lease restored after a restart).
+	// has none.
 	vaultFile string
+	// vaultExpiresAt is the RFC 3339 UTC expiry of the Vault token currently
+	// staged at vaultFile; "" when unknown or no token file is held.
+	vaultExpiresAt string
 }
 
 // hubAbort is one abort the hub ordered.
@@ -198,17 +202,80 @@ func (h *HubWorker) Lease(l *hubpb.DispatchLease) {
 	}
 }
 
-// Renewed applies a LeaseRenewed: an invalid lease is aborted, a valid one
-// needs nothing.
+// Renewed applies a LeaseRenewed: an invalid lease is aborted; a valid one
+// with a refreshed Vault token atomically replaces the lease's staged token
+// file without holding h.mu across file staging.
 func (h *HubWorker) Renewed(r *hubpb.LeaseRenewed) {
-	if r == nil || r.GetValid() {
+	if r == nil {
 		return
 	}
-	reason := r.GetAbortReason()
-	if reason == "" {
-		reason = "the hub no longer holds this lease"
+	if !r.GetValid() {
+		reason := r.GetAbortReason()
+		if reason == "" {
+			reason = "the hub no longer holds this lease"
+		}
+		h.Abort(&hubpb.AbortLease{LeaseId: r.GetLeaseId(), FencingToken: r.GetFencingToken(), Reason: reason})
+		return
 	}
-	h.Abort(&hubpb.AbortLease{LeaseId: r.GetLeaseId(), FencingToken: r.GetFencingToken(), Reason: reason})
+	vt := r.GetVaultToken()
+	token := vt.GetToken()
+	if token == "" {
+		return
+	}
+
+	h.mu.Lock()
+	l, ok := h.leases[r.GetLeaseId()]
+	if !ok || (r.GetFencingToken() != 0 && r.GetFencingToken() != l.fencing) || l.vaultFile == "" {
+		h.mu.Unlock()
+		return
+	}
+	leaseID := l.id
+	targetPath := l.vaultFile
+	expectedFencing := l.fencing
+	h.mu.Unlock()
+
+	tmpPath, err := writeVaultRefreshTemp(filepath.Dir(targetPath), token)
+	if err != nil {
+		h.mu.Lock()
+		if cur, ok := h.leases[leaseID]; ok && cur.fencing == expectedFencing && cur.vaultFile == targetPath {
+			if errors.Is(err, os.ErrNotExist) {
+				cur.vaultFile = ""
+				cur.vaultExpiresAt = ""
+			}
+			h.errs = append(h.errs, sanitizeVaultRefreshErr(leaseID, "stage", err, token))
+		}
+		h.mu.Unlock()
+		return
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	cur, ok := h.leases[leaseID]
+	if !ok || cur.fencing != expectedFencing || cur.vaultFile != targetPath {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	info, err := os.Lstat(targetPath)
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		if errors.Is(err, os.ErrNotExist) {
+			cur.vaultFile = ""
+			cur.vaultExpiresAt = ""
+		}
+		h.errs = append(h.errs, sanitizeVaultRefreshErr(leaseID, "stat", err, token))
+		return
+	}
+	if !info.Mode().IsRegular() {
+		_ = os.Remove(tmpPath)
+		h.errs = append(h.errs, fmt.Sprintf("hub lease %s: vault token refresh refused: target is not a regular file", leaseID))
+		return
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		_ = os.Remove(tmpPath)
+		h.errs = append(h.errs, sanitizeVaultRefreshErr(leaseID, "rename", err, token))
+		return
+	}
+	cur.vaultExpiresAt = vt.GetExpiresAt()
 }
 
 // Abort orders the lease's run ended without touching the tracker. A lease
@@ -290,6 +357,24 @@ func (h *HubWorker) RenewIDs() []string {
 	}
 	slices.Sort(ids)
 	return ids
+}
+
+// VaultTokenExpiries returns the RFC 3339 UTC expiry of the Vault token
+// currently staged on disk for every accepted held lease that has one.
+func (h *HubWorker) VaultTokenExpiries() map[string]string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out map[string]string
+	for id, l := range h.leases {
+		if !l.acked || l.vaultFile == "" || l.vaultExpiresAt == "" {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]string)
+		}
+		out[id] = l.vaultExpiresAt
+	}
+	return out
 }
 
 // HeldLeaseDirs returns the run directory and authoritative fencing token of
@@ -416,7 +501,15 @@ func (h *HubWorker) holdLease(l *hubpb.DispatchLease, runID, runDir, vaultFile s
 		return false
 	}
 	workflow, _ := leaseWorkflow(l.GetWorkflow())
-	h.leases[l.GetLeaseId()] = &hubLease{id: l.GetLeaseId(), fencing: l.GetFencingToken(), beadID: l.GetBeadId(), runID: runID, runDir: runDir, workflow: workflow, vaultFile: vaultFile}
+	var vaultExpiresAt string
+	if vaultFile != "" {
+		vaultExpiresAt = l.GetVaultToken().GetExpiresAt()
+	}
+	h.leases[l.GetLeaseId()] = &hubLease{
+		id: l.GetLeaseId(), fencing: l.GetFencingToken(), beadID: l.GetBeadId(),
+		runID: runID, runDir: runDir, workflow: workflow,
+		vaultFile: vaultFile, vaultExpiresAt: vaultExpiresAt,
+	}
 	delete(h.fenced, l.GetBeadId())
 	return true
 }
@@ -756,7 +849,13 @@ func (s *Scheduler) restoreLeases(full model.Board, report *TickReport) {
 		if _, done := ended[id]; id == "" || done {
 			continue
 		}
-		s.hubWorker.restore(hubLease{id: id, fencing: fencing, beadID: run.BeadID, runID: run.RunID, runDir: s.Config.RunDir(run.RunID), workflow: run.Workflow})
+		runDir := s.Config.RunDir(run.RunID)
+		fileBase, expiresAt := claimedLeaseVault(records)
+		vaultFile, vaultExpiresAt := restoreLeaseVaultFile(runDir, fileBase, expiresAt)
+		s.hubWorker.restore(hubLease{
+			id: id, fencing: fencing, beadID: run.BeadID, runID: run.RunID, runDir: runDir,
+			workflow: run.Workflow, vaultFile: vaultFile, vaultExpiresAt: vaultExpiresAt,
+		})
 	}
 }
 
@@ -770,6 +869,74 @@ func claimedLease(records []events.Event) (string, uint32) {
 		}
 	}
 	return "", 0
+}
+
+// claimedLeaseVault is the non-secret Vault token file basename and initial
+// expiry recorded on the latest run.claimed in records.
+func claimedLeaseVault(records []events.Event) (fileBase, expiresAt string) {
+	for i := len(records) - 1; i >= 0; i-- {
+		if records[i].Event == events.RunClaimed {
+			fileBase, _ = records[i].Data[events.RunClaimedVaultTokenFileKey].(string)
+			expiresAt, _ = records[i].Data[events.RunClaimedVaultTokenExpiresAtKey].(string)
+			return fileBase, expiresAt
+		}
+	}
+	return "", ""
+}
+
+// restoreLeaseVaultFile validates a run.claimed Vault token file basename
+// inside runDir, or falls back to adopting the unique regular non-symlink
+// vault-token-* file (excluding refresh temp files) when run.claimed carried
+// none (pre-upgrade in-flight run).
+func restoreLeaseVaultFile(runDir, fileBase, expiresAt string) (vaultFile, vaultExpiresAt string) {
+	if fileBase != "" {
+		if !isValidVaultTokenBasename(fileBase) {
+			return "", ""
+		}
+		candidate := filepath.Join(runDir, fileBase)
+		if filepath.Dir(candidate) != filepath.Clean(runDir) {
+			return "", ""
+		}
+		info, err := os.Lstat(candidate)
+		if err != nil || !info.Mode().IsRegular() {
+			return "", ""
+		}
+		return candidate, expiresAt
+	}
+	entries, err := os.ReadDir(runDir)
+	if err != nil {
+		return "", ""
+	}
+	var matches []string
+	for _, e := range entries {
+		name := e.Name()
+		if !isValidVaultTokenBasename(name) {
+			continue
+		}
+		candidate := filepath.Join(runDir, name)
+		info, err := os.Lstat(candidate)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		matches = append(matches, candidate)
+	}
+	if len(matches) != 1 {
+		return "", ""
+	}
+	return matches[0], ""
+}
+
+func isValidVaultTokenBasename(name string) bool {
+	if !strings.HasPrefix(name, vaultTokenPrefix) || strings.HasPrefix(name, vaultTokenRefreshPrefix) {
+		return false
+	}
+	if len(name) <= len(vaultTokenPrefix) {
+		return false
+	}
+	if strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
+		return false
+	}
+	return filepath.Base(name) == name
 }
 
 // HandBackHubLease gives the hub lease runID's current claim holds back to
@@ -1091,6 +1258,12 @@ func (s *Scheduler) startLease(l *hubpb.DispatchLease, t *leaseTick, report *Tic
 	if l.GetWorkflow() != "" {
 		extra[events.RunClaimedWorkflowKey] = l.GetWorkflow()
 	}
+	if vaultFile != "" {
+		extra[events.RunClaimedVaultTokenFileKey] = filepath.Base(vaultFile)
+		if exp := l.GetVaultToken().GetExpiresAt(); exp != "" {
+			extra[events.RunClaimedVaultTokenExpiresAtKey] = exp
+		}
+	}
 	ok, err := s.launchClaimed(candidate, gate, extra, func() (string, string, error) {
 		return s.leaseBranch(l)
 	}, t.p, t.fleet.Owns, vault, report)
@@ -1169,6 +1342,45 @@ func (s *Scheduler) leaseBranch(l *hubpb.DispatchLease) (baseRef, targetBranch s
 // vaultTokenPrefix plus a random suffix, so a prior lease of the same run (its
 // wrapper still dying) can neither read nor remove a re-dispatched lease's.
 const vaultTokenPrefix = "vault-token-"
+
+// vaultTokenRefreshPrefix is the name prefix of ephemeral 0600 O_EXCL staging
+// files created during atomic Vault token refresh before os.Rename.
+const vaultTokenRefreshPrefix = vaultTokenPrefix + ".refresh-"
+
+// writeVaultRefreshTemp stages token in a 0600 O_EXCL temp file inside dir.
+// Errors never include token bytes.
+func writeVaultRefreshTemp(dir, token string) (string, error) {
+	f, err := os.CreateTemp(dir, vaultTokenRefreshPrefix+"*")
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", err
+	}
+	if _, err := f.WriteString(token); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
+// sanitizeVaultRefreshErr formats a Vault token refresh failure while
+// guaranteeing zero raw token bytes appear in the returned string.
+func sanitizeVaultRefreshErr(leaseID, op string, err error, token string) string {
+	msg := fmt.Sprintf("hub lease %s: vault token refresh (%s): %v", leaseID, op, err)
+	if token != "" {
+		msg = strings.ReplaceAll(msg, token, "[redacted]")
+	}
+	return msg
+}
 
 // paneVault is a hub lease's Vault access as a pane's wrapper receives it:
 // the 0600 file holding the token, and the address and namespace to export

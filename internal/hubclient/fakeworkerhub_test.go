@@ -2,6 +2,7 @@ package hubclient
 
 import (
 	"context"
+	"maps"
 	"net"
 	"slices"
 	"sync"
@@ -102,15 +103,16 @@ func serveFakeHub(t *testing.T, hub *fakeDispatchHub, address string) string {
 
 // fakeWorker is a Worker recording what the client hands it.
 type fakeWorker struct {
-	mu       sync.Mutex
-	leases   []*hubpb.DispatchLease
-	aborts   []*hubpb.AbortLease
-	renewed  []*hubpb.LeaseRenewed
-	capacity *hubpb.WorkerCapacity
-	renew    []string
-	heldDirs []worker.HeldLeaseDir
-	outbox   []*hubpb.ConnectRequest
-	changed  chan struct{}
+	mu            sync.Mutex
+	leases        []*hubpb.DispatchLease
+	aborts        []*hubpb.AbortLease
+	renewed       []*hubpb.LeaseRenewed
+	capacity      *hubpb.WorkerCapacity
+	renew         []string
+	vaultExpiries map[string]string
+	heldDirs      []worker.HeldLeaseDir
+	outbox        []*hubpb.ConnectRequest
+	changed       chan struct{}
 }
 
 func newFakeWorker() *fakeWorker {
@@ -143,6 +145,15 @@ func (w *fakeWorker) RenewIDs() []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return slices.Clone(w.renew)
+}
+
+func (w *fakeWorker) VaultTokenExpiries() map[string]string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.vaultExpiries) == 0 {
+		return nil
+	}
+	return maps.Clone(w.vaultExpiries)
 }
 
 func (w *fakeWorker) HeldLeaseDirs() []worker.HeldLeaseDir {
