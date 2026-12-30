@@ -28,8 +28,13 @@ func enqueueDigestEntry(s *RuntimeState, e supervisorflows.WakeException, now ti
 	cand := wakeRecord(e, false, now)
 	if i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool {
 		return x.ID == cand.ID || sameSubject(x.Subject, cand.Subject) || sameAlertCause(x, cand)
-	}); i >= 0 && s.Escalations[i].IsAnswered() {
+	}); i >= 0 {
 		r := s.Escalations[i]
+		if !r.IsAnswered() {
+			// An open unanswered escalation already covers this subject; skip
+			// queueing a duplicate digest item.
+			return digestEnqueueResult{ID: r.ID, Quiet: true}
+		}
 		if worse, _ := supervisorflows.Worse(answeredSnapshot(s, r, r.snapshot()), cand.snapshot()); !worse {
 			return digestEnqueueResult{ID: r.ID, Quiet: true}
 		}
@@ -222,7 +227,8 @@ func flushDigestQueue(s *RuntimeState, now time.Time) (EscalationRecord, []Diges
 
 	nowUTC := now.UTC()
 	dateStr := nowUTC.Format("2006-01-02")
-	dedupKey := strings.Join([]string{supervisorflows.DigestFlowName, supervisorflows.DigestWakeSummary, dateStr}, "|")
+	stamp := nowUTC.Format(time.RFC3339)
+	dedupKey := strings.Join([]string{supervisorflows.DigestFlowName, supervisorflows.DigestWakeSummary, nowUTC.Format(time.RFC3339Nano)}, "|")
 	id := EscalationID(dedupKey)
 
 	var sev2Count, sev3Count int
@@ -249,13 +255,13 @@ func flushDigestQueue(s *RuntimeState, now time.Time) (EscalationRecord, []Diges
 		DedupKey:       dedupKey,
 		Flow:           supervisorflows.DigestFlowName,
 		Kind:           supervisorflows.DigestWakeSummary,
-		Target:         dateStr,
+		Target:         stamp,
 		Summary:        scrubEscalationText(summary, maxEscalationSummaryBytes),
 		Diagnosis:      scrubEscalationText(diagnosis, maxEscalationDiagnosisBytes),
 		Recommendation: digestRecommendation,
 		Disposition:    EscalationDispositionNeedsDecision,
 		Severity:       maxSev,
-		Subject:        scrubEscalationText(supervisorflows.Subject(supervisorflows.DigestFlowName, supervisorflows.DigestWakeSummary, "", dateStr, nil), maxEscalationFieldBytes),
+		Subject:        scrubEscalationText(supervisorflows.Subject(supervisorflows.DigestFlowName, supervisorflows.DigestWakeSummary, "", stamp, nil), maxEscalationFieldBytes),
 		CreatedAt:      nowUTC,
 		UpdatedAt:      nowUTC,
 	}
@@ -269,6 +275,9 @@ func flushDigestQueue(s *RuntimeState, now time.Time) (EscalationRecord, []Diges
 			existing.Severity = rec.Severity
 		}
 		existing.Disposition = EscalationDispositionNeedsDecision
+		existing.Answer = ""
+		existing.AnsweredBy = ""
+		existing.AnsweredAt = time.Time{}
 		existing.UpdatedAt = nowUTC
 		rec = *existing
 	} else {

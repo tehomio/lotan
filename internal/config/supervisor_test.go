@@ -858,6 +858,8 @@ alert_patterns = ["HostRebootRequired"]
 		{"[supervisor.runtime.digest]\nflows = [\"bad flow " + secret + "\"]\n", "supervisor.runtime.digest.flows"},
 		{"[supervisor.runtime.digest]\nkinds = [\"*bad-" + secret + "\"]\n", "supervisor.runtime.digest.kinds"},
 		{"[supervisor.runtime.digest]\nalert_patterns = [\"   \"]\n", "supervisor.runtime.digest.alert_patterns"},
+		{"[supervisor.runtime.digest]\nalert_patterns = [\"ab\"]\n", "supervisor.runtime.digest.alert_patterns"},
+		{"[supervisor.runtime.digest]\nalert_patterns = [\"" + strings.Repeat("x", 250) + secret + "\"]\n", "supervisor.runtime.digest.alert_patterns"},
 		{"[supervisor.runtime.digest]\nalert_patterns = [\"a\\u0007" + secret + "\"]\n", "supervisor.runtime.digest.alert_patterns"},
 		{"[supervisor.runtime.digest]\nbogus = true\n", "supervisor.runtime.digest.bogus"},
 	} {

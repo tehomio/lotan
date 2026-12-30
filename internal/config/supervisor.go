@@ -1082,7 +1082,11 @@ func validateSupervisorRuntime(r SupervisorRuntime) error {
 	return validateSupervisorDigest(r.Digest)
 }
 
-const maxSupervisorDigestEntries = 64
+const (
+	maxSupervisorDigestEntries      = 64
+	minSupervisorDigestPatternBytes = 3
+	maxSupervisorDigestPatternBytes = 256
+)
 
 var (
 	digestFlowPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
@@ -1116,8 +1120,9 @@ func validateSupervisorDigest(d SupervisorDigest) error {
 		return fmt.Errorf("supervisor.runtime.digest.alert_patterns must list at most %d entries", maxSupervisorDigestEntries)
 	}
 	for _, p := range d.AlertPatterns {
-		if strings.TrimSpace(p) == "" || hasControl(p) {
-			return errors.New("supervisor.runtime.digest.alert_patterns entries must be non-empty without control characters")
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" || hasControl(p) || len(trimmed) < minSupervisorDigestPatternBytes || len(p) > maxSupervisorDigestPatternBytes {
+			return fmt.Errorf("supervisor.runtime.digest.alert_patterns entries must be %d to %d bytes without control characters", minSupervisorDigestPatternBytes, maxSupervisorDigestPatternBytes)
 		}
 	}
 	return nil

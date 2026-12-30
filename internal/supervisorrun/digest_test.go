@@ -189,19 +189,27 @@ func TestRunnerDigestKeepsSev1QuestionsAndDestructiveProdApprovalsImmediate(t *t
 	eventually(t, "3 immediate escalations (sev1, destructive drift, deploy approval)", func() bool {
 		return len(g.state().Escalations) == 3
 	})
+	wantWakes := []string{"HostRebootRequired:prod-db", "terraform_drift", "deploy-approval", "[flow:question]"}
 	var wakes strings.Builder
-	wakes.WriteString(g.prompt())
-	g.settle()
-	// Drain any coalesced follow-up prompt so we observe the worker-question wake too.
-	select {
-	case p := <-g.drv.prompts:
+	hasAll := func() bool {
+		s := wakes.String()
+		for _, want := range wantWakes {
+			if !strings.Contains(s, want) {
+				return false
+			}
+		}
+		return true
+	}
+	for range len(wantWakes) {
+		if hasAll() {
+			break
+		}
+		wakes.WriteString(g.prompt())
 		wakes.WriteString("\n")
-		wakes.WriteString(p)
 		g.settle()
-	case <-time.After(200 * time.Millisecond):
 	}
 	allWakes := wakes.String()
-	for _, want := range []string{"HostRebootRequired:prod-db", "terraform_drift", "deploy-approval", "[flow:question]"} {
+	for _, want := range wantWakes {
 		if !strings.Contains(allWakes, want) {
 			t.Errorf("immediate wakes missing %q:\n%s", want, allWakes)
 		}
@@ -294,5 +302,118 @@ func TestRunnerDigestDisabledRestoresImmediateEscalations(t *testing.T) {
 	})
 	if len(g.state().DigestQueue) != 0 {
 		t.Fatalf("DigestQueue = %d, want 0 when disabled", len(g.state().DigestQueue))
+	}
+}
+
+func TestRunnerDigestSameDayFlushesCreateDistinctRecords(t *testing.T) {
+	g := newRig(t, func(c *RunnerConfig) {
+		c.Runtime.Digest.IntervalMinutes = 60
+		c.Runtime.IdleRecycleMinutes = 0
+	})
+	g.prompt() // bootstrap
+	g.settle()
+	g.clock.waitFor(PromptReconcileInterval)
+
+	sendWake := func(flow string, e supervisorflows.WakeException) {
+		t.Helper()
+		e = e.Normalize(flow, g.clock.Now())
+		if err := g.runner.Send(context.Background(), Input{Kind: InputWake, Exception: &e}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Flush 1: queue item A and flush after 61m.
+	sendWake(supervisorflows.RenovateFlowName, supervisorflows.WakeException{
+		Kind: supervisorflows.RenovateWakeGuardrail, Severity: supervisorflows.WakeEscalate,
+		Repo: "org/app", Target: "#51", Summary: "Renovate hold on #51",
+	})
+	eventually(t, "item A queued", func() bool { return len(g.state().DigestQueue) == 1 })
+	g.clock.Advance(61 * time.Minute)
+	g.prompt()
+	g.settle()
+
+	st1 := g.state()
+	if len(st1.Escalations) != 1 || !strings.Contains(st1.Escalations[0].Diagnosis, "#51") {
+		t.Fatalf("after flush 1 escalations = %+v, want 1 listing #51", st1.Escalations)
+	}
+	firstID := st1.Escalations[0].ID
+
+	// Flush 2 on the same UTC day: queue item B and flush after 61m.
+	sendWake(supervisorflows.DevOpsFlowName, supervisorflows.WakeException{
+		Kind: supervisorflows.DevOpsWakeCILatency, Severity: supervisorflows.WakeEscalate,
+		Repo: "org/app", Target: "ci-latency", Summary: "CI latency regression",
+	})
+	eventually(t, "item B queued", func() bool { return len(g.state().DigestQueue) == 1 })
+	g.clock.Advance(61 * time.Minute)
+	g.prompt()
+	g.settle()
+
+	st2 := g.state()
+	if len(st2.Escalations) != 2 {
+		t.Fatalf("after same-day flush 2 escalations = %d, want 2 distinct records", len(st2.Escalations))
+	}
+	var hasFirst, hasSecond bool
+	for _, r := range st2.Escalations {
+		if r.ID == firstID && strings.Contains(r.Diagnosis, "#51") {
+			hasFirst = true
+		}
+		if r.ID != firstID && strings.Contains(r.Diagnosis, "ci-latency") && r.Answer == "" && r.AnsweredAt.IsZero() {
+			hasSecond = true
+		}
+	}
+	if !hasFirst || !hasSecond {
+		t.Fatalf("same-day flushes lost items or reused record: %+v", st2.Escalations)
+	}
+}
+
+func TestRunnerDigestSkipsSubjectCoveredByOpenEscalation(t *testing.T) {
+	g := newRig(t, nil)
+	g.prompt() // bootstrap
+	g.settle()
+
+	// Open a sev1 critical escalation for HostRebootRequired.
+	crit := supervisorflows.WakeException{
+		Kind: supervisorflows.AlertsWakeNewAlert, Severity: supervisorflows.WakeEscalate,
+		Repo: "org/infra", Target: "HostRebootRequired:node-9",
+		Summary: "HostRebootRequired critical on node-9",
+		Facts: map[string]any{
+			supervisorflows.FactAlertSeverity: "critical",
+			supervisorflows.FactSource:        "prom",
+			supervisorflows.FactAlertKey:      "reboot-node-9",
+		},
+		DedupKey: "alerts|new-alert|prom|reboot-node-9|crit",
+	}.Normalize(supervisorflows.AlertsFlowName, g.clock.Now())
+	if err := g.runner.Send(context.Background(), Input{Kind: InputWake, Exception: &crit}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "sev1 escalation opened", func() bool {
+		st := g.state()
+		return len(st.Escalations) == 1 && st.Escalations[0].Severity == supervisorflows.Sev1
+	})
+	g.prompt()
+	g.settle()
+
+	// Warning re-fire on the same alert key must not be duplicated into DigestQueue.
+	warn := supervisorflows.WakeException{
+		Kind: supervisorflows.AlertsWakeNewAlert, Severity: supervisorflows.WakeEscalate,
+		Repo: "org/infra", Target: "HostRebootRequired:node-9",
+		Summary: "HostRebootRequired warning on node-9",
+		Facts: map[string]any{
+			supervisorflows.FactAlertSeverity: "warning",
+			supervisorflows.FactSource:        "prom",
+			supervisorflows.FactAlertKey:      "reboot-node-9",
+		},
+		DedupKey: "alerts|new-alert|prom|reboot-node-9|warn",
+	}.Normalize(supervisorflows.AlertsFlowName, g.clock.Now())
+	if err := g.runner.Send(context.Background(), Input{Kind: InputWake, Exception: &warn}); err != nil {
+		t.Fatal(err)
+	}
+	g.sync()
+	st := g.state()
+	if len(st.DigestQueue) != 0 {
+		t.Fatalf("DigestQueue = %d, want 0 when open sev1 already covers subject", len(st.DigestQueue))
+	}
+	if len(st.Escalations) != 1 || st.Escalations[0].Severity != supervisorflows.Sev1 {
+		t.Fatalf("Escalations = %+v, want open sev1 preserved", st.Escalations)
 	}
 }

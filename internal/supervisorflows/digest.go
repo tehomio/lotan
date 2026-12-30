@@ -1,6 +1,7 @@
 package supervisorflows
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -70,6 +71,11 @@ func (p DigestPolicy) ShouldBatch(e WakeException) bool {
 	flow := normWord(e.Flow)
 	kind := normWord(e.Kind)
 	switch {
+	case e.Severity == WakeActionable:
+		// Only batch wakes that would otherwise become operator needs_decision
+		// escalations/approvals; leave autonomous diagnosis/bead-filing wakes
+		// on their existing path.
+		return false
 	case flow == DigestFlowName, kind == DigestWakeSummary:
 		return false
 	case kind == WakeApprovalDecided, kind == AlertsWakeMCPPoll, kind == AlertsWakeResolvedRecheck:
@@ -77,6 +83,10 @@ func (p DigestPolicy) ShouldBatch(e WakeException) bool {
 	case flow == "question":
 		return false
 	case IsOwnerDecisionKind(e.Flow, e.Kind, factString(e.Facts, FactSuggestedAction)):
+		return false
+	case e.Severity == WakeApproval && kind == RenovateWakeMajorApproval:
+		// Fail safe: Renovate major merge approvals may guard production,
+		// deploys-on-merge, or stateful/live components and stay immediate.
 		return false
 	}
 	sev, atRisk, _ := Classify(e.Flow, e.Kind, e.Severity, e.Facts)
@@ -88,10 +98,10 @@ func (p DigestPolicy) ShouldBatch(e WakeException) bool {
 	}
 	if e.Severity == WakeApproval {
 		// Fail safe: approvals only batch when explicitly matched by a
-		// configured non-destructive kind (such as "renovate-*").
+		// configured non-destructive kind.
 		return p.matchesKind(kind)
 	}
-	return p.matchesFlow(flow) || p.matchesKind(kind) || p.matchesAlertPattern(e)
+	return p.matchesFlow(flow) || p.matchesKind(kind) || p.matchesAlertPattern(flow, e)
 }
 
 func (p DigestPolicy) matchesFlow(flow string) bool {
@@ -128,8 +138,8 @@ func (p DigestPolicy) matchesKind(kind string) bool {
 	return false
 }
 
-func (p DigestPolicy) matchesAlertPattern(e WakeException) bool {
-	if len(p.AlertPatterns) == 0 {
+func (p DigestPolicy) matchesAlertPattern(flow string, e WakeException) bool {
+	if flow != AlertsFlowName || len(p.AlertPatterns) == 0 {
 		return false
 	}
 	haystacks := []string{
@@ -184,14 +194,51 @@ func isDestructiveOrProd(e WakeException, flow, kind string, atRisk []string) bo
 			return true
 		}
 	}
-	if e.Severity == WakeApproval || strings.Contains(kind, "terraform") ||
-		strings.Contains(strings.ToLower(e.Target), "terraform") ||
-		strings.Contains(strings.ToLower(e.Summary), "terraform") {
-		if hasDestructiveOrProdToken(kind, e.Target, e.Summary) {
+	if majorReason := strings.ToLower(factString(e.Facts, "major_reason")); majorReason != "" {
+		if strings.Contains(majorReason, "deploys on merge") ||
+			strings.Contains(majorReason, "stateful/live") ||
+			strings.Contains(majorReason, "non-library/live") ||
+			strings.Contains(majorReason, "failing closed") {
+			return true
+		}
+	}
+	textFacts := []string{
+		factString(e.Facts, "title"),
+		factString(e.Facts, "body"),
+		factString(e.Facts, "message"),
+		factString(e.Facts, "description"),
+		factString(e.Facts, "detail"),
+		factString(e.Facts, "plan"),
+		factString(e.Facts, "reason"),
+		factString(e.Facts, "major_reason"),
+	}
+	isTerraform := containsFold(kind, "terraform") ||
+		containsFold(e.Target, "terraform") ||
+		containsFold(e.Summary, "terraform") ||
+		containsFold(factString(e.Facts, FactAlertKey), "terraform") ||
+		containsFold(factString(e.Facts, "alert_name"), "terraform") ||
+		containsFold(factString(e.Facts, "alert"), "terraform")
+	if !isTerraform {
+		for _, t := range textFacts {
+			if containsFold(t, "terraform") {
+				isTerraform = true
+				break
+			}
+		}
+	}
+	if e.Severity == WakeApproval || isTerraform {
+		texts := make([]string, 0, 3+len(textFacts))
+		texts = append(texts, kind, e.Target, e.Summary)
+		texts = append(texts, textFacts...)
+		if hasDestructiveOrProdToken(texts...) {
 			return true
 		}
 	}
 	return false
+}
+
+func containsFold(s, sub string) bool {
+	return s != "" && strings.Contains(strings.ToLower(s), sub)
 }
 
 func factBool(facts map[string]any, key string) bool {
@@ -204,16 +251,30 @@ func factBool(facts map[string]any, key string) bool {
 	return false
 }
 
+// zeroDestructiveCountRe strips explicit zero-count phrases such as
+// "0 to destroy" or "0 replaced" so Terraform summaries with zero destroys are
+// treated as non-destructive while any positive count (e.g. "3 to destroy")
+// still triggers the destructive token check.
+var zeroDestructiveCountRe = regexp.MustCompile(`\b0\s+(?:to\s+)?(?:destroy|destroys|destroyed|replace|replaces|replaced|delete|deletes|deleted)\b`)
+
 // hasDestructiveOrProdToken checks tokenized text for destructive/production
-// terms after removing explicit "non-destructive" / "nondestructive" phrases.
+// terms after removing explicit "non-destructive" / "nondestructive" and
+// zero-count phrases.
 func hasDestructiveOrProdToken(texts ...string) bool {
 	for _, raw := range texts {
+		if raw == "" {
+			continue
+		}
 		s := strings.ToLower(raw)
 		s = strings.ReplaceAll(s, "non-destructive", " ")
 		s = strings.ReplaceAll(s, "nondestructive", " ")
+		s = zeroDestructiveCountRe.ReplaceAllString(s, " ")
 		for _, tok := range strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
 			switch tok {
-			case "destructive", "destroy", "destroys", "prod", "production":
+			case "destructive", "destroy", "destroys", "destroyed",
+				"replace", "replaces", "replaced", "replacement", "replacements",
+				"delete", "deletes", "deleted", "deletion",
+				"prod", "production":
 				return true
 			}
 		}

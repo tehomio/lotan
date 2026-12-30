@@ -152,14 +152,80 @@ func TestDigestPolicyShouldBatch(t *testing.T) {
 			want: true,
 		},
 		{
-			name:   "renovate major approval without destructive/prod batches into digest",
+			name:   "renovate major approval stays immediate even without explicit destructive flag",
 			policy: def,
 			wake: WakeException{
 				Flow: RenovateFlowName, Kind: RenovateWakeMajorApproval, Severity: WakeApproval,
 				Repo: "org/app", Target: "#88",
-				Summary: "Major update for eslint",
+				Summary: "Green major Renovate PR #88 awaits your merge approval",
+				Facts:   map[string]any{"major_reason": "title (major); repository deploys on merge"},
+			},
+			want: false,
+		},
+		{
+			name:   "destructive terraform_drift in facts.body stays immediate",
+			policy: def,
+			wake: WakeException{
+				Flow: AlertsFlowName, Kind: AlertsWakeNewAlert, Severity: WakeEscalate,
+				Repo: "org/infra", Target: "drift-1",
+				Summary: "New alert on gh/infra: terraform_drift detected",
+				Facts: map[string]any{
+					FactAlertSeverity: "warning",
+					"title":           "terraform_drift detected",
+					"body":            "Plan: 0 to add, 1 to change, 3 to destroy.",
+				},
+			},
+			want: false,
+		},
+		{
+			name:   "terraform_drift replacement in facts.body stays immediate",
+			policy: def,
+			wake: WakeException{
+				Flow: AlertsFlowName, Kind: AlertsWakeNewAlert, Severity: WakeEscalate,
+				Repo: "org/infra", Target: "drift-2",
+				Summary: "New alert on gh/infra: terraform_drift detected",
+				Facts: map[string]any{
+					FactAlertSeverity: "warning",
+					"title":           "terraform_drift detected",
+					"body":            "aws_db_instance.main must be replaced",
+				},
+			},
+			want: false,
+		},
+		{
+			name:   "non-destructive terraform_drift with 0 to destroy in facts.body batches",
+			policy: def,
+			wake: WakeException{
+				Flow: AlertsFlowName, Kind: AlertsWakeNewAlert, Severity: WakeEscalate,
+				Repo: "org/infra", Target: "drift-3",
+				Summary: "New alert on gh/infra: terraform_drift detected",
+				Facts: map[string]any{
+					FactAlertSeverity: "warning",
+					"title":           "terraform_drift detected",
+					"body":            "Plan: 0 to add, 1 to change, 0 to destroy.",
+				},
 			},
 			want: true,
+		},
+		{
+			name:   "actionable wakes stay on autonomous path and are never batched",
+			policy: def,
+			wake: WakeException{
+				Flow: DevOpsFlowName, Kind: DevOpsWakeCILatency, Severity: WakeActionable,
+				Repo: "org/app", Target: "ci-build",
+				Summary: "CI latency regression (+18s p90)",
+			},
+			want: false,
+		},
+		{
+			name:   "alert_patterns do not match non-alerts flows",
+			policy: def,
+			wake: WakeException{
+				Flow: SecurityFlowName, Kind: "security-rotation-failed", Severity: WakeEscalate,
+				Repo: "org/infra", Target: "rot-1",
+				Summary: "Rotation failed for terraform-drift service account",
+			},
+			want: false,
 		},
 		{
 			name:   "low-priority devops regression batches into digest",

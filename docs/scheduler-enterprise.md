@@ -1498,16 +1498,21 @@ redacted from the harness stderr the runner logs.
 
 **Daily ops digest batching.** `[supervisor.runtime.digest]` (enabled by default,
 daily 1440-minute cadence) routes matching non-urgent `sev2`/`sev3` maintenance
-alerts (such as `HostRebootRequired`, non-destructive `terraform_drift`, Renovate
-holds, and low-priority DevOps regressions) into `runtime-state.json`
-(`digest_queue`) instead of opening individual `needs_decision` escalations or
-waking the LLM. Once `interval_minutes` elapses with queued items, the runner
-flushes them into a single `daily-ops-digest` summary escalation (`sev2` or
-`sev3`, never `sev1`) and one framed LLM wake, and stamps `last_digest_at`.
-`sev1` escalations, active worker questions (`question` flow) and owner-only
-decisions (`IsOwnerDecisionKind`), and destructive or production approvals
-always escalate immediately and are never batched. Worsening a queued item to
-`sev1` or clearing its cause removes it from `digest_queue`.
+escalations (such as `HostRebootRequired`, non-destructive `terraform_drift`,
+Renovate holds, and low-priority DevOps regressions) into `runtime-state.json`
+(`digest_queue`) instead of opening individual `needs_decision` escalations.
+Only wakes that would otherwise open operator `needs_decision` escalations are
+batched; actionable/autonomous wakes (such as alert diagnosis or bead filing)
+stay on their existing path, and `alert_patterns` (3–256 bytes each) apply only
+to the `alerts` flow. Once `interval_minutes` elapses with queued items, the
+runner flushes them into a timestamped `daily-ops-digest` summary escalation
+(`sev2` or `sev3`, never `sev1`) and one framed LLM wake, and stamps
+`last_digest_at`. `sev1` escalations, active worker questions (`question` flow),
+owner-only decisions (`IsOwnerDecisionKind`), Renovate major merge approvals,
+and destructive or production approvals/drift always escalate immediately and
+are never batched. Wakes on a subject already covered by an open escalation are
+skipped, and worsening a queued item to `sev1` or clearing its cause removes it
+from `digest_queue`.
 
 Validation refuses, naming the dotted key, any value out of these bounds and any
 unknown key under `[supervisor.runtime]`. The runtime state file is
