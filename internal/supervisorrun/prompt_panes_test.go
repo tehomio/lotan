@@ -520,4 +520,37 @@ func TestPromptPanesAutoAnswerFailureAndRepeatFallThroughToOperator(t *testing.T
 			t.Fatalf("second pass launched panes = %v, want [%s]", got, wantKey)
 		}
 	})
+
+	t.Run("re-asks under new question ids cap per run and rule then escalate", func(t *testing.T) {
+		g := newPromptRig(t)
+		g.answerer = &fakeAnswerer{src: g.src}
+		ask := func(id string) PendingQuestion {
+			return PendingQuestion{
+				RepoID: "r1", ClientID: "c1", RunID: "run-cap", QuestionID: id,
+				Question: "All CI checks are green and verified. Proceed?",
+			}
+		}
+
+		g.src.set(nil, ask("q-1"))
+		g.start()
+		g.src.set(nil, ask("q-2"))
+		g.tick()
+		if got := len(g.answerer.snapshot()); got != MaxAutoAnswersPerRunRule {
+			t.Fatalf("auto-answers after %d distinct ids = %d, want %d", MaxAutoAnswersPerRunRule, got, MaxAutoAnswersPerRunRule)
+		}
+		if len(g.launchKeys()) != 0 {
+			t.Fatalf("unexpected operator panes within cap: %v", g.launchKeys())
+		}
+
+		// Third re-ask for the same run+rule must escalate to the operator.
+		g.src.set(nil, ask("q-3"))
+		g.tick()
+		if got := len(g.answerer.snapshot()); got != MaxAutoAnswersPerRunRule {
+			t.Fatalf("auto-answers exceeded cap: got %d, want %d", got, MaxAutoAnswersPerRunRule)
+		}
+		wantKey := QuestionPromptKey("r1", "run-cap", "q-3")
+		if got := g.launchKeys(); !slices.Equal(got, []string{wantKey}) {
+			t.Fatalf("launched panes after cap = %v, want [%s]", got, wantKey)
+		}
+	})
 }

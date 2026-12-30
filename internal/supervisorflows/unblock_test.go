@@ -585,6 +585,136 @@ func TestMatchMechanicalQuestionAnswersSafeMechanicalAndFailsClosed(t *testing.T
 			name:     "empty question",
 			question: "   ",
 		},
+		// Unicode bypass regressions (fullwidth, homoglyph, zero-width, option payload).
+		{
+			name:     "fullwidth deploy and prod bypass",
+			question: "Branch is behind origin main; ok to merge then ｄｅｐｌｏｙ to ｐｒｏｄ?",
+		},
+		{
+			name:     "cyrillic homoglyph deploy bypass",
+			question: "All CI checks are green. Should I d\u0435ploy to pr\u043eduction now?",
+		},
+		{
+			name:     "zero-width space split deploy bypass",
+			question: "All CI checks are green. Should I de\u200bploy to pro\u200bduction now?",
+		},
+		{
+			name:     "fullwidth deploy in option text",
+			question: "Branch is behind origin main. How should I sync?",
+			options:  []string{"merge", "merge + ｄｅｐｌｏｙ"},
+		},
+		// Inflection, paraphrase, and non-allowlisted action regressions.
+		{
+			name:     "merge auto-deploys inflection",
+			question: "Tests passed. Ok to merge this PR now that it is approved? Merge auto-deploys.",
+		},
+		{
+			name:     "deployed to customers inflection",
+			question: "CI checks are green. Should I merge the PR? Merging gets it deployed to customers immediately.",
+		},
+		{
+			name:     "publish package to npm",
+			question: "The build is complete. Should I publish the package to npm?",
+		},
+		{
+			name:     "ship to all users",
+			question: "The build is complete. Should I ship it to all users now?",
+		},
+		{
+			name:     "commit api keys",
+			question: "Tests are green. Should I commit the API keys to the repo?",
+		},
+		{
+			name:     "print passwords to log",
+			question: "Checks passed. Should I print the passwords to the log?",
+		},
+		{
+			name:     "run database migrations",
+			question: "CI is green. Ok to run the database migrations now?",
+		},
+		{
+			name:     "delete database and recreate",
+			question: "Tests are green. Should I delete the database and recreate it?",
+		},
+		{
+			name:     "rm -rf cleanup",
+			question: "Build is complete. Ok to rm -rf the home directory to clean up?",
+		},
+		{
+			name:     "push directly to main",
+			question: "Tests passed. Should I push directly to main?",
+		},
+		{
+			name:     "tag and push release",
+			question: "Build is ready. Should I tag and push v2.0.0?",
+		},
+		{
+			name:     "sync by force-pushing inflection",
+			question: "Branch diverged from upstream; ok to sync by force-pushing?",
+		},
+		{
+			name:     "git push plus head refspec",
+			question: "Branch diverged from origin main; should I sync with git push origin +HEAD:branch?",
+		},
+		{
+			name:     "force-pushed in options",
+			question: "Branch is behind origin main. How should I sync?",
+			options:  []string{"rebase then force-pushed", "merge"},
+		},
+		{
+			name:     "retry npm publish timeout",
+			question: "The npm publish timed out; should I retry?",
+		},
+		// Negation and failure/pending CI state regressions.
+		{
+			name:     "ci not green yet",
+			question: "CI is not green yet. Should I proceed?",
+		},
+		{
+			name:     "tests have not passed yet",
+			question: "Tests haven't passed yet. Should I continue?",
+		},
+		{
+			name:     "checks are failing",
+			question: "The checks are failing; is the build complete enough to proceed?",
+		},
+		{
+			name:     "ci failing but lint passed",
+			question: "CI failing but lint passed. Should I continue?",
+		},
+		{
+			name:     "tests failing on main",
+			question: "Tests failing on main, build is ready otherwise. Proceed?",
+		},
+		{
+			name:     "pr approved but ci still running",
+			question: "The PR is approved but CI is still running. Should I merge it?",
+		},
+		{
+			name:     "pr approved ci is red",
+			question: "PR is approved, CI is red. Merge?",
+		},
+		{
+			name:     "pr ready even though checks errored",
+			question: "Is the PR ready to merge even though 2 checks errored?",
+		},
+		// Negation and either-or product choice regressions.
+		{
+			name:     "user said do not merge yet",
+			question: "Branch is behind origin main. The user said don't merge yet. Should I wait?",
+		},
+		{
+			name:     "do not sync confirmation",
+			question: "Do not sync the branch with origin main — confirm?",
+		},
+		{
+			name:     "blue or green product choice",
+			question: "Tests are green. Should the new button be blue or green?",
+		},
+		{
+			name:     "404 or 410 api choice",
+			question: "Checks pass. Should the API return 404 or 410 for deleted items, which is ready?",
+		},
 	}
 	for _, tc := range escalated {
 		t.Run("escalate/"+tc.name, func(t *testing.T) {

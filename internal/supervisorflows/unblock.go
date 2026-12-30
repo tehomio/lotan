@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/redact"
@@ -719,76 +720,161 @@ type MechanicalQuestionAnswer struct {
 	Answer string
 }
 
-// humanOnlyEscalationPhrases are normalized space-delimited phrases that force
+// humanOnlyEscalationPrefixes are lowercase token prefixes that force
+// fail-closed escalation to a human regardless of inflection (for example
+// deploy/deploys/deployed/deploying/deployment/auto-deploys) even when
+// mechanical keywords also appear.
+var humanOnlyEscalationPrefixes = []string{
+	// Live deploys, rollouts, releases, publishing, and infra mutations.
+	"deploy", "redeploy", "rollout", "rollback", "canary", "staging",
+	"release", "publish", "ship", "migrat", "terraform", "kubectl", "helm", "prod",
+	// Security, secrets, credentials, auth, and permissions.
+	"secret", "credential", "token", "apikey", "password", "passwd",
+	"vault", "oauth", "oidc", "certif", "rbac", "acl", "permiss", "privileg",
+	"authent", "authoriz", "securit", "vulnerab", "waiv", "rotat",
+	"firewall", "encrypt", "decrypt",
+	// Destructive, irreversible, history-rewriting, or external/cost actions.
+	"force", "delet", "drop", "purg", "destroy", "wipe", "wiping",
+	"recreat", "truncat", "overwrit", "rewrit", "uninstal",
+	"billing", "purchas", "payment", "budget", "pric", "deprecat",
+	"customer", "roadmap", "priorit", "prefer", "ambig", "architect", "override",
+	// Package registries / external publication targets.
+	"npm", "pypi", "cargo", "ghcr", "homebrew",
+}
+
+// humanOnlyEscalationTokens are exact normalized tokens that force fail-closed
+// escalation without false-matching unrelated words (for example "auth" must
+// not match "author", and "commit" must not match "3 commits behind").
+var humanOnlyEscalationTokens = []string{
+	"auth", "key", "keys", "cert", "certs", "tls", "iam", "cve", "bfg",
+	"rm", "tag", "tags", "tagging", "tagged",
+	"user", "users", "database", "databases", "db", "schema", "proto",
+	"ux", "ui", "cost", "costs", "scope",
+	"commit", "committing", "print", "printing", "log", "logs",
+	"home", "directory", "directly", "immediately", "package", "packages",
+	"bypass", "bypassing", "bypassed",
+}
+
+// humanOnlyEscalationPhrases are multi-word normalized phrases that force
 // fail-closed escalation to a human even when mechanical keywords also appear.
 var humanOnlyEscalationPhrases = []string{
-	// Live deploys, production rollouts, and infra mutations.
-	"deploy", "deployment", "deploying", "redeploy",
-	"rollout", "rollback", "roll back",
-	"production", "prod", "live cluster", "live host", "live env", "live environment",
-	"staging deploy", "canary", "promote to prod",
-	"terraform apply", "kubectl apply", "helm upgrade", "helm install",
-	"release plan", "cut release", "cut a release", "publish release", "release pr",
-	"migrate", "migration",
-	// Security, secrets, credentials, auth, and permissions.
-	"secret", "secrets", "credential", "credentials", "token", "tokens",
-	"api key", "apikey", "password", "passwd", "private key", "ssh key",
-	"tls", "certificate", "cert", "vault", "oauth", "oidc",
-	"rbac", "iam", "acl", "permission", "permissions", "privilege",
-	"auth", "authentication", "authorization",
-	"security", "vulnerability", "cve", "waiver", "waive",
-	"rotate", "rotation", "firewall", "encrypt", "decrypt", "signing key",
-	// Destructive, irreversible, history-rewriting, or external/cost actions.
-	"force push", "push f", "force with lease", "reset hard", "hard reset",
-	"rewrite history", "filter repo", "bfg",
-	"drop table", "drop database", "delete prod", "purge", "destroy", "wipe",
-	"billing", "cost", "budget", "purchase", "payment", "external account",
-	"override", "admin only",
-	// Bypassing gates or proceeding past failing checks.
-	"bypass", "skip ci", "skip checks", "skip check", "skip tests", "skip test",
+	"roll back", "live cluster", "live host", "live env", "live environment",
+	"api key", "api keys", "private key", "ssh key", "signing key",
+	"force push", "force pushing", "force pushed", "push f",
+	"reset hard", "hard reset", "filter repo", "external account", "admin only",
+	"skip ci", "skip checks", "skip check", "skip tests", "skip test",
 	"skip review", "without ci", "without review", "ignore failing",
-	"failing check", "failing checks", "failed check", "failed checks",
-	"ci failed", "tests failed", "test failed", "failing test", "failing tests",
-	// Ambiguous product, UX, architecture, or scope choices.
-	"product", "ux", "ui design", "user facing", "breaking change",
-	"public api", "schema change", "proto change", "architecture", "architectural",
+	"user facing", "breaking change", "public api",
 	"design choice", "design decision", "trade off", "tradeoff",
-	"scope", "spec ambiguity", "ambiguous", "business logic",
-	"which approach", "which option", "which design", "which behavior",
-	"pricing", "deprecation", "deprecate", "customer", "roadmap",
-	"priority", "prioritize", "prefer", "preference", "decide between",
-	"option a", "option b",
+	"business logic", "decide between", "option a", "option b",
+	"push directly", "push to main", "push directly to main",
+	"tag and push",
+}
+
+// questionNegationPhrases are negation, hesitation, or contradiction signals in
+// the question text that prevent any mechanical auto-answer.
+var questionNegationPhrases = []string{
+	"not", "never",
+	"dont", "don t", "do not",
+	"havent", "haven t", "have not",
+	"hasnt", "hasn t", "has not",
+	"isnt", "isn t", "is not",
+	"arent", "aren t", "are not",
+	"didnt", "didn t", "did not",
+	"doesnt", "doesn t", "does not",
+	"wont", "won t", "will not",
+	"cant", "can t", "cannot",
+	"shouldnt", "shouldn t", "should not",
+	"wouldnt", "wouldn t", "would not",
+	"wasnt", "wasn t", "was not",
+	"werent", "weren t", "were not",
+	"without", "except", "unless", "even though", "although", "despite",
+	"however", "otherwise", "but",
+	"wait", "hold", "pause", "stop", "delay", "defer", "abort", "cancel",
+}
+
+// questionChoicePhrases identify open-ended or either-or product/design
+// questions that must always be escalated.
+var questionChoicePhrases = []string{
+	"which", "what", "choose", "select", "pick", "between", "either",
+	"should the", "should we",
+}
+
+// failureOrPendingPrefixes are token prefixes indicating a failing, errored,
+// incomplete, or conflicted state (used to block rules 1–3).
+var failureOrPendingPrefixes = []string{
+	"fail", "error", "conflict", "incomplet", "unfinish", "unapprov", "unresolv",
+}
+
+// failureOrPendingPhrases are exact normalized phrases indicating a failing,
+// pending, or non-green state (used to block rules 1–3).
+var failureOrPendingPhrases = []string{
+	"red", "broken", "pending", "running", "still running", "in progress",
+	"queued", "yet", "stuck", "hung", "timeout", "timed out",
+	"dirty", "uncommitted", "blocked", "rejected", "changes requested",
+	"warning", "warnings",
+}
+
+// nonMechanicalActionTokens are action verbs/operations that are never part of
+// a simple mechanical continuation or merge-only sync confirmation.
+var nonMechanicalActionTokens = []string{
+	"push", "pushing", "pushed",
+	"run", "running", "execute", "executing", "exec", "eval",
+	"create", "creating", "add", "adding", "update", "updating",
+	"write", "writing", "edit", "editing", "modify", "modifying",
+	"change", "changing", "return", "returning", "remove", "removing",
+	"clean", "cleaning", "cleanup", "prune", "reset", "revert",
+	"install", "upgrade", "downgrade", "apply", "applying",
+	"send", "email", "emailing", "notify", "post", "call", "upload", "download",
+	"restart", "reboot", "shutdown", "kill", "terminate", "scale", "provision",
+	"chmod", "chown", "sudo", "ssh", "scp", "curl", "wget",
 }
 
 // MatchMechanicalQuestion classifies a pending worker question and returns a
 // deterministic answer when it is a safe, repeating mechanical confirmation
 // covered by policy. It fails closed: admin-only questions, empty questions,
-// and any question (or option) mentioning human-only escalation topics (live
-// deploys, security/secrets, destructive or force-push operations, failing
-// gates, or ambiguous product/architecture choices) never match, even when
-// mechanical keywords also appear.
+// questions or options containing non-ASCII letters or invisible/format
+// characters, negations, failure/pending states, either-or choices, and any
+// question (or option) mentioning human-only escalation topics never match,
+// even when mechanical keywords also appear. Each rule also requires an
+// allowlisted mechanical action rather than matching arbitrary questions.
 func MatchMechanicalQuestion(question string, options []string, adminOnly bool) (MechanicalQuestionAnswer, bool) {
 	if adminOnly || strings.TrimSpace(question) == "" {
+		return MechanicalQuestionAnswer{}, false
+	}
+	if hasUnsafeUnicode(question) {
 		return MechanicalQuestionAnswer{}, false
 	}
 	var combined strings.Builder
 	combined.WriteString(question)
 	for _, opt := range options {
+		if hasUnsafeUnicode(opt) {
+			return MechanicalQuestionAnswer{}, false
+		}
 		if strings.TrimSpace(opt) != "" {
 			combined.WriteByte(' ')
 			combined.WriteString(opt)
 		}
 	}
 	rawCombined := strings.ToLower(combined.String())
-	if strings.Contains(rawCombined, "--force") {
-		return MechanicalQuestionAnswer{}, false
+	for _, rawBan := range []string{"--force", " -f ", " -rf", "-rf ", "+head", "rm -"} {
+		if strings.Contains(rawCombined, rawBan) {
+			return MechanicalQuestionAnswer{}, false
+		}
 	}
+
 	normCombined := normalizeQuestionText(combined.String())
-	if hasAnyPhrase(normCombined, humanOnlyEscalationPhrases) {
+	tokensCombined := strings.Fields(normCombined)
+	if hasHumanOnlyEscalation(normCombined, tokensCombined) {
 		return MechanicalQuestionAnswer{}, false
 	}
 
 	normQ := normalizeQuestionText(question)
+	tokensQ := strings.Fields(normQ)
+	if hasAnyPhrase(normQ, questionNegationPhrases) || hasAnyPhrase(normQ, questionChoicePhrases) {
+		return MechanicalQuestionAnswer{}, false
+	}
+
 	isConfirm := strings.Contains(question, "?") || hasAnyPhrase(normQ, []string{
 		"confirm", "should i", "ok to", "okay to", "can i", "may i",
 		"proceed", "go ahead", "ready to", "how should", "please confirm",
@@ -797,17 +883,27 @@ func MatchMechanicalQuestion(question string, options []string, adminOnly bool) 
 		return MechanicalQuestionAnswer{}, false
 	}
 
+	// Reject either-or ("X or Y") questions except for the explicit mechanical
+	// "rebase or merge" / "merge or rebase" sync phrasing handled by rule 1.
+	hasDisallowedOr := hasNonSyncOr(normQ)
+
+	hasFailOrPending := hasFailureOrPending(normCombined, tokensCombined)
+	hasExtraAction := hasAnyToken(tokensQ, nonMechanicalActionTokens)
+
 	// 1. Policy-covered branch sync / merge confirmations (merge-only, never
-	// rebase or force-push). Merge conflicts still require judgment.
-	if !hasAnyPhrase(normCombined, []string{"conflict", "conflicts", "conflicting"}) &&
+	// rebase or force-push). Merge conflicts, failures, pushes, and other
+	// actions still require judgment.
+	if !hasFailOrPending && !hasExtraAction && !hasDisallowedOr &&
 		hasAnyPhrase(normQ, []string{
 			"branch", "origin main", "origin epic", "base branch",
 			"main branch", "pr branch", "worktree", "checkout", "upstream",
 		}) &&
 		hasAnyPhrase(normQ, []string{
-			"behind", "out of date", "diverged", "sync", "merge",
-			"fast forward", "ff only", "update branch", "pull latest",
-			"pull origin", "catch up", "stale branch", "rebase",
+			"behind", "out of date", "diverged", "stale branch",
+		}) &&
+		hasAnyPhrase(normQ, []string{
+			"sync", "merge", "fast forward", "ff only",
+			"update branch", "pull latest", "pull origin", "catch up", "rebase",
 		}) {
 		return MechanicalQuestionAnswer{
 			Rule:   QuestionRuleBranchSyncMerge,
@@ -815,39 +911,67 @@ func MatchMechanicalQuestion(question string, options []string, adminOnly bool) 
 		}, true
 	}
 
-	// 2. Policy-covered PR merge confirmation when CI/checks are already
-	// verified green.
-	if hasAnyPhrase(normQ, []string{"pr", "pull request"}) &&
+	// All remaining rules reject any " or " choice phrasing.
+	if strings.Contains(normQ, " or ") {
+		return MechanicalQuestionAnswer{}, false
+	}
+
+	// 2. Policy-covered PR merge confirmation when CI/checks are reported green.
+	// Requires explicit CI/check/test green signal (PR approval alone is never
+	// sufficient) and no failure/pending/extra-action signals.
+	if !hasFailOrPending && !hasExtraAction &&
+		hasAnyPhrase(normQ, []string{"pr", "pull request"}) &&
 		hasAnyPhrase(normQ, []string{"merge", "auto merge", "squash and merge", "land"}) &&
-		hasAnyPhrase(normQ, []string{"green", "passed", "passing", "verified", "all pass", "all green", "ready", "approved", "clean"}) {
+		hasAnyPhrase(normQ, []string{
+			"ci", "check", "checks", "test", "tests", "status check", "status checks",
+		}) &&
+		hasAnyPhrase(normQ, []string{
+			"green", "passed", "passing", "succeeded", "verified", "all pass", "all green",
+		}) {
 		return MechanicalQuestionAnswer{
 			Rule:   QuestionRulePRMergeReady,
-			Answer: "CI and required checks are verified green. Proceed to merge the PR using the repository's configured merge policy (never force-push or bypass branch protection).",
+			Answer: "If CI and required checks are verified green per the lotan-ci-status head-SHA check, proceed to merge the PR using the repository's configured merge policy (never force-push or bypass branch protection).",
 		}, true
 	}
 
-	// 3. Already-verified CI / readiness probes asking whether to continue.
-	if hasAnyPhrase(normQ, []string{
-		"ci", "check", "checks", "test", "tests", "test suite", "build",
-		"lint", "readiness", "status check", "status checks", "github actions", "pipeline",
-	}) &&
+	// 3. Already-verified CI / readiness probes asking only whether to proceed
+	// with the standard workflow (strict allowlist of continuation phrasing;
+	// arbitrary actions like publish/ship/commit/delete/push never match).
+	if !hasFailOrPending && !hasExtraAction &&
+		!hasAnyToken(tokensQ, []string{"merge", "merging", "rebase", "squash"}) &&
 		hasAnyPhrase(normQ, []string{
-			"green", "passed", "passing", "succeeded", "verified",
-			"all pass", "all green", "clean", "ready", "complete", "completed",
+			"ci", "check", "checks", "test", "tests", "test suite",
+			"lint", "readiness", "status check", "status checks", "github actions", "pipeline",
+		}) &&
+		hasAnyPhrase(normQ, []string{
+			"green", "passed", "passing", "succeeded", "verified", "all pass", "all green",
+		}) &&
+		hasAnyPhrase(normQ, []string{
+			"proceed", "ready to proceed", "ok to proceed", "okay to proceed",
+			"should i proceed", "can i proceed", "may i proceed",
+			"continue", "should i continue", "ok to continue",
+			"go ahead", "confirm", "please confirm",
 		}) {
 		return MechanicalQuestionAnswer{
 			Rule:   QuestionRuleCIReadinessProbe,
-			Answer: "CI and readiness checks are already verified green. Proceed with the next standard step per the workflow.",
+			Answer: "If CI and readiness checks are verified green per the lotan-ci-status head-SHA check, proceed with the next standard step per the workflow.",
 		}, true
 	}
 
-	// 4. Bounded retry confirmation for a verified transient check or rate limit.
-	if hasAnyPhrase(normQ, []string{
-		"transient", "flaky", "flake", "rate limit", "429",
-		"timeout", "timed out", "network blip", "temporary",
-	}) &&
+	// 4. Bounded retry confirmation for a transient CI/test/probe/rate-limit
+	// failure (strict allowlist requiring an explicit CI/check/test/probe target).
+	if !hasExtraAction &&
+		hasAnyPhrase(normQ, []string{
+			"transient", "flaky", "flake", "rate limit", "429",
+			"timeout", "timed out", "network blip", "temporary",
+		}) &&
 		hasAnyPhrase(normQ, []string{
 			"retry", "re run", "rerun", "recheck", "re check", "poll again",
+		}) &&
+		hasAnyPhrase(normQ, []string{
+			"ci", "check", "checks", "test", "tests", "test suite",
+			"lint", "build", "probe", "github actions", "pipeline",
+			"status check", "status checks", "workflow", "job",
 		}) {
 		return MechanicalQuestionAnswer{
 			Rule:   QuestionRuleRetryTransientProbe,
@@ -856,6 +980,80 @@ func MatchMechanicalQuestion(question string, options []string, adminOnly bool) 
 	}
 
 	return MechanicalQuestionAnswer{}, false
+}
+
+// hasUnsafeUnicode reports whether s contains invalid UTF-8, non-whitespace
+// ASCII control characters, or any non-ASCII rune outside a tiny allowlist of
+// common typographic punctuation. Failing closed here prevents fullwidth,
+// homoglyph, combining-mark, and zero-width-character bypasses.
+func hasUnsafeUnicode(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for _, r := range s {
+		if r < 0x80 {
+			if (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || r == 0x7f {
+				return true
+			}
+			continue
+		}
+		switch r {
+		case '\u2013', '\u2014', '\u2018', '\u2019', '\u201c', '\u201d', '\u2026':
+			// Common typographic dash, quotes, and ellipsis.
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+func hasHumanOnlyEscalation(norm string, tokens []string) bool {
+	if hasAnyPhrase(norm, humanOnlyEscalationPhrases) {
+		return true
+	}
+	for _, tok := range tokens {
+		if strings.Contains(tok, "deploy") {
+			return true
+		}
+		for _, prefix := range humanOnlyEscalationPrefixes {
+			if strings.HasPrefix(tok, prefix) {
+				return true
+			}
+		}
+		if slices.Contains(humanOnlyEscalationTokens, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasFailureOrPending(norm string, tokens []string) bool {
+	if hasAnyPhrase(norm, failureOrPendingPhrases) {
+		return true
+	}
+	for _, tok := range tokens {
+		for _, prefix := range failureOrPendingPrefixes {
+			if strings.HasPrefix(tok, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasNonSyncOr(normQ string) bool {
+	stripped := strings.ReplaceAll(normQ, " rebase or merge ", " ")
+	stripped = strings.ReplaceAll(stripped, " merge or rebase ", " ")
+	return strings.Contains(stripped, " or ")
+}
+
+func hasAnyToken(tokens, targets []string) bool {
+	for _, tok := range tokens {
+		if slices.Contains(targets, tok) {
+			return true
+		}
+	}
+	return false
 }
 
 // normalizeQuestionText lowercases s and collapses every run of

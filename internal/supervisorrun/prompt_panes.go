@@ -17,6 +17,10 @@ const (
 	// MaxPromptSpawns caps the launches of one item's prompt pane, failed
 	// launches included; after that the item is given up until it resolves.
 	MaxPromptSpawns = 3
+	// MaxAutoAnswersPerRunRule caps deterministic auto-answers per
+	// (repo, run, rule) so a worker re-asking under new QuestionIDs is
+	// escalated to an operator instead of looping.
+	MaxAutoAnswersPerRunRule = 2
 
 	promptKindQuestion = "question"
 	promptKindApproval = "approval"
@@ -486,8 +490,8 @@ func (r *Runner) stopQuestionDeadlineTimer() {
 // tryAutoAnswer answers a safe, repeating mechanical worker question
 // deterministically before waking the supervisor LLM or opening an operator
 // prompt pane. It returns true only when an answer was accepted; any non-match,
-// admin-only flag, repeat attempt, or delivery error falls through to normal
-// triage/operator escalation.
+// admin-only flag, repeat attempt, per-run rule cap, or delivery error falls
+// through to normal triage/operator escalation.
 func (r *Runner) tryAutoAnswer(ctx context.Context, key string, q PendingQuestion) bool {
 	if r.cfg.Prompts.Answerer == nil || q.AdminOnly || r.autoAnswerAttempted[key] {
 		return false
@@ -496,12 +500,20 @@ func (r *Runner) tryAutoAnswer(ctx context.Context, key string, q PendingQuestio
 	if !ok {
 		return false
 	}
+	runRuleKey := q.RepoID + ":" + q.RunID + ":" + ans.Rule
+	if r.autoAnswerRunRuleCount[runRuleKey] >= MaxAutoAnswersPerRunRule {
+		r.cfg.Logf("prompt panes: %s: deterministic auto-answer budget reached (%d/%d for %s); escalating",
+			key, r.autoAnswerRunRuleCount[runRuleKey], MaxAutoAnswersPerRunRule, ans.Rule)
+		return false
+	}
 	r.autoAnswerAttempted[key] = true
 	if err := r.cfg.Prompts.Answerer.AnswerQuestion(ctx, q, ans.Answer); err != nil {
 		r.cfg.Logf("prompt panes: %s: deterministic auto-answer (%s) failed: %s", key, ans.Rule, scrubbedHarnessError(err.Error()))
 		return false
 	}
-	r.cfg.Logf("prompt panes: %s: answered deterministically (%s)", key, ans.Rule)
+	r.autoAnswerRunRuleCount[runRuleKey]++
+	r.cfg.Logf("prompt panes: %s: answered deterministically (%s, %d/%d)",
+		key, ans.Rule, r.autoAnswerRunRuleCount[runRuleKey], MaxAutoAnswersPerRunRule)
 	return true
 }
 
