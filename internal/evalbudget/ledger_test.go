@@ -115,12 +115,15 @@ func TestResolveScopes(t *testing.T) {
 		f.Records[id] = beads.Bead(id, id, beads.WithField("issue_type", typ), beads.WithField("parent", parent))
 	}
 	typed("e", "epic", "")
+	typed("sub", "epic", "e")
 	typed("c", "task", "e")
 	typed("mid", "feature", "e")
 	typed("g", "task", "mid")
 	typed("lone", "task", "")
 	typed("x", "task", "y")
 	typed("y", "task", "x")
+	typed("e1", "epic", "e2")
+	typed("e2", "epic", "e1")
 	for _, tc := range []struct {
 		bead string
 		want []string
@@ -129,7 +132,9 @@ func TestResolveScopes(t *testing.T) {
 		{"g", []string{"e"}},
 		{"lone", nil},
 		{"x", nil},
-		{"e", nil},
+		{"e", []string{"e"}},
+		{"sub", []string{"sub", "e"}},
+		{"e1", []string{"e1", "e2"}},
 	} {
 		got, err := evalbudget.ResolveScopes(f, tc.bead)
 		if err != nil {

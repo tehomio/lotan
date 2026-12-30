@@ -651,3 +651,106 @@ func TestSkillEvalBudgetCommandAndGuards(t *testing.T) {
 		}
 	})
 }
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` enforces an epic eval budget
+func TestSkillEvalRunEpicBudgetSelfEpic(t *testing.T) {
+	newTracker := func(t *testing.T) *beads.Fake {
+		t.Helper()
+		f := beads.NewFake()
+		f.Records["E"] = beads.Bead("E", "Epic", beads.WithField("issue_type", "epic"))
+		if err := evalbudget.SetBudget(f, "E", 10); err != nil {
+			t.Fatal(err)
+		}
+		h, err := evalbudget.Hold(f, "E", "B-prior", "prior-suite", 8)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := evalbudget.Settle(f, "E", h, "B-prior", "prior-suite", 8); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+
+	t.Run("LOTAN_RUN=<epic-id> enforces epic budget via admin-only journal question", func(t *testing.T) {
+		tracker := newTracker(t)
+		runner := &budgetTestRunner{provider: "acme", model: "m", inputTokens: 15_000, outputTokens: 5_000}
+		repo, stateDir, _ := setupBudgetEvalEnv(t, tracker, runner)
+		seedDemoHistory(t, repo)
+		runner.calls.Store(0)
+
+		suite := prepareDemoSuite(t, repo, "epic-env-over", 1, true)
+		t.Setenv(worker.EnvRun, "E")
+		journalPath := filepath.Join(stateDir, "runs", "E", "journal.jsonl")
+
+		qCh := answerJournalQuestionAsync(journalPath, "E", "approve")
+		code, out, errs := runCapture(t, "skill", "eval", "run", "--json", "--plan", suite, "--approve-model-run", "--model", "acme/m")
+		q := <-qCh
+		if q.err != nil {
+			t.Fatal(q.err)
+		}
+		if !q.adminOnly {
+			t.Errorf("question admin_only = false, want true")
+		}
+		if !strings.Contains(q.text, "Epic E eval budget") {
+			t.Errorf("question %q missing Epic E eval budget", q.text)
+		}
+		if code != exitOK {
+			t.Fatalf("approved epic run: code=%d out=%q err=%q", code, out, errs)
+		}
+		doc := decode(t, out)
+		eb, ok := doc["epic_budget"].(map[string]any)
+		if !ok {
+			t.Fatalf("missing epic_budget in JSON: %v", doc)
+		}
+		if eb["epic"] != "E" {
+			t.Fatalf("epic_budget.epic = %v, want E", eb["epic"])
+		}
+		assertNearUSD(t, "epic_budget.spent_usd", eb["spent_usd"].(float64), 13)
+		assertNearUSD(t, "epic_budget.remaining_usd", eb["remaining_usd"].(float64), 2)
+
+		st, err := evalbudget.Status(tracker, "E")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sawApprove, sawHold, sawSettle bool
+		for _, e := range st.Entries {
+			if e.Bead == "E" && e.Suite == "epic-env-over" {
+				switch e.Kind {
+				case evalbudget.KindApprove:
+					sawApprove = true
+				case evalbudget.KindHold:
+					sawHold = true
+				case evalbudget.KindSettle:
+					sawSettle = true
+				}
+			}
+		}
+		if !sawApprove || !sawHold || !sawSettle {
+			t.Fatalf("entries for E/epic-env-over: approve=%v hold=%v settle=%v; entries=%+v", sawApprove, sawHold, sawSettle, st.Entries)
+		}
+		assertNearUSD(t, "HeldUSD", st.HeldUSD, 0)
+	})
+
+	t.Run("--bead <epic-id> enforces epic budget and refuses when over budget without journal", func(t *testing.T) {
+		tracker := newTracker(t)
+		runner := &budgetTestRunner{provider: "acme", model: "m", inputTokens: 15_000, outputTokens: 5_000}
+		repo, _, _ := setupBudgetEvalEnv(t, tracker, runner)
+		seedDemoHistory(t, repo)
+		runner.calls.Store(0)
+
+		suite := prepareDemoSuite(t, repo, "epic-flag-over", 1, true)
+		code, out, errs := runCapture(t, "skill", "eval", "run", "--plan", suite, "--approve-model-run", "--model", "acme/m", "--bead", "E")
+		if code != exitUsage || out != "" {
+			t.Fatalf("--bead epic over-budget run: code=%d out=%q err=%q; want exit %d", code, out, errs, exitUsage)
+		}
+		if !strings.Contains(errs, "lotan skill eval budget --epic E --set <usd>") {
+			t.Fatalf("stderr = %q, want budget command hint", errs)
+		}
+		if runner.calls.Load() != 0 {
+			t.Fatalf("runner calls = %d, want 0", runner.calls.Load())
+		}
+		if _, err := os.Stat(filepath.Join(suite, "skills", "demo", "records")); err == nil {
+			t.Fatal("refused run created records/")
+		}
+	})
+}

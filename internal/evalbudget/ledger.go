@@ -17,9 +17,9 @@
 // and lowers Remaining until a person deals with it. Approve records a
 // person's yes to spending beyond the budget.
 //
-// Scopes are a list so a later per-bead budget can be added: ResolveScopes
-// returns only the nearest epic above the bead, and a caller may prepend the
-// bead itself once it carries its own eval_budget_usd.
+// Scopes are a list so nested epics (and a later per-bead budget) can be
+// represented: ResolveScopes returns the bead itself when it is an epic,
+// followed by any ancestor epics walking Parent upward.
 //
 // The ledger is advisory accounting, not an access control: any writer of
 // the epic's comments can append an entry.
@@ -95,30 +95,40 @@ type ScopeStatus struct {
 	Entries      []Entry
 }
 
-// ResolveScopes returns the scopes that budget beadID's eval spend: the nearest
-// epic found walking Parent upward from the bead's parent (at most 16 hops,
-// cycle-safe). It returns no scopes when no epic is found. The bead itself is
-// not a scope.
+// ResolveScopes returns the scopes that budget beadID's eval spend: beadID
+// itself if it is an epic, followed by any ancestor epics found walking Parent
+// upward (at most 16 hops, cycle-safe, no duplicates). It returns nil when no
+// epic is found.
 func ResolveScopes(t Tracker, beadID string) ([]string, error) {
 	seen := map[string]bool{beadID: true}
 	rec, err := t.Show(beadID)
 	if err != nil {
 		return nil, err
 	}
+	if rec.ID != "" {
+		seen[rec.ID] = true
+	}
+	var scopes []string
+	if strings.EqualFold(strings.TrimSpace(rec.IssueType), "epic") {
+		scopes = append(scopes, rec.ID)
+	}
 	for hop := 0; hop < maxHops; hop++ {
 		parent := rec.Parent
 		if parent == "" || seen[parent] {
-			return nil, nil
+			break
 		}
 		seen[parent] = true
 		if rec, err = t.Show(parent); err != nil {
 			return nil, err
 		}
+		if rec.ID != "" {
+			seen[rec.ID] = true
+		}
 		if strings.EqualFold(strings.TrimSpace(rec.IssueType), "epic") {
-			return []string{rec.ID}, nil
+			scopes = append(scopes, rec.ID)
 		}
 	}
-	return nil, nil
+	return scopes, nil
 }
 
 // SetBudget sets scope's budget and appends a set-budget entry. usd must be
