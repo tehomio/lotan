@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -221,7 +222,7 @@ func TestSupervisorEscalationSeverityAnswerAndResolveFlags(t *testing.T) {
 	run(disk...)
 	e := doc.Escalation
 	if e.Severity != "sev1" || e.Impact != "pool leviathan runs degraded" || e.Cause != "alert:truenas|scsi2" ||
-		len(e.AtRisk) != 1 || e.AtRisk[0] != "redundancy" || e.ConditionRank != 1 || e.Disposition != "needs_decision" {
+		!slices.Equal(e.AtRisk, []string{"data", "redundancy"}) || e.ConditionRank != 1 || e.Disposition != "needs_decision" {
 		t.Fatalf("record = %+v", e)
 	}
 	id := e.ID

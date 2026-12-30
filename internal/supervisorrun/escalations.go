@@ -377,22 +377,6 @@ func (e *EscalationStore) ParkWithOptions(ctx context.Context, id, reason, resum
 	return rec, nil
 }
 
-// ReopenExpiredParks returns any parked escalations whose explicit ParkedUntil
-// expiry has elapsed to needs_decision, clearing their parked metadata.
-func (e *EscalationStore) ReopenExpiredParks(ctx context.Context) ([]EscalationRecord, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	now := e.now()
-	var reopened []EscalationRecord
-	if _, err := e.update(func(s *RuntimeState) {
-		reopened = reopenExpiredParks(s, now)
-	}); err != nil {
-		return nil, err
-	}
-	return reopened, nil
-}
-
 // reopenExpiredParks reopens every parked escalation in s whose ParkedUntil
 // timestamp is at or before now.
 func reopenExpiredParks(s *RuntimeState, now time.Time) []EscalationRecord {

@@ -588,7 +588,7 @@ func (r *RunnerClient) execProbe(ctx context.Context, job *hubpb.WatchJob, spec 
 		}
 	}
 	if res.Status != string(StatusOK) {
-		if sev := ClassifySeverity(Severity(res.Severity), nil, out.Evidence, res.EvidenceJson); sev != "" {
+		if sev := ClassifySeverity(Severity(res.Severity), out.Evidence, res.EvidenceJson); sev != "" {
 			res.Severity = string(sev)
 		}
 	}

@@ -302,8 +302,9 @@ func TestEscalationParkUnparkAndPreservation(t *testing.T) {
 
 func TestParkRefusesSilentlyParkingSev1WithoutExpiryOrOperatorAck(t *testing.T) {
 	ctx := context.Background()
-	clock := newFakeClock()
-	es := NewEscalationStore(NewStore(testHome(t)), clock)
+	g := newTriageRig(t)
+	g.prompt() // bootstrap
+	es := NewEscalationStore(g.store, g.clock)
 
 	rec, _, err := es.Record(ctx, EscalationFields{
 		Flow:          supervisorflows.AlertsFlowName,
@@ -335,12 +336,12 @@ func TestParkRefusesSilentlyParkingSev1WithoutExpiryOrOperatorAck(t *testing.T) 
 	}
 
 	// Non-future expiry is rejected with ErrInvalidEscalation.
-	if _, err := es.ParkWithOptions(ctx, rec.ID, "waiting", "", ParkOptions{ExpiresAt: clock.Now()}); !errors.Is(err, ErrInvalidEscalation) {
+	if _, err := es.ParkWithOptions(ctx, rec.ID, "waiting", "", ParkOptions{ExpiresAt: g.clock.Now()}); !errors.Is(err, ErrInvalidEscalation) {
 		t.Fatalf("ParkWithOptions(past expiry) err = %v, want ErrInvalidEscalation", err)
 	}
 
-	// Explicit future expiry allows parking and reopens once expired.
-	exp := clock.Now().Add(2 * time.Hour)
+	// Explicit future expiry allows parking and reopens via Runner.reconcileTriage once expired.
+	exp := g.clock.Now().Add(2 * PromptReconcileInterval)
 	parked, err := es.ParkWithOptions(ctx, rec.ID, "replacement disk arriving", "disk replaced", ParkOptions{ExpiresAt: exp})
 	if err != nil {
 		t.Fatalf("ParkWithOptions(expiry) err = %v", err)
@@ -348,13 +349,16 @@ func TestParkRefusesSilentlyParkingSev1WithoutExpiryOrOperatorAck(t *testing.T) 
 	if !parked.IsParked() || !parked.ParkedUntil.Equal(exp.UTC()) {
 		t.Fatalf("parked with expiry = %+v, want ParkedUntil=%v", parked, exp.UTC())
 	}
-	clock.Advance(2 * time.Hour)
-	reopened, err := es.ReopenExpiredParks(ctx)
-	if err != nil {
-		t.Fatalf("ReopenExpiredParks: %v", err)
+	// One reconcile tick before expiry keeps it parked.
+	g.tick()
+	if got := g.state().Escalations; len(got) != 1 || !got[0].IsParked() {
+		t.Fatalf("before expiry = %+v, want still parked", got)
 	}
-	if len(reopened) != 1 || !reopened[0].NeedsDecision() || reopened[0].WhatChanged != "park expired" || !reopened[0].ParkedUntil.IsZero() {
-		t.Fatalf("reopened = %+v, want reopened needs_decision with cleared expiry", reopened)
+	// Advancing to/past expiry lets Runner.reconcileTriage reopen it.
+	g.tick()
+	got := g.state().Escalations
+	if len(got) != 1 || !got[0].NeedsDecision() || got[0].WhatChanged != "park expired" || !got[0].ParkedUntil.IsZero() {
+		t.Fatalf("reopened = %+v, want reopened needs_decision with park expired and cleared expiry", got)
 	}
 
 	// Explicit operator ack also allows parking a sev1, and Unpark clears it.

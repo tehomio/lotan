@@ -15,30 +15,29 @@ func TestClassifySeverityPromotesStorageAndBackupFaultsToSev1(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		base     watcher.Severity
-		texts    []string
 		evidence map[string]any
 		evJSON   string
 		want     watcher.Severity
 	}{
-		{name: "ProxmoxSmart warning", base: watcher.SeveritySev3, texts: []string{"ProxmoxSmartWarning"}, want: watcher.SeveritySev1},
-		{name: "TruenasPoolUnhealthy", base: watcher.SeveritySev2, texts: []string{"TruenasPoolUnhealthy"}, want: watcher.SeveritySev1},
-		{name: "TrueNASPoolUnhealthy vendor casing", base: watcher.SeveritySev2, texts: []string{"TrueNASPoolUnhealthy"}, want: watcher.SeveritySev1},
-		{name: "TruenasScrubErrors", base: watcher.SeveritySev3, texts: []string{"TruenasScrubErrors"}, want: watcher.SeveritySev1},
-		{name: "TrueNASScrubErrors vendor casing", base: watcher.SeveritySev3, texts: []string{"TrueNASScrubErrors"}, want: watcher.SeveritySev1},
-		{name: "TruenasCriticalAlerts", base: watcher.SeveritySev3, texts: []string{"TruenasCriticalAlerts"}, want: watcher.SeveritySev1},
-		{name: "TrueNASCriticalAlerts vendor casing", base: watcher.SeveritySev3, texts: []string{"TrueNASCriticalAlerts"}, want: watcher.SeveritySev1},
-		{name: "PbsBackupStale", base: watcher.SeveritySev3, texts: []string{"PbsBackupStale"}, want: watcher.SeveritySev1},
-		{name: "PbsVerifyFailed", base: watcher.SeveritySev2, texts: []string{"PbsVerifyFailed"}, want: watcher.SeveritySev1},
+		{name: "top-level alertname", base: watcher.SeveritySev3, evidence: map[string]any{"alertname": "ProxmoxSmartWarning"}, want: watcher.SeveritySev1},
+		{name: "top-level alert_name", base: watcher.SeveritySev3, evidence: map[string]any{"alert_name": "PbsBackupStale"}, want: watcher.SeveritySev1},
+		{name: "labels map[string]any", base: watcher.SeveritySev2, evidence: map[string]any{"labels": map[string]any{"alertname": "TruenasPoolUnhealthy"}}, want: watcher.SeveritySev1},
+		{name: "labels map[string]string", base: watcher.SeveritySev2, evidence: map[string]any{"labels": map[string]string{"alert_name": "PbsVerifyFailed"}}, want: watcher.SeveritySev1},
+		{name: "alert.title", base: watcher.SeveritySev3, evidence: map[string]any{"alert": map[string]any{"title": "TruenasScrubErrors"}}, want: watcher.SeveritySev1},
+		{name: "breaches[].title", base: watcher.SeveritySev3, evidence: map[string]any{"breaches": []any{map[string]any{"title": "TruenasCriticalAlerts"}}}, want: watcher.SeveritySev1},
+		{name: "breaches[].labels.alertname", base: watcher.SeveritySev3, evidence: map[string]any{"breaches": []any{map[string]any{"labels": map[string]any{"alertname": "ProxmoxSmartWarning"}}}}, want: watcher.SeveritySev1},
+		{name: "breaches []MetricSample labels", base: watcher.SeveritySev3, evidence: map[string]any{"breaches": []watcher.MetricSample{{Labels: map[string]string{"alertname": "PbsBackupStale"}}}}, want: watcher.SeveritySev1},
+		{name: "TrueNASCriticalAlerts vendor casing", base: watcher.SeveritySev3, evidence: map[string]any{"alertname": "TrueNASCriticalAlerts"}, want: watcher.SeveritySev1},
 		{name: "at_risk redundancy in evidence", base: watcher.SeveritySev3, evidence: map[string]any{"at_risk": []string{"redundancy"}}, want: watcher.SeveritySev1},
 		{name: "at_risk data in evidence JSON", base: watcher.SeveritySev2, evJSON: `{"at_risk":"redundancy/data"}`, want: watcher.SeveritySev1},
 		{name: "at_risk data_loss token matches", base: watcher.SeveritySev3, evidence: map[string]any{"at_risk": "data_loss"}, want: watcher.SeveritySev1},
 		{name: "at_risk metadata stays base", base: watcher.SeveritySev3, evidence: map[string]any{"at_risk": "metadata"}, want: watcher.SeveritySev3},
 		{name: "at_risk database stays base", base: watcher.SeveritySev2, evJSON: `{"at_risk":"database"}`, want: watcher.SeveritySev2},
-		{name: "ordinary non-storage warning stays base", base: watcher.SeveritySev3, texts: []string{"api_latency", "PBS datastore usage above 90%"}, want: watcher.SeveritySev3},
+		{name: "ordinary non-storage warning stays base", base: watcher.SeveritySev3, evidence: map[string]any{"alert": map[string]any{"title": "PBS datastore usage above 90%"}}, want: watcher.SeveritySev3},
 		{name: "top-level evidence title does not promote", base: watcher.SeveritySev3, evidence: map[string]any{"title": "Backup Server - Login failed"}, want: watcher.SeveritySev3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := watcher.ClassifySeverity(tc.base, tc.texts, tc.evidence, tc.evJSON); got != tc.want {
+			if got := watcher.ClassifySeverity(tc.base, tc.evidence, tc.evJSON); got != tc.want {
 				t.Fatalf("ClassifySeverity() = %q, want %q", got, tc.want)
 			}
 		})

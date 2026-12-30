@@ -195,14 +195,14 @@ func isAlertWake(flow, kind string, facts map[string]any) bool {
 }
 
 // IsStorageBackupFaultWake reports whether the flow, kind and facts represent
-// an alert wake classified as a storage or backup fault (or a record that has
-// already persisted FactStorageFault).
+// an alert wake classified as a storage or backup fault (including an alert
+// record that has already persisted FactStorageFault).
 func IsStorageBackupFaultWake(flow, kind string, facts map[string]any) bool {
-	if sf, _ := facts[FactStorageFault].(bool); sf {
-		return true
-	}
 	if !isAlertWake(flow, kind, facts) || strings.HasPrefix(kind, "renovate-") || kind == WakeApprovalDecided {
 		return false
+	}
+	if sf, _ := facts[FactStorageFault].(bool); sf {
+		return true
 	}
 	alertSev := normWord(factString(facts, FactAlertSeverity))
 	return isStorageBackupFaultFacts(facts, slices.Contains(sev1AlertSeverities, alertSev))
@@ -233,17 +233,17 @@ func isStorageBackupFaultFacts(facts map[string]any, pages bool) bool {
 // Rules, first match wins:
 //
 //  1. alert state resolved, ok or inactive: sev3;
-//  2. at risk includes production, data, redundancy or security: sev1;
-//  3. at risk includes release and the condition is blocking: sev1;
-//  4. alert wake naming a storage or backup fault: sev1 with data and
-//     redundancy at risk;
+//  2. alert wake naming a storage or backup fault: sev1 with data and
+//     redundancy unioned into at risk;
+//  3. at risk includes production, data, redundancy or security: sev1;
+//  4. at risk includes release and the condition is blocking: sev1;
 //  5. alert severity critical, emergency, alert, fatal, disaster, page, p1 or
 //     sev1 (any other state): sev1, and at risk defaults to production;
 //  6. kind renovate-*, approval-decided or alert-recurring-noise: sev3;
 //  7. otherwise sev2, including every WakeApproval.
 //
 // The flow name alone never gives sev1; flow and kind are used to distinguish
-// alert wakes from non-alert wakes (chores, deploys, questions) for rule 4.
+// alert wakes from non-alert wakes (chores, deploys, questions) for rule 2.
 // The returned AtRisk is normalized (lower-case, sorted, no repeats) and never
 // nil-versus-empty significant.
 func Classify(flow, kind string, wake WakeSeverity, facts map[string]any) (sev Severity, atRisk []string, impact string) {
@@ -256,12 +256,12 @@ func Classify(flow, kind string, wake WakeSeverity, facts map[string]any) (sev S
 	switch {
 	case slices.Contains(resolvedAlertStates, state):
 		return Sev3, atRisk, impact
+	case IsStorageBackupFaultWake(flow, kind, facts):
+		atRisk = factStrings(append(slices.Clone(atRisk), AtRiskData, AtRiskRedundancy))
+		return Sev1, atRisk, impact
 	case hasAny(atRisk, sev1Classes) || HasRedundancyOrDataAtRisk(atRisk):
 		return Sev1, atRisk, impact
 	case slices.Contains(atRisk, AtRiskRelease) && blocking:
-		return Sev1, atRisk, impact
-	case IsStorageBackupFaultWake(flow, kind, facts):
-		atRisk = factStrings(append(slices.Clone(atRisk), AtRiskData, AtRiskRedundancy))
 		return Sev1, atRisk, impact
 	case slices.Contains(sev1AlertSeverities, alertSev):
 		if len(atRisk) == 0 {

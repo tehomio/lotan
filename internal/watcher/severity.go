@@ -7,17 +7,17 @@ import (
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
-// ClassifySeverity returns SeveritySev1 when explicit alert-name texts or
-// structured alert evidence (alertname/alert_name fields on evidence, labels,
-// or breaches, or title inside a structured alert/breach object) describe a
-// SMART/disk/ZFS/PBS storage or backup fault (ProxmoxSmart*,
-// TruenasPoolUnhealthy / TrueNASPoolUnhealthy, TruenasScrubErrors /
-// TrueNASScrubErrors, TruenasCriticalAlerts / TrueNASCriticalAlerts,
-// PbsBackupStale, PbsVerifyFailed, or general storage/backup integrity faults)
-// or when evidence carries an at_risk token matching "redundancy" or "data",
+// ClassifySeverity returns SeveritySev1 when structured alert evidence
+// (alertname/alert_name fields on evidence, labels, or breaches, or title
+// inside a structured alert/breach object) describes a SMART/disk/ZFS/PBS
+// storage or backup fault (ProxmoxSmart*, TruenasPoolUnhealthy /
+// TrueNASPoolUnhealthy, TruenasScrubErrors / TrueNASScrubErrors,
+// TruenasCriticalAlerts / TrueNASCriticalAlerts, PbsBackupStale,
+// PbsVerifyFailed, or general storage/backup integrity faults) or when
+// evidence carries an at_risk token matching "redundancy" or "data",
 // regardless of the base severity word (for example warning, sev2, or sev3).
 // Otherwise it returns base unchanged.
-func ClassifySeverity(base Severity, texts []string, evidence map[string]any, evidenceJSON string) Severity {
+func ClassifySeverity(base Severity, evidence map[string]any, evidenceJSON string) Severity {
 	if base == SeveritySev1 {
 		return SeveritySev1
 	}
@@ -28,11 +28,6 @@ func ClassifySeverity(base Severity, texts []string, evidence map[string]any, ev
 	atRisk, evTexts := extractEvidenceSeveritySignals(ev)
 	if supervisorflows.HasRedundancyOrDataAtRisk(atRisk) {
 		return SeveritySev1
-	}
-	for _, t := range texts {
-		if strings.TrimSpace(t) != "" && supervisorflows.IsStorageBackupFault(false, t) {
-			return SeveritySev1
-		}
 	}
 	for _, t := range evTexts {
 		if strings.TrimSpace(t) != "" && supervisorflows.IsStorageBackupFault(false, t) {
