@@ -218,13 +218,12 @@ func (c SupervisorConfig) incidentEngine(store hubstore.Store, dispatcher *hubsu
 			if a.Kind == hubsupervisor.IncidentRemediateKind {
 				return
 			}
-			repoName := ""
-			if repo, err := store.GetRepo(ctx, a.HubRepoID); err == nil {
-				repoName = repo.RepoName
-			}
-			if _, err := notifier.NotifyApproval(ctx, a, repoName); err != nil {
-				log.Warn("approval_pending notification failed", "approval_id", a.ApprovalID, "kind", a.Kind, "err", err)
-			}
+			notifier.NotifyApprovalAsync(ctx, a, func(dctx context.Context) string {
+				if repo, err := store.GetRepo(dctx, a.HubRepoID); err == nil {
+					return repo.RepoName
+				}
+				return ""
+			})
 		})
 	}
 	o := hubsupervisor.WatcherCoordinatorOptions{

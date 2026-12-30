@@ -39,6 +39,9 @@ func (n *NotifyStore) bind(sink func(ChangeKind, string)) {
 
 // OnApprovalCreated binds a hook called whenever PutApproval inserts a new
 // pending hub_approvals card (never on ErrApprovalExists or other errors).
+// Hooks that perform outbound I/O should dispatch asynchronously with a
+// detached context so PutApproval never blocks on delivery or drops
+// notifications when the caller context ends.
 func (n *NotifyStore) OnApprovalCreated(fn func(ctx context.Context, a hubstore.Approval)) {
 	n.mu.Lock()
 	n.approvalCreated = fn

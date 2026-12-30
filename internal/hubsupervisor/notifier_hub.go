@@ -39,6 +39,10 @@ const (
 // DefaultNotifierTimeout bounds one delivery whose route sets none.
 const DefaultNotifierTimeout = 10 * time.Second
 
+// minAsyncApprovalTimeout is the minimum timeout budget for one asynchronous
+// approval_pending notification (repo lookup + enqueue + all matching routes).
+const minAsyncApprovalTimeout = 30 * time.Second
+
 // NotifierRoute is one [notifiers.<name>] entry.
 type NotifierRoute struct {
 	Enabled bool
@@ -120,6 +124,11 @@ type NotifierHub struct {
 	// mu serializes delivery so a flush never re-sends a row Notify is
 	// sending.
 	mu sync.Mutex
+
+	queueMu      sync.Mutex
+	queue        []func(time.Duration)
+	queueRunning bool
+	queueDone    chan struct{}
 }
 
 // NewNotifierHub builds a NotifierHub.
@@ -513,4 +522,90 @@ func (n *NotifierHub) NotifyApproval(ctx context.Context, a hubstore.Approval, r
 		DedupKey:   NotifyApprovalPending + "|" + a.ApprovalID,
 		OccurredAt: a.CreatedAt,
 	})
+}
+
+func (n *NotifierHub) asyncTimeout() time.Duration {
+	var total time.Duration
+	for _, rt := range n.o.Routes {
+		if rt.Enabled {
+			total += cmp.Or(rt.Timeout, DefaultNotifierTimeout)
+		}
+	}
+	return max(minAsyncApprovalTimeout, total+10*time.Second)
+}
+
+// NotifyApprovalAsync routes a newly created pending hub_approvals card as an
+// approval_pending notification asynchronously off the caller's request path,
+// using a detached context (context.WithoutCancel(ctx) with a bounded timeout)
+// so caller cancellation after the approval insert never drops the notification
+// and slow webhook delivery never stalls card creation. resolveRepo, if non-nil,
+// is called on the detached context to resolve the repository name.
+// Call Wait during shutdown to drain queued deliveries.
+func (n *NotifierHub) NotifyApprovalAsync(ctx context.Context, a hubstore.Approval, resolveRepo func(context.Context) string) {
+	if n == nil || a.ApprovalID == "" || (a.Status != "" && a.Status != hubstore.ApprovalPending) {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	base := context.WithoutCancel(ctx)
+	job := func(timeout time.Duration) {
+		dctx, cancel := context.WithTimeout(base, timeout)
+		defer cancel()
+		repoName := ""
+		if resolveRepo != nil {
+			repoName = resolveRepo(dctx)
+		}
+		if _, err := n.NotifyApproval(dctx, a, repoName); err != nil {
+			n.o.Log.Warn("approval_pending notification failed", "approval_id", a.ApprovalID, "kind", a.Kind, "err", err)
+		}
+	}
+	n.queueMu.Lock()
+	n.queue = append(n.queue, job)
+	if !n.queueRunning {
+		n.queueRunning = true
+		n.queueDone = make(chan struct{})
+		go n.drainApprovalQueue(n.queueDone)
+	}
+	n.queueMu.Unlock()
+}
+
+func (n *NotifierHub) drainApprovalQueue(done chan struct{}) {
+	timeout := n.asyncTimeout()
+	for {
+		n.queueMu.Lock()
+		if len(n.queue) == 0 {
+			n.queueRunning = false
+			close(done)
+			n.queueMu.Unlock()
+			return
+		}
+		job := n.queue[0]
+		n.queue[0] = nil
+		n.queue = n.queue[1:]
+		if len(n.queue) == 0 {
+			n.queue = nil
+		}
+		n.queueMu.Unlock()
+
+		job(timeout)
+	}
+}
+
+// Wait blocks until all queued asynchronous notifications started via
+// NotifyApprovalAsync have finished.
+func (n *NotifierHub) Wait() {
+	if n == nil {
+		return
+	}
+	for {
+		n.queueMu.Lock()
+		done := n.queueDone
+		running := n.queueRunning
+		n.queueMu.Unlock()
+		if !running {
+			return
+		}
+		<-done
+	}
 }

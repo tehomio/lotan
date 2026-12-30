@@ -563,7 +563,7 @@ repeat_interval = "1h"
 enabled = true
 plugin = "webhook"
 webhook_url_file = %[19]q
-events = ["incident_opened"]
+events = ["incident_opened", "approval_pending"]
 min_severity = "sev1"
 repeat_interval = "1h"
 `, amSrv.URL, k8sSrv.URL, hubRepoName,
@@ -923,22 +923,31 @@ repeat_interval = "1h"
 	incDedup := "approval_pending|" + approvalInc.ApprovalID
 	WaitFor(t, hubWait, "non-incident approval_pending notification logged once for discord_ops", func() bool {
 		rows, _ := st.ListNotifications(ctx, hubstore.NotificationFilter{HubRepoID: hubRepoName})
-		var nonIncCount, incCount, blockedCount int
+		var nonIncHeld, incHeld, nonIncTotal, incTotal, blockedCount int
 		for _, row := range rows {
 			if row.EventKind != "approval_pending" {
 				continue
 			}
+			if row.DedupKey == nonIncDedup {
+				nonIncTotal++
+			}
+			if row.DedupKey == incDedup {
+				incTotal++
+			}
 			switch {
-			case row.Notifier == "discord_ops" && row.DedupKey == nonIncDedup:
-				nonIncCount++
-			case row.Notifier == "discord_ops" && row.DedupKey == incDedup:
-				incCount++
+			case row.Notifier == "discord_ops" && row.DedupKey == nonIncDedup && row.Status == hubstore.NotificationHeldQuiet:
+				nonIncHeld++
+			case row.Notifier == "discord_ops" && row.DedupKey == incDedup && row.Status == hubstore.NotificationHeldQuiet:
+				incHeld++
 			case row.Notifier == "ssrf_blocked" && row.DedupKey == nonIncDedup:
 				blockedCount++
 			}
 		}
-		return nonIncCount == 1 && incCount == 1 && blockedCount == 0
+		return nonIncHeld == 1 && nonIncTotal == 1 && incHeld == 1 && incTotal == 1 && blockedCount == 0
 	})
+	if ssrfHits.Load() != 0 {
+		t.Fatalf("SSRF-blocked notifier hit loopback server %d times after approval_pending; want 0", ssrfHits.Load())
+	}
 
 	// ---- 13. Runner-offline self-monitor sev1 + auto-resolve on reconnect ----
 	runner.Stop()

@@ -595,6 +595,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	if prCloseout != nil {
 		prCloseout.Wait()
 	}
+	if incidents != nil && incidents.Notifier() != nil {
+		incidents.Notifier().Wait()
+	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, program+":", err)
 		return 1
