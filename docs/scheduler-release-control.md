@@ -91,18 +91,23 @@ A release run carries the plan's `lotan.release.control/v1` document:
   `pg_downgrade` stage (below). Anything else is `unproven`, and an unproven
   database rollback is never automatic.
 - **Single-gate approval mode (`approval_mode = "single_gate"`):** By default
-  (`approval_mode = "per_step"`), a controlled run asks separately for
+  (`approval_mode = "per_step"`, including an empty `approval_mode = ""`), a
+  controlled run asks separately for
   `relplan-*`, `relctl-*` (when not pinned on the plan card), `relprom-*`, and
   any human-gated `release-pr-merge`. With `approval_mode = "single_gate"`, a
   human's approval of `relplan-*` creates a persisted attempt-1 `approval_grant`
-  bound to the control digest and item/main head SHAs that automatically
+  bound to the control digest and the planned-PR and main head SHAs pinned when
+  the grant binds (when the run attaches after plan approval, not at card-click
+  time) that automatically
   authorizes `relctl-*`, `relprom-*`, and non-major `release-pr-merge` end to
   end (each auto-approval is audited with the grant's `plan_approval_id` and
   `approved_by`). When `relplan-*` was approved before control contents were
   attached (unpinned), `single_gate` auto-binds only contents limited to the
   plan's listed items with no companions, operator steps, host settings, early
   host group, or `needs-human` / `claim-replication-halted` labels; anything
-  beyond what the person saw falls back to an explicit `relctl-*` card. Major
+  beyond what the person saw falls back to `per_step` binding (auto-binding an
+  eligible patch plan without creating a grant, or opening an explicit `relctl-*`
+  card). Major
   Release Please PRs still require an explicit human `release-pr-merge` card.
   The grant fails closed (atomically transitioning `succeeded -> cancelled`,
   audited as `release_run.grant_revoked`) and never self-heals if RC

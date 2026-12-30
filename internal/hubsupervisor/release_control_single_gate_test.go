@@ -1201,7 +1201,7 @@ func TestSingleGateUnpinnedPlanRejectsUnseenAndGuardedContents(t *testing.T) {
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The release control document is attached to a plan through the hub
 func TestPerStepUnpinnedPersonApprovedPatchPlanStillBindsWithoutCards(t *testing.T) {
 	ctx := context.Background()
-	const ctrlDoc = `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`
+	const ctrlDoc = `{"items":[{"pr":10,"coupling":"none"}],"earlyHostGroup":"early","databaseRollback":"proven"}`
 	g := newRCRig(t, ctrlDoc)
 	g.pol.Fleet = false
 	g.pol.ApprovalMode = "" // default per_step

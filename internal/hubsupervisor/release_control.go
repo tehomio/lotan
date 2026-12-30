@@ -1588,39 +1588,42 @@ func (r *rcRun) bindApproval() {
 				grantInfo = grant
 			}
 		}
-	case err == nil && r.c.personDecided(card) && pinned == "" && r.pol.SingleGate():
-		ok, err := r.singleGateBindablePreconditions(digest)
-		if err != nil {
-			r.fail("run %s: %w", r.run.RunID, err)
-			return
-		}
-		if ok {
-			covered, err := r.planCoversControlItems()
+	case errors.Is(err, hubstore.ErrApprovalNotFound) || err == nil:
+		if err == nil && r.c.personDecided(card) && pinned == "" && r.pol.SingleGate() {
+			ok, err := r.singleGateBindablePreconditions(digest)
 			if err != nil {
 				r.fail("run %s: %w", r.run.RunID, err)
 				return
 			}
-			if covered {
-				grant, err := r.createSingleGateGrant(card, digest)
+			if ok {
+				covered, err := r.planCoversControlItems()
 				if err != nil {
-					r.fail("run %s: creating single-gate grant: %w", r.run.RunID, err)
+					r.fail("run %s: %w", r.run.RunID, err)
 					return
 				}
-				if grant != nil {
-					by = card.DecidedBy
-					singleGateAuto = true
-					grantInfo = grant
+				if covered {
+					grant, err := r.createSingleGateGrant(card, digest)
+					if err != nil {
+						r.fail("run %s: creating single-gate grant: %w", r.run.RunID, err)
+						return
+					}
+					if grant != nil {
+						by = card.DecidedBy
+						singleGateAuto = true
+						grantInfo = grant
+					}
 				}
 			}
 		}
-	case errors.Is(err, hubstore.ErrApprovalNotFound) || err == nil:
-		ok, err := r.patchBindable(in)
-		if err != nil {
-			r.fail("run %s: %w", r.run.RunID, err)
-			return
-		}
-		if ok {
-			by = r.c.actor() + " (patch plan)"
+		if by == "" {
+			ok, err := r.patchBindable(in)
+			if err != nil {
+				r.fail("run %s: %w", r.run.RunID, err)
+				return
+			}
+			if ok {
+				by = r.c.actor() + " (patch plan)"
+			}
 		}
 	default:
 		r.fail("run %s: reading the plan card: %w", r.run.RunID, err)
@@ -1658,7 +1661,7 @@ func (r *rcRun) bindApproval() {
 var releaseGuardedLabels = []string{"needs-human", "claim-replication-halted"}
 
 func controlHasExtraContents(c releasecontrol.Control) bool {
-	return len(c.Companions) > 0 || len(c.OperatorSteps) > 0 || len(c.HostSettings) > 0 || strings.TrimSpace(c.EarlyHostGroup) != ""
+	return len(c.Companions) > 0 || len(c.OperatorSteps) > 0 || len(c.HostSettings) > 0
 }
 
 func hasGuardedLabel(labels []string) bool {
@@ -2275,7 +2278,7 @@ func (r *rcRun) singleGateBindablePreconditions(digest string) (bool, error) {
 }
 
 func (r *rcRun) planCoversControlItems() (bool, error) {
-	if controlHasExtraContents(r.control) {
+	if controlHasExtraContents(r.control) || strings.TrimSpace(r.control.EarlyHostGroup) != "" {
 		return false, nil
 	}
 	var planned []string

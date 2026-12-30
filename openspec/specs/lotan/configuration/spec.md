@@ -1289,7 +1289,7 @@ Top-level `[release_pipeline]` in `lotan` configuration SHALL be strictly local-
 
 ### Requirement: Trusted per-repository release control settings
 
-`--supervisor-config` SHALL accept `[repos."<id>".release_control]` with `enabled`, `approval_mode` (`"per_step"` default or `"single_gate"`), `max_attempts` (`1..3`), soak lengths, gate paths, rollout location, fleet switch and operator targets. It SHALL exit `2` at startup on unknown keys, invalid values, a missing forge or a repository without `[release_pipeline]`. Repository files SHALL NOT set any of these.
+`--supervisor-config` SHALL accept `[repos."<id>".release_control]` with `enabled`, `approval_mode` (`"per_step"` default, including an empty `""`, or `"single_gate"`), `max_attempts` (`1..3`), soak lengths, gate paths, rollout location, fleet switch and operator targets. It SHALL exit `2` at startup on unknown keys, invalid values, a missing forge or a repository without `[release_pipeline]`. Repository files SHALL NOT set any of these.
 
 #### Scenario: Too many attempts are refused
 
@@ -1298,7 +1298,7 @@ Top-level `[release_pipeline]` in `lotan` configuration SHALL be strictly local-
 
 #### Scenario: Invalid approval_mode is refused
 
-- **WHEN** the server starts with `[repos."<id>".release_control]` setting `approval_mode` to a value other than `"per_step"` or `"single_gate"`
+- **WHEN** the server starts with `[repos."<id>".release_control]` setting `approval_mode` to a non-empty value other than `"per_step"` or `"single_gate"`
 - **THEN** it exits with code `2` naming `approval_mode` without echoing the invalid value
 
 ### Requirement: Local-only choice to follow the hub's version
