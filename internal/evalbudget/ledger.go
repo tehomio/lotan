@@ -97,8 +97,10 @@ type ScopeStatus struct {
 
 // ResolveScopes returns the scopes that budget beadID's eval spend: beadID
 // itself if it is an epic, followed by any ancestor epics found walking Parent
-// upward (at most 16 hops, cycle-safe, no duplicates). It returns nil when no
-// epic is found.
+// upward (at most 16 hops, cycle-safe, no duplicates). Once at least one epic
+// scope is found, an unreadable ancestor ends the walk and returns the scopes
+// collected so far; an unreadable bead before any epic is found returns the
+// error. It returns nil when no epic is found.
 func ResolveScopes(t Tracker, beadID string) ([]string, error) {
 	seen := map[string]bool{beadID: true}
 	rec, err := t.Show(beadID)
@@ -119,6 +121,9 @@ func ResolveScopes(t Tracker, beadID string) ([]string, error) {
 		}
 		seen[parent] = true
 		if rec, err = t.Show(parent); err != nil {
+			if len(scopes) > 0 {
+				return scopes, nil
+			}
 			return nil, err
 		}
 		if rec.ID != "" {

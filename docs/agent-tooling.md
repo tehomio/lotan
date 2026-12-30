@@ -150,7 +150,8 @@ lotan skill eval budget --epic <id> [--set <usd>] [--json]
   inspects or sets an epic's USD eval budget (`eval_budget_usd` metadata plus an
   append-only spend ledger in epic comments; non-epic IDs exit `2`, and `--set`
   is refused under `$LOTAN_QA_PROBE`). When `eval run` has `--bead <id>`
-  (default `$LOTAN_RUN`), it resolves the bead's nearest epic. If an epic
+  (default `$LOTAN_RUN`), it resolves the bead's nearest epic (the bead itself
+  when it is an epic). If an epic
   resolves without a configured budget, `run` records a hold and settles actual
   spend on the epic without enforcing a cap. When the epic has a budget, `run`
   tightens the runtime cap to `min(--max-cost-usd, remaining)` and reports

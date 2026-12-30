@@ -2,6 +2,7 @@ package evalbudget_test
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"reflect"
 	"testing"
@@ -124,6 +125,10 @@ func TestResolveScopes(t *testing.T) {
 	typed("y", "task", "x")
 	typed("e1", "epic", "e2")
 	typed("e2", "epic", "e1")
+	typed("e-dangling", "epic", "missing-parent")
+	typed("c-dangling", "task", "e-dangling")
+	typed("orphan", "task", "missing-parent")
+	f.ShowErrors = map[string]error{"missing-parent": errors.New("not found")}
 	for _, tc := range []struct {
 		bead string
 		want []string
@@ -135,6 +140,7 @@ func TestResolveScopes(t *testing.T) {
 		{"e", []string{"e"}},
 		{"sub", []string{"sub", "e"}},
 		{"e1", []string{"e1", "e2"}},
+		{"c-dangling", []string{"e-dangling"}},
 	} {
 		got, err := evalbudget.ResolveScopes(f, tc.bead)
 		if err != nil {
@@ -143,6 +149,9 @@ func TestResolveScopes(t *testing.T) {
 		if !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("ResolveScopes(%s) = %v, want %v", tc.bead, got, tc.want)
 		}
+	}
+	if _, err := evalbudget.ResolveScopes(f, "orphan"); err == nil {
+		t.Errorf("ResolveScopes(orphan) err = nil, want error for unreadable parent before any epic")
 	}
 }
 
