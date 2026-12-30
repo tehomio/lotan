@@ -1314,8 +1314,14 @@ deploy that ran and failed, or failed its post-deploy check, SHALL raise
 SHALL name only the release (sev2). The server's Vault token needing a person
 to sign in again (`reauth-required`) and a rollback that left no verified
 runtime (`rollback-failed`) SHALL carry `at_risk` production and an impact
-(sev1); a closeout `release-failed` and a `release-soak-freeze` SHALL carry
-`at_risk` release and `blocking` (sev1). An alert naming a storage or backup
+(sev1); a closeout `release-failed` for a failed release run, failed Release
+Please PR CI, or CI hung past the 30-minute ceiling (`max(30m, wait)`) and a
+`release-soak-freeze` SHALL carry `at_risk` release and `blocking` (sev1),
+whereas a closeout `release-failed` for Release Please PR CI still in progress
+or unknown past the wait window (within that ceiling) SHALL carry only `at_risk`
+release without `blocking` (sev2, `triaging` on the hub path; only closeout's
+in-progress Release Please CI wait triages, while other `release-failed` wakes
+open untriaged). An alert naming a storage or backup
 fault (a failing disk or its SMART errors or self-test, a degraded pool, scrub
 errors, a stale or failed backup or backup verification, for example
 `ProxmoxSmartSectorErrors`, `TruenasScrubErrors`, `PbsBackupStale`,
@@ -1343,6 +1349,12 @@ resolve SHALL close that card.
 - **WHEN** a parked card's pool loses a second disk, a failing-disk or stale-backup alert arrives labelled `warning` or with no severity word, the alert behind a sev1 goes quiet for the quiet window, a pending approval card or an open fix bead names a sev1's pull request, a `workflow:<name>` sev1 has only a success from before it was created, the hub's Vault token needs a person, a release fails or its soak freezes the train, a release failure merges into an open release approval card, or an open child of a sev1's epic waits for a person
 - **THEN** each of them is, or stays, an open sev1 `needs_decision` escalation that counts as needs-you
 - **AND** the sev1 closes only when its alert resolves, its bead or pull request closes, or a later run of the same workflow passes
+
+#### Scenario: In-progress Release Please CI waits at sev2 until failure or the 30-minute hang ceiling
+
+- **WHEN** a closeout Release Please PR's CI is still running or unknown past `release_please_wait_minutes` but within `max(30m, wait)`
+- **THEN** closeout emits a non-blocking `release-failed` wake carrying `at_risk` release without `blocking` (sev2), which seeds `triaging` on the hub path and does not count as needs-you
+- **AND** if CI later fails or stays unfinished past `max(30m, wait)`, closeout emits a blocking `release-failed` wake with `at_risk` release and `blocking` (sev1) that upgrades the same PR subject to an open sev1 `needs_decision` escalation
 
 #### Scenario: Answer route validates like resolve and park
 
