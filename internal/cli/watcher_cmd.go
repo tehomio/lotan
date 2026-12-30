@@ -1439,6 +1439,75 @@ func incidentDocFromStore(in hubstore.Incident, withEvidence bool) watcherIncide
 	return d
 }
 
+type watcherIncidentEventDoc struct {
+	EventID    string          `json:"eventId"`
+	Kind       string          `json:"kind"`
+	Actor      string          `json:"actor"`
+	Summary    string          `json:"summary"`
+	Detail     json.RawMessage `json:"detail"`
+	OccurredAt string          `json:"occurredAt"`
+}
+
+func incidentEventDocFromStore(e hubstore.IncidentEvent) watcherIncidentEventDoc {
+	return watcherIncidentEventDoc{
+		EventID:    e.EventID,
+		Kind:       e.Kind,
+		Actor:      e.Actor,
+		Summary:    e.Summary,
+		Detail:     watcherRawJSON(e.DetailJSON),
+		OccurredAt: watcherFormatTime(e.OccurredAt),
+	}
+}
+
+type watcherIncidentActionDoc struct {
+	ActionID       string          `json:"actionId"`
+	Playbook       string          `json:"playbook"`
+	Plugin         string          `json:"plugin"`
+	TargetRef      string          `json:"targetRef"`
+	Tier           int             `json:"tier"`
+	Status         string          `json:"status"`
+	ApprovalID     string          `json:"approvalId,omitempty"`
+	JobID          string          `json:"jobId,omitempty"`
+	RunnerClientID string          `json:"runnerClientId,omitempty"`
+	PreCheckOK     *bool           `json:"preCheckOk,omitempty"`
+	PostVerifyOK   *bool           `json:"postVerifyOk,omitempty"`
+	Actor          string          `json:"actor"`
+	Error          string          `json:"error,omitempty"`
+	Params         json.RawMessage `json:"params"`
+	Result         json.RawMessage `json:"result"`
+	StartedAt      string          `json:"startedAt"`
+	DeadlineAt     string          `json:"deadlineAt,omitempty"`
+	CompletedAt    string          `json:"completedAt,omitempty"`
+}
+
+func incidentActionDocFromStore(a hubstore.IncidentAction) watcherIncidentActionDoc {
+	d := watcherIncidentActionDoc{
+		ActionID:       a.ActionID,
+		Playbook:       a.Playbook,
+		Plugin:         a.Plugin,
+		TargetRef:      a.TargetRef,
+		Tier:           a.Tier,
+		Status:         a.Status,
+		ApprovalID:     a.ApprovalID,
+		JobID:          a.JobID,
+		RunnerClientID: a.RunnerClientID,
+		PreCheckOK:     a.PreCheckOK,
+		PostVerifyOK:   a.PostVerifyOK,
+		Actor:          a.Actor,
+		Error:          a.ErrorMessage,
+		Params:         watcherRawJSON(a.ParamsJSON),
+		Result:         watcherRawJSON(a.ResultJSON),
+		StartedAt:      watcherFormatTime(a.StartedAt),
+	}
+	if a.DeadlineAt != nil {
+		d.DeadlineAt = watcherFormatTime(*a.DeadlineAt)
+	}
+	if a.CompletedAt != nil {
+		d.CompletedAt = watcherFormatTime(*a.CompletedAt)
+	}
+	return d
+}
+
 type watcherCheckDoc struct {
 	CheckRunID          string          `json:"checkRunId"`
 	CheckName           string          `json:"checkName"`
@@ -1622,24 +1691,42 @@ func runWatcherShow(argv []string, opts options, stdout, stderr io.Writer) int {
 			scrubbedPrintf(stderr, "%s: watcher show: %v\n", config.Program, err)
 			return exitHubRefused
 		}
-		events, _ := st.ListIncidentEvents(ctx, inc.IncidentID, 200)
-		actions, _ := st.ListIncidentActions(ctx, hubstore.IncidentActionFilter{IncidentID: inc.IncidentID, Limit: 100})
-		children, _ := st.ListChildIncidents(ctx, inc.IncidentID)
+		events, err := st.ListIncidentEvents(ctx, inc.IncidentID, 200)
+		if err != nil {
+			scrubbedPrintf(stderr, "%s: watcher show: %v\n", config.Program, err)
+			return exitHubRefused
+		}
+		actions, err := st.ListIncidentActions(ctx, hubstore.IncidentActionFilter{IncidentID: inc.IncidentID, Limit: 100})
+		if err != nil {
+			scrubbedPrintf(stderr, "%s: watcher show: %v\n", config.Program, err)
+			return exitHubRefused
+		}
+		children, err := st.ListChildIncidents(ctx, inc.IncidentID)
+		if err != nil {
+			scrubbedPrintf(stderr, "%s: watcher show: %v\n", config.Program, err)
+			return exitHubRefused
+		}
 
 		doc := struct {
-			Schema   string                    `json:"schema"`
-			Target   string                    `json:"target"`
-			Incident watcherIncidentDoc        `json:"incident"`
-			Events   []hubstore.IncidentEvent  `json:"events"`
-			Actions  []hubstore.IncidentAction `json:"actions"`
-			Children []watcherIncidentDoc      `json:"children"`
+			Schema   string                     `json:"schema"`
+			Target   string                     `json:"target"`
+			Incident watcherIncidentDoc         `json:"incident"`
+			Events   []watcherIncidentEventDoc  `json:"events"`
+			Actions  []watcherIncidentActionDoc `json:"actions"`
+			Children []watcherIncidentDoc       `json:"children"`
 		}{
 			Schema:   watcherSchemaShow,
 			Target:   "local",
 			Incident: incidentDocFromStore(inc, true),
-			Events:   events,
-			Actions:  actions,
+			Events:   make([]watcherIncidentEventDoc, 0, len(events)),
+			Actions:  make([]watcherIncidentActionDoc, 0, len(actions)),
 			Children: make([]watcherIncidentDoc, 0, len(children)),
+		}
+		for _, e := range events {
+			doc.Events = append(doc.Events, incidentEventDocFromStore(e))
+		}
+		for _, a := range actions {
+			doc.Actions = append(doc.Actions, incidentActionDocFromStore(a))
 		}
 		for _, c := range children {
 			doc.Children = append(doc.Children, incidentDocFromStore(c, false))
