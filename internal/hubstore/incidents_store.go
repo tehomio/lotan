@@ -220,6 +220,11 @@ type IncidentStore interface {
 	// touches identity, counters, first/last seen, or the parent link. Use
 	// ResolveIncident to resolve so resolved_count stays accurate.
 	UpdateIncident(ctx context.Context, in Incident) error
+	// UpdateActiveIncident writes the workflow fields like UpdateIncident, but
+	// atomically updates the row only while its current status is neither
+	// "resolved" nor "suppressed". It returns (true, nil) when updated and
+	// (false, nil) when the incident is missing or already inactive.
+	UpdateActiveIncident(ctx context.Context, in Incident) (bool, error)
 	// ResolveIncident marks the incident resolved, increments resolved_count
 	// and logs "resolved". Resolving a resolved incident is a no-op.
 	ResolveIncident(ctx context.Context, incidentID, actor, summary string, now time.Time) (Incident, error)
@@ -589,6 +594,27 @@ WHERE incident_id = ?`,
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *sqlStore) UpdateActiveIncident(ctx context.Context, in Incident) (bool, error) {
+	if in.UpdatedAt.IsZero() {
+		return false, errors.New("hubstore: UpdateActiveIncident requires updated_at")
+	}
+	res, err := s.exec(ctx, `
+UPDATE hub_incidents SET
+  severity = ?, status = ?, title = ?, summary = ?, diagnosis = ?, runbook_ref = ?, bead_id = ?,
+  postmortem_bead_id = ?, approval_id = ?, escalation_key = ?, remediation_attempts = ?,
+  circuit_open_until = ?, suppressed_by = ?, resolved_at = ?, evidence_json = ?, updated_at = ?
+WHERE incident_id = ? AND status NOT IN ('resolved', 'suppressed')`,
+		in.Severity, in.Status, in.Title, in.Summary, in.Diagnosis, in.RunbookRef, in.BeadID,
+		in.PostmortemBeadID, in.ApprovalID, in.EscalationKey, in.RemediationAttempts,
+		nullTime(in.CircuitOpenUntil), in.SuppressedBy, nullTime(in.ResolvedAt), jsonOr(in.EvidenceJSON, "{}"),
+		formatTime(in.UpdatedAt), in.IncidentID,
+	)
+	if err != nil {
+		return false, err
+	}
+	return affected(res) > 0, nil
 }
 
 func (s *sqlStore) ResolveIncident(ctx context.Context, incidentID, actor, summary string, now time.Time) (Incident, error) {

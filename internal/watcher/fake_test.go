@@ -31,13 +31,17 @@ func (f fakeHostResolver) LookupNetIP(context.Context, string, string) ([]netip.
 }
 
 type fakeProbePlugin struct {
-	name   string
-	status watcher.Status
+	name    string
+	status  watcher.Status
+	onProbe func()
 }
 
 func (f *fakeProbePlugin) Name() string     { return f.name }
 func (f *fakeProbePlugin) RunnerOnly() bool { return false }
 func (f *fakeProbePlugin) Probe(context.Context, watcher.ProbeRequest) (watcher.ProbeResult, error) {
+	if f.onProbe != nil {
+		f.onProbe()
+	}
 	return watcher.ProbeResult{Status: f.status, Summary: string(f.status)}, nil
 }
 

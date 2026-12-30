@@ -119,6 +119,16 @@ func testIncidentUpsertReopen(t *testing.T, s Store) {
 	if _, err := s.ResolveIncident(ctx, "missing", "op", "", t0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ResolveIncident(missing) = %v, want ErrNotFound", err)
 	}
+	// UpdateActiveIncident must refuse to overwrite a resolved incident.
+	stale := res
+	stale.Status = "remediating"
+	stale.UpdatedAt = t0.Add(4*time.Minute + time.Second)
+	if ok, err := s.UpdateActiveIncident(ctx, stale); err != nil || ok {
+		t.Fatalf("UpdateActiveIncident(resolved) = (%v, %v), want (false, nil)", ok, err)
+	}
+	if cur, err := s.GetIncident(ctx, id); err != nil || cur.Status != "resolved" {
+		t.Fatalf("incident after stale UpdateActiveIncident = %+v, %v; want resolved", cur, err)
+	}
 
 	// A resolved incident reopens under the same id instead of duplicating.
 	up = mustUpsertIncident(t, s, newIncident("o/r", "fp-a", t0.Add(5*time.Minute)))

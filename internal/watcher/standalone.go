@@ -444,15 +444,16 @@ func (e *StandaloneEngine) runCheck(
 
 	if checkRow.Status == string(StatusOK) {
 		if inc, gErr := e.store.GetIncidentByFingerprint(ctx, repoID, fp); gErr == nil {
-			e.withdrawPendingActions(ctx, inc, "incident resolved: check recovered", now)
 			if isActiveIncident(inc) {
 				if resInc, rErr := e.store.ResolveIncident(ctx, inc.IncidentID, "watcher-standalone", "check recovered", now); rErr == nil {
 					resolved = true
+					inc = resInc
 					checkRow.IncidentID = resInc.IncidentID
 					rep.IncidentID = resInc.IncidentID
 					e.notify(ctx, repoID, "incident_resolved", Severity(resInc.Severity), resInc, "", now)
 				}
 			}
+			e.withdrawPendingActions(ctx, inc, "incident resolved: check recovered", now)
 		}
 		if aErr := e.store.AppendIncidentCheck(ctx, checkRow); aErr != nil {
 			return rep, false, false, false, false, aErr
@@ -666,18 +667,42 @@ func (e *StandaloneEngine) runApprovedActions(ctx context.Context, now time.Time
 		return
 	}
 	for _, act := range approved {
-		rem, ok := e.cfg.Remediations[act.Playbook]
-		if !ok || !rem.Enabled {
-			continue
-		}
 		inc, gErr := e.store.GetIncident(ctx, act.IncidentID)
 		if gErr != nil {
+			continue
+		}
+		if !isActiveIncident(inc) {
+			_, _ = e.suppressInactiveApprovedAction(ctx, &act, inc, now)
+			continue
+		}
+		rem, ok := e.cfg.Remediations[act.Playbook]
+		if !ok || !rem.Enabled {
 			continue
 		}
 		var params map[string]any
 		_ = json.Unmarshal([]byte(act.ParamsJSON), &params)
 		_, _ = e.executeRemediationAction(ctx, &act, &inc, rem, params, now)
 	}
+}
+
+func (e *StandaloneEngine) suppressInactiveApprovedAction(
+	ctx context.Context,
+	act *hubstore.IncidentAction,
+	inc hubstore.Incident,
+	now time.Time,
+) (bool, error) {
+	suppressed := *act
+	suppressed.Status = "suppressed"
+	suppressed.ErrorMessage = ScrubSummary(fmt.Sprintf("incident %q is %q, not active", inc.IncidentID, inc.Status))
+	suppressed.CompletedAt = &now
+	claimed, err := e.store.TransitionIncidentAction(ctx, "approved", suppressed)
+	if err != nil {
+		return false, err
+	}
+	if claimed {
+		*act = suppressed
+	}
+	return claimed, nil
 }
 
 func (e *StandaloneEngine) executeRemediationAction(
@@ -688,6 +713,20 @@ func (e *StandaloneEngine) executeRemediationAction(
 	params map[string]any,
 	now time.Time,
 ) (bool, error) {
+	incidentID := inc.IncidentID
+	if incidentID == "" {
+		incidentID = act.IncidentID
+	}
+	curInc, gErr := e.store.GetIncident(ctx, incidentID)
+	if gErr != nil {
+		return false, gErr
+	}
+	*inc = curInc
+	if !isActiveIncident(curInc) {
+		_, err := e.suppressInactiveApprovedAction(ctx, act, curInc, now)
+		return false, err
+	}
+
 	dispatched := *act
 	dispatched.Status = "dispatched"
 	claimed, err := e.store.TransitionIncidentAction(ctx, "approved", dispatched)
@@ -883,8 +922,14 @@ func DecideLocalAction(
 		inc.Status = "escalated"
 		inc.ApprovalID = ""
 		inc.UpdatedAt = now
-		if err := store.UpdateIncident(ctx, inc); err != nil {
+		updated, err := store.UpdateActiveIncident(ctx, inc)
+		if err != nil {
 			return LocalDecisionResult{}, err
+		}
+		if !updated {
+			if cur, gErr := store.GetIncident(ctx, inc.IncidentID); gErr == nil {
+				inc = cur
+			}
 		}
 		_ = store.AppendIncidentEvent(ctx, hubstore.IncidentEvent{
 			EventID:    newWatcherID("evt"),
@@ -920,8 +965,21 @@ func DecideLocalAction(
 	}
 	inc.Status = "remediating"
 	inc.UpdatedAt = now
-	if err := store.UpdateIncident(ctx, inc); err != nil {
+	updated, err := store.UpdateActiveIncident(ctx, inc)
+	if err != nil {
 		return LocalDecisionResult{}, err
+	}
+	if !updated {
+		reason := fmt.Sprintf("incident %q is no longer active", inc.IncidentID)
+		if cur, gErr := store.GetIncident(ctx, inc.IncidentID); gErr == nil {
+			reason = fmt.Sprintf("incident %q is %q, not active", cur.IncidentID, cur.Status)
+		}
+		suppressed := act
+		suppressed.Status = "suppressed"
+		suppressed.ErrorMessage = ScrubSummary(reason)
+		suppressed.CompletedAt = &now
+		_, _ = store.TransitionIncidentAction(ctx, "approved", suppressed)
+		return LocalDecisionResult{}, fmt.Errorf("watcher: %s", reason)
 	}
 	_ = store.AppendIncidentEvent(ctx, hubstore.IncidentEvent{
 		EventID:    newWatcherID("evt"),
@@ -953,26 +1011,35 @@ func isActiveIncident(inc hubstore.Incident) bool {
 	return inc.IncidentID != "" && inc.Status != "resolved" && inc.Status != "suppressed"
 }
 
-// withdrawPendingActions suppresses any pending_approval local Tier 1 actions
-// for inc and clears awaiting_approval/ApprovalID on the incident row.
+// withdrawPendingActions suppresses any pending_approval or approved (not yet
+// dispatched) local Tier 1 actions for inc via CAS and clears
+// awaiting_approval/remediating/ApprovalID on the incident row.
 func (e *StandaloneEngine) withdrawPendingActions(ctx context.Context, inc hubstore.Incident, why string, now time.Time) {
-	acts, err := e.store.ListIncidentActions(ctx, hubstore.IncidentActionFilter{
-		IncidentID: inc.IncidentID,
-		Status:     "pending_approval",
-	})
-	if err != nil || len(acts) == 0 {
-		return
-	}
 	reason := ScrubSummary(why)
-	for _, a := range acts {
-		a.Status = "suppressed"
-		a.ErrorMessage = reason
-		a.CompletedAt = &now
-		_ = e.store.UpsertIncidentAction(ctx, a)
+	withdrawn := 0
+	for _, status := range []string{"pending_approval", "approved"} {
+		acts, err := e.store.ListIncidentActions(ctx, hubstore.IncidentActionFilter{
+			IncidentID: inc.IncidentID,
+			Status:     status,
+		})
+		if err != nil {
+			continue
+		}
+		for _, a := range acts {
+			a.Status = "suppressed"
+			a.ErrorMessage = reason
+			a.CompletedAt = &now
+			if ok, tErr := e.store.TransitionIncidentAction(ctx, status, a); tErr == nil && ok {
+				withdrawn++
+			}
+		}
+	}
+	if withdrawn == 0 {
+		return
 	}
 	if cur, gErr := e.store.GetIncident(ctx, inc.IncidentID); gErr == nil {
 		changed := false
-		if cur.Status == "awaiting_approval" {
+		if cur.Status == "awaiting_approval" || cur.Status == "remediating" {
 			cur.Status = "open"
 			changed = true
 		}
@@ -982,7 +1049,11 @@ func (e *StandaloneEngine) withdrawPendingActions(ctx context.Context, inc hubst
 		}
 		if changed {
 			cur.UpdatedAt = now
-			_ = e.store.UpdateIncident(ctx, cur)
+			if isActiveIncident(cur) {
+				_, _ = e.store.UpdateActiveIncident(ctx, cur)
+			} else {
+				_ = e.store.UpdateIncident(ctx, cur)
+			}
 		}
 	}
 }
