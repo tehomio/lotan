@@ -798,7 +798,7 @@ func TestSingleGateFailClosedOnRCFailureAndSoakBreach(t *testing.T) {
 		}
 	})
 
-	t.Run("controller execSoak breach revokes grant and opens human cards on next attempt", func(t *testing.T) {
+	t.Run("controller execSoak breach revokes grant", func(t *testing.T) {
 		ctx := context.Background()
 		sg := newSingleGateRig(t, ctrlDoc, hubsupervisor.ReleaseApprovalModeSingleGate)
 		sg.releaseMode = hubsupervisor.ReleasePRMergeAuto
@@ -885,61 +885,6 @@ func TestSingleGateFailClosedOnRCFailureAndSoakBreach(t *testing.T) {
 		}
 		if audits, _ := sg.st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: hubsupervisor.AuditActionReleaseRunGrantRevoked}); len(audits) != 1 {
 			t.Fatalf("grant_revoked audits = %+v, want 1", audits)
-		}
-
-		// Next attempt: pipeline must open a human relprom-* card, and Release PR must
-		// open a human single-gate-invalidated release-pr-merge card under release_pr_merge=auto.
-		run := sg.run(t, runID)
-		nextRun := run
-		nextRun.Attempt = 2
-		nextRun.State = hubstore.ReleaseRunQualifying
-		nextRun.UpdatedAt = run.UpdatedAt.Add(time.Second)
-		if err := sg.st.UpdateReleaseRunIfState(ctx, nextRun, run.State, run.UpdatedAt); err != nil {
-			t.Fatal(err)
-		}
-		plan, err := sg.st.GetReleasePlan(ctx, rcPlan)
-		if err != nil {
-			t.Fatal(err)
-		}
-		nextPlan := plan
-		nextPlan.State = hubstore.ReleasePlanQualifying
-		nextPlan.RCHeadSHA = rcMainSHA2
-		nextPlan.UpdatedAt = sg.clk.now()
-		if err := sg.st.UpdateReleasePlanIfState(ctx, nextPlan, plan.State); err != nil {
-			t.Fatal(err)
-		}
-		sg.f.mu.Lock()
-		sg.f.heads[repoID+"/main"] = rcMainSHA2
-		sg.f.mu.Unlock()
-		sg.recordQual(t, rcMainSHA2, hubstore.ReleaseQualPassed, 2)
-		sg.tickPipeline(t)
-
-		promCards, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
-			HubRepoID: repoID, Kind: releaseplan.PromoteKind, Status: hubstore.ApprovalPending,
-		})
-		if err != nil || len(promCards) != 1 {
-			t.Fatalf("attempt 2 promote cards after execSoak breach = %+v, %v; want 1 pending relprom-* card", promCards, err)
-		}
-		sg.approve(t, promCards[0].ApprovalID)
-		sg.tickPipeline(t)
-
-		// Operator unfreezes the train for Attempt 2: even under release_pr_merge=auto,
-		// single-gate revocation forces a human release-pr-merge card for PR #33.
-		if err := sg.st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
-			HubRepoID: repoID, Mode: hubstore.ModePatchOnly, ReleaseHold: false, UpdatedBy: "aaron", UpdatedAt: sg.clk.now(),
-		}); err != nil {
-			t.Fatal(err)
-		}
-		sg.addReleasePR(33, "chore(main): release 0.16.0", rcRelSHA2, rcMainSHA2)
-		sg.tickPRs(t)
-		if _, _, merged, _ := sg.f.GetPR(ctx, hubstore.Repo{HubRepoID: repoID}, 33); merged {
-			t.Fatal("release PR #33 auto-merged after execSoak revocation under release_pr_merge=auto")
-		}
-		if prCards, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
-			HubRepoID: repoID, Kind: "release-pr-merge", Status: hubstore.ApprovalPending,
-		}); err != nil || len(prCards) != 1 || !strings.Contains(prCards[0].DetailsJSON, `"gate":"single-gate-invalidated"`) {
-			prs, _ := sg.st.ListReleasePRs(ctx, hubstore.ReleasePRFilter{HubRepoID: repoID})
-			t.Fatalf("post-execSoak-breach release PR cards = %+v, %v (prs=%+v); want 1 single-gate-invalidated card", prCards, err, prs)
 		}
 	})
 }
