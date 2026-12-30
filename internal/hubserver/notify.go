@@ -382,6 +382,15 @@ func (n *NotifyStore) UpdateIncident(ctx context.Context, in hubstore.Incident) 
 	return err
 }
 
+// UpdateActiveIncident implements hubstore.Store.
+func (n *NotifyStore) UpdateActiveIncident(ctx context.Context, in hubstore.Incident) (bool, error) {
+	ok, err := n.Store.UpdateActiveIncident(ctx, in)
+	if err == nil && ok {
+		n.notify(ChangeIncidents, cmpOr(in.HubRepoID, func() string { return n.incidentRepo(ctx, in.IncidentID) }))
+	}
+	return ok, err
+}
+
 // ResolveIncident implements hubstore.Store.
 func (n *NotifyStore) ResolveIncident(ctx context.Context, incidentID, actor, summary string, now time.Time) (hubstore.Incident, error) {
 	out, err := n.Store.ResolveIncident(ctx, incidentID, actor, summary, now)

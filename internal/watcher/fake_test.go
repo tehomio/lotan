@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/netip"
 	"sync/atomic"
+	"time"
 
+	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/watcher"
 )
 
@@ -31,13 +33,17 @@ func (f fakeHostResolver) LookupNetIP(context.Context, string, string) ([]netip.
 }
 
 type fakeProbePlugin struct {
-	name   string
-	status watcher.Status
+	name    string
+	status  watcher.Status
+	onProbe func()
 }
 
 func (f *fakeProbePlugin) Name() string     { return f.name }
 func (f *fakeProbePlugin) RunnerOnly() bool { return false }
 func (f *fakeProbePlugin) Probe(context.Context, watcher.ProbeRequest) (watcher.ProbeResult, error) {
+	if f.onProbe != nil {
+		f.onProbe()
+	}
 	return watcher.ProbeResult{Status: f.status, Summary: string(f.status)}, nil
 }
 
@@ -69,4 +75,25 @@ func (f *fakeRemediationPlugin) Execute(context.Context, watcher.RemediationRequ
 }
 func (f *fakeRemediationPlugin) PostVerify(context.Context, watcher.RemediationRequest) (watcher.RemediationStepResult, error) {
 	return watcher.RemediationStepResult{Passed: true, Status: watcher.StatusOK, Summary: "post ok"}, nil
+}
+
+type fakeResolveOnApproveStore struct {
+	hubstore.Store
+	resolveAt  time.Time
+	resolveErr error
+}
+
+func (f *fakeResolveOnApproveStore) TransitionIncidentAction(
+	ctx context.Context,
+	expectedStatus string,
+	a hubstore.IncidentAction,
+) (bool, error) {
+	claimed, err := f.Store.TransitionIncidentAction(ctx, expectedStatus, a)
+	if err != nil || !claimed {
+		return claimed, err
+	}
+	if expectedStatus == "pending_approval" && a.Status == "approved" {
+		_, f.resolveErr = f.ResolveIncident(ctx, a.IncidentID, "watcher-standalone", "check recovered", f.resolveAt)
+	}
+	return claimed, nil
 }

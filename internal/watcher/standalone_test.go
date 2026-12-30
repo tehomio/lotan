@@ -220,3 +220,203 @@ func TestDecideLocalActionRejectsNonActiveIncidents(t *testing.T) {
 		})
 	}
 }
+
+func TestStandaloneApprovedActionNotExecutedAfterMidCycleRecoveryOrSuppression(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("approve mid-cycle then recover performs zero executions", func(t *testing.T) {
+		st, eng, probe, _, rem := newStandaloneApprovalFixture(t)
+
+		rep, err := eng.RunOnce(ctx)
+		if err != nil {
+			t.Fatalf("RunOnce failing: %v", err)
+		}
+		actID := rep.Checks[0].ActionID
+		incID := rep.Checks[0].IncidentID
+
+		// Next patrol sees StatusOK, but an operator approves --local db (engine=nil)
+		// while the check probe is in flight.
+		probe.status = watcher.StatusOK
+		var approveErr error
+		probe.onProbe = func() {
+			probe.onProbe = nil
+			var res watcher.LocalDecisionResult
+			res, approveErr = watcher.DecideLocalAction(ctx, st, nil, actID, true, "op", "approve mid-cycle", time.Date(2026, 6, 1, 12, 2, 0, 0, time.UTC))
+			if approveErr == nil && (res.Action.Status != "approved" || res.Incident.Status != "remediating") {
+				t.Errorf("mid-cycle approve = action=%q incident=%q, want approved/remediating", res.Action.Status, res.Incident.Status)
+			}
+		}
+
+		rep, err = eng.RunOnce(ctx)
+		if err != nil {
+			t.Fatalf("RunOnce recovering: %v", err)
+		}
+		if approveErr != nil {
+			t.Fatalf("mid-cycle DecideLocalAction: %v", approveErr)
+		}
+		if rep.Resolved != 1 {
+			t.Fatalf("expected Resolved=1, got %d", rep.Resolved)
+		}
+
+		// Follow-up patrol calls runApprovedActions; must perform 0 executions.
+		if _, err := eng.RunOnce(ctx); err != nil {
+			t.Fatalf("RunOnce follow-up: %v", err)
+		}
+		if rem.executed.Load() != 0 {
+			t.Fatalf("expected 0 remediation executions after mid-cycle recovery, got %d", rem.executed.Load())
+		}
+		act, err := st.GetIncidentAction(ctx, actID)
+		if err != nil {
+			t.Fatalf("GetIncidentAction: %v", err)
+		}
+		if act.Status != "suppressed" || act.CompletedAt == nil {
+			t.Fatalf("expected approved action suppressed with completed_at, got status=%q completed_at=%v", act.Status, act.CompletedAt)
+		}
+		inc, err := st.GetIncident(ctx, incID)
+		if err != nil {
+			t.Fatalf("GetIncident: %v", err)
+		}
+		if inc.Status != "resolved" || inc.ApprovalID != "" {
+			t.Fatalf("expected resolved incident with cleared approval_id, got status=%q approval_id=%q", inc.Status, inc.ApprovalID)
+		}
+	})
+
+	t.Run("approve mid-cycle then silence suppresses approved action", func(t *testing.T) {
+		st, eng, probe, silence, rem := newStandaloneApprovalFixture(t)
+
+		rep, err := eng.RunOnce(ctx)
+		if err != nil {
+			t.Fatalf("RunOnce failing: %v", err)
+		}
+		actID := rep.Checks[0].ActionID
+		incID := rep.Checks[0].IncidentID
+
+		silence.silenced = true
+		silence.reason = "maintenance window"
+		var approveErr error
+		probe.onProbe = func() {
+			probe.onProbe = nil
+			_, approveErr = watcher.DecideLocalAction(ctx, st, nil, actID, true, "op", "approve mid-cycle", time.Date(2026, 6, 1, 12, 2, 0, 0, time.UTC))
+		}
+
+		if _, err := eng.RunOnce(ctx); err != nil {
+			t.Fatalf("RunOnce suppressed: %v", err)
+		}
+		if approveErr != nil {
+			t.Fatalf("mid-cycle DecideLocalAction: %v", approveErr)
+		}
+		if _, err := eng.RunOnce(ctx); err != nil {
+			t.Fatalf("RunOnce follow-up: %v", err)
+		}
+		if rem.executed.Load() != 0 {
+			t.Fatalf("expected 0 remediation executions after suppression, got %d", rem.executed.Load())
+		}
+		act, err := st.GetIncidentAction(ctx, actID)
+		if err != nil {
+			t.Fatalf("GetIncidentAction: %v", err)
+		}
+		if act.Status != "suppressed" || act.CompletedAt == nil {
+			t.Fatalf("expected approved action suppressed, got status=%q completed_at=%v", act.Status, act.CompletedAt)
+		}
+		inc, err := st.GetIncident(ctx, incID)
+		if err != nil {
+			t.Fatalf("GetIncident: %v", err)
+		}
+		if inc.Status != "open" || inc.ApprovalID != "" {
+			t.Fatalf("expected open incident with cleared approval_id, got status=%q approval_id=%q", inc.Status, inc.ApprovalID)
+		}
+	})
+}
+
+func TestStandaloneRunApprovedActionsRefusesInactiveIncident(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	st, eng, _, _, _ := newStandaloneApprovalFixture(t)
+
+	rep, err := eng.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("RunOnce failing: %v", err)
+	}
+	actID := rep.Checks[0].ActionID
+	incID := rep.Checks[0].IncidentID
+
+	// Approve without executing (simulates --local db without --config).
+	if _, err := watcher.DecideLocalAction(ctx, st, nil, actID, true, "op", "approve", now); err != nil {
+		t.Fatalf("DecideLocalAction: %v", err)
+	}
+	// Resolve the incident out-of-band while the action is still 'approved'.
+	if _, err := st.ResolveIncident(ctx, incID, "op", "resolved manually", now.Add(time.Minute)); err != nil {
+		t.Fatalf("ResolveIncident: %v", err)
+	}
+
+	// Even with the playbook disabled, runApprovedActions must suppress the stale approved action.
+	disabledEng, err := watcher.NewStandaloneEngine(watcher.StandaloneEngineOptions{
+		Store: st,
+		Reg:   watcher.NewRegistry(),
+		Config: watcher.StandaloneConfig{
+			HubRepoID: "standalone",
+			Remediations: map[string]watcher.StandaloneRemediationConfig{
+				"restart_api": {Enabled: false, Plugin: "fake-rem", Action: "restart", RequireApproval: true},
+			},
+		},
+		Now: func() time.Time { return now.Add(2 * time.Minute) },
+	})
+	if err != nil {
+		t.Fatalf("NewStandaloneEngine(disabled): %v", err)
+	}
+	if _, err := disabledEng.RunOnce(ctx); err != nil {
+		t.Fatalf("disabledEng.RunOnce: %v", err)
+	}
+
+	act, err := st.GetIncidentAction(ctx, actID)
+	if err != nil {
+		t.Fatalf("GetIncidentAction: %v", err)
+	}
+	if act.Status != "suppressed" || act.CompletedAt == nil {
+		t.Fatalf("expected stale approved action suppressed even with disabled playbook, got status=%q completed_at=%v", act.Status, act.CompletedAt)
+	}
+}
+
+func TestDecideLocalActionApproveDuringResolveKeepsIncidentResolved(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	st, eng, _, _, rem := newStandaloneApprovalFixture(t)
+	rep, err := eng.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	actID := rep.Checks[0].ActionID
+	incID := rep.Checks[0].IncidentID
+
+	wrapped := &fakeResolveOnApproveStore{
+		Store:     st,
+		resolveAt: now.Add(time.Minute),
+	}
+	if _, err := watcher.DecideLocalAction(ctx, wrapped, eng, actID, true, "op", "approve", now.Add(time.Minute)); err == nil {
+		t.Fatal("DecideLocalAction(approve) unexpectedly succeeded when incident resolved mid-approval")
+	}
+	if wrapped.resolveErr != nil {
+		t.Fatalf("injected ResolveIncident failed: %v", wrapped.resolveErr)
+	}
+
+	inc, err := st.GetIncident(ctx, incID)
+	if err != nil {
+		t.Fatalf("GetIncident: %v", err)
+	}
+	if inc.Status != "resolved" {
+		t.Fatalf("incident status = %q, want resolved", inc.Status)
+	}
+
+	act, err := st.GetIncidentAction(ctx, actID)
+	if err != nil {
+		t.Fatalf("GetIncidentAction: %v", err)
+	}
+	if act.Status != "suppressed" || act.CompletedAt == nil {
+		t.Fatalf("action = status %q completed_at=%v, want suppressed with completed_at set", act.Status, act.CompletedAt)
+	}
+
+	if rem.executed.Load() != 0 {
+		t.Fatalf("expected 0 remediation executions on resolved incident, got %d", rem.executed.Load())
+	}
+}
