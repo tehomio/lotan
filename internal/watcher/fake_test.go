@@ -3,6 +3,7 @@ package watcher_test
 import (
 	"context"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -75,6 +76,33 @@ func (f *fakeRemediationPlugin) Execute(context.Context, watcher.RemediationRequ
 }
 func (f *fakeRemediationPlugin) PostVerify(context.Context, watcher.RemediationRequest) (watcher.RemediationStepResult, error) {
 	return watcher.RemediationStepResult{Passed: true, Status: watcher.StatusOK, Summary: "post ok"}, nil
+}
+
+type fakeNotifierPlugin struct {
+	name   string
+	mu     sync.Mutex
+	events []watcher.NotificationEvent
+}
+
+func (f *fakeNotifierPlugin) Name() string     { return f.name }
+func (f *fakeNotifierPlugin) RunnerOnly() bool { return false }
+func (f *fakeNotifierPlugin) Notify(_ context.Context, req watcher.NotifyRequest) (watcher.NotifyResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, req.Event)
+	return watcher.NotifyResult{Delivered: true, StatusCode: 200, Summary: "ok"}, nil
+}
+
+func (f *fakeNotifierPlugin) countKind(kind string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, ev := range f.events {
+		if ev.EventKind == kind {
+			n++
+		}
+	}
+	return n
 }
 
 type fakeResolveOnApproveStore struct {
