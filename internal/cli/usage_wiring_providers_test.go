@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -491,6 +492,113 @@ func TestWiringGoogleAIUltraProviderFollowsAgy(t *testing.T) {
 			}
 			if a.Cap != tc.wantAnthropic || g.Cap != tc.wantGemini {
 				t.Fatalf("caps anthropic %d google-ai-ultra %d, want %d/%d", a.Cap, g.Cap, tc.wantAnthropic, tc.wantGemini)
+			}
+		})
+	}
+}
+
+// writeAgyUsageCLI installs a fake agy whose usage reports gemini and 3p
+// windows at the given used percentages, all resetting at the given instants.
+func writeAgyUsageCLI(t *testing.T, geminiUsed, claudeUsed float64, geminiReset, claudeReset time.Time) {
+	t.Helper()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	b := func(id string, used float64, reset time.Time) string {
+		return fmt.Sprintf(`{"id":"%s","remaining_fraction":%.2f,"reset_time":"%s"}`, id, 1-used/100, reset.UTC().Format(time.RFC3339))
+	}
+	cli := "#!/bin/sh\nprintf '%s\\n' '{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"buckets\":[" +
+		b("gemini-5h", geminiUsed, geminiReset) + "," + b("gemini-weekly", geminiUsed, geminiReset) + "," +
+		b("3p-5h", claudeUsed, claudeReset) + "," + b("3p-weekly", claudeUsed, claudeReset) + "]}]}}}'\n"
+	if err := os.WriteFile(filepath.Join(bin, config.WorkerHarnessAgy), []byte(cli), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
+func TestWiringAgyFamiliesThrottleIndependently(t *testing.T) {
+	gemReset, claudeReset := time.Now().Add(3*time.Hour).Truncate(time.Second), time.Now().Add(time.Hour).Truncate(time.Second)
+	for _, tc := range []struct {
+		name                      string
+		gemUsed, claudeUsed       float64
+		haltedGemini, haltedClde  bool
+		wantGemCap, wantClaudeCap int
+	}{
+		{"3p-5h at 96% halts agy-claude only", 30, 96, false, true, 4, 0},
+		{"gemini at 96% halts agy-gemini only", 96, 30, true, false, 0, 4},
+		{"both families halted halts the fleet", 96, 96, true, true, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			usageHome(t)
+			writeAgyUsageCLI(t, tc.gemUsed, tc.claudeUsed, gemReset, claudeReset)
+			cfg := wiringConfig(t, 900)
+			cfg.Worker.Harnesses = []string{config.WorkerHarnessAgy}
+			cfg.Usage.AuthKeys = []string{events.ProviderAgyGemini, events.ProviderAgyClaude}
+			cfg.Usage.ProviderWeights = map[string]int{events.ProviderAgyGemini: 1, events.ProviderAgyClaude: 1}
+			agy := conductor.NewAgyUsage(cfg, nil)
+			if !agy.Probe(t.Context()) {
+				t.Fatal("fake agy probe was not readable")
+			}
+			dec, err := buildUsageWiring(cfg, agy, nil).controller.Advance(4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g, c := dec.Providers[0], dec.Providers[1]
+			if g.Provider != events.ProviderAgyGemini || c.Provider != events.ProviderAgyClaude || !g.Discovered || !c.Discovered {
+				t.Fatalf("decision %+v", dec)
+			}
+			if g.Halted != tc.haltedGemini || c.Halted != tc.haltedClde || dec.Halted != (tc.haltedGemini && tc.haltedClde) {
+				t.Fatalf("halted gemini=%t claude=%t fleet=%t, want %t/%t", g.Halted, c.Halted, dec.Halted, tc.haltedGemini, tc.haltedClde)
+			}
+			if g.Cap != tc.wantGemCap || c.Cap != tc.wantClaudeCap {
+				t.Fatalf("caps gemini=%d claude=%d, want %d/%d", g.Cap, c.Cap, tc.wantGemCap, tc.wantClaudeCap)
+			}
+			// A halted family forces its own panes off (force cap 0) and the
+			// other family keeps its own; a halted family resumes at its own reset.
+			for _, p := range []throttle.ProviderDecision{g, c} {
+				halted := p.Halted
+				if halted != (p.ForceCap != nil && *p.ForceCap == 0) {
+					t.Fatalf("%s: halted=%t force cap=%v", p.Provider, halted, p.ForceCap)
+				}
+			}
+			if tc.haltedClde && !c.ResetAt.Equal(claudeReset) || tc.haltedGemini && !g.ResetAt.Equal(gemReset) {
+				t.Fatalf("resets gemini=%v claude=%v, want %v/%v", g.ResetAt, c.ResetAt, gemReset, claudeReset)
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
+func TestProbeAgyOnceObservesWhenAgyHarnessListedOrCacheEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		mode      string
+		harnesses []string
+		publish   bool
+		want      bool
+	}{
+		{"agy listed", config.UsageModeSubscription, []string{config.WorkerHarnessAgy}, false, true},
+		{"agy listed beside pi", config.UsageModeSubscription, []string{config.WorkerHarnessPi, config.WorkerHarnessAgy}, false, true},
+		{"mixed cache only", config.UsageModeSubscription, []string{config.WorkerHarnessPi}, true, true},
+		{"neither", config.UsageModeSubscription, []string{config.WorkerHarnessPi}, false, false},
+		{"api mode", config.UsageModeAPI, []string{config.WorkerHarnessAgy}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			usageHome(t)
+			soon := time.Now().Add(time.Hour)
+			writeAgyUsageCLI(t, 10, 10, soon, soon)
+			cfg := config.DefaultConfig(t.TempDir())
+			cfg.Usage.Mode = tc.mode
+			cfg.Worker.Harness, cfg.Worker.Harnesses = tc.harnesses[0], tc.harnesses
+			cfg.Antigravity.PublishMixedCache = tc.publish
+			agy := probeAgyOnce(cfg)
+			if !tc.want {
+				if agy != nil {
+					t.Fatal("probeAgyOnce returned agy usage, want nil")
+				}
+				return
+			}
+			if agy == nil || !agy.ObservedFamily("gemini") || !agy.ObservedFamily("claude") {
+				t.Fatalf("probeAgyOnce = %+v, want agy usage that observed both families", agy)
 			}
 		})
 	}

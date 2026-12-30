@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tehomio/lotan/internal/audit"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
@@ -173,6 +174,16 @@ func (s *Scheduler) spawn(
 	s.Live.SetCandidates(fleet.Selects, len(sel.Candidates))
 
 	if pressureHold != "" {
+		reason := holdReasonClass(pressureHold)
+		s.recordThrottleAdmission("", "", "deny", reason)
+		s.auditFleet(audit.Event{
+			Category: audit.CategoryThrottle,
+			Action:   "throttle.admit",
+			Outcome:  audit.OutcomeDenied,
+			Reason:   reason,
+			Detail:   pressureHold,
+			Fields:   map[string]any{"candidates": len(sel.Candidates)},
+		})
 		s.holdEveryCandidate(sel.Candidates, free, pressureHold, report)
 		return nil
 	}
@@ -185,6 +196,15 @@ func (s *Scheduler) spawn(
 			break
 		}
 		if hold := s.guardrailBlock(candidate); hold != "" {
+			s.recordThrottleAdmission("", "", "deny", "guardrail")
+			s.auditFleet(audit.Event{
+				Category: audit.CategoryThrottle,
+				Action:   "throttle.admit",
+				Outcome:  audit.OutcomeDenied,
+				BeadID:   candidate.BeadID,
+				Reason:   "guardrail",
+				Detail:   hold,
+			})
 			report.Rejections = append(report.Rejections, map[string]string{"bead": candidate.BeadID, "reason": hold})
 			continue
 		}
@@ -605,8 +625,18 @@ func (s *Scheduler) launchClaimed(
 		// sibling has spare cap: hand the bead back (not parked) for a later
 		// tick rather than push a provider past its cap.
 		s.noteProviderDrift(runID, &deferral.drift, report)
+		s.recordThrottleAdmission("", "", "defer", "deferred")
+		s.auditFleet(audit.Event{
+			Category: audit.CategoryThrottle,
+			Action:   "throttle.admit",
+			Outcome:  audit.OutcomeDenied,
+			RunID:    runID,
+			BeadID:   candidate.BeadID,
+			Reason:   "deferred",
+			Detail:   err.Error(),
+		})
 		report.Add(SpawnDeferredKind, runID, err.Error())
-		return false, s.release(runID, err.Error(), report)
+		return false, s.releaseWithReason(runID, releaseReasonDeferred, err.Error(), report)
 	}
 	if err == nil {
 		s.noteProviderDrift(runID, pm.drift, report)
@@ -624,6 +654,19 @@ func (s *Scheduler) launchClaimed(
 		}
 	}
 	if err != nil {
+		harnessName := s.effectiveHarness("")
+		s.recordFleetOp("spawn", harnessName, pm.Provider, "failed", "spawn_failed")
+		s.auditFleet(audit.Event{
+			Category: audit.CategoryFleet,
+			Action:   "fleet.spawn",
+			Outcome:  audit.OutcomeFailed,
+			RunID:    runID,
+			BeadID:   candidate.BeadID,
+			Harness:  harnessName,
+			Provider: pm.Provider,
+			Reason:   "spawn_failed",
+			Detail:   err.Error(),
+		})
 		// See spawnPane/WorkerArgv's own doc comments: a plain (non-
 		// errs-family) error here — an argv-template failure, or a
 		// placement failure such as ensureGroup's unrecordable
@@ -655,6 +698,7 @@ func (s *Scheduler) launchClaimed(
 		"spawn_env": spawnToken != "",
 	}
 	pm.journalAttachmentInto(spawned, true)
+	pm.journalHarnessInto(spawned, s.Config.Worker)
 	budget.journalInto(spawned)
 	budget.journalTierInto(spawned)
 	journalProvenanceInto(spawned, cwd)
@@ -666,6 +710,24 @@ func (s *Scheduler) launchClaimed(
 		branchNote = "the main checkout"
 	}
 	report.Add(SpawnedKind, runID, fmt.Sprintf("pane %s on branch %s", paneID, branchNote))
+	harnessName := s.effectiveHarness("")
+	if h, ok := spawned[events.WorkerHarnessKey].(string); ok && h != "" {
+		harnessName = h
+	}
+	s.recordFleetOp("spawn", harnessName, pm.Provider, "ok", "")
+	s.auditFleet(audit.Event{
+		Category: audit.CategoryFleet,
+		Action:   "fleet.spawn",
+		Outcome:  audit.OutcomeOK,
+		RunID:    runID,
+		BeadID:   candidate.BeadID,
+		Harness:  harnessName,
+		Provider: pm.Provider,
+		Fields: map[string]any{
+			"pane_id":  paneID,
+			"workflow": candidate.Workflow,
+		},
+	})
 	return true, nil
 }
 
@@ -741,11 +803,16 @@ func (s *Scheduler) releaseThenFail(runID, reason string, cause error, report *T
 // release journals the run's release, finishes its session and releases
 // its bead.
 func (s *Scheduler) release(runID, reason string, report *TickReport) error {
+	return s.releaseWithReason(runID, releaseReasonSpawnFailed, reason, report)
+}
+
+func (s *Scheduler) releaseWithReason(runID, reasonClass, reason string, report *TickReport) error {
 	if _, err := s.Store.Record(runID, events.RunReleased,
 		map[string]any{"reason": reason}, events.ActorScheduler,
 	); err != nil {
 		return err
 	}
+	s.recordFleetRelease(runID, runID, "", "", reasonClass, reason)
 	s.finishSession(runID, sessiontrace.OutcomeReleased, telemetry.ReleaseSpawnFailed, report)
 	// Defensive: a release failure here must not stop the tick, so it is
 	// reported rather than propagated.

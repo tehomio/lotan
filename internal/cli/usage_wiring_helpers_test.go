@@ -64,6 +64,9 @@ func TestMain(m *testing.M) {
 	if code, ok := runAsCLIChild(); ok {
 		os.Exit(code)
 	}
+	if code, ok := runAsFakeWorkerACPChild(); ok {
+		os.Exit(code)
+	}
 	usageWiringFor = func(config.Config, *conductor.AgyUsage, func(string)) *usageWiring { return nil }
 	// No test reaches a real hub or launches shachar-server unless it asks to.
 	hubClientFor = func(config.Config, *scheduler.HubWorker, *fleetFollow, func(string)) func() { return func() {} }

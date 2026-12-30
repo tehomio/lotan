@@ -215,6 +215,10 @@ func readRespawnFacts(records []events.Event, attachIdx, episodeIdx int, facts *
 		case by == spawnBudgetBy && i > episodeIdx:
 			facts.schedulerRespawned = true
 			facts.respawnAt, facts.respawnAtOK = events.ParseTS(rec.TS)
+		case by == workerWatchdogBy:
+			// The worker-health watchdog keeps its own replacement tally
+			// (workerhealth.go); its respawn is neither this backstop's nor
+			// the pane re-spawning itself.
 		case by != spawnBudgetBy && i > attachIdx:
 			facts.paneRespawned = true
 		}

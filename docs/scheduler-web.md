@@ -117,7 +117,7 @@ token_file = "/etc/lotan/vault-token"    # required; re-read on every call
 namespace = ""               # also: ca_cert, ca_path, timeout
 renew_interval = "10m"       # 1m..24h; renews the server's own token
 worker_policy = "lotan-worker"           # per-lease worker token policy (default for every repo)
-lease_token_ttl = "7m"       # default: --lease-ttl + 2m
+lease_token_ttl = "7m"       # default: --lease-ttl + 2m; active leases refresh automatically before expiry
 probe_policy = "lotan-vault-probe"       # optional ephemeral child token policy for probes (fail-closed)
 seed_policy = "lotan-vault-seed"         # optional ephemeral child token policy for seeding (fail-closed)
 probe_ttl = "60s"            # optional; 5s..10m, default 60s
@@ -810,7 +810,7 @@ worker_tags = ["gpu"]           # optional; matched by worker-tag:<tag> bead lab
 # lease_renew_interval = "1m"   # optional; defaults to the hub's announced period
 ```
 
-The worker registers its capabilities (`[worker] harness`, the `[usage]
+The worker registers its capabilities (every `[worker] harnesses` entry, the `[usage]
 auth_keys` providers, OS, architecture, `worker_tags`, `max_slots` =
 `[zellij] max_panes`) and its tracker (Dolt host, port and database, the
 `.beads/config.yaml` `issue-prefix`, the `origin` remote URL and the
@@ -852,7 +852,11 @@ A lease the hub brokered a Vault token for (`DispatchLease.vault_token`) hands
 its run that access without the token touching argv, the journal or a report:
 the worker writes the token to a unique `<run dir>/vault-token-*` file per lease (mode 0600), and the
 pane's wrapper exports `VAULT_TOKEN_FILE` (that path), `VAULT_ADDR` and
-`VAULT_NAMESPACE` to the agent only, dropping any inherited `VAULT_TOKEN`. The
+`VAULT_NAMESPACE` to the agent only, dropping any inherited `VAULT_TOKEN`. While
+the lease stays active, the hub automatically mints a fresh non-renewable token
+before expiry during `LeaseRenew` (`LeaseRenewed.vault_token`), the worker
+atomically rewrites `<run dir>/vault-token-*` in place, and every minted
+accessor is revoked when the lease ends. The
 file is removed when the agent exits, when the lease ends or is aborted, and
 when the start fails, and any leftover is swept before the run is archived; a revived pane is not given one. A lease without a token
 changes nothing.
@@ -1939,8 +1943,12 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   the lowercase hex SHA-256 of that pane's screen and whether the run has a
   pending question. The client hashes each screen (read through its
   multiplexer, at most 2s per pane) and drops the text, so raw screen text never
-  reaches the hub. A run with no pane, or an empty, unreadable or headless
-  screen, has an empty `sha256`. Over gRPC an unknown client is `NOT_FOUND`,
+  reaches the hub. A lost run, or one with no pane, has an empty `sha256`.
+  Otherwise a run whose `<RunDir>/worker-heartbeat.json` is an ACP worker
+  heartbeat for the run's spawn token reports the SHA-256 of its
+  `state_digest` instead, without a screen read (so a headless ACP worker,
+  whose pane has no screen, still reports progress). Otherwise an empty,
+  unreadable or headless screen has an empty `sha256`. Over gRPC an unknown client is `NOT_FOUND`,
   an offline one `UNAVAILABLE`, a silent one `DEADLINE_EXCEEDED` and a loop
   that predates the request `UNIMPLEMENTED` (HTTP 501).
 - **Managed supervisors** (`SupervisorConnect`): a managed supervisor runtime

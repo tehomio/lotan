@@ -50,6 +50,8 @@ type supervisorTarget struct {
 	RepoRoot string
 	// RepoKey is the layout repository key; "" when unknown.
 	RepoKey string
+	// RepoName is the human-readable repository name (e.g. "owner/repo"); "" when unknown.
+	RepoName string
 	// ClientID is the Hub client id; "" when the repository has no live Hub
 	// client, so actions on it go through the local loop.
 	ClientID string
@@ -325,7 +327,7 @@ func (r *supervisorTargetResolver) Resolve(ctx context.Context) ([]supervisorTar
 			continue
 		}
 		targets = append(targets, supervisorTarget{
-			RepoRoot: c.GetRepoRoot(), RepoKey: c.GetRepoKey(), ClientID: c.GetClientId(), Host: c.GetHost(),
+			RepoRoot: c.GetRepoRoot(), RepoKey: c.GetRepoKey(), RepoName: clientRepoName(c), ClientID: c.GetClientId(), Host: c.GetHost(),
 			Config: config.Config{Supervisor: global},
 		})
 	}
@@ -414,20 +416,27 @@ func (r *supervisorTargetResolver) join(t *supervisorTarget, clients []*hubpb.Cl
 		return
 	}
 	own := hubserver.ClientID(r.machine(), t.Host, t.RepoKey, t.Config.StateDir)
-	var fallback string
+	var fallback, fallbackRepoName string
 	for _, c := range clients {
 		if c.GetStatus() != hubpb.ClientStatus_CLIENT_STATUS_LIVE {
 			continue
 		}
 		if c.GetClientId() == own {
 			t.ClientID = own
+			t.RepoName = clientRepoName(c)
 			return
 		}
 		if fallback == "" && c.GetHost() == t.Host && c.GetRepoKey() == t.RepoKey {
 			fallback = c.GetClientId()
+			fallbackRepoName = clientRepoName(c)
 		}
 	}
 	t.ClientID = fallback
+	t.RepoName = fallbackRepoName
+}
+
+func clientRepoName(c *hubpb.ClientInfo) string {
+	return cmp.Or(strings.TrimSpace(c.GetRepoName()), strings.TrimSpace(c.GetHubRepoId()))
 }
 
 // localActionsFor is what compositeRelay runs for a repository without a Hub

@@ -109,8 +109,9 @@ the point of use in [`.agents/scheduler.toml`](../.agents/scheduler.toml);
 Build and Research only launch Pi. Set `[worker] command` and
 `research_command` in the home-local config (`lotan config --paths`);
 replace any old `agy` command or `TEVEL_SCHEDULER_WORKER_CMD` override and
-remove `harness = "agy"` (ignored with a warning). Both arrays start with
-`pi` on a trusted `PATH` or a literal absolute path ending in `/pi`, followed
+keep `[worker] harness` at `pi` (other harnesses are covered in
+[Multi-harness workers](scheduler-enterprise.md#multi-harness-workers)). Both
+arrays start with `pi` on a trusted `PATH` or a literal absolute path ending in `/pi`, followed
 by Pi flags and the workflow prompt. New claims require a valid Build command;
 Research claims also require a valid Research command. Revives check the run's
 own command. Existing panes are not replaced.

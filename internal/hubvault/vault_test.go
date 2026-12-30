@@ -2,7 +2,9 @@ package hubvault
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -257,5 +259,144 @@ func TestSweepOrphanedAccessorsRevokesOnlyEndedLeasesAndRetriesFailures(t *testi
 	}
 	if n, err := SweepOrphanedAccessors(ctx, st, c, t0); n != 1 || err != nil {
 		t.Fatalf("retry sweep = %d, %v; want 1", n, err)
+	}
+}
+
+func TestRevokeLeaseRevokesAllRotatedAccessorsAndHandlesPartialFailure(t *testing.T) {
+	ctx := context.Background()
+	v := newFakeVault(t)
+	st := storeWithLeases(t, "L1")
+	c := newClient(t, v)
+
+	var accessors []string
+	for i := range 3 {
+		tok, err := c.MintLeaseToken(ctx, MintRequest{Policy: "worker"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		accessors = append(accessors, tok.Accessor)
+		minted := t0.Add(time.Duration(i) * time.Minute)
+		if err := st.PutVaultLease(ctx, hubstore.VaultLease{
+			LeaseID: "L1", TokenAccessor: tok.Accessor, PolicyName: "worker", MintedAt: minted, ExpiresAt: minted.Add(time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Simulate Vault failing only on the middle accessor (acc-2).
+	v.mu.Lock()
+	v.rawHandlers["/v1/auth/token/revoke-accessor"] = func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		acc, _ := body["accessor"].(string)
+		if acc == accessors[1] {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"errors":["transient failure"]}`))
+			return
+		}
+		v.revoked[acc] = true
+		w.WriteHeader(http.StatusNoContent)
+	}
+	v.mu.Unlock()
+
+	if err := RevokeLease(ctx, st, c, "L1", t0); err == nil {
+		t.Fatal("RevokeLease with partial failure succeeded, want error")
+	}
+	if !v.isRevoked(accessors[0]) || v.isRevoked(accessors[1]) || !v.isRevoked(accessors[2]) {
+		t.Fatalf("revoked = %v, want %s and %s only", v.revoked, accessors[0], accessors[2])
+	}
+	rows, err := st.ListVaultLeases(ctx, "L1")
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("ListVaultLeases = %+v, %v", rows, err)
+	}
+	if rows[0].RevokedAt == nil || !rows[0].RevokedAt.Equal(t0) ||
+		rows[1].RevokedAt != nil ||
+		rows[2].RevokedAt == nil || !rows[2].RevokedAt.Equal(t0) {
+		t.Fatalf("rows after partial revoke = %+v, want only acc-2 unrevoked", rows)
+	}
+
+	// Clear the injected failure and retry: only acc-2 should be revoked and stamped.
+	v.mu.Lock()
+	delete(v.rawHandlers, "/v1/auth/token/revoke-accessor")
+	v.mu.Unlock()
+
+	tRetry := t0.Add(5 * time.Minute)
+	if err := RevokeLease(ctx, st, c, "L1", tRetry); err != nil {
+		t.Fatalf("retry RevokeLease: %v", err)
+	}
+	if !v.isRevoked(accessors[1]) {
+		t.Fatalf("retry did not revoke %s", accessors[1])
+	}
+	rows, err = st.ListVaultLeases(ctx, "L1")
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("ListVaultLeases after retry = %+v, %v", rows, err)
+	}
+	if rows[0].RevokedAt == nil || !rows[0].RevokedAt.Equal(t0) ||
+		rows[1].RevokedAt == nil || !rows[1].RevokedAt.Equal(tRetry) ||
+		rows[2].RevokedAt == nil || !rows[2].RevokedAt.Equal(t0) {
+		t.Fatalf("rows after retry = %+v", rows)
+	}
+	// A third call is a clean no-op.
+	if err := RevokeLease(ctx, st, c, "L1", tRetry.Add(time.Hour)); err != nil {
+		t.Fatalf("idempotent RevokeLease: %v", err)
+	}
+}
+
+func TestSweepOrphanedAccessorsRevokesAllRotatedAccessorsOnTerminalLeases(t *testing.T) {
+	ctx := context.Background()
+	v := newFakeVault(t)
+	st := storeWithLeases(t, "L1", "L2")
+	c := newClient(t, v)
+
+	for _, id := range []string{"L1", "L2"} {
+		for i := range 2 {
+			tok, err := c.MintLeaseToken(ctx, MintRequest{Policy: "worker"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			minted := t0.Add(time.Duration(i) * time.Minute)
+			if err := st.PutVaultLease(ctx, hubstore.VaultLease{
+				LeaseID: id, TokenAccessor: tok.Accessor, PolicyName: "worker", MintedAt: minted, ExpiresAt: minted.Add(time.Hour),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	end(t, st, "L1")
+
+	// Fail only L1's first accessor (acc-1); acc-2 should still be swept and stamped.
+	v.mu.Lock()
+	v.rawHandlers["/v1/auth/token/revoke-accessor"] = func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		acc, _ := body["accessor"].(string)
+		if acc == "acc-1" {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"errors":["transient failure"]}`))
+			return
+		}
+		v.revoked[acc] = true
+		w.WriteHeader(http.StatusNoContent)
+	}
+	v.mu.Unlock()
+
+	n, err := SweepOrphanedAccessors(ctx, st, c, t0)
+	if err == nil || n != 1 {
+		t.Fatalf("partial sweep = %d, %v; want 1 revoked and error", n, err)
+	}
+	if v.isRevoked("acc-1") || !v.isRevoked("acc-2") || v.isRevoked("acc-3") || v.isRevoked("acc-4") {
+		t.Fatalf("revoked after partial sweep = %v, want acc-2 only", v.revoked)
+	}
+
+	v.mu.Lock()
+	delete(v.rawHandlers, "/v1/auth/token/revoke-accessor")
+	v.mu.Unlock()
+
+	n, err = SweepOrphanedAccessors(ctx, st, c, t0.Add(time.Minute))
+	if err != nil || n != 1 {
+		t.Fatalf("retry sweep = %d, %v; want 1 revoked and nil error", n, err)
+	}
+	if !v.isRevoked("acc-1") || !v.isRevoked("acc-2") || v.isRevoked("acc-3") || v.isRevoked("acc-4") {
+		t.Fatalf("revoked after retry sweep = %v, want acc-1 and acc-2 only (L2 is live)", v.revoked)
 	}
 }

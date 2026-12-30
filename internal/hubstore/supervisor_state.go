@@ -21,8 +21,8 @@ var (
 	ErrApprovalNotPending = errors.New("hubstore: approval is not pending (already decided)")
 	// ErrVaultLeaseNotFound is returned when no hub_vault_leases row matches.
 	ErrVaultLeaseNotFound = errors.New("hubstore: vault lease not found")
-	// ErrVaultLeaseExists is returned by PutVaultLease when the lease already
-	// has a recorded accessor; replacing it would orphan an unrevoked token.
+	// ErrVaultLeaseExists is returned by PutVaultLease when the
+	// (lease_id, token_accessor) pair is already recorded.
 	ErrVaultLeaseExists = errors.New("hubstore: vault lease already recorded")
 )
 
@@ -368,17 +368,29 @@ type SupervisorStateStore interface {
 	// ResetCounter sets the counter back to zero.
 	ResetCounter(ctx context.Context, scopeKey string, now time.Time) error
 
-	// PutVaultLease records the accessor minted for a lease. ErrLeaseNotFound
-	// when the lease does not exist; ErrVaultLeaseExists on a second put.
+	// PutVaultLease records an accessor minted for a lease. Multiple distinct
+	// token_accessor rows are permitted per lease_id (for rotated tokens);
+	// ErrLeaseNotFound when the lease does not exist; ErrVaultLeaseExists on a
+	// duplicate (lease_id, token_accessor).
 	PutVaultLease(ctx context.Context, v VaultLease) error
-	GetVaultLease(ctx context.Context, leaseID string) (VaultLease, error) // ErrVaultLeaseNotFound
-	// MarkVaultLeaseRevoked stamps revoked_at once; re-marking is a no-op that
-	// keeps the first timestamp. ErrVaultLeaseNotFound when none is recorded.
+	// GetVaultLease returns the newest vault lease row for leaseID
+	// (minted_at DESC, token_accessor DESC), or ErrVaultLeaseNotFound.
+	GetVaultLease(ctx context.Context, leaseID string) (VaultLease, error)
+	// ListVaultLeases returns every vault lease row recorded for leaseID,
+	// ordered by (minted_at, token_accessor).
+	ListVaultLeases(ctx context.Context, leaseID string) ([]VaultLease, error)
+	// MarkVaultLeaseAccessorRevoked stamps revoked_at once for the exact
+	// (lease_id, token_accessor) row; re-marking is a no-op that keeps the
+	// first timestamp. ErrVaultLeaseNotFound when the row is absent.
+	MarkVaultLeaseAccessorRevoked(ctx context.Context, leaseID, tokenAccessor string, now time.Time) error
+	// MarkVaultLeaseRevoked stamps revoked_at on all unrevoked rows for
+	// leaseID; re-marking is a no-op that keeps existing timestamps.
+	// ErrVaultLeaseNotFound when none is recorded.
 	MarkVaultLeaseRevoked(ctx context.Context, leaseID string, now time.Time) error
 	// ListUnrevokedTerminalVaultLeases returns vault leases whose hub_leases
 	// row is terminal (released, expired or aborted) but whose accessor has
 	// not been revoked: the sweep set for orphaned Vault tokens. Ordered by
-	// minted_at then lease_id.
+	// minted_at, lease_id, token_accessor.
 	ListUnrevokedTerminalVaultLeases(ctx context.Context) ([]VaultLease, error)
 
 	// GetFlowState returns the flow state row for (flowName, stateKey), or ErrNotFound.
@@ -1111,11 +1123,50 @@ VALUES (?,?,?,?,?,NULL)`, v.LeaseID, v.TokenAccessor, v.PolicyName, formatTime(v
 }
 
 func (s *sqlStore) GetVaultLease(ctx context.Context, leaseID string) (VaultLease, error) {
-	v, err := scanVaultLease(s.queryRow(ctx, `SELECT `+vaultLeaseCols+` FROM hub_vault_leases v WHERE v.lease_id = ?`, leaseID))
+	v, err := scanVaultLease(s.queryRow(ctx, `SELECT `+vaultLeaseCols+` FROM hub_vault_leases v
+WHERE v.lease_id = ?
+ORDER BY v.minted_at DESC, v.token_accessor DESC
+LIMIT 1`, leaseID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return VaultLease{}, ErrVaultLeaseNotFound
 	}
 	return v, err
+}
+
+func (s *sqlStore) ListVaultLeases(ctx context.Context, leaseID string) ([]VaultLease, error) {
+	rows, err := s.query(ctx, `SELECT `+vaultLeaseCols+` FROM hub_vault_leases v
+WHERE v.lease_id = ?
+ORDER BY v.minted_at, v.token_accessor`, leaseID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []VaultLease
+	for rows.Next() {
+		v, err := scanVaultLease(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqlStore) MarkVaultLeaseAccessorRevoked(ctx context.Context, leaseID, tokenAccessor string, now time.Time) error {
+	res, err := s.exec(ctx, `UPDATE hub_vault_leases SET revoked_at = ? WHERE lease_id = ? AND token_accessor = ? AND revoked_at IS NULL`,
+		formatTime(now), leaseID, tokenAccessor)
+	if err != nil {
+		return err
+	}
+	if affected(res) > 0 {
+		return nil
+	}
+	var one int
+	err = s.queryRow(ctx, `SELECT 1 FROM hub_vault_leases WHERE lease_id = ? AND token_accessor = ?`, leaseID, tokenAccessor).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrVaultLeaseNotFound
+	}
+	return err
 }
 
 func (s *sqlStore) MarkVaultLeaseRevoked(ctx context.Context, leaseID string, now time.Time) error {
@@ -1128,7 +1179,7 @@ func (s *sqlStore) MarkVaultLeaseRevoked(ctx context.Context, leaseID string, no
 		return nil
 	}
 	var one int
-	err = s.queryRow(ctx, `SELECT 1 FROM hub_vault_leases WHERE lease_id = ?`, leaseID).Scan(&one)
+	err = s.queryRow(ctx, `SELECT 1 FROM hub_vault_leases WHERE lease_id = ? LIMIT 1`, leaseID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrVaultLeaseNotFound
 	}
@@ -1139,7 +1190,7 @@ func (s *sqlStore) ListUnrevokedTerminalVaultLeases(ctx context.Context) ([]Vaul
 	rows, err := s.query(ctx, `SELECT `+vaultLeaseCols+` FROM hub_vault_leases v
 JOIN hub_leases l ON l.lease_id = v.lease_id
 WHERE v.revoked_at IS NULL AND l.state IN ('released', 'expired', 'aborted')
-ORDER BY v.minted_at, v.lease_id`)
+ORDER BY v.minted_at, v.lease_id, v.token_accessor`)
 	if err != nil {
 		return nil, err
 	}

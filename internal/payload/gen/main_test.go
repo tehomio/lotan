@@ -32,6 +32,13 @@ func scratchRepo(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
+	for _, b := range archive.HarnessBundles {
+		for _, name := range b.Required {
+			if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(b.Dir), name), []byte("bundle "+name), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	return root
 }
 
@@ -214,5 +221,49 @@ func TestGenerateExcludesPrivateCandidateEvidence(t *testing.T) {
 	}
 	if !bytes.Equal(before, after) {
 		t.Fatal("private evidence changed payload")
+	}
+}
+
+// Archive tests cover the bundle-completeness combinatorics in memory; this pins
+// the three wiring contracts of gen with one broken required bundle file.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Payload runtime-bundle completeness check and `lotan verify` harness-bundle finding
+func TestGenerateAndCheckRefuseAnIncompleteHarnessBundle(t *testing.T) {
+	b := archive.HarnessBundles[0]
+	name := b.Required[0]
+	want := b.Harness + " runtime bundle: " + b.Dir + "/" + name
+	repo := scratchRepo(t)
+	if err := os.Remove(filepath.Join(repo, filepath.FromSlash(b.Dir), name)); err != nil {
+		t.Fatal(err)
+	}
+
+	// generate refuses the incomplete tree, naming the bundle, and writes nothing.
+	fresh := filepath.Join(t.TempDir(), "payload.tar.gz")
+	if _, _, err := generate(repo, fresh); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("generate error = %v, want it to name %q", err, want)
+	}
+	if _, err := os.Stat(fresh); err == nil {
+		t.Fatal("artifact written for an incomplete bundle")
+	}
+
+	// check refuses the incomplete tree even when the archive on disk matches it.
+	entries, err := archive.Collect(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	incomplete, err := archive.Build(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "payload.tar.gz")
+	if err := os.WriteFile(out, incomplete, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(repo, out); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("check error = %v, want it to name %q", err, want)
+	}
+
+	// check refuses an incomplete archive against a complete tree.
+	if err := check(scratchRepo(t), out); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("check of an incomplete archive error = %v, want it to name %q", err, want)
 	}
 }

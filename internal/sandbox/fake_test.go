@@ -84,3 +84,38 @@ func fakeGitRepo(t *testing.T) (common, linked string) {
 	}
 	return common, linked
 }
+
+// fakeAgyHome creates a home directory populated with both allowlisted and
+// forbidden ~/.gemini entries plus ~/.pi entries.
+func fakeAgyHome(t *testing.T) string {
+	t.Helper()
+	home := fakeHome(t,
+		".gemini/antigravity-cli/antigravity-oauth-token-unified",
+		".gemini/antigravity-cli/installation_id",
+		".gemini/antigravity-cli/bin/helper",
+		".gemini/antigravity-cli/builtin/prompt.txt",
+		".gemini/antigravity-cli/conversations/c1.json",
+		".gemini/antigravity-cli/brain/b1.md",
+		".gemini/antigravity-cli/conversation_summaries.db",
+		".gemini/antigravity-cli/history.jsonl",
+		".gemini/antigravity-cli/mcp_oauth_tokens.json",
+		".gemini/antigravity-cli/daemon/agy.sock",
+		".gemini/antigravity-cli/persistent_terminals/t1",
+		".gemini/antigravity-cli/log/app.log",
+		".gemini/antigravity-cli/annotations/a1.json",
+		".gemini/config/plugins/lotan/skills/lotan-build/SKILL.md",
+		".gemini/config/config.json",
+		".gemini/config/skills.json",
+		".gemini/config/mcp_config.json",
+		".pi/agent/auth.json",
+		".pi/agent/sessions/s1.json",
+		".lotan/server.token",
+	)
+	if err := os.WriteFile(
+		filepath.Join(home, ".gemini/antigravity-cli/antigravity-oauth-token-unified"),
+		[]byte("super-secret-oauth-token"), 0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}

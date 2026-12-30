@@ -58,8 +58,8 @@ func (e *PartialPendingQuestionsError) Unwrap() error {
 // client the question is answered through. BeadID is the asking run's bead,
 // "" when unknown.
 type PendingQuestion struct {
-	RepoID, RepoRoot, ClientID, RunID, BeadID, QuestionID, Question, AskedBy string
-	Options                                                                  []string
+	RepoID, RepoName, RepoRoot, ClientID, RunID, BeadID, QuestionID, Question, AskedBy string
+	Options                                                                            []string
 	// AdminOnly marks a question that only an admin may answer; the supervisor
 	// cannot answer or relay it.
 	AdminOnly bool

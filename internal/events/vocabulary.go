@@ -99,7 +99,11 @@ const (
 
 	// RunRespawned: a persona spawn whose wall-clock budget expired was
 	// re-spawned once, by the pane or by the scheduler backstop. Data: run,
-	// step, persona, budget_seconds, elapsed_seconds, by (pane|scheduler).
+	// step, persona, budget_seconds, elapsed_seconds, by (pane|scheduler). The
+	// scheduler's worker-health watchdog also writes it, with by "watchdog",
+	// when it ends the pane of a crashed or unresponsive worker for revive to
+	// replace: run, by, state (crashed|unresponsive), reason, quiet_seconds,
+	// replacement (1-based count in the current episode), max_replacements.
 	RunRespawned = "run.respawned"
 
 	// RunSummary: one terminal summary of a Build run (lotan-build or
@@ -684,6 +688,16 @@ const (
 	RunClaimedLeaseIDKey      = "lease_id"
 	RunClaimedFencingTokenKey = "fencing_token"
 
+	// RunClaimedVaultTokenFileKey and RunClaimedVaultTokenExpiresAtKey are the
+	// additive, non-secret run.claimed data keys a hub-worker loop writes when
+	// a dispatched lease carries a brokered Vault token: the basename (never a
+	// path) of the staged vault-token-* file in the run directory, and its
+	// initial RFC 3339 UTC expiry. Raw token bytes are never written to the
+	// journal. Absent means no Vault token or a run started before these keys
+	// existed.
+	RunClaimedVaultTokenFileKey      = "vault_token_file"
+	RunClaimedVaultTokenExpiresAtKey = "vault_token_expires_at"
+
 	// RunClaimedClaimerPIDKey, RunClaimedClaimerTokenKey and
 	// RunClaimedClaimerStartKey are the additive run.claimed data keys naming
 	// the process that is starting the run: its pid, a random per-process-image
@@ -776,6 +790,11 @@ const (
 	// ProviderGoogleAIUltra is the native Pi provider whose throttle quota is
 	// the agy Gemini pool (gemini-5h and gemini-weekly).
 	ProviderGoogleAIUltra = "google-ai-ultra"
+	// ProviderAgyGemini and ProviderAgyClaude are the providers of the agy
+	// harness's two model families: the gemini and claude (3p) quota pools
+	// of agy-tiers.toml. They run only on the agy harness.
+	ProviderAgyGemini = "agy-gemini"
+	ProviderAgyClaude = "agy-claude"
 	// ProviderAntigravityGemini is the retired synthetic Build pane provider
 	// whose panes ran their Pi orchestrator on ProviderAnthropic's settings and
 	// delegated personas to Antigravity Gemini.
