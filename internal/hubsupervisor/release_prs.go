@@ -417,7 +417,9 @@ func (r *prRun) stillAllowed(ctx context.Context, pr supervisorforge.PRSummary, 
 		if r.plan.SingleGate {
 			liveBase, err := r.m.Forge.BranchHeadSHA(ctx, r.repo, pr.BaseRef)
 			if err != nil {
-				return "", false, err
+				cmp.Or(r.m.Log, slog.Default()).Warn("single-gate base verification unavailable before merge; falling back to release-pr-merge card",
+					"repo", r.repo.HubRepoID, "pr", pr.Number, "plan_id", r.plan.PlanID, "err", err)
+				return "single-gate base verification unavailable: " + scrubError(err), true, nil
 			}
 			if strings.TrimSpace(pr.BaseSHA) == "" ||
 				!strings.EqualFold(strings.TrimSpace(liveBase), strings.TrimSpace(pr.BaseSHA)) ||
@@ -871,6 +873,9 @@ func (r *prRun) revokeSingleGateOnBaseDrift(ctx context.Context, pr supervisorfo
 		return
 	}
 	approved := strings.TrimSpace(r.plan.SingleGateMainSHA)
+	if approved == "" {
+		return
+	}
 	tip := strings.TrimSpace(liveBase)
 	if tip == "" || strings.EqualFold(tip, approved) {
 		tip = strings.TrimSpace(pr.BaseSHA)
@@ -965,6 +970,29 @@ func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error 
 	}
 	next.LastError = ""
 
+	// Persist any single_gate revocation or live default-branch tip drift
+	// before r.attest can hold the PR, so drift observed on an unrebased
+	// Release PR is always durably revoked.
+	if r.plan != nil && strings.TrimSpace(r.plan.SingleGateRevokedReason) != "" &&
+		(role == releasetrain.PlanRoleRelease || strings.EqualFold(component, strings.TrimSpace(r.plan.Component))) {
+		r.revokeSingleGateIfNeeded(ctx)
+	}
+	var (
+		liveBase        string
+		liveBaseErr     error
+		liveBaseChecked bool
+	)
+	if r.plan != nil && role == releasetrain.PlanRoleRelease && class != releasetrain.ClassReleaseMajor && r.plan.SingleGate {
+		liveBase, liveBaseErr = r.m.Forge.BranchHeadSHA(ctx, r.repo, pr.BaseRef)
+		liveBaseChecked = true
+		if liveBaseErr == nil &&
+			(strings.TrimSpace(pr.BaseSHA) == "" ||
+				!strings.EqualFold(strings.TrimSpace(liveBase), strings.TrimSpace(pr.BaseSHA)) ||
+				!strings.EqualFold(strings.TrimSpace(pr.BaseSHA), strings.TrimSpace(r.plan.SingleGateMainSHA))) {
+			r.revokeSingleGateOnBaseDrift(ctx, pr, liveBase)
+		}
+	}
+
 	// Pre-release qualification: the exact head must be attested.
 	readiness, held, err := r.attest(ctx, pr, &next, component, class)
 	if held {
@@ -987,13 +1015,13 @@ func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error 
 	// authority, card or not; a major release still asks a person.
 	if role == releasetrain.PlanRoleRelease && class != releasetrain.ClassReleaseMajor {
 		if r.plan.SingleGate {
-			liveBase, err := r.m.Forge.BranchHeadSHA(ctx, r.repo, pr.BaseRef)
-			if err != nil {
-				if rateLimit(err) != nil {
-					return r.m.forgeError(err, r.now)
-				}
-				next.State, next.LastError = hubstore.ReleasePRHeld, "single-gate base verification unavailable: "+scrubError(err)
-				return err
+			if !liveBaseChecked {
+				liveBase, liveBaseErr = r.m.Forge.BranchHeadSHA(ctx, r.repo, pr.BaseRef)
+			}
+			if liveBaseErr != nil {
+				cmp.Or(r.m.Log, slog.Default()).Warn("single-gate base verification unavailable; falling back to release-pr-merge card",
+					"repo", r.repo.HubRepoID, "pr", pr.Number, "plan_id", r.plan.PlanID, "err", liveBaseErr)
+				return r.requestApproval(ctx, pr, &next, "single-gate-invalidated")
 			}
 			if strings.TrimSpace(pr.BaseSHA) == "" ||
 				!strings.EqualFold(strings.TrimSpace(liveBase), strings.TrimSpace(pr.BaseSHA)) ||
@@ -1063,6 +1091,10 @@ func (r *prRun) conflict(ctx context.Context, pr supervisorforge.PRSummary, next
 	baseSHA, err := r.base(ctx, pr)
 	if err != nil {
 		return err
+	}
+	if r.plan != nil && r.plan.SingleGate &&
+		r.plan.RoleOf(pr.Number, pr.HeadRef, pr.Labels) == releasetrain.PlanRoleRelease {
+		r.revokeSingleGateOnBaseDrift(ctx, pr, baseSHA)
 	}
 	pair := pr.HeadSHA + ":" + baseSHA
 	if msg == "" {
@@ -1161,9 +1193,6 @@ func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *h
 	// taken or frozen the release since.
 	why, openCard, err := r.stillAllowed(ctx, pr, class)
 	if err != nil {
-		if r.plan != nil && r.plan.SingleGate && rateLimit(err) != nil {
-			return r.m.forgeError(err, r.now)
-		}
 		return fmt.Errorf("re-reading the release's holds, plan and owner: %w", err)
 	}
 	if openCard {

@@ -1964,7 +1964,14 @@ func (r *rcRun) planAuthorizationOf(rollback bool) (*releasetrain.PlanAuthorizat
 		case soakFailed || hasRollback || soakBreached:
 			a.SingleGateRevokedReason = "soak failure or rollback occurred"
 		default:
-			if rejectedPR, err := r.hasRejectedReleasePRMergeCard(g.ApprovedAt); err == nil && rejectedPR {
+			rejectedPR, err := r.hasRejectedReleasePRMergeCard(g.ApprovedAt)
+			if err != nil {
+				r.c.o.Log.Warn("single-gate rejected release-pr-merge card check unavailable; failing closed without revoking",
+					"repo", r.repo.HubRepoID, "run_id", r.run.RunID, "plan_id", r.plan.PlanID, "err", err)
+				a.SingleGate = true
+				break
+			}
+			if rejectedPR {
 				a.SingleGateRevokedReason = "release-pr-merge card was rejected"
 				break
 			}
@@ -2020,10 +2027,20 @@ func (c *ReleaseController) PromoteCarried(ctx context.Context, repo hubstore.Re
 	}
 	plan, err := c.o.Store.GetReleasePlan(ctx, run.PlanID)
 	if err != nil {
+		if run.Attempt <= 1 && pol.SingleGate() {
+			c.o.Log.Warn("single-gate promote evaluation unavailable; falling back to per_step card",
+				"repo", repo.HubRepoID, "run_id", run.RunID, "plan_id", planID, "err", err)
+			return PromoteAuthority{}, nil
+		}
 		return PromoteAuthority{}, err
 	}
 	control, err := releasecontrol.Parse([]byte(run.ControlJSON))
 	if err != nil {
+		if run.Attempt <= 1 && pol.SingleGate() {
+			c.o.Log.Warn("single-gate promote evaluation unavailable; falling back to per_step card",
+				"repo", repo.HubRepoID, "run_id", run.RunID, "plan_id", planID, "err", err)
+			return PromoteAuthority{}, nil
+		}
 		return PromoteAuthority{}, err
 	}
 	r := &rcRun{rcRepo: c.newRepoRun(ctx, repo, pol), run: run, plan: plan, control: control}
@@ -2032,17 +2049,16 @@ func (c *ReleaseController) PromoteCarried(ctx context.Context, repo hubstore.Re
 			HubRepoID: repo.HubRepoID, Kind: releaseplan.PromoteKind, Status: hubstore.ApprovalRejected,
 		})
 		if err != nil {
-			return PromoteAuthority{}, err
+			c.o.Log.Warn("single-gate promote evaluation unavailable; falling back to per_step card",
+				"repo", repo.HubRepoID, "run_id", run.RunID, "plan_id", planID, "err", err)
+			return PromoteAuthority{}, nil
 		}
 		if slices.ContainsFunc(rejected, func(a hubstore.Approval) bool { return a.TargetRef == planID }) {
 			const why = "release-promote card was rejected"
 			r.revokeSingleGate(why)
 			return PromoteAuthority{RevokedReason: why}, nil
 		}
-		dec, err := r.evaluateSingleGate(headSHA, true)
-		if err != nil {
-			return PromoteAuthority{}, err
-		}
+		dec := r.evaluateSingleGate(headSHA, true)
 		if !dec.Authorized {
 			return PromoteAuthority{RevokedReason: dec.RevokedReason}, nil
 		}
@@ -2527,21 +2543,28 @@ func (r *rcRun) revokeSingleGate(reason string) {
 
 // evaluateSingleGate performs live fail-closed evaluation of r's single-gate
 // plan-approval grant. Any invalidation condition (checks 4-7) atomically
-// revokes the grant.
-func (r *rcRun) evaluateSingleGate(candidateHeadSHA string, checkLiveMain bool) (SingleGateDecision, error) {
+// revokes the grant. Transient forge or store read errors never revoke and
+// never fail the tick: they log a warning and return an unauthorized decision
+// so callers fall back to the per_step human-card path.
+func (r *rcRun) evaluateSingleGate(candidateHeadSHA string, checkLiveMain bool) SingleGateDecision {
 	if !r.pol.SingleGate() {
-		return SingleGateDecision{}, nil
+		return SingleGateDecision{}
+	}
+	warnUnavailable := func(step string, err error) SingleGateDecision {
+		r.c.o.Log.Warn("single-gate evaluation unavailable; falling back to per_step",
+			"repo", r.repo.HubRepoID, "run_id", r.run.RunID, "plan_id", r.plan.PlanID, "step", step, "err", err)
+		return SingleGateDecision{}
 	}
 	grantStep, ok, err := r.getSingleGateGrant()
 	if err != nil {
-		return SingleGateDecision{}, err
+		return warnUnavailable("get_grant", err)
 	}
 	if !ok || grantStep.detail.Grant == nil {
-		return SingleGateDecision{}, nil
+		return SingleGateDecision{}
 	}
 	grant := grantStep.detail.Grant
 	if grantStep.row.Status != hubstore.ReleaseStepSucceeded || strings.TrimSpace(grant.RevokedReason) != "" {
-		return SingleGateDecision{RevokedReason: cmp.Or(strings.TrimSpace(grant.RevokedReason), "single-gate grant revoked")}, nil
+		return SingleGateDecision{RevokedReason: cmp.Or(strings.TrimSpace(grant.RevokedReason), "single-gate grant revoked")}
 	}
 	// Check 3: plan card still human-approved, plan not frozen/cancelled, no collision.
 	card, err := r.c.o.Store.GetApproval(r.ctx, planApprovalID(r.plan))
@@ -2549,89 +2572,89 @@ func (r *rcRun) evaluateSingleGate(candidateHeadSHA string, checkLiveMain bool) 
 		if errors.Is(err, hubstore.ErrApprovalNotFound) {
 			const why = "plan approval card missing"
 			r.revokeSingleGate(why)
-			return SingleGateDecision{RevokedReason: why}, nil
+			return SingleGateDecision{RevokedReason: why}
 		}
-		return SingleGateDecision{}, err
+		return warnUnavailable("get_plan_approval", err)
 	}
 	if !r.c.personDecided(card) || card.ApprovalID != grant.PlanApprovalID {
 		const why = "plan approval card no longer valid"
 		r.revokeSingleGate(why)
-		return SingleGateDecision{RevokedReason: why}, nil
+		return SingleGateDecision{RevokedReason: why}
 	}
 	if r.plan.State == hubstore.ReleasePlanFrozen || r.plan.State == hubstore.ReleasePlanCancelled {
-		return SingleGateDecision{RevokedReason: "release plan is " + r.plan.State}, nil
+		return SingleGateDecision{RevokedReason: "release plan is " + r.plan.State}
 	}
 	if held, err := r.planHeld(false); err != nil {
-		return SingleGateDecision{}, err
+		return warnUnavailable("plan_held", err)
 	} else if held != "" {
-		return SingleGateDecision{RevokedReason: held}, nil
+		return SingleGateDecision{RevokedReason: held}
 	}
 	// Check 4: attempt 1, healthy state, control digest intact.
 	if r.run.Attempt != 1 {
 		why := fmt.Sprintf("release run is on attempt %d", r.run.Attempt)
 		r.revokeSingleGate(why)
-		return SingleGateDecision{RevokedReason: why}, nil
+		return SingleGateDecision{RevokedReason: why}
 	}
 	switch r.run.State {
 	case hubstore.ReleaseRunNeedsHuman, hubstore.ReleaseRunRollingBack, hubstore.ReleaseRunRetrying,
 		hubstore.ReleaseRunCancelled, hubstore.ReleaseRunFixing:
 		why := "release run entered state " + r.run.State
 		r.revokeSingleGate(why)
-		return SingleGateDecision{RevokedReason: why}, nil
+		return SingleGateDecision{RevokedReason: why}
 	}
 	in, err := r.digestInput()
 	if err != nil {
-		return SingleGateDecision{}, err
+		return warnUnavailable("digest_input", err)
 	}
 	currentDigest := releasecontrol.Digest(in)
 	if r.run.ControlDigest == "" || r.run.ControlDigest != grant.ControlDigest || currentDigest != grant.ControlDigest {
 		const why = "release control digest changed after approval"
 		r.revokeSingleGate(why)
-		return SingleGateDecision{RevokedReason: why}, nil
+		return SingleGateDecision{RevokedReason: why}
 	}
 	// Check 4b: rejected release-pr-merge card for this plan's component.
 	if rejectedPR, err := r.hasRejectedReleasePRMergeCard(grant.ApprovedAt); err != nil {
-		return SingleGateDecision{}, err
+		return warnUnavailable("rejected_release_pr_card", err)
 	} else if rejectedPR {
 		const why = "release-pr-merge card was rejected"
 		r.revokeSingleGate(why)
-		return SingleGateDecision{RevokedReason: why}, nil
+		return SingleGateDecision{RevokedReason: why}
 	}
 	// Check 5: RC qualification failure check.
 	if r.plan.RCCyclesUsed > 0 {
 		const why = "RC qualification failed"
 		r.revokeSingleGate(why)
-		return SingleGateDecision{RevokedReason: why}, nil
+		return SingleGateDecision{RevokedReason: why}
 	}
 	quals, err := r.c.o.Store.ListReleaseQualifications(r.ctx, hubstore.ReleaseQualificationFilter{
 		HubRepoID: r.repo.HubRepoID, PlanID: r.plan.PlanID,
 	})
 	if err != nil {
-		return SingleGateDecision{}, err
+		return warnUnavailable("list_qualifications", err)
 	}
 	if slices.ContainsFunc(quals, func(q hubstore.ReleaseQualification) bool { return q.Status == hubstore.ReleaseQualFailed }) {
 		const why = "RC qualification failed"
 		r.revokeSingleGate(why)
-		return SingleGateDecision{RevokedReason: why}, nil
+		return SingleGateDecision{RevokedReason: why}
 	}
 	steps, err := r.steps(1)
 	if err != nil {
-		return SingleGateDecision{}, err
+		return warnUnavailable("list_steps", err)
 	}
 	for _, s := range steps {
 		switch {
 		case s.kind() == releasecontrol.StepQualification && s.row.Status == hubstore.ReleaseStepFailed:
 			const why = "RC qualification failed"
 			r.revokeSingleGate(why)
-			return SingleGateDecision{RevokedReason: why}, nil
+			return SingleGateDecision{RevokedReason: why}
 		case s.kind() == releasecontrol.StepSoak && s.row.Status == hubstore.ReleaseStepFailed:
 			const why = "soak failed"
 			r.revokeSingleGate(why)
-			return SingleGateDecision{RevokedReason: why}, nil
+			return SingleGateDecision{RevokedReason: why}
 		case s.kind() == releasecontrol.StepRollback:
 			const why = "rollback occurred"
 			r.revokeSingleGate(why)
-			return SingleGateDecision{RevokedReason: why}, nil
+			return SingleGateDecision{RevokedReason: why}
 		}
 	}
 	// Check 6: soak breach check.
@@ -2640,20 +2663,20 @@ func (r *rcRun) evaluateSingleGate(candidateHeadSHA string, checkLiveMain bool) 
 			(st.Outcome == releasesoak.OutcomeFailed || st.Outcome == releasesoak.OutcomeEscalate) {
 			why := "soak breach: " + cmp.Or(strings.TrimSpace(st.Reason), string(st.Outcome))
 			r.revokeSingleGate(why)
-			return SingleGateDecision{RevokedReason: why}, nil
+			return SingleGateDecision{RevokedReason: why}
 		}
 	}
 	promos, err := r.c.o.Store.ListReleasePromotions(r.ctx, hubstore.ReleasePromotionFilter{
 		HubRepoID: r.repo.HubRepoID, PlanID: r.plan.PlanID, Ring: hubstore.ReleaseRing1ProdSoak,
 	})
 	if err != nil {
-		return SingleGateDecision{}, err
+		return warnUnavailable("list_promotions", err)
 	}
 	for _, p := range promos {
 		if p.Status == hubstore.ReleasePromoRolledBack || p.Status == hubstore.ReleasePromoRollbackFailed || p.Status == hubstore.ReleasePromoFrozen {
 			why := "Ring 1 promotion " + p.Status
 			r.revokeSingleGate(why)
-			return SingleGateDecision{RevokedReason: why}, nil
+			return SingleGateDecision{RevokedReason: why}
 		}
 	}
 	// Check 7: Head SHA drift check.
@@ -2673,7 +2696,7 @@ func (r *rcRun) evaluateSingleGate(candidateHeadSHA string, checkLiveMain bool) 
 			if !strings.EqualFold(strings.TrimSpace(mergeStep.detail.MergedHeads[mergeKey]), pinnedSHA) {
 				why := fmt.Sprintf("new commit on planned PR #%d invalidated approved head SHA", prNum)
 				r.revokeSingleGate(why)
-				return SingleGateDecision{RevokedReason: why}, nil
+				return SingleGateDecision{RevokedReason: why}
 			}
 			continue
 		}
@@ -2682,13 +2705,13 @@ func (r *rcRun) evaluateSingleGate(candidateHeadSHA string, checkLiveMain bool) 
 		}
 		pr, _, _, err := r.c.o.Forge.GetPR(r.ctx, r.repo, prNum)
 		if err != nil {
-			return SingleGateDecision{}, err
+			return warnUnavailable("get_pr", err)
 		}
 		actual := strings.TrimSpace(pr.HeadSHA)
 		if actual != "" && !strings.EqualFold(actual, pinnedSHA) {
 			why := fmt.Sprintf("new commit on planned PR #%d invalidated approved head SHA", prNum)
 			r.revokeSingleGate(why)
-			return SingleGateDecision{RevokedReason: why}, nil
+			return SingleGateDecision{RevokedReason: why}
 		}
 	}
 	approvedHead := strings.TrimSpace(grant.ApprovedHeadSHA)
@@ -2704,18 +2727,18 @@ func (r *rcRun) evaluateSingleGate(candidateHeadSHA string, checkLiveMain bool) 
 		if approvedHead == "" || !strings.EqualFold(cand, approvedHead) {
 			why := fmt.Sprintf("head SHA drifted from %s to %s", shortSHA(approvedHead), shortSHA(cand))
 			r.revokeSingleGate(why)
-			return SingleGateDecision{RevokedReason: why}, nil
+			return SingleGateDecision{RevokedReason: why}
 		}
 	}
 	if checkLiveMain && strings.TrimSpace(grant.ApprovedMainSHA) != "" && (releaseStep == nil || releaseStep.row.Status != hubstore.ReleaseStepSucceeded) {
 		tip, err := r.c.o.Forge.BranchHeadSHA(r.ctx, r.repo, r.defaultBranch())
 		if err != nil {
-			return SingleGateDecision{}, err
+			return warnUnavailable("branch_head_sha", err)
 		}
 		if !strings.EqualFold(strings.TrimSpace(tip), strings.TrimSpace(grant.ApprovedMainSHA)) {
 			why := fmt.Sprintf("new commit %s on %s invalidated approved head SHA %s", shortSHA(tip), r.defaultBranch(), shortSHA(grant.ApprovedMainSHA))
 			r.revokeSingleGate(why)
-			return SingleGateDecision{RevokedReason: why}, nil
+			return SingleGateDecision{RevokedReason: why}
 		}
 	}
 	return SingleGateDecision{
@@ -2724,7 +2747,7 @@ func (r *rcRun) evaluateSingleGate(candidateHeadSHA string, checkLiveMain bool) 
 		ApprovedBy:      grant.ApprovedBy,
 		ApprovedHeadSHA: approvedHead,
 		ApprovedMainSHA: strings.TrimSpace(grant.ApprovedMainSHA),
-	}, nil
+	}
 }
 
 var _ ReleaseControlHooks = (*ReleaseController)(nil)

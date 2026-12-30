@@ -465,16 +465,33 @@ func TestSingleGateFailClosedOnSHADrift(t *testing.T) {
 			sg.tick(t)
 		}
 
+		// A transient forge error during single_gate evaluation must not fail
+		// the tick or revoke the grant; it falls back to opening a human relprom card.
+		mergedMainSHA := fmt.Sprintf("%040x", 0xabc000+10)
+		sg.recordQual(t, mergedMainSHA, hubstore.ReleaseQualPassed, 1)
+		sg.f.mu.Lock()
+		sg.f.branchHeadErr = errors.New("github 503")
+		sg.f.mu.Unlock()
+		if _, err := sg.pl.Tick(ctx); err != nil {
+			t.Fatalf("pl.Tick on transient forge error = %v; want nil", err)
+		}
+		if grant, ok := sg.grantStep(t, runID); !ok || grant.Status != hubstore.ReleaseStepSucceeded {
+			t.Fatalf("grant after transient forge error = %+v, ok=%v; want succeeded", grant, ok)
+		}
+		if promCards, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+			HubRepoID: repoID, Kind: releaseplan.PromoteKind, Status: hubstore.ApprovalPending,
+		}); err != nil || len(promCards) != 1 {
+			t.Fatalf("promote cards after transient forge error = %+v, %v; want 1 pending relprom-* card", promCards, err)
+		}
+
 		// A new unapproved commit lands on main after planned merge.
 		const driftedMain = "dddddddddddddddddddddddddddddddddddddddd"
 		sg.f.mu.Lock()
+		sg.f.branchHeadErr = nil
 		sg.f.heads[repoID+"/main"] = driftedMain
 		sg.f.mu.Unlock()
 
-		// RC qualifies at mergedMainSHA (or driftedMain), but live main drifted ->
-		// PromoteCarried revokes grant and pipeline opens a human relprom-* card.
-		mergedMainSHA := fmt.Sprintf("%040x", 0xabc000+10)
-		sg.recordQual(t, mergedMainSHA, hubstore.ReleaseQualPassed, 1)
+		// Live main drifted -> PromoteCarried revokes grant and pipeline keeps the human relprom-* card.
 		sg.tickPipeline(t)
 
 		grant, ok := sg.grantStep(t, runID)

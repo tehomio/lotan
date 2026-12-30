@@ -539,8 +539,8 @@ func (r *rcRun) execPrepare(s *rcStep) {
 			r.fail("run %s: reading #%d: %w", r.run.RunID, n, err)
 			return
 		}
+		r.checkSingleGateItemHead(n, pr.HeadSHA)
 		if merged {
-			r.checkSingleGateItemHead(n, pr.HeadSHA)
 			continue
 		}
 		if !open {
@@ -548,7 +548,6 @@ func (r *rcRun) execPrepare(s *rcStep) {
 				releasecontrol.Stop{Code: stopPlanClosed, Detail: fmt.Sprintf("#%d is closed", n)})
 			return
 		}
-		r.checkSingleGateItemHead(n, pr.HeadSHA)
 		if why, stop := r.prepareConflict(s, auth, pr); stop {
 			return
 		} else if why != "" {
@@ -784,12 +783,35 @@ func (r *rcRun) checkSingleGateItemHead(n int, actualSHA string) {
 		return
 	}
 	grantStep, ok, err := r.getSingleGateGrant()
-	if err != nil || !ok || grantStep.row.Status != hubstore.ReleaseStepSucceeded || grantStep.detail.Grant == nil {
+	if err != nil {
+		r.c.o.Log.Warn("single-gate item head check unavailable; skipping revocation",
+			"repo", r.repo.HubRepoID, "run_id", r.run.RunID, "plan_id", r.plan.PlanID, "pr", n, "err", err)
+		return
+	}
+	if !ok || grantStep.row.Status != hubstore.ReleaseStepSucceeded || grantStep.detail.Grant == nil {
 		return
 	}
 	pinned := strings.TrimSpace(grantStep.detail.Grant.ItemHeads[prKey(n)])
 	if pinned != "" && !strings.EqualFold(strings.TrimSpace(actualSHA), pinned) {
 		r.revokeSingleGate(fmt.Sprintf("new commit on planned PR #%d invalidated approved head SHA", n))
+	}
+}
+
+func (r *rcRun) checkSingleGateMainTip(actualSHA string) {
+	if !r.pol.SingleGate() || r.run.Attempt != 1 || strings.TrimSpace(actualSHA) == "" {
+		return
+	}
+	grantStep, ok, err := r.getSingleGateGrant()
+	if err != nil {
+		r.c.o.Log.Warn("single-gate main tip check unavailable; skipping revocation",
+			"repo", r.repo.HubRepoID, "run_id", r.run.RunID, "plan_id", r.plan.PlanID, "err", err)
+		return
+	}
+	if !ok || grantStep.row.Status != hubstore.ReleaseStepSucceeded || grantStep.detail.Grant == nil {
+		return
+	}
+	if pinned := strings.TrimSpace(grantStep.detail.Grant.ApprovedMainSHA); pinned != "" && !strings.EqualFold(strings.TrimSpace(actualSHA), pinned) {
+		r.revokeSingleGate(fmt.Sprintf("new commit on %s invalidated approved head SHA", r.defaultBranch()))
 	}
 }
 
@@ -808,10 +830,10 @@ func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanA
 		r.fail("run %s: reading %s: %w", r.run.RunID, key, err)
 		return false, false
 	}
+	if item {
+		r.checkSingleGateItemHead(n, pr.HeadSHA)
+	}
 	if isMerged {
-		if item {
-			r.checkSingleGateItemHead(n, pr.HeadSHA)
-		}
 		r.recordMerge(s, key, n, pr.HeadSHA, mergeSHA, "adopted", item)
 		return true, true
 	}
@@ -883,9 +905,6 @@ func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanA
 	if err := hubcloseout.CheckMerge(req); err != nil {
 		r.wait(s, fmt.Sprintf("%s is held: %s", key, scrubError(err)))
 		return false, false
-	}
-	if item {
-		r.checkSingleGateItemHead(n, pr.HeadSHA)
 	}
 	s.detail.Merging = &rcMergeIntent{PR: n, HeadSHA: pr.HeadSHA}
 	if !r.putStep(s) {
@@ -969,18 +988,13 @@ func (r *rcRun) execMainCI(steps []rcStep, s *rcStep) {
 			r.fail("run %s: reading %s: %w", r.run.RunID, r.defaultBranch(), err)
 			return
 		}
+		r.checkSingleGateMainTip(sha)
 		s.detail.HeadSHA = sha
 		if !r.putStep(s) {
 			return
 		}
 	}
-	if r.pol.SingleGate() && r.run.Attempt == 1 && strings.TrimSpace(s.detail.HeadSHA) != "" {
-		if grantStep, ok, gerr := r.getSingleGateGrant(); gerr == nil && ok && grantStep.row.Status == hubstore.ReleaseStepSucceeded && grantStep.detail.Grant != nil {
-			if pinned := strings.TrimSpace(grantStep.detail.Grant.ApprovedMainSHA); pinned != "" && !strings.EqualFold(strings.TrimSpace(s.detail.HeadSHA), pinned) {
-				r.revokeSingleGate(fmt.Sprintf("new commit on %s invalidated approved head SHA", r.defaultBranch()))
-			}
-		}
-	}
+	r.checkSingleGateMainTip(s.detail.HeadSHA)
 	runs, err := r.c.o.Forge.WorkflowRunsForSHA(r.ctx, r.repo, s.detail.HeadSHA)
 	if err != nil {
 		r.wait(s, "reading main CI: "+scrubError(err))
