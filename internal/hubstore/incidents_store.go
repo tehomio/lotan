@@ -249,6 +249,11 @@ type IncidentStore interface {
 	LatestIncidentChecks(ctx context.Context, hubRepoID string) ([]IncidentCheck, error)
 
 	UpsertIncidentAction(ctx context.Context, a IncidentAction) error
+	// TransitionIncidentAction atomically updates an existing action only when
+	// its current status equals expectedStatus (compare-and-swap). It returns
+	// (true, nil) when the row was updated and (false, nil) when no row matched
+	// (missing action_id or status already changed by a concurrent caller).
+	TransitionIncidentAction(ctx context.Context, expectedStatus string, a IncidentAction) (bool, error)
 	GetIncidentAction(ctx context.Context, actionID string) (IncidentAction, error) // ErrNotFound
 	// GetIncidentActionByApproval returns the newest action carrying the approval id.
 	GetIncidentActionByApproval(ctx context.Context, approvalID string) (IncidentAction, error)
@@ -936,6 +941,41 @@ ON CONFLICT (action_id) DO UPDATE SET
 		formatTime(a.StartedAt), nullTime(a.DeadlineAt), nullTime(a.CompletedAt),
 	)
 	return err
+}
+
+func (s *sqlStore) TransitionIncidentAction(ctx context.Context, expectedStatus string, a IncidentAction) (bool, error) {
+	if a.ActionID == "" {
+		return false, errors.New("hubstore: incident action requires action_id")
+	}
+	if expectedStatus == "" || a.Status == "" {
+		return false, errors.New("hubstore: incident action transition requires expected and target status")
+	}
+	res, err := s.exec(ctx, `
+UPDATE hub_incident_actions SET
+  status = ?,
+  approval_id = ?,
+  job_id = ?,
+  runner_client_id = ?,
+  pre_check_ok = ?,
+  post_verify_ok = ?,
+  actor = ?,
+  error_message = ?,
+  params_json = ?,
+  result_json = ?,
+  started_at = ?,
+  deadline_at = ?,
+  completed_at = ?
+WHERE action_id = ? AND status = ?`,
+		a.Status, a.ApprovalID, a.JobID, a.RunnerClientID,
+		nullBool(a.PreCheckOK), nullBool(a.PostVerifyOK), a.Actor, a.ErrorMessage,
+		jsonOr(a.ParamsJSON, "{}"), jsonOr(a.ResultJSON, "{}"),
+		formatTime(a.StartedAt), nullTime(a.DeadlineAt), nullTime(a.CompletedAt),
+		a.ActionID, expectedStatus,
+	)
+	if err != nil {
+		return false, err
+	}
+	return affected(res) > 0, nil
 }
 
 func (s *sqlStore) GetIncidentAction(ctx context.Context, actionID string) (IncidentAction, error) {
