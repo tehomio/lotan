@@ -511,7 +511,9 @@ func (s *Server) handleSessionRevoke(w http.ResponseWriter, r *http.Request) {
 // may not make it now: an operator never, an OIDC admin only after a recent
 // sign-in. It returns false when the request must not proceed.
 func (s *Server) dangerousApprovalAdmitted(w http.ResponseWriter, r *http.Request, kind, status string, ev AuditEvent) bool {
-	if status != hubstore.ApprovalApproved || operatorApprovableKinds[kind] {
+	// An incident-remediate card runs a playbook on a runner: never
+	// operator-approvable, whatever operatorApprovableKinds holds.
+	if status != hubstore.ApprovalApproved || (operatorApprovableKinds[kind] && kind != approvalKindIncidentRemediate) {
 		return true
 	}
 	p, _ := PrincipalFrom(r.Context())

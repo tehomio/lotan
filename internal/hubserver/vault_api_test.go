@@ -600,6 +600,15 @@ func TestVaultHTTPAuditTargetScrubbedAndBounded(t *testing.T) {
 			}
 		}
 	}
+	// A credential-named detail key hides a value no pattern recognises; the
+	// look-alike id keys stay readable and no scrubbed key drops a field.
+	var detail map[string]any
+	if err := json.Unmarshal([]byte(redactAuditJSON([]byte(`{"token":"plainvalue123","api_key":"plainvalue123","tokenId":"t-1","secretTypes":"kv","a":"Bearer abcdef123","Bearer abcdef123":1}`))), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail["token"] != redact.Placeholder || detail["api_key"] != redact.Placeholder || detail["tokenId"] != "t-1" || detail["secretTypes"] != "kv" || len(detail) != 6 {
+		t.Fatalf("redacted audit detail = %v, want credential-named keys hidden, tokenId/secretTypes kept and 6 keys", detail)
+	}
 }
 
 func TestWorkerVaultProbeAuditTargetScrubbedAndBounded(t *testing.T) {

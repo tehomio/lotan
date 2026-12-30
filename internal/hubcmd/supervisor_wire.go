@@ -1142,7 +1142,11 @@ type supervisorHostDeps struct {
 	SecurityWebhooks *hubsupervisor.SecurityWebhookRegistry
 	SecurityAdapter  *hubsupervisor.HubSecurityAdapter
 	VaultPreflight   hubdeploy.VaultPreflighter
-	Log              *slog.Logger
+	// Incidents is the incident engine (incidentEngine): every push alert is
+	// recorded in the ledger first, Run ticks it, and incident-remediate
+	// approval decisions go to it. nil hosts no incident engine.
+	Incidents *hubsupervisor.WatcherCoordinator
+	Log       *slog.Logger
 }
 
 // supervisorHost builds the server-hosted flow host for all enabled flows
@@ -1437,6 +1441,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		DevOps:           deps.DevOps,
 		Defects:          defectsAdapt,
 		SecurityWebhooks: deps.SecurityWebhooks,
+		Incidents:        deps.Incidents,
 		Log:              deps.Log,
 	}
 	o.Stale = &hubsupervisor.StaleReconciler{

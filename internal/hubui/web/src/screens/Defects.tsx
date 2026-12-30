@@ -24,7 +24,7 @@ import {
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api";
 import { useHub } from "../hub";
-import { Ago, Button, cx, LoadError, Skeleton, useLoad, useNow } from "../ui";
+import { Ago, Button, cx, LoadError, Skeleton, Until, useLoad } from "../ui";
 import type {
   DefectDetail,
   DefectList,
@@ -106,22 +106,6 @@ function Sha({ sha }: { sha: string }) {
     <code title={sha} className="font-mono text-fg">
       {shortSha(sha)}
     </code>
-  );
-}
-
-/** "in 12m"-style text for a future RFC 3339 time, re-rendering with the shared clock. */
-function Until({ iso }: { iso: string }) {
-  // Subscribing re-renders on each tick; the wall clock is read here, like ago().
-  useNow();
-  const t = Date.parse(iso);
-  if (!iso || Number.isNaN(t)) return null;
-  const s = Math.round((t - Date.now()) / 1000);
-  const text =
-    s <= 0 ? "ending now" : s < 60 ? `in ${s}s` : s < 3600 ? `in ${Math.floor(s / 60)}m` : `in ${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
-  return (
-    <time dateTime={iso} title={iso}>
-      {text}
-    </time>
   );
 }
 

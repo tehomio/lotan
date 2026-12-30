@@ -76,11 +76,11 @@ Dependency-ordered work packages split cleanly between `tehomio/lotan` (generic 
 - **Scope:** Update `lotan-supervisor-alerts` to inspect hub incidents (including correlated recent changes and parent/child blast-radius grouping) via `lotan watcher incidents|show|checks`, honor approval-gated Tier 1 cards, escalate rejected/circuit-open incidents to deduplicated Tier 2 beads, and handle `postmortem` wakes by filing/enriching deduplicated toil-reduction beads. Run `mise run go:skills:lint` AND mandatory `lotan skill eval prepare --affected origin/main`, `run --approve-model-run --parallel 4 --max-cost-usd 25`, `score --plan <dir> --json` per `AGENTS.md`.
 - **Acceptance:** `mise run go:skills:lint` and `lotan skill eval score --json` pass (0 invalid, 0 missing; score report attached to PR/bead).
 
-### 11. `integration-tests-and-manifests` — `IT-HUB-25`, `IT-SUP-15`, `IT-HUB-09`/`IT-LIVE-04` updates, and sealed `itaudit` manifest
+### 11. `integration-tests-and-manifests` — `IT-HUB-26`, `IT-SUP-15`, `IT-HUB-09`/`IT-LIVE-04` updates, and sealed `itaudit` manifest
 - **Owner:** `mid-engineer`
 - **Depends on:** `watcher-cli-standalone-and-compose`, `hubui-incidents-and-approvals`
 - **Files:** `internal/itest/seam_hub_watcher_test.go`, `internal/itest/seam_supervisor_watcher_test.go`, `internal/itest/seam_hub_test.go`, `internal/itest/live/seam_postgres_live_test.go`, `internal/itaudit/manifests.go`
-- **Scope:** Implement `IT-HUB-25` (including blast-radius grouping, `ChangeProvider` recent-change correlation, postmortem/toil-reduction bead filing, and runner-offline/stale-check self-monitoring), `IT-SUP-15`, extend `IT-HUB-09` (`AlertsFlow` → `DefectsFlow` subscriber) and `IT-LIVE-04` (Postgres migration `v15`), and upgrade the temporary `unit-only:*` entries for all 8 routes and the `watcher` command in `internal/itaudit/manifests.go` to `it:IT-HUB-25` and `it:IT-SUP-15`.
+- **Scope:** Implement `IT-HUB-26` (including blast-radius grouping, `ChangeProvider` recent-change correlation, postmortem/toil-reduction bead filing, and runner-offline/stale-check self-monitoring), `IT-SUP-15`, extend `IT-HUB-09` (`AlertsFlow` → `DefectsFlow` subscriber) and `IT-LIVE-04` (Postgres migration `v15`), and upgrade the temporary `unit-only:*` entries for all 8 routes and the `watcher` command in `internal/itaudit/manifests.go` to `it:IT-HUB-26` and `it:IT-SUP-15`.
 - **Acceptance:** `mise run go:test:it`, `mise run go:it:audit` (0 errors, ≤ 50 Tier-1 scenarios), `lotan spec check` (100% SpecRefs coverage, 0 waivers), and `mise run go:lint` pass.
 
 ---

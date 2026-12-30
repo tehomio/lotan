@@ -1,0 +1,63 @@
+# lotan-watcher-runner: lightweight, distroless watcher runner and standalone watcher image.
+#
+# Multi-stage static Go build (CGO_ENABLED=0) producing a distroless non-root image
+# (65532:65532, read-only root filesystem compatible, zero shell, CA certificates included).
+# Pre-creates /var/lib/lotan owned by 65532:65532 so fresh named volumes inherit non-root
+# ownership in standalone SQLite mode.
+#
+# Builds cleanly from a fresh git checkout with no host pre-step: the builder stages
+# compile the Lotan harness telemetry bundles (node:24-bookworm-slim), generate the
+# hub protobuf code (buf + go tool protoc-gen-go / protoc-gen-go-grpc) and embedded
+# payload.tar.gz archive (`go generate ./internal/hubpb ./internal/payload`), and then
+# compile the static `./cmd/lotan` binary.
+#
+# Build from the repository root:
+#   docker build -f cmd/lotan/Dockerfile.watcher-runner -t lotan-watcher-runner:local .
+#
+# Run as a hub-connected gRPC runner:
+#   docker run --rm --read-only --cap-drop=ALL \
+#     -v /path/to/watcher.toml:/etc/lotan/watcher.toml:ro \
+#     -v /path/to/worker-token:/var/run/lotan/worker-token:ro \
+#     lotan-watcher-runner:local \
+#     watcher runner --hub lotan-server:7420 --token-file /var/run/lotan/worker-token --config /etc/lotan/watcher.toml
+#
+# Run in no-server standalone SQLite mode:
+#   docker run --rm --read-only --cap-drop=ALL \
+#     -v /path/to/watcher.toml:/etc/lotan/watcher.toml:ro \
+#     -v lotan-watcher-data:/var/lib/lotan \
+#     lotan-watcher-runner:local \
+#     watcher run --config /etc/lotan/watcher.toml --db /var/lib/lotan/watcher.sqlite
+
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS harness-builder
+WORKDIR /src/.lotan/harness/lotan
+
+COPY .lotan/harness/lotan/package.json .lotan/harness/lotan/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+
+COPY .lotan/harness/lotan/ ./
+RUN node build.mjs
+
+FROM bufbuild/buf:1.76.0@sha256:d81ef436d89faaffda2f5241ebccc9e4a5a9c3aed626a2dab1a54086b01487ed AS buf
+
+FROM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS builder
+WORKDIR /src
+
+COPY --from=buf /usr/local/bin/buf /usr/local/bin/buf
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+COPY --from=harness-builder /src/.lotan/harness/pi/extensions/lotan/index.js .lotan/harness/pi/extensions/lotan/index.js
+COPY --from=harness-builder /src/.lotan/harness/gemini/plugins/lotan/index.cjs .lotan/harness/gemini/plugins/lotan/index.cjs
+
+RUN go generate ./internal/hubpb ./internal/payload \
+  && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/lotan ./cmd/lotan \
+  && install -d -m 0755 -o 65532 -g 65532 /out/var/lib/lotan
+
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+COPY --from=builder --chmod=0755 /out/lotan /lotan
+COPY --from=builder --chown=65532:65532 /out/var/lib/lotan /var/lib/lotan
+USER 65532:65532
+ENTRYPOINT ["/lotan"]
+CMD ["watcher", "runner", "--hub", "lotan-server:7420", "--token-file", "/var/run/lotan/worker-token", "--config", "/etc/lotan/watcher.toml"]

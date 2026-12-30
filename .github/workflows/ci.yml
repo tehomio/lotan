@@ -649,6 +649,90 @@ jobs:
         if: ${{ always() }}
         run: docker rm -f lotan-server-smoke >/dev/null 2>&1 || true
 
+  # The vendored watcher-runner image: builds cmd/lotan/Dockerfile.watcher-runner directly
+  # from a clean checkout (without a host go:generate step), validates the compose bundle,
+  # and smoke-tests the resulting distroless non-root image under the read-only contract.
+  watcher-runner-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate docker-compose.watcher.yml
+        run: docker compose -f deploy/docker-compose.watcher.yml --profile standalone --profile hub config --quiet
+      - name: Build the image from a clean checkout
+        run: docker build --file cmd/lotan/Dockerfile.watcher-runner -t lotan-watcher-runner:ci-smoke .
+      - name: Assert the image user is 65532:65532
+        run: |
+          user=$(docker inspect --format '{{.Config.User}}' lotan-watcher-runner:ci-smoke)
+          if [ "$user" != 65532:65532 ]; then
+            echo "::error::image user is '$user', want 65532:65532"
+            exit 1
+          fi
+      - name: Run --version and watcher --help under the read-only contract
+        run: |
+          docker run --rm --read-only --cap-drop=ALL \
+            --tmpfs /tmp:rw,noexec,nosuid,mode=1777 \
+            -e HOME= lotan-watcher-runner:ci-smoke --version
+          docker run --rm --read-only --cap-drop=ALL \
+            --tmpfs /tmp:rw,noexec,nosuid,mode=1777 \
+            -e HOME= lotan-watcher-runner:ci-smoke watcher --help
+      - name: Run standalone compose service once on a fresh named volume
+        run: |
+          smoke_dir="$RUNNER_TEMP/watcher-standalone-smoke"
+          mkdir -p "$smoke_dir/secrets"
+          chmod 0755 "$smoke_dir" "$smoke_dir/secrets"
+          LOTAN_WATCHER_IMAGE=lotan-watcher-runner:ci-smoke \
+            WATCHER_SECRETS_DIR="$smoke_dir/secrets" \
+            docker compose -p watcher-ci-smoke \
+              -f deploy/docker-compose.watcher.yml --profile standalone \
+              run --rm watcher-standalone \
+              watcher run --once --config /etc/lotan/watcher.toml --db /var/lib/lotan/watcher.sqlite --json
+          cid=$(docker create -v watcher-ci-smoke_watcher-standalone-data:/var/lib/lotan lotan-watcher-runner:ci-smoke)
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker cp "$cid:/var/lib/lotan/watcher.sqlite" "$smoke_dir/watcher.sqlite"
+          if [ ! -s "$smoke_dir/watcher.sqlite" ]; then
+            echo "::error::/var/lib/lotan/watcher.sqlite was not created or is empty"
+            exit 1
+          fi
+      - name: Clean up standalone smoke volume
+        if: ${{ always() }}
+        run: |
+          smoke_dir="$RUNNER_TEMP/watcher-standalone-smoke"
+          mkdir -p "$smoke_dir/secrets"
+          LOTAN_WATCHER_IMAGE=lotan-watcher-runner:ci-smoke \
+            WATCHER_SECRETS_DIR="$smoke_dir/secrets" \
+            docker compose -p watcher-ci-smoke \
+              -f deploy/docker-compose.watcher.yml --profile standalone \
+              down -v >/dev/null 2>&1 || true
+      - name: Bring up hub profile lotan-server and poll /healthz
+        run: |
+          docker compose -f deploy/docker-compose.watcher.yml --profile hub up -d --build lotan-server
+          ok=0
+          for _ in $(seq 1 30); do
+            if [ "$(curl -sf http://127.0.0.1:7420/healthz || true)" = ok ]; then
+              ok=1
+              break
+            fi
+            exited=$(docker compose -f deploy/docker-compose.watcher.yml --profile hub ps --status exited --services || true)
+            if grep -qx lotan-server <<< "$exited"; then
+              echo "::error::hub compose lotan-server exited before /healthz returned ok"
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::error::hub compose lotan-server /healthz did not return ok"
+            docker compose -f deploy/docker-compose.watcher.yml --profile hub ps -a || true
+            docker compose -f deploy/docker-compose.watcher.yml --profile hub logs lotan-server || true
+            exit 1
+          fi
+          echo "hub compose lotan-server healthz ok"
+      - name: Tear down hub compose smoke
+        if: ${{ always() }}
+        run: docker compose -f deploy/docker-compose.watcher.yml --profile hub down -v --remove-orphans || true
+
   pr-title:
     # Conventional Commits PR titles feed Release Please on main; epic/* PRs are exempt.
     if: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
@@ -684,6 +768,7 @@ jobs:
       - web-and-harness
       - security
       - server-image
+      - watcher-runner-image
       - pr-title
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -698,12 +783,13 @@ jobs:
           WEB_AND_HARNESS: ${{ needs.web-and-harness.result }}
           SECURITY: ${{ needs.security.result }}
           SERVER_IMAGE: ${{ needs.server-image.result }}
+          WATCHER_RUNNER_IMAGE: ${{ needs.watcher-runner-image.result }}
           PR_TITLE: ${{ needs.pr-title.result }}
         run: |
           failed=0
           for pair in "static-lint=$STATIC_LINT" "go-lint=$GO_LINT" "go-test=$GO_TEST" \
             "go-integration=$GO_INTEGRATION" "web-and-harness=$WEB_AND_HARNESS" "security=$SECURITY" \
-            "server-image=$SERVER_IMAGE"; do
+            "server-image=$SERVER_IMAGE" "watcher-runner-image=$WATCHER_RUNNER_IMAGE"; do
             if [ "${pair#*=}" != success ]; then
               echo "::error::job ${pair%%=*} finished as ${pair#*=}"
               failed=1

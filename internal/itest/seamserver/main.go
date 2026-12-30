@@ -32,10 +32,12 @@ import (
 
 // The seam server's own environment variables.
 const (
-	envVersion       = "LOTAN_SEAM_VERSION"
-	envClockOffset   = "LOTAN_SEAM_CLOCK_OFFSET_FILE"
-	envControlPeriod = "LOTAN_SEAM_RELEASE_CONTROL_INTERVAL"
-	envOIDCJWKS      = "LOTAN_SEAM_OIDC_JWKS_URL"
+	envVersion           = "LOTAN_SEAM_VERSION"
+	envClockOffset       = "LOTAN_SEAM_CLOCK_OFFSET_FILE"
+	envControlPeriod     = "LOTAN_SEAM_RELEASE_CONTROL_INTERVAL"
+	envOIDCJWKS          = "LOTAN_SEAM_OIDC_JWKS_URL"
+	envWatcherTick       = "LOTAN_SEAM_WATCHER_TICK"
+	envNotifierAllowAddr = "LOTAN_SEAM_NOTIFIER_ALLOW_ADDR"
 )
 
 // defaultVersion is the version reported when LOTAN_SEAM_VERSION is unset.
@@ -73,6 +75,16 @@ func seams(getenv func(string) string) ([]hubcmd.Option, string, error) {
 	}
 	if url := getenv(envOIDCJWKS); url != "" {
 		opts = append(opts, hubcmd.WithReleaseOIDCKeys(&hubserver.JWKSKeySet{URL: url, MinRefresh: time.Millisecond}))
+	}
+	if v := getenv(envWatcherTick); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return nil, "", fmt.Errorf("%s: %q is not a positive duration", envWatcherTick, v)
+		}
+		opts = append(opts, hubcmd.WithWatcherTickInterval(d))
+	}
+	if addr := strings.TrimSpace(getenv(envNotifierAllowAddr)); addr != "" {
+		opts = append(opts, hubcmd.WithNotifierAllowAddr(addr))
 	}
 	return opts, version, nil
 }

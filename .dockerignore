@@ -1,0 +1,60 @@
+# Docker build context exclusions.
+# Keeps the build context small and prevents stale host-generated artifacts from
+# masking missing code generation during container builds.
+
+.git
+.github
+.DS_Store
+.idea
+.env
+deploy/secrets/
+.cache
+.claude
+.worktrees
+.scheduler
+.pi
+.dolt
+tmp
+bin
+dist
+vendor
+docs/videos
+
+# Exclude local beads runtime state while keeping core formulas needed by payload.tar.gz.
+.beads/*
+!.beads/formulas
+
+# Exclude blinded eval runs and local test/build outputs.
+.lotan/eval-runs
+internal/hubui/dist
+internal/hubui/web/test-results
+internal/hubui/web/playwright-report
+
+# Exclude host node_modules and Python tool caches.
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+**/.venv
+**/.ruff_cache
+**/.mypy_cache
+
+# Exclude gitignored generated artifacts so container builds always regenerate them cleanly.
+internal/payload/payload.tar.gz
+internal/hubpb/*.pb.go
+.lotan/harness/pi/extensions/lotan/index.js
+.lotan/harness/gemini/plugins/lotan/index.cjs
+
+# Exclude compiled host binaries and test outputs.
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+*.tgz
+*.tar.gz
+/lotan
+/lotan-server
+cmd/lotan/lotan
+cmd/lotan-server/lotan-server

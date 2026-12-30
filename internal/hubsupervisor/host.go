@@ -24,11 +24,13 @@
 package hubsupervisor
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -137,9 +139,18 @@ type Options struct {
 	// Host.IngestAlertWebhook.
 	Webhooks *WebhookRegistry
 	// Defects, when set, runs the escaped-defect flow's ingest, resume and
-	// breaker bookkeeping. Its alert bridge takes the push alert webhooks of
-	// every repository exclusively (see IngestAlertWebhook).
+	// breaker bookkeeping. When the defects flow is hosted it subscribes to
+	// the push alert incidents of every repository (an IncidentSubscriber)
+	// and owns their beads (see IngestAlertWebhook).
 	Defects *HubDefectsAdapter
+	// Incidents, when set, is the incident engine: every push alert batch is
+	// recorded in hub_incidents first, Run ticks it (patrols, deadlines,
+	// self-monitoring, notification flushes), and incident-remediate
+	// approval decisions go to it.
+	Incidents *WatcherCoordinator
+	// IncidentSubscribers are told of every push alert incident; the defects
+	// flow's subscriber is added automatically when it is hosted.
+	IncidentSubscribers []IncidentSubscriber
 	// Stale, when set, runs its Tick every StaleInterval, and after every
 	// successful run of a level flow closes the escalations of that flow's
 	// level kinds the run stopped reporting (StaleReconciler.PruneLevel).
@@ -176,6 +187,9 @@ type Host struct {
 	// watcher): at most one run of a flow at a time, whatever started it.
 	sems map[string]chan struct{}
 
+	// subs are the incident subscribers, the defects flow's last.
+	subs []IncidentSubscriber
+
 	// approvalDecided carries decided deploy approvals queued by
 	// QueueApprovalDecided and drained asynchronously inside Run.
 	approvalDecided chan hubstore.Approval
@@ -193,6 +207,7 @@ type Host struct {
 	// release controller's.
 	pipelineAt        time.Time
 	controlAt         time.Time
+	incidentsAt       time.Time
 	ownerCheckedAt    time.Time
 	ownerIdleNotified map[string]string
 }
@@ -272,12 +287,15 @@ func New(o Options) (*Host, error) {
 		if o.ReleaseOwners != nil {
 			o.Tick = min(o.Tick, o.ReleaseOwnerInterval)
 		}
+		if o.Incidents != nil {
+			o.Tick = min(o.Tick, o.Incidents.TickInterval())
+		}
 		o.Tick = max(o.Tick, minTick)
 	}
 	sems := map[string]chan struct{}{
 		ReleaseTrainFlowName: make(chan struct{}, 1), BranchSyncFlowName: make(chan struct{}, 1), StaleReconcileName: make(chan struct{}, 1),
 		ReleasePRsFlowName: make(chan struct{}, 1), ReleasePipelineFlowName: make(chan struct{}, 1), ReleaseOwnerFlowName: make(chan struct{}, 1),
-		ReleaseRunFlowName: make(chan struct{}, 1),
+		ReleaseRunFlowName: make(chan struct{}, 1), WatcherFlowName: make(chan struct{}, 1),
 	}
 	for _, name := range reg.Names() {
 		sems[name] = make(chan struct{}, 1)
@@ -285,7 +303,7 @@ func New(o Options) (*Host, error) {
 	// The syncer's, the release PR manager's and the release pipeline's
 	// first run waits one interval, so startup does not race the
 	// registration of repositories.
-	return &Host{
+	h := &Host{
 		o:                 o,
 		reg:               reg,
 		sems:              sems,
@@ -297,7 +315,15 @@ func New(o Options) (*Host, error) {
 		releaseAt:         o.Now(),
 		pipelineAt:        o.Now(),
 		controlAt:         o.Now(),
-	}, nil
+	}
+	h.subs = append(h.subs, o.IncidentSubscribers...)
+	if h.defectsManaged() {
+		h.subs = append(h.subs, defectsSubscriber{h})
+	}
+	if o.Incidents != nil && o.Incidents.o.Wake == nil {
+		o.Incidents.o.Wake = h.EmitWake
+	}
+	return h, nil
 }
 
 // tryAcquire takes name's run slot without waiting; false when a run of name
@@ -417,7 +443,17 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 	if ownerDue {
 		h.ownerCheckedAt = now
 	}
+	incidentsDue := h.o.Incidents != nil && now.Sub(h.incidentsAt) >= h.o.Incidents.TickInterval() && h.tryAcquire(WatcherFlowName)
+	if incidentsDue {
+		h.incidentsAt = now
+	}
 	h.mu.Unlock()
+	if incidentsDue {
+		wg.Go(func() {
+			defer h.release(WatcherFlowName)
+			h.logRun(WatcherFlowName, h.o.Incidents.Tick(ctx))
+		})
+	}
 	for _, name := range due {
 		wg.Go(func() {
 			defer func() {
@@ -510,12 +546,14 @@ func (h *Host) RunFlow(ctx context.Context, name string) error {
 
 // QueueApprovalDecided enqueues a decided approval for asynchronous execution
 // inside Host.Run without blocking the caller (e.g. an HTTP /decide handler).
-// Deploy approvals, and release-plan-approve and release-promote approvals
-// when the release pipeline is hosted, are queued; others are ignored. If the
+// Deploy approvals, release-plan-approve and release-promote approvals when
+// the release pipeline is hosted, and incident-remediate approvals (approved
+// or rejected) when the incident engine is hosted, are queued; others are
+// ignored. If the
 // buffer is full, the decision is dropped with a warning and settled on the
-// next periodic deploy or release pipeline tick.
+// next periodic deploy, release pipeline or incident engine tick.
 func (h *Host) QueueApprovalDecided(a hubstore.Approval) {
-	if a.Kind != supervisorflows.DeployCardKind && !h.releaseApproval(a) {
+	if a.Kind != supervisorflows.DeployCardKind && !h.releaseApproval(a) && !h.incidentApproval(a) {
 		return
 	}
 	select {
@@ -526,15 +564,168 @@ func (h *Host) QueueApprovalDecided(a hubstore.Approval) {
 	}
 }
 
-// IngestAlertWebhook feeds one push webhook batch into the registered
-// AlertsFlow under stateKey "webhook:<source>", normalizes every returned wake
-// with AlertsFlowName, and routes it through Host.route. When the defects flow
-// is hosted, every repository is defect-managed and the batch goes exclusively
-// to DefectsFlow (ingestAlertDefects), never AlertsFlow.IngestMessages.
+// IncidentUpdate is one push alert as an IncidentSubscriber sees it.
+type IncidentUpdate struct {
+	Source string
+	// RepoRef is the repository the alert routes to (hub repo id or
+	// owner/repo).
+	RepoRef string
+	Message supervisorflows.AlertsFeedMessage
+	// Incident is the hub_incidents row the alert folded into; zero when no
+	// incident engine is hosted.
+	Incident hubstore.Incident
+	// Opened is a new incident episode; Resolved is set when the alert
+	// resolved its incident.
+	Opened, Resolved bool
+}
+
+// IncidentSubscriber is told of the push alerts AlertsFlow records in the
+// incident ledger. A subscriber that claims a repository's alerts owns their
+// beads: claimed alerts never raise AlertsFlow's new-alert wakes, so one
+// alert never gets two beads.
+type IncidentSubscriber interface {
+	// ClaimsAlerts reports whether the subscriber owns the alerts of repoRef.
+	ClaimsAlerts(ctx context.Context, repoRef string) bool
+	// IncidentObserved handles one claimed alert and returns the normalized
+	// wakes it raises (Host routes them). handled is false when the alert
+	// could not be taken at all (it then counts as unprocessed).
+	IncidentObserved(ctx context.Context, u IncidentUpdate) (wakes []supervisorflows.WakeException, handled bool, err error)
+}
+
+// IngestAlertWebhook feeds one push webhook batch through AlertsFlow's
+// incident ledger and on to its owner. Every routed message is first recorded
+// in hub_incidents (when the incident engine is hosted): a firing alert opens
+// or recurs on its incident, with blast-radius and recent-change correlation
+// and notifications, and a resolve resolves it. A message whose repository an
+// IncidentSubscriber claims (the defects flow claims every repository when
+// hosted) then goes to that subscriber; every other message goes through
+// AlertsFlow.IngestMessages under stateKey "webhook:<source>" as before. A
+// firing alert correlated under an open root incident is suppressed: it
+// reaches neither, so it files no bead and raises no wake. All wakes are
+// normalized and routed through Host.route.
 func (h *Host) IngestAlertWebhook(ctx context.Context, source string, msgs []supervisorflows.AlertsFeedMessage) (supervisorflows.AlertsIngestResult, error) {
-	if h.defectsManaged() {
-		return h.ingestAlertDefects(ctx, source, msgs)
+	res := supervisorflows.AlertsIngestResult{Received: len(msgs)}
+	if h.o.Webhooks == nil {
+		return res, errors.New("hubsupervisor: alert webhooks are not configured")
 	}
+	src, ok := h.o.Webhooks.Source(source)
+	if !ok {
+		return res, fmt.Errorf("hubsupervisor: unknown alert webhook %q", source)
+	}
+	type claimedMsg struct {
+		u    IncidentUpdate
+		subs []IncidentSubscriber
+	}
+	var (
+		errs      []error
+		claimed   []claimedMsg
+		unclaimed []supervisorflows.AlertsFeedMessage
+	)
+	for _, m := range msgs {
+		repoRef, routed := supervisorflows.AlertRoute(src, m)
+		if !routed {
+			if _, hosted := h.reg.Get(supervisorflows.AlertsFlowName); !hosted && len(h.subs) > 0 {
+				res.Processed++ // filtered, as AlertsFlow counts it
+				continue
+			}
+			// AlertsFlow counts a filtered message and escalates an
+			// unroutable channel.
+			unclaimed = append(unclaimed, m)
+			continue
+		}
+		u := IncidentUpdate{Source: source, RepoRef: repoRef, Message: m}
+		suppressed := false
+		if h.o.Incidents != nil {
+			ch, err := h.o.Incidents.RecordAlert(ctx, h.alertObservation(source, repoRef, m))
+			if err != nil {
+				errs = append(errs, fmt.Errorf("alert %s: recording the incident: %w", m.ID, err))
+			}
+			u.Incident, u.Opened, u.Resolved = ch.Incident, ch.Opened, ch.Resolved
+			suppressed = ch.Correlated && !supervisorflows.AlertResolved(m)
+		}
+		if suppressed {
+			res.Processed++
+			continue
+		}
+		var subs []IncidentSubscriber
+		for _, s := range h.subs {
+			if s.ClaimsAlerts(ctx, repoRef) {
+				subs = append(subs, s)
+			}
+		}
+		if len(subs) == 0 {
+			unclaimed = append(unclaimed, m)
+			continue
+		}
+		claimed = append(claimed, claimedMsg{u: u, subs: subs})
+	}
+	if len(claimed) > 0 {
+		// A resolved alert in the batch closes its escalations before the
+		// batch's wakes go out (see Host.run): a wake merged into a card the
+		// clear then closed would be lost.
+		var cleared []string
+		for _, cm := range claimed {
+			if c, ok := supervisorflows.AlertResolvedCause(source, cm.u.Message); ok && !slices.Contains(cleared, c) {
+				cleared = append(cleared, c)
+			}
+		}
+		slices.Sort(cleared)
+		h.o.Stale.PruneCleared(ctx, cleared)
+		res.Cleared = cleared
+		for _, cm := range claimed {
+			handled := false
+			for _, sub := range cm.subs {
+				wakes, ok, err := sub.IncidentObserved(ctx, cm.u)
+				h.route(ctx, wakes)
+				res.Wakes = append(res.Wakes, wakes...)
+				handled = handled || ok
+				if err != nil {
+					errs = append(errs, err)
+				}
+			}
+			if handled {
+				res.Processed++
+			}
+		}
+	}
+	if len(unclaimed) > 0 {
+		r, err := h.ingestAlertsFlow(ctx, source, src, unclaimed)
+		res.Processed += r.Processed
+		res.Wakes = append(res.Wakes, r.Wakes...)
+		for _, c := range r.Cleared {
+			if !slices.Contains(res.Cleared, c) {
+				res.Cleared = append(res.Cleared, c)
+			}
+		}
+		slices.Sort(res.Cleared)
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return res, errors.Join(errs...)
+}
+
+// alertObservation is the incident-ledger view of push alert m: the alert's
+// AlertsFlow key as fingerprint, its severity on the incident ladder, and the
+// service the Alertmanager normalization finds in its labels.
+func (h *Host) alertObservation(source, repoRef string, m supervisorflows.AlertsFeedMessage) AlertObservation {
+	now := h.o.Now()
+	ob := AlertObservation{
+		HubRepoID: repoRef, Source: source, Fingerprint: supervisorflows.AlertIncidentFingerprint(source, m),
+		Severity: supervisorflows.AlertIncidentSeverity(m), Title: cmp.Or(m.Title, "alert from "+source),
+		Summary: supervisorflows.Scrub(m.Body, 512), Resolved: supervisorflows.AlertResolved(m), At: now,
+	}
+	if t, err := time.Parse(time.RFC3339, m.Timestamp); err == nil {
+		ob.At = t
+	}
+	if events, err := alertEvents(source, m, now); err == nil && len(events) > 0 {
+		ob.Service = events[0].Service
+	}
+	return ob
+}
+
+// ingestAlertsFlow runs msgs through the registered AlertsFlow.
+func (h *Host) ingestAlertsFlow(ctx context.Context, source string, src config.AlertSource, msgs []supervisorflows.AlertsFeedMessage) (supervisorflows.AlertsIngestResult, error) {
 	f, ok := h.reg.Get(supervisorflows.AlertsFlowName)
 	if !ok {
 		return supervisorflows.AlertsIngestResult{Received: len(msgs)}, errors.New("hubsupervisor: alerts flow is not registered")
@@ -542,13 +733,6 @@ func (h *Host) IngestAlertWebhook(ctx context.Context, source string, msgs []sup
 	af, ok := f.(*supervisorflows.AlertsFlow)
 	if !ok {
 		return supervisorflows.AlertsIngestResult{Received: len(msgs)}, errors.New("hubsupervisor: registered alerts flow is not *supervisorflows.AlertsFlow")
-	}
-	if h.o.Webhooks == nil {
-		return supervisorflows.AlertsIngestResult{Received: len(msgs)}, errors.New("hubsupervisor: alert webhooks are not configured")
-	}
-	src, ok := h.o.Webhooks.Source(source)
-	if !ok {
-		return supervisorflows.AlertsIngestResult{Received: len(msgs)}, fmt.Errorf("hubsupervisor: unknown alert webhook %q", source)
 	}
 	env := supervisorflows.Env{
 		Config: h.o.Config, Now: h.o.Now(), Trigger: supervisorflows.TriggerExplicit,
@@ -619,11 +803,16 @@ func (h *Host) IngestSecurityFindings(ctx context.Context, hubRepoID, source str
 // ApprovalDecided runs the flow waiting on a decided approval; it is the
 // Hub's ApprovalDecided hook. A deploy decision runs the deploy flow now
 // rather than on its next tick. A release-plan-approve or release-promote
-// decision is applied by the release pipeline manager; an approved promotion
-// then runs the release PR manager at once, so the Release Please PR of the
-// promoted head is no longer held. It runs synchronously, the whole deploy
+// decision is applied by the release pipeline manager; an incident-remediate
+// decision, approved or rejected, by the incident engine (WatcherCoordinator).
+// An approved promotion then runs the release PR manager at once, so the
+// Release Please PR of the promoted head is no longer held. It runs synchronously, the whole deploy
 // included, so a caller on a request path should dispatch it asynchronously.
 func (h *Host) ApprovalDecided(ctx context.Context, a hubstore.Approval) {
+	if h.incidentApproval(a) {
+		h.o.Incidents.ApprovalDecided(ctx, a)
+		return
+	}
 	if h.releaseApproval(a) {
 		h.logRun(ReleasePipelineFlowName, h.releaseApprovalDecided(ctx, a))
 		return
@@ -742,6 +931,12 @@ func (h *Host) syncBranches(ctx context.Context) error {
 	}
 	h.route(ctx, wakes)
 	return err
+}
+
+// incidentApproval reports whether a is an incident-remediate card the hosted
+// incident engine decides.
+func (h *Host) incidentApproval(a hubstore.Approval) bool {
+	return h.o.Incidents != nil && a.Kind == IncidentRemediateKind
 }
 
 // releaseApproval reports whether a is a release approval a hosted manager

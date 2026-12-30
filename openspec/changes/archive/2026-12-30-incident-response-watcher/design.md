@@ -565,8 +565,8 @@ Per `docs/testing.md` (behavior-driven policy, anti-over-mocking real seams, Tie
 - `.lotan/skills/lotan-supervisor-alerts`: mandatory `mise run go:skills:lint` + `lotan skill eval prepare/run/score` per `AGENTS.md`.
 
 ### IT Impact
-- **add `IT-HUB-25`** (`internal/itest/seam_hub_watcher_test.go`, `Boundary: "hub"`, `MaxDuration: 15s`): boots real `lotan-server` + `lotan watcher runner` over gRPC + loopback fake targets/Alertmanager/Discord webhook; verifies runner auth/scoping (zero bead leases), `WatchJob` patrol → durable `hub_incidents` across restart, blast-radius topology grouping (`parent_incident_id` suppressing child storms while root is open), automatic Tier 0 recent-change correlation (`ChangeProvider` + hub deploy/PR history in `evidence_json.recent_changes`), maintenance silence suppression, quiet-hours hold vs `sev1` page, default `require_approval = true` `incident-remediate` card + `403` for non-admin + `RoleAdmin` approve → `PreCheck`/`Execute`/`PostVerify` + failed post-verify/reject → circuit breaker & Tier 2 bead escalation, opt-in `require_approval = false`, postmortem/toil-reduction bead filing on resolved `sev1` or `>= N` recurrences, hub-side self-monitor (`runner_offline_after` → `source_kind = "self"` `sev1` incident + auto-resolve on reconnect), `NotifierPlugin` for `escalation_needs_decision` + SSRF block, and bounded `lotan.incident.*` OTel metrics.
-- **add `IT-SUP-15`** (`internal/itest/seam_supervisor_watcher_test.go`, `Boundary: "supervisor"`, `MaxDuration: 15s`): verifies no-server `lotan watcher run --once --json` over local SQLite with built-in + `external-http` + `external-exec` plugins, local `lotan watcher approve`, `lotan.watcher.*/v1` JSON CLI verbs, and fail-closed `exit 2` startup config validation.
+- **add `IT-HUB-26`** (`internal/itest/seam_hub_watcher_test.go`, `Boundary: "hub"`, `MaxDuration: 15s`): boots real `lotan-server` + `lotan watcher runner` over gRPC + loopback fake targets/Alertmanager/Discord webhook; verifies runner auth/scoping (zero bead leases), `WatchJob` patrol → durable `hub_incidents` across restart, blast-radius topology grouping (`parent_incident_id` suppressing child storms while root is open), automatic Tier 0 recent-change correlation (`ChangeProvider` + hub deploy/PR history in `evidence_json.recent_changes`), maintenance silence suppression, quiet-hours hold vs `sev1` page, default `require_approval = true` `incident-remediate` card + `403` for non-admin + `RoleAdmin` approve → `PreCheck`/`Execute`/`PostVerify` + failed post-verify/reject → circuit breaker & Tier 2 bead escalation, opt-in `require_approval = false`, postmortem/toil-reduction bead filing on resolved `sev1` or `>= N` recurrences, hub-side self-monitor (`runner_offline_after` → `source_kind = "self"` `sev1` incident + auto-resolve on reconnect), `NotifierPlugin` for `escalation_needs_decision` + SSRF block, and bounded `lotan.incident.*` OTel metrics.
+- **add `IT-SUP-15`** (`internal/itest/seam_supervisor_watcher_test.go`, `Boundary: "supervisor"`, `MaxDuration: 15s`): verifies no-server `lotan watcher run --once --json` over local SQLite with built-in + `external-http` + `external-exec` (scrubbed env) plugins, execution of the shipped `deploy/docker-compose.watcher.yml` standalone command against `deploy/watcher.example.toml` with loopback fakes, `lotan.watcher.*/v1` JSON CLI verbs (`run`, `status`, `incidents`, `checks`), and fail-closed `exit 2` startup config validation (local `approve`/`reject` is covered by `internal/cli/watcher_cmd_test.go`).
 - **update `IT-HUB-09`** (`internal/itest/seam_hub_test.go`): verify unified `AlertsFlow` → `DefectsFlow` `IncidentSubscriber` webhook path persists `hub_incidents` and correlates defects without hijacking or duplicating beads.
 - **update `IT-LIVE-04`** (`internal/itest/live/seam_postgres_live_test.go`): verify Postgres migration `v15`, `(hub_repo_id, fingerprint)` uniqueness, `PruneIncidents`, and `DeleteRepo` cleanup.
 - **retire:** none.
@@ -574,17 +574,17 @@ Per `docs/testing.md` (behavior-driven policy, anti-over-mocking real seams, Tie
 ### `[spec_tests]` Binding Plan (`require_every_spec = true`, zero waivers)
 | Spec Capability | Requirement Title | Binding |
 |---|---|---|
-| `lotan/supervisor-server-actions` | Durable incident ledger (migration v15) and subscriber-based DefectsFlow integration | `SpecRefs` in `IT-HUB-25`, `IT-HUB-09`, `IT-LIVE-04` |
-| `lotan/supervisor-server-actions` | Push-based beadless WatchJob dispatch over HubService.Connect | `SpecRefs` in `IT-HUB-25` |
-| `lotan/supervisor-server-actions` | Three-tier incident autonomy with approval-gated Tier 1 remediation by default | `SpecRefs` in `IT-HUB-25` |
-| `lotan/supervisor-server-actions` | Pluggable maintenance silence suppression and quiet-hours notification holding | `SpecRefs` in `IT-HUB-25` |
-| `lotan/supervisor-server-actions` | Reusable server-side NotifierPlugin plane with SSRF protection | `SpecRefs` in `IT-HUB-25` |
-| `lotan/supervisor-server-actions` | Blast-radius correlation, automatic recent-change correlation, postmortem toil loop, and watcher self-monitoring | `SpecRefs` in `IT-HUB-25` |
-| `lotan/supervisor-server-actions` | Authenticated incident, check, and watcher-runner HTTP/SSE APIs | `SpecRefs` in `IT-HUB-25` |
-| `lotan/configuration` | Trusted server-side watcher and notifier configuration with fail-closed validation | `SpecRefs` in `IT-HUB-25`, `IT-SUP-15` |
-| `lotan/cli` | Standalone no-server watcher execution and hub-connected runner CLI | `SpecRefs` in `IT-SUP-15`, `IT-HUB-25` |
+| `lotan/supervisor-server-actions` | Durable incident ledger (migration v15) and subscriber-based DefectsFlow integration | `SpecRefs` in `IT-HUB-26`, `IT-HUB-09`, `IT-LIVE-04` |
+| `lotan/supervisor-server-actions` | Push-based beadless WatchJob dispatch over HubService.Connect | `SpecRefs` in `IT-HUB-26` |
+| `lotan/supervisor-server-actions` | Three-tier incident autonomy with approval-gated Tier 1 remediation by default | `SpecRefs` in `IT-HUB-26` |
+| `lotan/supervisor-server-actions` | Pluggable maintenance silence suppression and quiet-hours notification holding | `SpecRefs` in `IT-HUB-26` |
+| `lotan/supervisor-server-actions` | Reusable server-side NotifierPlugin plane with SSRF protection | `SpecRefs` in `IT-HUB-26` |
+| `lotan/supervisor-server-actions` | Blast-radius correlation, automatic recent-change correlation, postmortem toil loop, and watcher self-monitoring | `SpecRefs` in `IT-HUB-26` |
+| `lotan/supervisor-server-actions` | Authenticated incident, check, and watcher-runner HTTP/SSE APIs | `SpecRefs` in `IT-HUB-26` |
+| `lotan/configuration` | Trusted server-side watcher and notifier configuration with fail-closed validation | `SpecRefs` in `IT-HUB-26`, `IT-SUP-15` |
+| `lotan/cli` | Standalone no-server watcher execution and hub-connected runner CLI | `SpecRefs` in `IT-SUP-15`, `IT-HUB-26` |
 | `lotan/web` | Hub dashboard Incidents tab and incident-remediate approval cards | `// @spec-ref:` in `internal/hubui/web/test/incidents.test.tsx` & `e2e/incidents.spec.ts` |
-| `lotan/observability` | Bounded-cardinality lotan.incident.* OpenTelemetry metrics | `SpecRefs` in `IT-HUB-25` |
+| `lotan/observability` | Bounded-cardinality lotan.incident.* OpenTelemetry metrics | `SpecRefs` in `IT-HUB-26` |
 | `lotan/payload` | Incident-watcher triage guidance in lotan-supervisor-alerts skill and self-hosted compose bundle | `SpecRefs` in `IT-SUP-15` + skill eval suite |
 
-Update `internal/itaudit/manifests.go` (`repoManifest.Routes` for all 8 routes mapped to `it:IT-HUB-25`, `repoManifest.Commands["watcher"] = "it:IT-SUP-15"`). Verify `mise run go:it:audit` passes cleanly (47/50 Tier-1 scenarios).
+Update `internal/itaudit/manifests.go` (`repoManifest.Routes` for all 8 routes mapped to `it:IT-HUB-26`, `repoManifest.Commands["watcher"] = "it:IT-SUP-15"`). Verify `mise run go:it:audit` passes cleanly (47/50 Tier-1 scenarios).

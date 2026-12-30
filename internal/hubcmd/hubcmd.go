@@ -290,6 +290,29 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		}
 	}
 	trackers := hubdispatch.DoltTrackers(os.Getenv(string(envDoltUser)), os.Getenv(string(envDoltPassword)), *doltTLS)
+	// The incident engine: a trusted supervisor config hosts the WatchDispatcher
+	// the HubService hands watcher runners' jobs to and the WatcherCoordinator
+	// (patrols, incident ledger, Tier 1 approvals, NotifierHub) driven by the
+	// supervisor host. incidents is read late by the HTTP API.
+	var (
+		watchDispatcher *hubsupervisor.WatchDispatcher
+		incidents       *hubsupervisor.WatcherCoordinator
+		// srv is created below (hubserver.New needs these); the approvals hook
+		// reads it late, like the closures that follow.
+		srv *hubserver.Server
+	)
+	incidentMetrics := telemetry.NewIncidentRecorder(tel.Meter(), telemetry.NewIncidentLabelLimiter())
+	if supCfg != nil {
+		watchDispatcher = hubsupervisor.NewWatchDispatcher(hubsupervisor.WatchDispatcherOptions{Metrics: incidentMetrics, Log: log})
+		if incidents, err = supCfg.incidentEngine(store, watchDispatcher, trackers, incidentMetrics, func(hubRepoID string) {
+			if srv != nil {
+				srv.Registry().PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
+			}
+		}, seams, log); err != nil {
+			_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
+			return 1
+		}
+	}
 	mirrors := &hubcloseout.Mirrors{Dir: cfg.WorkspaceDir, Log: log}
 	mirrorsFor(mirrors, forgeClient, forgeCfg)
 	loops, stopLoops := context.WithCancel(ctx)
@@ -299,7 +322,6 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	// assigned before srv.Serve and the loops start, ahead of any request or
 	// loop that runs them.
 	var (
-		srv      *hubserver.Server
 		host     *hubsupervisor.Host
 		closer   *hubcloseout.Runner
 		epicTips *epicTips
@@ -409,6 +431,11 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 				host.QueueApprovalDecided(a)
 			}
 		},
+	}
+	srvOpts.IncidentRetention = effectiveSup.incidentRetention()
+	if incidents != nil {
+		srvOpts.Watch = watchDispatcher
+		srvOpts.Incidents = hubsupervisor.IncidentEngine{Coordinator: func() *hubsupervisor.WatcherCoordinator { return incidents }}
 	}
 	if cfg.OIDC != nil {
 		srvOpts.OIDC = oidcrp.New(cfg.OIDC)
@@ -528,6 +555,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 			Webhooks:         webhooks,
 			DefectWebhooks:   defectWebhooks,
 			SecurityWebhooks: securityWebhooks,
+			Incidents:        incidents,
 			VaultPreflight:   vaultPreflight,
 			Host:             func() *hubsupervisor.Host { return host },
 			Fleet:            srv,
@@ -554,11 +582,25 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	if host != nil {
 		wg.Go(func() { host.Run(loops) })
 	}
+	if incidents != nil && incidents.Notifier() != nil {
+		escInterval := escalationNotifyInterval
+		if seams.watcherTickInterval > 0 {
+			escInterval = seams.watcherTickInterval
+		}
+		wg.Go(func() { runEscalationNotifier(loops, incidents.Notifier(), srv, escInterval, log) })
+	}
 	err = srv.Serve(ctx, l)
 	stopLoops()
 	wg.Wait()
 	if prCloseout != nil {
 		prCloseout.Wait()
+	}
+	if incidents != nil && incidents.Notifier() != nil {
+		wctx, cancel := context.WithTimeout(context.Background(), notifierShutdownTimeout)
+		if werr := incidents.Notifier().Wait(wctx); werr != nil {
+			log.Warn("notifier shutdown drain timed out; undelivered rows remain pending", "err", werr)
+		}
+		cancel()
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, program+":", err)

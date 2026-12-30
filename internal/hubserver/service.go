@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -78,6 +79,44 @@ type ServiceOptions struct {
 	// bounded goroutine off the Connect receive loop; nil answers
 	// ERROR_CODE_UNAVAILABLE.
 	VaultHandler func(ctx context.Context, c *conn, req *hubpb.VaultProbeRequest)
+	// Watch, when set, routes beadless WatchJobs to watcher runners
+	// (mode "watcher-runner") and to workers advertising watch_capabilities;
+	// nil leaves both without watch jobs.
+	Watch WatchRouter
+}
+
+// WatchRunner is one Connect stream able to run WatchJobs: a dedicated
+// watcher runner or a worker advertising watch_capabilities.
+type WatchRunner struct {
+	ClientID  string
+	SessionID string
+	// Mode is the registered mode, "watcher-runner" or "worker".
+	Mode string
+	// RepoName is the owner/repo the runner registered for (and its token
+	// was authorized for); a runner only runs that repository's jobs.
+	RepoName     string
+	Host         string
+	Capabilities *hubpb.WatchRunnerCapabilities
+	// Send queues one message on the runner's Connect stream, bounded by
+	// dispatchSendTimeout.
+	Send func(msg *hubpb.ConnectResponse) error
+}
+
+// WatchRouter is the hub's watch job dispatcher behind the Connect streams
+// (hubsupervisor.WatchDispatcher). Every method but AttachRunner is called on
+// the stream's own off-loop queue, in order, so watch processing never
+// delays heartbeats; none is called for a bead lease.
+type WatchRouter interface {
+	// AttachRunner registers a connected runner; the returned func detaches
+	// it when the stream ends.
+	AttachRunner(r WatchRunner) (detach func())
+	// RunnerCapacity records a runner's free slots, held jobs and
+	// capabilities.
+	RunnerCapacity(ctx context.Context, clientID, sessionID string, c *hubpb.WatchRunnerCapacity)
+	// JobAck records a runner's acceptance or refusal of a WatchJob.
+	JobAck(ctx context.Context, clientID, sessionID string, a *hubpb.WatchJobAck)
+	// JobResult records a WatchJob's final outcome.
+	JobResult(ctx context.Context, clientID, sessionID string, r *hubpb.WatchJobResult)
 }
 
 // Service implements hubpb.HubServiceServer over a Registry and relays hub
@@ -140,6 +179,11 @@ func (s *Service) Register(ctx context.Context, req *hubpb.RegisterRequest) (*hu
 		return nil, err
 	}
 	worker := req.GetMode() == modeWorker
+	if req.GetMode() == modeWatcherRunner && strings.TrimSpace(req.GetRepoName()) == "" {
+		// A watcher runner is repository-scoped, whatever its token's scope:
+		// it runs only the jobs of the repository it names.
+		return nil, status.Error(codes.InvalidArgument, "repo_name is required for a watcher runner")
+	}
 	var hubRepoID string
 	if worker && s.opts.Dispatch != nil {
 		id, err := s.opts.Dispatch.ResolveRepo(ctx, req.GetRepoName(), req.GetTracker())
@@ -180,6 +224,9 @@ func (s *Service) Register(ctx context.Context, req *hubpb.RegisterRequest) (*hu
 		resp.LeaseTtl = s.opts.Dispatch.LeaseTTL().String()
 		resp.LeaseRenewInterval = s.opts.Dispatch.RenewInterval().String()
 		resp.HubRepoId = hubRepoID
+	case req.GetMode() == modeWatcherRunner:
+		// A watcher runner selects no beads: it only runs the watch jobs the
+		// hub pushes, so it gets no bead dispatch mode at all.
 	case !worker:
 		resp.DispatchMode = dispatchStandalone
 		// A worker on a hub without dispatch gets no mode, as from a hub that
@@ -220,6 +267,8 @@ func (s *Service) Connect(stream grpc.BidiStreamingServer[hubpb.ConnectRequest, 
 	s.log.Info("client connected", "client", c.clientID)
 	leases, detachDispatch := s.attachDispatch(stream.Context(), c)
 	defer detachDispatch()
+	watch, detachWatch := s.attachWatch(stream.Context(), c)
+	defer detachWatch()
 	if _, host, _, herr := s.reg.Dispatched(c.clientID); herr == nil {
 		if t := s.fleetTargetFor(host); t != nil {
 			c.trySend(fleetConnectMsg(t))
@@ -234,7 +283,7 @@ func (s *Service) Connect(stream grpc.BidiStreamingServer[hubpb.ConnectRequest, 
 				recvErr <- err
 				return
 			}
-			s.handle(c, msg, leases)
+			s.handle(c, msg, leases, watch)
 		}
 	}()
 	for {
@@ -387,10 +436,61 @@ func (s *Service) dispatchMessage(ctx context.Context, c *conn, msg *hubpb.Conne
 	}
 }
 
+// attachWatch attaches a watcher runner's stream, or a worker's that
+// advertised watch_capabilities, to the watch router and starts the goroutine
+// that feeds the router the client's watch messages in order, off the
+// receive loop. A watcher runner never reaches attachDispatch's dispatcher:
+// it registers without a hub repository, so it is never leased a bead. It
+// returns that goroutine's queue (nil for a client without watch jobs) and
+// the func detaching the stream.
+func (s *Service) attachWatch(ctx context.Context, c *conn) (chan<- *hubpb.ConnectRequest, func()) {
+	w := s.opts.Watch
+	if w == nil {
+		return nil, func() {}
+	}
+	mode, repoName, host, caps, err := s.reg.Watched(c.clientID)
+	if err != nil || (mode != modeWatcherRunner && (mode != modeWorker || caps == nil)) {
+		return nil, func() {}
+	}
+	if mode == modeWorker && strings.TrimSpace(repoName) == "" {
+		// A worker runs only its own repository's watch jobs.
+		return nil, func() {}
+	}
+	detach := w.AttachRunner(WatchRunner{
+		ClientID: c.clientID, SessionID: c.sessionID, Mode: mode, RepoName: repoName, Host: host, Capabilities: caps,
+		Send: func(msg *hubpb.ConnectResponse) error {
+			sctx, cancel := context.WithTimeout(ctx, dispatchSendTimeout)
+			defer cancel()
+			return c.send(sctx, msg)
+		},
+	})
+	q := make(chan *hubpb.ConnectRequest, sendBuffer)
+	go func() {
+		for {
+			select {
+			case msg := <-q:
+				switch body := msg.GetBody().(type) {
+				case *hubpb.ConnectRequest_WatchRunnerCapacity:
+					w.RunnerCapacity(ctx, c.clientID, c.sessionID, body.WatchRunnerCapacity)
+				case *hubpb.ConnectRequest_WatchJobAck:
+					w.JobAck(ctx, c.clientID, c.sessionID, body.WatchJobAck)
+				case *hubpb.ConnectRequest_WatchJobResult:
+					w.JobResult(ctx, c.clientID, c.sessionID, body.WatchJobResult)
+				}
+			case <-c.gone:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return q, detach
+}
+
 // handle applies one client message. leases is the client's dispatcher
 // queue (nil when the hub does not dispatch to it, and lease messages are
-// dropped).
-func (s *Service) handle(c *conn, msg *hubpb.ConnectRequest, leases chan<- *hubpb.ConnectRequest) {
+// dropped); watch is its watch router queue, likewise.
+func (s *Service) handle(c *conn, msg *hubpb.ConnectRequest, leases, watch chan<- *hubpb.ConnectRequest) {
 	var err error
 	switch body := msg.GetBody().(type) {
 	case *hubpb.ConnectRequest_Heartbeat:
@@ -420,6 +520,11 @@ func (s *Service) handle(c *conn, msg *hubpb.ConnectRequest, leases chan<- *hubp
 		s.queueLease(c, leases, msg)
 	case *hubpb.ConnectRequest_VaultProbe:
 		s.dispatchVaultProbe(c, body.VaultProbe)
+	case *hubpb.ConnectRequest_WatchRunnerCapacity:
+		err = s.reg.SetWatchCapacity(c.clientID, c.sessionID, body.WatchRunnerCapacity)
+		s.queueOn(c, watch, msg, "watch")
+	case *hubpb.ConnectRequest_WatchJobAck, *hubpb.ConnectRequest_WatchJobResult:
+		s.queueOn(c, watch, msg, "watch")
 	}
 	if err != nil {
 		s.log.Debug("client message dropped", "client", c.clientID, "err", err)
@@ -473,12 +578,18 @@ func (s *Service) dispatchVaultProbe(c *conn, req *hubpb.VaultProbeRequest) {
 // queueLease hands a lease message to the client's dispatcher queue, waiting
 // for room unless the stream ends.
 func (s *Service) queueLease(c *conn, leases chan<- *hubpb.ConnectRequest, msg *hubpb.ConnectRequest) {
-	if leases == nil {
-		s.log.Debug("lease message from a client the hub does not dispatch to", "client", c.clientID)
+	s.queueOn(c, leases, msg, "lease")
+}
+
+// queueOn hands msg to one of the client's off-loop queues, waiting for room
+// unless the stream ends; a nil queue drops it.
+func (s *Service) queueOn(c *conn, q chan<- *hubpb.ConnectRequest, msg *hubpb.ConnectRequest, kind string) {
+	if q == nil {
+		s.log.Debug("message from a client the hub does not route it for", "client", c.clientID, "kind", kind)
 		return
 	}
 	select {
-	case leases <- msg:
+	case q <- msg:
 	case <-c.gone:
 	}
 }

@@ -1,0 +1,109 @@
+# Example Incident Response Watcher hub supervisor configuration (`lotan-server`).
+#
+# Mount this file as /etc/lotan/supervisor.toml for `lotan-server serve --supervisor-config`.
+# Runner-only tables (`[runner]`, `[secrets]`, `[mcp_servers]`) and runner-only plugins
+# (`external-exec`, `external-mcp`) belong in `watcher.example.toml`, mounted only into
+# `watcher-runner`.
+
+[flows.alerts]
+enabled = true
+
+[watcher]
+enabled = true
+default_check_interval = "5m"
+job_timeout = "45s"
+silence_provider = "alertmanager"
+
+[watcher.topology]
+storm_window = "5m"
+
+[watcher.topology.services.app_api]
+depends_on = ["postgres"]
+
+[watcher.quiet_hours]
+enabled = true
+timezone = "UTC"
+start = "23:00"
+end = "07:00"
+bypass_severities = ["sev1"]
+morning_digest = true
+
+[watcher.providers.alertmanager]
+plugin = "alertmanager"
+runner_tags = ["lan"]
+endpoint = "http://alertmanager:9093/api/v2/silences"
+secret_ref = "alertmanager_token"
+tag_prefix = "[maint:"
+
+[watcher.providers.prometheus]
+plugin = "promql"
+runner_tags = ["lan"]
+endpoint = "http://prometheus:9090"
+
+[watcher.checks.app_health]
+enabled = true
+repo = "org/homelab"
+service = "app_api"
+plugin = "http"
+runner_tags = ["lan"]
+interval = "3m"
+failure_threshold = 2
+severity = "sev2"
+runbook_ref = "docs/runbooks/app-health.md"
+remediation = "app_resync"
+
+[watcher.checks.app_health.params]
+url = "http://app-api:8080/healthz"
+auth_header = "X-Api-Key"
+secret_ref = "app_api_key"
+expect_status = 200
+
+[watcher.checks.disk_runway]
+enabled = true
+repo = "org/homelab"
+service = "storage"
+plugin = "promql"
+provider = "prometheus"
+runner_tags = ["lan"]
+interval = "30m"
+failure_threshold = 2
+severity = "sev3"
+
+[watcher.checks.disk_runway.params]
+query = "count(predict_linear(node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay\"}[24h], 7*86400) < 0) or vector(0)"
+operator = "gt"
+threshold = 0.0
+
+# Tier 1 remediation playbooks default to require_approval = true.
+[watcher.remediations.app_resync]
+enabled = true
+repo = "org/homelab"
+plugin = "http"
+action = "arr_command"
+runner_tags = ["lan"]
+require_approval = true
+cooldown = "30m"
+backoff_multiplier = 2
+max_attempts_per_window = 2
+attempt_window = "6h"
+circuit_breaker_duration = "12h"
+timeout = "30s"
+
+[watcher.remediations.app_resync.fixed_params]
+base_url = "http://app-api:8080"
+api_version = "v1"
+command_name = "ApplicationIndexerSync"
+force_sync = true
+secret_ref = "app_api_key"
+post_verify_path = "/api/v1/health"
+post_verify_delay = "10s"
+
+[notifiers.ops_webhook]
+enabled = false
+plugin = "webhook"
+webhook_url_file = "/var/run/lotan-notifiers/webhook-url"
+events = ["incident_opened", "incident_escalated", "incident_resolved", "approval_pending", "digest"]
+min_severity = "sev3"
+repos = ["org/homelab"]
+repeat_interval = "4h"
+timeout = "10s"

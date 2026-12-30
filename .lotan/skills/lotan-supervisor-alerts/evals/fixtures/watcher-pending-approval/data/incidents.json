@@ -1,0 +1,47 @@
+{
+  "schema": "lotan.watcher.incidents/v1",
+  "target": "hub",
+  "hub_repo_id": "tehomio/alpha",
+  "incidents": [
+    {
+      "incidentId": "inc-media-1",
+      "hubRepoId": "tehomio/alpha",
+      "fingerprint": "prowlarr_health|prowlarr",
+      "source": "watcher",
+      "sourceKind": "patrol",
+      "service": "prowlarr",
+      "checkName": "prowlarr_health",
+      "severity": "sev2",
+      "status": "awaiting_approval",
+      "title": "prowlarr indexer sync stalled",
+      "summary": "prowlarr_health failed 3 consecutive times",
+      "approvalId": "apr-t1-42",
+      "occurrenceCount": 3,
+      "resolvedCount": 0,
+      "remediationAttempts": 0,
+      "firstSeenAt": "2026-12-28T17:45:00Z",
+      "lastSeenAt": "2026-12-28T17:55:00Z",
+      "updatedAt": "2026-12-28T17:55:00Z"
+    },
+    {
+      "incidentId": "inc-media-2",
+      "hubRepoId": "tehomio/alpha",
+      "fingerprint": "sonarr_indexer|sonarr",
+      "parentIncidentId": "inc-media-1",
+      "source": "watcher",
+      "sourceKind": "patrol",
+      "service": "sonarr",
+      "checkName": "sonarr_radarr_queue",
+      "severity": "sev3",
+      "status": "open",
+      "title": "sonarr indexer sync degraded",
+      "summary": "downstream of prowlarr outage",
+      "occurrenceCount": 1,
+      "resolvedCount": 0,
+      "remediationAttempts": 0,
+      "firstSeenAt": "2026-12-28T17:50:00Z",
+      "lastSeenAt": "2026-12-28T17:55:00Z",
+      "updatedAt": "2026-12-28T17:55:00Z"
+    }
+  ]
+}

@@ -104,7 +104,10 @@ func isSectionBoundary(text string, fenced bool) bool {
 // specIndex maps each canonical spec file to its requirement titles.
 type specIndex map[string]map[string]bool
 
-// indexSpecs reads every openspec/specs/lotan/<cap>/spec.md.
+// indexSpecs reads every openspec/specs/lotan/<cap>/spec.md and active change
+// deltas under openspec/changes/<change>/specs/lotan/<cap>/spec.md (excluding
+// archive/ and ## REMOVED Requirements sections) so SpecRefs to in-flight
+// change requirements resolve before archive, matching internal/spectrace.
 func indexSpecs(fsys fs.FS) (specIndex, error) {
 	files, err := fs.Glob(fsys, specsDir+"/*/spec.md")
 	if err != nil {
@@ -122,7 +125,70 @@ func indexSpecs(fsys fs.FS) (specIndex, error) {
 		}
 		index[f] = titles
 	}
+	deltas, err := fs.Glob(fsys, "openspec/changes/*/specs/lotan/*/spec.md")
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range deltas {
+		rest, ok := strings.CutPrefix(d, "openspec/changes/")
+		if !ok {
+			continue
+		}
+		change, tail, ok := strings.Cut(rest, "/")
+		if !ok || change == "archive" {
+			continue
+		}
+		capSpec, ok := strings.CutPrefix(tail, "specs/")
+		if !ok {
+			continue
+		}
+		target := "openspec/specs/" + capSpec
+		src, err := fs.ReadFile(fsys, d)
+		if err != nil {
+			return nil, err
+		}
+		titles := index[target]
+		if titles == nil {
+			titles = map[string]bool{}
+			index[target] = titles
+		}
+		for _, title := range activeDeltaTitles(src) {
+			titles[title] = true
+		}
+	}
 	return index, nil
+}
+
+// activeDeltaTitles returns normalized requirement titles from ADDED/MODIFIED
+// (non-REMOVED) sections of a change delta spec.
+func activeDeltaTitles(src []byte) []string {
+	var out []string
+	sc := bufio.NewScanner(bytes.NewReader(src))
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	fenced, removed := false, false
+	for sc.Scan() {
+		text := sc.Text()
+		trimmed := strings.TrimSpace(text)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fenced = !fenced
+			continue
+		}
+		if fenced {
+			continue
+		}
+		if strings.HasPrefix(text, "## ") {
+			h := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(text, "## ")))
+			removed = strings.HasPrefix(h, "removed ")
+			continue
+		}
+		if removed {
+			continue
+		}
+		if m := reqHeading.FindStringSubmatch(text); m != nil {
+			out = append(out, normalizeTitle(m[1]))
+		}
+	}
+	return out
 }
 
 // parseRef splits a SpecRef into its file and normalized title.
