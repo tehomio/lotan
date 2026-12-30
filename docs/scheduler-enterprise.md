@@ -1991,7 +1991,9 @@ supervisor is needed:
 - `answer --text TEXT [--chore-bead BEAD_ID] ESCALATION_ID` records an
   operator's answer: the record turns `answered` and its subject stays quiet
   until its state gets worse (`--chore-bead` is kept with the answer as
-  metadata). When the record or its subject memory already carries a Hub
+  metadata). Answered escalations close automatically once their referenced
+  approval card, deploy/release run, or bead closes. When the record or its
+  subject memory already carries a Hub
   answerer and role, local `escalation answer` preserves that attribution and
   its `information only` mark; clearing an operator's `information only` mark
   requires an admin answer through the Hub.
