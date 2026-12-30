@@ -1040,9 +1040,10 @@ The `NotifierHub` delivers to each enabled `[notifiers.*]` whose `events`,
 `repeat_interval` is skipped. Inside `[watcher.quiet_hours]` a notification
 that is neither sev1 nor in `bypass_severities` is stored `held_quiet` until
 the window ends, then delivered (as one digest per notifier with
-`morning_digest`); held rows survive a restart. Thin-supervisor
-`needs_decision` escalations route as `escalation_needs_decision`, most
-severe first. Every delivery is a `hub_notification_log` row (`sent` or
+`morning_digest`); held rows survive a restart. Every newly created pending
+`hub_approvals` card routes as `approval_pending` (deduplicated per
+`approval_id`). Thin-supervisor `needs_decision` escalations route as
+`escalation_needs_decision`, most severe first. Every delivery is a `hub_notification_log` row (`sent` or
 `failed`). Every event field (title, summary, service, runbook, URL, dedup
 key and field keys and values) is scrubbed before it is stored or delivered.
 

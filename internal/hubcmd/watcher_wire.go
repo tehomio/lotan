@@ -202,13 +202,30 @@ func incidentBeadTracker(trackers hubdispatch.TrackerFunc) func(hubstore.Repo) (
 // incidentEngine builds the WatcherCoordinator (and, through it, the
 // NotifierHub) for the hub: patrol checks and Tier 1 jobs go through
 // dispatcher, state lives in store (the NotifyStore, so every write publishes
-// an `incidents` SSE event), Tier 2 and postmortem beads are filed through
-// trackers. onApprovals publishes the `approvals` SSE event of an incident
-// card the engine opens or withdraws.
+// an `incidents` SSE event and every newly created non-incident approval card
+// emits an `approval_pending` notification), Tier 2 and postmortem beads are
+// filed through trackers. onApprovals publishes the `approvals` SSE event of
+// an incident card the engine opens or withdraws.
 func (c SupervisorConfig) incidentEngine(store hubstore.Store, dispatcher *hubsupervisor.WatchDispatcher, trackers hubdispatch.TrackerFunc, metrics *telemetry.IncidentRecorder, onApprovals func(hubRepoID string), seam options, log *slog.Logger) (*hubsupervisor.WatcherCoordinator, error) {
 	notifier, err := c.notifierHub(store, metrics, seam.notifierAllowAddr, log)
 	if err != nil {
 		return nil, err
+	}
+	if ns, ok := store.(*hubserver.NotifyStore); ok {
+		ns.OnApprovalCreated(func(ctx context.Context, a hubstore.Approval) {
+			// Incident-remediate cards are notified by WatcherCoordinator.requestApproval
+			// with full incident context (incident_id, service, check, recent_changes).
+			if a.Kind == hubsupervisor.IncidentRemediateKind {
+				return
+			}
+			repoName := ""
+			if repo, err := store.GetRepo(ctx, a.HubRepoID); err == nil {
+				repoName = repo.RepoName
+			}
+			if _, err := notifier.NotifyApproval(ctx, a, repoName); err != nil {
+				log.Warn("approval_pending notification failed", "approval_id", a.ApprovalID, "kind", a.Kind, "err", err)
+			}
+		})
 	}
 	o := hubsupervisor.WatcherCoordinatorOptions{
 		Settings: c.watcherSettings(), Store: store, Notifier: notifier, Metrics: metrics, OnApprovalsChange: onApprovals, Tick: seam.watcherTickInterval, Log: log,

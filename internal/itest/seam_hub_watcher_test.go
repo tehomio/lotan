@@ -267,7 +267,7 @@ func TestITHub26WatcherRunnerPatrolRemediationAndMetrics(t *testing.T) {
 	optinHealthy.Store(true)
 
 	// ---- 2. Configuration files ----
-	repos := hubReposConfig(e, dolt)
+	repos := forgeHubRepos(e, dolt, e.Origin)
 
 	discordURLFile := filepath.Join(e.Root, "discord.url")
 	writeFile(t, discordURLFile, discordSrv.URL+"/webhook\n", 0o600)
@@ -545,6 +545,11 @@ api_version = "v1"
 command_name = "ApplicationIndexerSync"
 post_verify_path = "/api/v1/health"
 post_verify_delay = "10ms"
+
+[deploy.adapters.noop]
+command = ["/bin/true"]
+timeout = "30s"
+require_approval = true
 
 [notifiers.discord_ops]
 enabled = true
@@ -897,6 +902,42 @@ repeat_interval = "1h"
 	}
 	WaitFor(t, hubWait, "escalation_needs_decision delivered to Discord", func() bool {
 		return discordHas("human decision needed for watcher it25")
+	})
+
+	// Non-incident hub_approvals card (deploy) emits one deduplicated
+	// approval_pending notification through the central NotifyStore/NotifierHub seam,
+	// and incident-remediate cards are not double-notified.
+	mainSHA := e.Git("--git-dir", e.Origin, "rev-parse", "main")
+	var deployResp struct {
+		Error      string `json:"error"`
+		ApprovalID string `json:"approvalId"`
+	}
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", operatorToken, map[string]any{
+		"adapter":   "noop",
+		"beadId":    "bd-it26-deploy",
+		"deploySha": mainSHA,
+	}); code != http.StatusConflict || json.Unmarshal(body, &deployResp) != nil || deployResp.Error != "approval-required" || deployResp.ApprovalID == "" {
+		t.Fatalf("POST /deploy for non-incident approval notification = %d %s; want 409 approval-required with approvalId", code, body)
+	}
+	nonIncDedup := "approval_pending|" + deployResp.ApprovalID
+	incDedup := "approval_pending|" + approvalInc.ApprovalID
+	WaitFor(t, hubWait, "non-incident approval_pending notification logged once for discord_ops", func() bool {
+		rows, _ := st.ListNotifications(ctx, hubstore.NotificationFilter{HubRepoID: hubRepoName})
+		var nonIncCount, incCount, blockedCount int
+		for _, row := range rows {
+			if row.EventKind != "approval_pending" {
+				continue
+			}
+			switch {
+			case row.Notifier == "discord_ops" && row.DedupKey == nonIncDedup:
+				nonIncCount++
+			case row.Notifier == "discord_ops" && row.DedupKey == incDedup:
+				incCount++
+			case row.Notifier == "ssrf_blocked" && row.DedupKey == nonIncDedup:
+				blockedCount++
+			}
+		}
+		return nonIncCount == 1 && incCount == 1 && blockedCount == 0
 	})
 
 	// ---- 13. Runner-offline self-monitor sev1 + auto-resolve on reconnect ----

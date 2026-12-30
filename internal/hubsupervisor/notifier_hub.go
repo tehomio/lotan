@@ -19,11 +19,11 @@ import (
 )
 
 // The hub's outbound notification plane: every incident lifecycle event,
-// pending incident approval, postmortem and needs-decision escalation goes
-// through NotifierHub, which routes it to the configured [notifiers.*],
-// deduplicates it in hub_notification_log within each notifier's
-// repeat_interval, holds non-bypass severities through quiet hours and
-// flushes them (as a morning digest) once the window ends.
+// newly created pending approval card, postmortem and needs-decision
+// escalation goes through NotifierHub, which routes it to the configured
+// [notifiers.*], deduplicates it in hub_notification_log within each
+// notifier's repeat_interval, holds non-bypass severities through quiet
+// hours and flushes them (as a morning digest) once the window ends.
 
 // Notification event kinds (hub_notification_log.event_kind).
 const (
@@ -461,4 +461,56 @@ func (n *NotifierHub) NotifyEscalations(ctx context.Context, escs []*hubpb.Super
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// approvalSeverity maps an optional card detail severity (watcher sev* or
+// security critical/high/medium/low) to a watcher severity; empty or unknown
+// defaults to sev2, matching NotifyEscalations.
+func approvalSeverity(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "sev1", "critical":
+		return "sev1"
+	case "sev2", "high":
+		return "sev2"
+	case "sev3", "medium":
+		return "sev3"
+	case "info", "low":
+		return "info"
+	default:
+		return "sev2"
+	}
+}
+
+// NotifyApproval routes a newly created pending hub_approvals card as an
+// approval_pending notification, deduplicated per approval_id within each
+// matching notifier's repeat_interval.
+func (n *NotifierHub) NotifyApproval(ctx context.Context, a hubstore.Approval, repoName string) ([]hubstore.NotificationLog, error) {
+	if n == nil || a.ApprovalID == "" || (a.Status != "" && a.Status != hubstore.ApprovalPending) {
+		return nil, nil
+	}
+	fields := map[string]string{"kind": a.Kind}
+	if a.TargetRef != "" {
+		fields["target"] = a.TargetRef
+	}
+	var det struct {
+		Severity   string `json:"severity"`
+		IncidentID string `json:"incident_id"`
+		Service    string `json:"service"`
+		RunbookRef string `json:"runbook_ref"`
+	}
+	_ = json.Unmarshal([]byte(a.DetailsJSON), &det)
+	return n.Notify(ctx, NotifyEvent{
+		Kind:       NotifyApprovalPending,
+		Severity:   approvalSeverity(det.Severity),
+		HubRepoID:  a.HubRepoID,
+		RepoName:   repoName,
+		IncidentID: det.IncidentID,
+		ApprovalID: a.ApprovalID,
+		Service:    det.Service,
+		Title:      cmp.Or(a.Summary, a.Kind),
+		RunbookRef: det.RunbookRef,
+		Fields:     fields,
+		DedupKey:   NotifyApprovalPending + "|" + a.ApprovalID,
+		OccurredAt: a.CreatedAt,
+	})
 }
