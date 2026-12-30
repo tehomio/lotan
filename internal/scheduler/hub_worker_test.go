@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/beads"
@@ -996,4 +997,382 @@ func TestHubWorkerAdvertisesThrottleCapAndHoldReason(t *testing.T) {
 	if len(gotAcks) != 1 || gotAcks[0].GetAccepted() || gotAcks[0].GetReason() != hold {
 		t.Fatalf("refusal acks = %v, want one refusal with reason %q", gotAcks, hold)
 	}
+}
+
+func assertNoVaultRefreshTempFiles(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return
+		}
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), vaultTokenRefreshPrefix) {
+			t.Errorf("leftover refresh temp file in %s: %s", dir, e.Name())
+		}
+	}
+}
+
+func assertNoTokenBytesInState(t *testing.T, stateDir, allowedTokenPath string, tokens ...string) {
+	t.Helper()
+	err := filepath.WalkDir(stateDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || path == allowedTokenPath {
+			return err
+		}
+		b, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return nil
+		}
+		for _, tok := range tokens {
+			if tok != "" && strings.Contains(string(b), tok) {
+				t.Errorf("%s contains raw Vault token", path)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHubWorkerRenewedRefreshesVaultTokenAtomicallyAndUpdatesExpiry(t *testing.T) {
+	const (
+		tok1 = "hvs.CAESIJ-initial-secret"
+		tok2 = "hvs.CAESIJ-refreshed-secret"
+		exp1 = "2026-12-01T13:00:00Z"
+		exp2 = "2026-12-01T14:00:00Z"
+	)
+	w, hw, _ := newWorkerWorld(t)
+	leased := lease("lease-1", "tevel-h1")
+	leased.VaultToken = &hubpb.LeaseVaultToken{
+		Token: tok1, Address: "https://vault.example:8200", Namespace: "team", ExpiresAt: exp1,
+	}
+	hw.Lease(leased)
+	w.tick()
+
+	var tokenPath string
+	for _, spawn := range w.Zellij.Spawns {
+		if slices.Contains(spawn.Argv, "tevel-h1") {
+			tokenPath = flagValue(spawn.Argv, worker.FlagVaultTokenFile)
+		}
+	}
+	if tokenPath == "" {
+		t.Fatal("expected vault token file on leased pane argv")
+	}
+
+	if got := hw.VaultTokenExpiries(); len(got) != 1 || got["lease-1"] != exp1 {
+		t.Fatalf("VaultTokenExpiries before refresh = %v, want lease-1=%s", got, exp1)
+	}
+
+	hw.Renewed(&hubpb.LeaseRenewed{
+		LeaseId:      "lease-1",
+		FencingToken: 3,
+		Valid:        true,
+		VaultToken: &hubpb.LeaseVaultToken{
+			Token:     tok2,
+			Address:   "https://vault.example:8200",
+			ExpiresAt: exp2,
+		},
+	})
+
+	info, err := os.Lstat(tokenPath)
+	if err != nil {
+		t.Fatalf("stat refreshed token file: %v", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Errorf("refreshed token file mode = %v, want regular 0600", info.Mode())
+	}
+	if b, err := os.ReadFile(tokenPath); err != nil || string(b) != tok2 {
+		t.Fatalf("refreshed token file = %q (%v), want %q", b, err, tok2)
+	}
+	if got := hw.VaultTokenExpiries(); len(got) != 1 || got["lease-1"] != exp2 {
+		t.Fatalf("VaultTokenExpiries after refresh = %v, want lease-1=%s", got, exp2)
+	}
+	if errs := hw.takeErrors(); len(errs) != 0 {
+		t.Errorf("unexpected hubWorker errors: %v", errs)
+	}
+	assertNoVaultRefreshTempFiles(t, filepath.Dir(tokenPath))
+	assertNoTokenBytesInState(t, w.S.Config.StateDir, tokenPath, tok1, tok2)
+}
+
+func TestHubWorkerRenewedRefusesStaleFencingMissingTargetAndSymlink(t *testing.T) {
+	const (
+		tok1 = "hvs.CAESIJ-initial-secret"
+		tok2 = "hvs.CAESIJ-refreshed-secret"
+		exp1 = "2026-12-01T13:00:00Z"
+		exp2 = "2026-12-01T14:00:00Z"
+	)
+
+	startVaultLease := func(t *testing.T) (*world, *HubWorker, string) {
+		t.Helper()
+		w, hw, _ := newWorkerWorld(t)
+		leased := lease("lease-1", "tevel-h1")
+		leased.VaultToken = &hubpb.LeaseVaultToken{
+			Token: tok1, Address: "https://vault.example:8200", ExpiresAt: exp1,
+		}
+		hw.Lease(leased)
+		w.tick()
+		for _, spawn := range w.Zellij.Spawns {
+			if slices.Contains(spawn.Argv, "tevel-h1") {
+				return w, hw, flagValue(spawn.Argv, worker.FlagVaultTokenFile)
+			}
+		}
+		t.Fatal("expected vault token file on leased pane argv")
+		return nil, nil, ""
+	}
+
+	t.Run("stale fencing token is ignored", func(t *testing.T) {
+		_, hw, tokenPath := startVaultLease(t)
+		hw.Renewed(&hubpb.LeaseRenewed{
+			LeaseId:      "lease-1",
+			FencingToken: 2,
+			Valid:        true,
+			VaultToken:   &hubpb.LeaseVaultToken{Token: tok2, ExpiresAt: exp2},
+		})
+		if b, err := os.ReadFile(tokenPath); err != nil || string(b) != tok1 {
+			t.Fatalf("token file = %q (%v), want unchanged %q", b, err, tok1)
+		}
+		if got := hw.VaultTokenExpiries(); got["lease-1"] != exp1 {
+			t.Fatalf("VaultTokenExpiries = %v, want unchanged %s", got, exp1)
+		}
+		assertNoVaultRefreshTempFiles(t, filepath.Dir(tokenPath))
+	})
+
+	t.Run("missing target file while held is not resurrected and stops reporting expiry", func(t *testing.T) {
+		_, hw, tokenPath := startVaultLease(t)
+		// Simulate the wrapper exiting and deleting its vault-token-* file while
+		// the lease is still held by the scheduler.
+		if err := os.Remove(tokenPath); err != nil {
+			t.Fatal(err)
+		}
+
+		hw.Renewed(&hubpb.LeaseRenewed{
+			LeaseId:      "lease-1",
+			FencingToken: 3,
+			Valid:        true,
+			VaultToken:   &hubpb.LeaseVaultToken{Token: tok2, ExpiresAt: exp2},
+		})
+
+		if _, err := os.Lstat(tokenPath); !os.IsNotExist(err) {
+			t.Fatalf("missing token file was resurrected: stat err = %v", err)
+		}
+		if got := hw.VaultTokenExpiries(); len(got) != 0 {
+			t.Fatalf("VaultTokenExpiries after ENOENT = %v, want empty to avoid re-mint storm", got)
+		}
+		errs := hw.takeErrors()
+		if len(errs) != 1 {
+			t.Fatalf("takeErrors = %v, want 1 sanitized error", errs)
+		}
+		if strings.Contains(errs[0], tok2) {
+			t.Errorf("error string leaked token bytes: %q", errs[0])
+		}
+		assertNoVaultRefreshTempFiles(t, filepath.Dir(tokenPath))
+
+		// Subsequent Renewed for the same lease is a clean no-op (vaultFile cleared).
+		hw.Renewed(&hubpb.LeaseRenewed{
+			LeaseId:      "lease-1",
+			FencingToken: 3,
+			Valid:        true,
+			VaultToken:   &hubpb.LeaseVaultToken{Token: tok2, ExpiresAt: exp2},
+		})
+		if _, err := os.Lstat(tokenPath); !os.IsNotExist(err) {
+			t.Fatalf("second Renewed resurrected token file: %v", err)
+		}
+		if errs := hw.takeErrors(); len(errs) != 0 {
+			t.Errorf("second Renewed recorded unexpected errors: %v", errs)
+		}
+	})
+
+	t.Run("symlink at target path is refused without overwriting target", func(t *testing.T) {
+		_, hw, tokenPath := startVaultLease(t)
+		decoy := filepath.Join(t.TempDir(), "decoy")
+		if err := os.WriteFile(decoy, []byte("keep-me"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(tokenPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(decoy, tokenPath); err != nil {
+			t.Fatal(err)
+		}
+
+		hw.Renewed(&hubpb.LeaseRenewed{
+			LeaseId:      "lease-1",
+			FencingToken: 3,
+			Valid:        true,
+			VaultToken:   &hubpb.LeaseVaultToken{Token: tok2, ExpiresAt: exp2},
+		})
+
+		info, err := os.Lstat(tokenPath)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("expected symlink to remain untouched, got mode=%v err=%v", info.Mode(), err)
+		}
+		if b, err := os.ReadFile(decoy); err != nil || string(b) != "keep-me" {
+			t.Fatalf("symlink target was modified: %q (%v)", b, err)
+		}
+		if got := hw.VaultTokenExpiries(); got["lease-1"] != exp1 {
+			t.Fatalf("VaultTokenExpiries = %v, want unchanged %s", got, exp1)
+		}
+		errs := hw.takeErrors()
+		if len(errs) != 1 || strings.Contains(errs[0], tok2) {
+			t.Fatalf("takeErrors = %v, want 1 sanitized error without token bytes", errs)
+		}
+		assertNoVaultRefreshTempFiles(t, filepath.Dir(tokenPath))
+	})
+
+	t.Run("concurrent Renewed and Abort never races, resurrects, or leaves temp files", func(t *testing.T) {
+		_, hw, tokenPath := startVaultLease(t)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				hw.Renewed(&hubpb.LeaseRenewed{
+					LeaseId:      "lease-1",
+					FencingToken: 3,
+					Valid:        true,
+					VaultToken:   &hubpb.LeaseVaultToken{Token: tok2, ExpiresAt: exp2},
+				})
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			hw.Abort(&hubpb.AbortLease{LeaseId: "lease-1", FencingToken: 3, Reason: "aborted"})
+		}()
+		wg.Wait()
+
+		if _, err := os.Lstat(tokenPath); !os.IsNotExist(err) {
+			t.Fatalf("token file survived concurrent Abort: %v", err)
+		}
+		assertNoVaultRefreshTempFiles(t, filepath.Dir(tokenPath))
+	})
+}
+
+func TestHubWorkerRestoreLeasesRecoversVaultTokenFileAcrossRestart(t *testing.T) {
+	const (
+		tok1 = "hvs.CAESIJ-before-restart"
+		tok2 = "hvs.CAESIJ-after-restart"
+		exp1 = "2026-12-01T13:00:00Z"
+		exp2 = "2026-12-01T14:00:00Z"
+	)
+
+	t.Run("via run.claimed metadata", func(t *testing.T) {
+		w, hw, _ := newWorkerWorld(t)
+		leased := lease("lease-1", "tevel-h1")
+		leased.VaultToken = &hubpb.LeaseVaultToken{
+			Token: tok1, Address: "https://vault.example:8200", ExpiresAt: exp1,
+		}
+		hw.Lease(leased)
+		w.tick()
+
+		var tokenPath string
+		for _, spawn := range w.Zellij.Spawns {
+			if slices.Contains(spawn.Argv, "tevel-h1") {
+				tokenPath = flagValue(spawn.Argv, worker.FlagVaultTokenFile)
+			}
+		}
+		if tokenPath == "" {
+			t.Fatal("expected vault token file on leased pane argv")
+		}
+
+		// Simulate scheduler restart with a fresh HubWorker over the same state.
+		restarted := NewHubWorker()
+		w.S.UseHubWorker(restarted)
+		w.tick()
+
+		if got := restarted.VaultTokenExpiries(); len(got) != 1 || got["lease-1"] != exp1 {
+			t.Fatalf("VaultTokenExpiries after restart = %v, want lease-1=%s", got, exp1)
+		}
+
+		restarted.Renewed(&hubpb.LeaseRenewed{
+			LeaseId:      "lease-1",
+			FencingToken: 3,
+			Valid:        true,
+			VaultToken:   &hubpb.LeaseVaultToken{Token: tok2, ExpiresAt: exp2},
+		})
+		if b, err := os.ReadFile(tokenPath); err != nil || string(b) != tok2 {
+			t.Fatalf("recovered token file after Renewed = %q (%v), want %q", b, err, tok2)
+		}
+		if got := restarted.VaultTokenExpiries(); len(got) != 1 || got["lease-1"] != exp2 {
+			t.Fatalf("VaultTokenExpiries after post-restart refresh = %v, want lease-1=%s", got, exp2)
+		}
+		assertNoTokenBytesInState(t, w.S.Config.StateDir, tokenPath, tok1, tok2)
+	})
+
+	t.Run("pre-upgrade single-file fallback excludes refresh temp files", func(t *testing.T) {
+		w, hw, _ := newWorkerWorld(t)
+		// Start a lease without VaultToken so run.claimed has no vault_token_file key.
+		hw.Lease(lease("lease-1", "tevel-h1"))
+		w.tick()
+
+		runDir := w.S.Config.RunDir("tevel-h1")
+		legacyPath := filepath.Join(runDir, vaultTokenPrefix+"legacy123")
+		if err := os.WriteFile(legacyPath, []byte(tok1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// A stray refresh temp file must be ignored by the single-file fallback.
+		if err := os.WriteFile(filepath.Join(runDir, vaultTokenRefreshPrefix+"stray"), []byte("tmp"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		restarted := NewHubWorker()
+		w.S.UseHubWorker(restarted)
+		w.tick()
+
+		// Pre-upgrade fallback starts with empty vaultExpiresAt until refreshed.
+		if got := restarted.VaultTokenExpiries(); len(got) != 0 {
+			t.Fatalf("VaultTokenExpiries for pre-upgrade fallback = %v, want empty", got)
+		}
+
+		restarted.Renewed(&hubpb.LeaseRenewed{
+			LeaseId:      "lease-1",
+			FencingToken: 3,
+			Valid:        true,
+			VaultToken:   &hubpb.LeaseVaultToken{Token: tok2, ExpiresAt: exp2},
+		})
+		if b, err := os.ReadFile(legacyPath); err != nil || string(b) != tok2 {
+			t.Fatalf("fallback token file after Renewed = %q (%v), want %q", b, err, tok2)
+		}
+		if got := restarted.VaultTokenExpiries(); len(got) != 1 || got["lease-1"] != exp2 {
+			t.Fatalf("VaultTokenExpiries after fallback refresh = %v, want lease-1=%s", got, exp2)
+		}
+	})
+
+	t.Run("rejects unsafe basenames, symlinks, and ambiguous fallback files", func(t *testing.T) {
+		dir := t.TempDir()
+		outside := filepath.Join(t.TempDir(), vaultTokenPrefix+"outside")
+		if err := os.WriteFile(outside, []byte(tok1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sym := filepath.Join(dir, vaultTokenPrefix+"sym")
+		if err := os.Symlink(outside, sym); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, bad := range []string{
+			"../" + vaultTokenPrefix + "outside",
+			"sub/" + vaultTokenPrefix + "x",
+			"vault-token-..bad",
+			vaultTokenPrefix + "sym",
+			vaultTokenRefreshPrefix + "tmp",
+			"not-a-vault-token",
+		} {
+			if f, exp := restoreLeaseVaultFile(dir, bad, exp1); f != "" || exp != "" {
+				t.Errorf("restoreLeaseVaultFile(%q) = (%q, %q), want empty", bad, f, exp)
+			}
+		}
+
+		// Two regular vault-token-* files make pre-upgrade fallback ambiguous.
+		if err := os.WriteFile(filepath.Join(dir, vaultTokenPrefix+"a"), []byte(tok1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, vaultTokenPrefix+"b"), []byte(tok1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if f, exp := restoreLeaseVaultFile(dir, "", ""); f != "" || exp != "" {
+			t.Errorf("ambiguous fallback = (%q, %q), want empty", f, exp)
+		}
+	})
 }
