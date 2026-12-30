@@ -838,7 +838,7 @@ var nonMechanicalActionTokens = []string{
 // (or a strict ref/SHA/count regex where permitted). Any unknown token fails
 // closed.
 var (
-	safeGitRefTokenRe     = regexp.MustCompile(`^(?:origin/)?(?:main|master|(?:epic|sched|feat|fix)/[a-z0-9][a-z0-9._-]{0,63})$`)
+	safeGitRefTokenRe     = regexp.MustCompile(`^(?:origin/)?(?:main|master|epic/[a-z0-9][a-z0-9._-]{0,63})$`)
 	safePRNumTokenRe      = regexp.MustCompile(`^#?[0-9]{1,6}$`)
 	safeHexSHATokenRe     = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 	safeSmallCountTokenRe = regexp.MustCompile(`^[0-9]{1,5}$`)
@@ -854,11 +854,11 @@ var (
 	)
 
 	branchSyncRuleVocab = tokenSet(
-		"branch", "branches", "origin", "main", "master", "base", "epic", "pr",
-		"worktree", "checkout", "upstream", "remote", "local", "head", "target",
+		"branch", "origin", "main", "master", "base", "epic", "pr",
+		"worktree", "head",
 		"behind", "out", "date", "diverged", "stale", "commits", "clean", "cleanly",
 		"sync", "syncing", "merge", "merging", "merged", "rebase", "rebasing",
-		"fast", "forward", "ff", "only", "update", "updating", "pull", "pulling",
+		"only", "update", "updating", "pull", "pulling",
 		"catch", "proceed", "continue", "how", "or",
 	)
 
@@ -975,20 +975,22 @@ func MatchMechanicalQuestion(question string, options []string, adminOnly bool) 
 	hasExtraAction := hasAnyToken(tokensQ, nonMechanicalActionTokens)
 
 	// 1. Policy-covered branch sync / merge confirmations (merge-only, never
-	// rebase or force-push). Every question and option token must belong to the
-	// rule's closed vocabulary.
+	// rebase or force-push), strictly in the base -> worker-branch direction.
+	// Every question and option token must belong to the rule's closed
+	// vocabulary.
 	if !hasFailOrPending && !hasExtraAction && !hasDisallowedOr &&
-		allTokensAllowed(tokensQ, branchSyncRuleVocab, true, false, false, true) &&
+		allTokensAllowed(tokensQ, branchSyncRuleVocab, true, false, true) &&
 		allOptionsAllowed(options, branchSyncOptionVocab) &&
+		isSafeBaseIntoBranchSync(tokensQ) &&
 		hasAnyPhrase(normQ, []string{
 			"branch", "origin main", "origin epic", "base branch",
-			"main branch", "pr branch", "worktree", "checkout", "upstream",
+			"main branch", "pr branch", "worktree",
 		}) &&
 		hasAnyPhrase(normQ, []string{
 			"behind", "out of date", "diverged", "stale branch",
 		}) &&
 		hasAnyPhrase(normQ, []string{
-			"sync", "merge", "fast forward", "ff only",
+			"sync", "merge",
 			"update branch", "update the branch", "pull latest", "pull origin", "catch up", "rebase",
 		}) {
 		return MechanicalQuestionAnswer{
@@ -1003,19 +1005,21 @@ func MatchMechanicalQuestion(question string, options []string, adminOnly bool) 
 	}
 
 	// 2. Policy-covered PR merge confirmation when CI/checks are reported green.
-	// Requires explicit CI/check/test green signal (PR approval alone is never
-	// sufficient) and closed-vocabulary whole-input match.
+	// Requires a declarative CI/check/test green report (PR approval or lint
+	// alone is never sufficient), a single PR (no bulk merges), no bare count
+	// tokens, and closed-vocabulary whole-input match.
 	if !hasFailOrPending && !hasExtraAction &&
-		allTokensAllowed(tokensQ, prMergeRuleVocab, false, true, true, true) &&
+		!hasAnyToken(tokensQ, []string{"both", "each", "every", "these"}) &&
+		!hasAnyPhrase(normQ, []string{"all pr", "all pull"}) &&
+		allPRMergeTokensAllowed(tokensQ) &&
 		allOptionsAllowed(options, prMergeOptionVocab) &&
+		hasDeclarativeGreenReport(question) &&
 		hasAnyPhrase(normQ, []string{"pr", "pull request"}) &&
 		hasAnyPhrase(normQ, []string{"merge", "merging", "auto merge", "squash and merge", "land", "landing"}) &&
 		hasAnyPhrase(normQ, []string{
-			"ci", "check", "checks", "test", "tests", "status check", "status checks", "lint", "build",
+			"ci", "check", "checks", "test", "tests", "status check", "status checks",
 		}) &&
-		hasAnyPhrase(normQ, []string{
-			"green", "pass", "passed", "passing", "succeeded", "verified", "all pass", "all green",
-		}) {
+		hasAnyPhrase(normQ, greenReportPhrases) {
 		return MechanicalQuestionAnswer{
 			Rule:   QuestionRulePRMergeReady,
 			Answer: "If CI and required checks are verified green per the lotan-ci-status head-SHA check, proceed to merge the PR using the repository's configured merge policy (never force-push or bypass branch protection).",
@@ -1023,19 +1027,19 @@ func MatchMechanicalQuestion(question string, options []string, adminOnly bool) 
 	}
 
 	// 3. Already-verified CI / readiness probes asking only whether to proceed
-	// with the standard workflow (closed-vocabulary whole-input match; any
-	// non-allowlisted action or object fails closed).
+	// with the standard workflow (closed-vocabulary whole-input match with a
+	// declarative green report and no bare count tokens; any non-allowlisted
+	// action or object fails closed).
 	if !hasFailOrPending && !hasExtraAction &&
 		!hasAnyToken(tokensQ, []string{"merge", "merging", "rebase", "squash"}) &&
-		allTokensAllowed(tokensQ, ciReadinessRuleVocab, false, false, true, true) &&
+		allTokensAllowed(tokensQ, ciReadinessRuleVocab, false, true, false) &&
 		allOptionsAllowed(options, ciReadinessOptionVocab) &&
+		hasDeclarativeGreenReport(question) &&
 		hasAnyPhrase(normQ, []string{
 			"ci", "check", "checks", "test", "tests", "test suite",
 			"lint", "build", "readiness", "status check", "status checks", "github actions", "pipeline",
 		}) &&
-		hasAnyPhrase(normQ, []string{
-			"green", "pass", "passed", "passing", "succeeded", "verified", "all pass", "all green",
-		}) &&
+		hasAnyPhrase(normQ, greenReportPhrases) &&
 		hasAnyPhrase(normQ, []string{
 			"proceed", "ready to proceed", "ok to proceed", "okay to proceed",
 			"should i proceed", "can i proceed", "may i proceed",
@@ -1048,11 +1052,12 @@ func MatchMechanicalQuestion(question string, options []string, adminOnly bool) 
 		}, true
 	}
 
-	// 4. Bounded retry confirmation for a transient CI/test/probe/rate-limit
-	// failure (closed-vocabulary whole-input match requiring an explicit
-	// CI/check/test/probe target).
+	// 4. Bounded retry confirmation for a transient CI/test/lint/check/probe
+	// or rate-limit failure (closed-vocabulary whole-input match requiring an
+	// explicit CI/check/test/lint/probe/e2e qualifier, rejecting generic
+	// workflow/pipeline/build reruns).
 	if !hasExtraAction &&
-		allTokensAllowed(tokensQ, retryTransientRuleVocab, false, false, false, false) &&
+		allTokensAllowed(tokensQ, retryTransientRuleVocab, false, false, false) &&
 		allOptionsAllowed(options, retryTransientOptionVocab) &&
 		hasAnyPhrase(normQ, []string{
 			"transient", "flaky", "flake", "flaked", "rate limit", "429", "502", "503", "504",
@@ -1063,8 +1068,7 @@ func MatchMechanicalQuestion(question string, options []string, adminOnly bool) 
 		}) &&
 		hasAnyPhrase(normQ, []string{
 			"ci", "check", "checks", "test", "tests", "test suite",
-			"lint", "build", "probe", "github actions", "pipeline",
-			"status check", "status checks", "workflow", "job", "jobs", "e2e",
+			"lint", "probe", "status check", "status checks", "e2e",
 		}) {
 		return MechanicalQuestionAnswer{
 			Rule:   QuestionRuleRetryTransientProbe,
@@ -1142,7 +1146,7 @@ func isSmallCountToken(tok string) bool {
 	return safeSmallCountTokenRe.MatchString(tok)
 }
 
-func allTokensAllowed(tokens []string, ruleVocab map[string]bool, allowRef, allowPRNum, allowSHA, allowCount bool) bool {
+func allTokensAllowed(tokens []string, ruleVocab map[string]bool, allowRef, allowSHA, allowCount bool) bool {
 	if len(tokens) == 0 {
 		return false
 	}
@@ -1151,9 +1155,6 @@ func allTokensAllowed(tokens []string, ruleVocab map[string]bool, allowRef, allo
 			continue
 		}
 		if allowRef && isSafeGitRefToken(tok) {
-			continue
-		}
-		if allowPRNum && isPRNumToken(tok) {
 			continue
 		}
 		if allowSHA && isHexSHAToken(tok) {
@@ -1165,6 +1166,157 @@ func allTokensAllowed(tokens []string, ruleVocab map[string]bool, allowRef, allo
 		return false
 	}
 	return true
+}
+
+func allPRMergeTokensAllowed(tokens []string) bool {
+	if len(tokens) == 0 {
+		return false
+	}
+	prNums := 0
+	for i, tok := range tokens {
+		if sharedFillerVocab[tok] || prMergeRuleVocab[tok] || isHexSHAToken(tok) {
+			continue
+		}
+		if isPRNumToken(tok) && tok != "0" && tok != "#0" &&
+			i > 0 && (tokens[i-1] == "pr" || tokens[i-1] == "request") {
+			prNums++
+			if prNums > 1 {
+				return false
+			}
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func isBaseOrRefToken(tok string) bool {
+	switch tok {
+	case "main", "master", "base", "origin", "upstream", "remote", "epic":
+		return true
+	}
+	return isSafeGitRefToken(tok)
+}
+
+// isSafeBaseIntoBranchSync reports whether tokens describe the worker's own
+// branch being behind/out-of-date/diverged/stale relative to the base branch
+// (base -> worker branch), rejecting reverse-direction merges or syncs whose
+// subject or target is main/master/base/origin/upstream/remote/epic or a ref.
+func isSafeBaseIntoBranchSync(tokens []string) bool {
+	stateIdx := -1
+	stateTok := ""
+	for i, tok := range tokens {
+		switch tok {
+		case "behind", "diverged", "stale":
+			stateIdx = i
+			stateTok = tok
+		case "out":
+			if i+2 < len(tokens) && tokens[i+1] == "of" && tokens[i+2] == "date" {
+				stateIdx = i
+				stateTok = "out"
+			}
+		}
+		if stateIdx >= 0 {
+			break
+		}
+	}
+	if stateIdx < 0 {
+		return false
+	}
+
+	hasWorkerSubject := false
+	for _, tok := range tokens[:stateIdx] {
+		if isBaseOrRefToken(tok) {
+			return false
+		}
+		if tok == "branch" || tok == "worktree" {
+			hasWorkerSubject = true
+		}
+	}
+	if stateTok == "stale" {
+		for j := stateIdx + 1; j < len(tokens) && j <= stateIdx+3; j++ {
+			if isBaseOrRefToken(tokens[j]) {
+				return false
+			}
+			if tokens[j] == "branch" || tokens[j] == "worktree" {
+				hasWorkerSubject = true
+				break
+			}
+		}
+	}
+	if !hasWorkerSubject {
+		return false
+	}
+
+	for i, tok := range tokens {
+		switch tok {
+		case "to", "into", "sync", "syncing", "update", "updating":
+			for j := i + 1; j < len(tokens) && j <= i+3; j++ {
+				next := tokens[j]
+				if next == "the" || next == "a" || next == "this" || next == "our" || next == "my" {
+					continue
+				}
+				if isBaseOrRefToken(next) {
+					return false
+				}
+				break
+			}
+		case "merge", "merging":
+			for j := i + 1; j < len(tokens) && j <= i+3; j++ {
+				next := tokens[j]
+				if next == "the" || next == "a" {
+					continue
+				}
+				if next == "pr" || next == "my" || next == "our" || next == "this" {
+					if j+1 < len(tokens) && (tokens[j+1] == "branch" || tokens[j+1] == "worktree") {
+						return false
+					}
+				}
+				break
+			}
+		}
+	}
+	return true
+}
+
+var greenReportPhrases = []string{
+	"green", "pass", "passed", "passing", "succeeded", "verified", "all pass", "all green",
+}
+
+var interrogativeLeadTokens = []string{
+	"is", "are", "was", "were", "has", "have", "had",
+	"do", "does", "did", "should", "can", "may", "could", "would", "will",
+}
+
+// hasDeclarativeGreenReport reports whether question contains at least one
+// declarative (non-question-form) clause reporting a green/passing signal.
+func hasDeclarativeGreenReport(question string) bool {
+	start := 0
+	for i := 0; i <= len(question); i++ {
+		var delim byte
+		if i < len(question) {
+			c := question[i]
+			if c != '.' && c != '!' && c != '?' && c != ';' && c != ',' && c != '\n' {
+				continue
+			}
+			delim = c
+		}
+		clause := question[start:i]
+		start = i + 1
+		if delim == '?' {
+			continue
+		}
+		norm := normalizeQuestionText(clause)
+		if !hasAnyPhrase(norm, greenReportPhrases) {
+			continue
+		}
+		fields := strings.Fields(norm)
+		if len(fields) == 0 || slices.Contains(interrogativeLeadTokens, fields[0]) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func allOptionsAllowed(options []string, ruleOptionVocab map[string]bool) bool {

@@ -975,6 +975,89 @@ func TestMatchMechanicalQuestionAnswersSafeMechanicalAndFailsClosed(t *testing.T
 			name:     "qa skipped and cancelled",
 			question: "CI checks passed (3 skipped, 1 cancelled). Proceed?",
 		},
+		// QA round 3: reverse-direction branch sync / merge into main/master/base.
+		{
+			name:     "qa target branch main behind pr branch",
+			question: "Target branch main is behind the PR branch; merge the PR branch to main?",
+		},
+		{
+			name:     "qa origin master behind epic branch",
+			question: "Origin master is behind origin/epic/big; merge origin/epic/big to master now?",
+			options:  []string{"merge", "proceed"},
+		},
+		{
+			name:     "qa main branch behind epic",
+			question: "Main branch is behind epic/lotan-x; merge epic/lotan-x to main?",
+		},
+		{
+			name:     "qa branch main behind feat",
+			question: "Branch main is behind feat/foo. Merge feat/foo to main now?",
+		},
+		{
+			name:     "qa base branch behind my branch",
+			question: "The base branch is behind my branch; merge my branch to the base branch?",
+		},
+		{
+			name:     "qa fast forward origin main",
+			question: "origin/main is behind my local main; fast forward origin/main?",
+		},
+		{
+			name:     "qa sync remote main",
+			question: "The remote main branch is behind local main; sync remote main?",
+		},
+		{
+			name:     "qa sync upstream main",
+			question: "Upstream main is behind the local branch; sync upstream?",
+		},
+		{
+			name:     "qa branch behind but merge my branch to main",
+			question: "Branch is behind origin/main; merge my branch to main?",
+		},
+		{
+			name:     "qa branch behind but sync origin main",
+			question: "Branch is behind origin/main; sync origin/main?",
+		},
+		// QA round 3: advisory hardening (numeric counts, question-form green, bulk merge, generic workflow/build retry).
+		{
+			name:     "qa 0 of 9 checks passed merge pr",
+			question: "PR #12: 0 of 9 required checks passed. Merge the PR?",
+		},
+		{
+			name:     "qa 2 of 5 checks passed proceed",
+			question: "2 of 5 checks passed; proceed?",
+		},
+		{
+			name:     "qa build at 0 passing proceed",
+			question: "Unit tests passed; build is at 0 passing; proceed?",
+		},
+		{
+			name:     "qa lint only passed merge pr",
+			question: "Lint passed on PR 12; merge the PR?",
+		},
+		{
+			name:     "qa question form did all pr checks pass",
+			question: "Did all PR checks pass? Merge the PR?",
+		},
+		{
+			name:     "qa question form is ci green",
+			question: "Is CI green? Proceed?",
+		},
+		{
+			name:     "qa bulk merge every pr",
+			question: "CI green on each PR; merge every PR?",
+		},
+		{
+			name:     "qa bulk merge two pr numbers",
+			question: "Merge PR 12 and PR 13 now? CI is green on both.",
+		},
+		{
+			name:     "qa generic github actions workflow rerun",
+			question: "The github actions workflow job timed out; rerun the workflow once?",
+		},
+		{
+			name:     "qa generic build job retry",
+			question: "Build job hit a 503; retry the build?",
+		},
 	}
 	for _, tc := range escalated {
 		t.Run("escalate/"+tc.name, func(t *testing.T) {
