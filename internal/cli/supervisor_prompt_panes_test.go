@@ -393,3 +393,55 @@ func TestPartialPendingQuestionsFailureDoesNotDropUnreadClientQuestion(t *testin
 		t.Fatalf("UnreadableRepoIDs = %q, want [c-down]", partial.UnreadableRepoIDs)
 	}
 }
+
+func TestRemoteClientRepoNamePlumbsToPendingQuestion(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(home)
+	hub := newFakeHub(t)
+	hub.clients = []*hubpb.ClientInfo{
+		{
+			ClientId:  "c-named",
+			Status:    hubpb.ClientStatus_CLIENT_STATUS_LIVE,
+			RepoKey:   "rk-named",
+			RepoName:  "tehomio/tevel",
+			HubRepoId: "hub-id-1",
+		},
+		{
+			ClientId:  "c-hubid",
+			Status:    hubpb.ClientStatus_CLIENT_STATUS_LIVE,
+			RepoKey:   "rk-hubid",
+			HubRepoId: "tehomio/fallback",
+		},
+	}
+	hub.states["c-named"] = &hubpb.RepoState{Board: &hubpb.BoardView{Fleet: &hubpb.FleetView{
+		Questions: []*hubpb.QuestionView{{Run: "run-1", QuestionId: "q-1", Question: "Named?"}},
+	}}}
+	hub.states["c-hubid"] = &hubpb.RepoState{Board: &hubpb.BoardView{Fleet: &hubpb.FleetView{
+		Questions: []*hubpb.QuestionView{{Run: "run-2", QuestionId: "q-2", Question: "Fallback?"}},
+	}}}
+
+	resolver := &supervisorTargetResolver{
+		home:   home,
+		hub:    hub.client(),
+		inRepo: func(options) bool { return false },
+	}
+	src := &prodPendingQuestions{hub: hub.client(), targets: resolver}
+	qs, err := src.PendingQuestions(context.Background())
+	if err != nil {
+		t.Fatalf("PendingQuestions: %v", err)
+	}
+	if len(qs) != 2 {
+		t.Fatalf("len(qs) = %d, want 2", len(qs))
+	}
+	byID := map[string]supervisorrun.PendingQuestion{}
+	for _, q := range qs {
+		byID[q.QuestionID] = q
+	}
+	if q1 := byID["q-1"]; q1.RepoName != "tehomio/tevel" || q1.ClientID != "c-named" || q1.RepoRoot != "" {
+		t.Fatalf("q-1 = %+v, want RepoName=tehomio/tevel, ClientID=c-named, RepoRoot=\"\"", q1)
+	}
+	if q2 := byID["q-2"]; q2.RepoName != "tehomio/fallback" || q2.ClientID != "c-hubid" || q2.RepoRoot != "" {
+		t.Fatalf("q-2 = %+v, want RepoName=tehomio/fallback, ClientID=c-hubid, RepoRoot=\"\"", q2)
+	}
+}

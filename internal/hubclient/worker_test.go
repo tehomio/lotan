@@ -333,3 +333,29 @@ func TestWorkerVaultProbeRelayPopulatesStableReasons(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkerLeaseRenewCarriesVaultTokenExpiries(t *testing.T) {
+	hub := newFakeDispatchHub(hubDispatchResponse())
+	addr := serveFakeHub(t, hub, "")
+	w := newFakeWorker()
+	w.renew = []string{"lease-1", "lease-2"}
+	w.vaultExpiries = map[string]string{
+		"lease-1": "2026-12-01T13:00:00Z",
+	}
+	runWorkerClient(t, addr, w, t.TempDir(), &lines{})
+
+	waitFor(t, "LeaseRenew with vault_token_expires_at", func() bool {
+		for _, m := range hub.messages() {
+			r := m.GetLeaseRenew()
+			if r == nil {
+				continue
+			}
+			if slices.Equal(r.GetLeaseIds(), []string{"lease-1", "lease-2"}) &&
+				r.GetVaultTokenExpiresAt()["lease-1"] == "2026-12-01T13:00:00Z" &&
+				len(r.GetVaultTokenExpiresAt()) == 1 {
+				return true
+			}
+		}
+		return false
+	})
+}

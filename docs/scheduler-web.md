@@ -117,7 +117,7 @@ token_file = "/etc/lotan/vault-token"    # required; re-read on every call
 namespace = ""               # also: ca_cert, ca_path, timeout
 renew_interval = "10m"       # 1m..24h; renews the server's own token
 worker_policy = "lotan-worker"           # per-lease worker token policy (default for every repo)
-lease_token_ttl = "7m"       # default: --lease-ttl + 2m
+lease_token_ttl = "7m"       # default: --lease-ttl + 2m; active leases refresh automatically before expiry
 probe_policy = "lotan-vault-probe"       # optional ephemeral child token policy for probes (fail-closed)
 seed_policy = "lotan-vault-seed"         # optional ephemeral child token policy for seeding (fail-closed)
 probe_ttl = "60s"            # optional; 5s..10m, default 60s
@@ -877,7 +877,11 @@ A lease the hub brokered a Vault token for (`DispatchLease.vault_token`) hands
 its run that access without the token touching argv, the journal or a report:
 the worker writes the token to a unique `<run dir>/vault-token-*` file per lease (mode 0600), and the
 pane's wrapper exports `VAULT_TOKEN_FILE` (that path), `VAULT_ADDR` and
-`VAULT_NAMESPACE` to the agent only, dropping any inherited `VAULT_TOKEN`. The
+`VAULT_NAMESPACE` to the agent only, dropping any inherited `VAULT_TOKEN`. While
+the lease stays active, the hub automatically mints a fresh non-renewable token
+before expiry during `LeaseRenew` (`LeaseRenewed.vault_token`), the worker
+atomically rewrites `<run dir>/vault-token-*` in place, and every minted
+accessor is revoked when the lease ends. The
 file is removed when the agent exits, when the lease ends or is aborted, and
 when the start fails, and any leftover is swept before the run is archived; a revived pane is not given one. A lease without a token
 changes nothing.

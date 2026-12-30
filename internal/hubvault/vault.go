@@ -304,23 +304,28 @@ type Revoker interface {
 
 // LeaseStore is the slice of hubstore.Store the revocation helpers use.
 type LeaseStore interface {
-	GetVaultLease(ctx context.Context, leaseID string) (hubstore.VaultLease, error)
-	MarkVaultLeaseRevoked(ctx context.Context, leaseID string, now time.Time) error
+	ListVaultLeases(ctx context.Context, leaseID string) ([]hubstore.VaultLease, error)
+	MarkVaultLeaseAccessorRevoked(ctx context.Context, leaseID, tokenAccessor string, now time.Time) error
 	ListUnrevokedTerminalVaultLeases(ctx context.Context) ([]hubstore.VaultLease, error)
 }
 
-// RevokeLease revokes the accessor recorded for leaseID and stamps revoked_at.
-// A lease with no recorded vault token, or one already revoked, is a no-op.
-// On a Vault failure revoked_at stays unset so SweepOrphanedAccessors retries.
+// RevokeLease revokes every unrevoked accessor recorded for leaseID and stamps
+// revoked_at on each accessor row individually. A lease with no recorded vault
+// tokens, or whose tokens are already revoked, is a no-op. One accessor's
+// failure does not skip or stamp sibling accessors; all failures are joined
+// and any failed accessor stays unrevoked so SweepOrphanedAccessors retries.
 func RevokeLease(ctx context.Context, store LeaseStore, r Revoker, leaseID string, now time.Time) error {
-	v, err := store.GetVaultLease(ctx, leaseID)
-	if errors.Is(err, hubstore.ErrVaultLeaseNotFound) {
-		return nil
-	}
+	leases, err := store.ListVaultLeases(ctx, leaseID)
 	if err != nil {
 		return err
 	}
-	return revoke(ctx, store, r, v, now)
+	var errs []error
+	for _, v := range leases {
+		if err := revoke(ctx, store, r, v, now); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func revoke(ctx context.Context, store LeaseStore, r Revoker, v hubstore.VaultLease, now time.Time) error {
@@ -330,7 +335,7 @@ func revoke(ctx context.Context, store LeaseStore, r Revoker, v hubstore.VaultLe
 	if err := r.RevokeAccessor(ctx, v.TokenAccessor); err != nil {
 		return fmt.Errorf("lease %s: %w", v.LeaseID, err)
 	}
-	if err := store.MarkVaultLeaseRevoked(ctx, v.LeaseID, now); err != nil {
+	if err := store.MarkVaultLeaseAccessorRevoked(ctx, v.LeaseID, v.TokenAccessor, now); err != nil {
 		return fmt.Errorf("lease %s: marking revoked: %w", v.LeaseID, err)
 	}
 	return nil
