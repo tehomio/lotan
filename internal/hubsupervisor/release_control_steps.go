@@ -524,7 +524,6 @@ func (r *rcRun) execPrepare(s *rcStep) {
 		return
 	}
 	var waiting []string
-	preparedHeads := map[string]string{}
 	for _, it := range r.control.Items {
 		n, err := r.itemPR(s, it)
 		if err != nil {
@@ -541,9 +540,7 @@ func (r *rcRun) execPrepare(s *rcStep) {
 			return
 		}
 		if merged {
-			if sha := strings.ToLower(strings.TrimSpace(cmp.Or(mergeSHA, pr.HeadSHA))); sha != "" {
-				preparedHeads[prKey(n)] = sha
-			}
+			r.checkSingleGateItemHead(n, cmp.Or(mergeSHA, pr.HeadSHA))
 			continue
 		}
 		if !open {
@@ -551,9 +548,7 @@ func (r *rcRun) execPrepare(s *rcStep) {
 				releasecontrol.Stop{Code: stopPlanClosed, Detail: fmt.Sprintf("#%d is closed", n)})
 			return
 		}
-		if sha := strings.ToLower(strings.TrimSpace(pr.HeadSHA)); sha != "" {
-			preparedHeads[prKey(n)] = sha
-		}
+		r.checkSingleGateItemHead(n, pr.HeadSHA)
 		if why, stop := r.prepareConflict(s, auth, pr); stop {
 			return
 		} else if why != "" {
@@ -582,15 +577,6 @@ func (r *rcRun) execPrepare(s *rcStep) {
 	if len(waiting) > 0 {
 		r.wait(s, strings.Join(waiting, "; "))
 		return
-	}
-	if r.pol.SingleGate() && r.run.Attempt == 1 && len(preparedHeads) > 0 {
-		if _, err := r.updateSingleGateGrant(func(g *rcSingleGateGrant) bool {
-			g.ItemHeads = preparedHeads
-			return true
-		}); err != nil {
-			r.fail("run %s: updating single-gate item heads: %w", r.run.RunID, err)
-			return
-		}
 	}
 	r.succeed(s)
 }

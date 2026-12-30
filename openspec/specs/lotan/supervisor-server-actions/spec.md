@@ -828,7 +828,7 @@ A plan SHALL declare for every item whether settings must ship with it, and SHAL
 
 #### Scenario: Single-gate grant fails closed on SHA drift, RC failure, soak breach, or digest mutation
 
-- **WHEN** a controlled run with `approval_mode = "single_gate"` encounters an RC qualification failure, a soak breach, a new commit invalidating an approved planned-PR or default-branch head SHA, a control digest mutation, or a rejected approval card (`relctl-*`, `relprom-*`, or `release-pr-merge`)
+- **WHEN** a controlled run with `approval_mode = "single_gate"` encounters an RC qualification failure, a soak breach, any new commit on a planned PR after the grant binds (including run-made fix commits) or on the default branch invalidating an approved head SHA, a control digest mutation, or a rejected approval card (`relctl-*`, `relprom-*`, or `release-pr-merge`)
 - **THEN** the hub atomically revokes the grant (`succeeded -> cancelled`), audits `release_run.grant_revoked`, requires explicit human approval cards for all subsequent gates including every Release Please pull request for the plan (even when `release_pr_merge = "auto"`), and never re-binds via `single_gate` on any later run of that plan (including after a revoked grant or undecided digest-change `relctl-*` card)
 
 ### Requirement: The release control document is attached to a plan through the hub

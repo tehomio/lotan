@@ -111,8 +111,9 @@ A release run carries the plan's `lotan.release.control/v1` document:
   Release Please PRs still require an explicit human `release-pr-merge` card.
   The grant fails closed (atomically transitioning `succeeded -> cancelled`,
   audited as `release_run.grant_revoked`) and never self-heals if RC
-  qualification fails, soak breaches, a new commit invalidates an approved
-  planned-PR or default-branch head SHA, the control digest mutates, or a human
+  qualification fails, soak breaches, any new commit on a planned PR after the
+  grant binds (including run-made fix commits) or on the default branch
+  invalidates an approved head SHA, the control digest mutates, or a human
   rejects a `relctl-*`, `relprom-*`, or `release-pr-merge` card; after
   invalidation, all subsequent gates — including every Release Please PR for the
   plan, even when `release_pr_merge = "auto"` — open explicit human approval

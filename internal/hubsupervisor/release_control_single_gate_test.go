@@ -312,7 +312,7 @@ func TestSingleGateHappyPathBothBindBranches(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
-func TestSingleGatePrepareRepinAndEpicItem(t *testing.T) {
+func TestSingleGateHeadChangeDuringPrepareRevokesGrant(t *testing.T) {
 	ctx := context.Background()
 	const ctrlDoc = `{"items":[{"epic":"lotan-ep1","coupling":"none"}],"soakMinutes":15}`
 	sg := newSingleGateRig(t, ctrlDoc, hubsupervisor.ReleaseApprovalModeSingleGate)
@@ -326,7 +326,14 @@ func TestSingleGatePrepareRepinAndEpicItem(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Open and approve plan card BEFORE epic PR exists.
+	// Epic PR #42 is already open when the grant binds so its head is pinned.
+	const initialHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const changedHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	sg.f.addPR(repoID, supervisorforge.PRSummary{
+		Number: 42, Title: "feat: epic integration", HeadRef: "epic/lotan-ep1", BaseRef: "main",
+		HeadSHA: initialHead, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+	}, "internal/x.go")
+
 	sg.tickPipeline(t)
 	planCards, _ := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: repoID, Kind: releaseplan.PlanApproveKind, Status: hubstore.ApprovalPending})
 	sg.approve(t, planCards[0].ApprovalID)
@@ -338,44 +345,43 @@ func TestSingleGatePrepareRepinAndEpicItem(t *testing.T) {
 	}
 	runID := got.Run.RunID
 
-	// Bind approval and enter prepare (waiting because epic PR is not open yet).
-	sg.tick(t)
+	// Tick once: bindApproval binds the run and creates the single_gate grant pinning #42 at initialHead.
 	sg.tick(t)
 	if grant, ok := sg.grantStep(t, runID); !ok || grant.Status != hubstore.ReleaseStepSucceeded {
-		t.Fatalf("grant = %+v, ok=%v; want succeeded", grant, ok)
+		t.Fatalf("grant after bind = %+v, ok=%v; want succeeded", grant, ok)
 	}
 
-	// Epic PR #42 opens with a conflict initially, then gets a prepare-time fix commit at newHead.
-	const initialHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	const preparedHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	sg.f.addPR(repoID, supervisorforge.PRSummary{
-		Number: 42, Title: "feat: epic integration", HeadRef: "epic/lotan-ep1", BaseRef: "main",
-		HeadSHA: initialHead, Mergeable: "CONFLICTING", MergeStateStatus: "DIRTY", ChecksState: "SUCCESS",
-	}, "internal/x.go")
-	sg.tick(t) // prepare sees PR #42 conflicting and waits
-
-	// Conflict resolved via run-made commit during prepare.
+	// A new commit lands on planned epic PR #42 between bind and prepare.
 	sg.f.setPR(repoID, 42, func(p *fakeRCPR) {
-		p.pr.HeadSHA = preparedHead
-		p.pr.Mergeable = "MERGEABLE"
-		p.pr.MergeStateStatus = "CLEAN"
+		p.pr.HeadSHA = changedHead
 	})
 
-	// Prepare succeeds (re-pinning ItemHeads["42"] = preparedHead), merges #42, main CI passes.
+	// StepPrepare sees the changed head and revokes the grant before merge can run under single_gate authority.
+	sg.tick(t)
+	grant, ok := sg.grantStep(t, runID)
+	if !ok || grant.Status != hubstore.ReleaseStepCancelled {
+		t.Fatalf("grant after prepare head change = %+v, ok=%v; want cancelled", grant, ok)
+	}
+	if audits, _ := sg.st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: hubsupervisor.AuditActionReleaseRunGrantRevoked}); len(audits) != 1 {
+		t.Fatalf("grant_revoked audits = %+v, want 1", audits)
+	}
+
+	// Even as the run finishes merging and RC qualifies, the grant stays revoked
+	// and promotion requires an explicit human relprom-* card.
 	for range 6 {
 		sg.clk.t = sg.clk.t.Add(time.Minute)
 		sg.tick(t)
 	}
-	grant, ok := sg.grantStep(t, runID)
-	if !ok || grant.Status != hubstore.ReleaseStepSucceeded {
-		t.Fatalf("grant after prepare re-pin = %+v, ok=%v; want succeeded (not self-revoked)", grant, ok)
-	}
-
 	mergedMainSHA := fmt.Sprintf("%040x", 0xabc000+42)
 	sg.recordQual(t, mergedMainSHA, hubstore.ReleaseQualPassed, 1)
 	sg.tickPipeline(t)
-	if plan, _ := sg.st.GetReleasePlan(ctx, rcPlan); plan.State != hubstore.ReleasePlanPromoting {
-		t.Fatalf("plan.State = %q, want promoting via single_gate after prepare re-pin", plan.State)
+	if plan, _ := sg.st.GetReleasePlan(ctx, rcPlan); plan.State == hubstore.ReleasePlanPromoting {
+		t.Fatalf("plan.State = %q; must not auto-promote after prepare head change", plan.State)
+	}
+	if promCards, _ := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+		HubRepoID: repoID, Kind: releaseplan.PromoteKind, Status: hubstore.ApprovalPending,
+	}); len(promCards) != 1 {
+		t.Fatalf("promote cards = %+v; want 1 pending human relprom-* card", promCards)
 	}
 }
 

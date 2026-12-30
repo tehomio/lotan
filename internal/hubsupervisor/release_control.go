@@ -1595,23 +1595,16 @@ func (r *rcRun) bindApproval() {
 				r.fail("run %s: %w", r.run.RunID, err)
 				return
 			}
-			if ok {
-				covered, err := r.planCoversControlItems()
+			if ok && r.planCoversControlItems() {
+				grant, err := r.createSingleGateGrant(card, digest)
 				if err != nil {
-					r.fail("run %s: %w", r.run.RunID, err)
+					r.fail("run %s: creating single-gate grant: %w", r.run.RunID, err)
 					return
 				}
-				if covered {
-					grant, err := r.createSingleGateGrant(card, digest)
-					if err != nil {
-						r.fail("run %s: creating single-gate grant: %w", r.run.RunID, err)
-						return
-					}
-					if grant != nil {
-						by = card.DecidedBy
-						singleGateAuto = true
-						grantInfo = grant
-					}
+				if grant != nil {
+					by = card.DecidedBy
+					singleGateAuto = true
+					grantInfo = grant
 				}
 			}
 		}
@@ -2277,53 +2270,61 @@ func (r *rcRun) singleGateBindablePreconditions(digest string) (bool, error) {
 	return true, nil
 }
 
-func (r *rcRun) planCoversControlItems() (bool, error) {
+func (r *rcRun) planCoversControlItems() bool {
 	if controlHasExtraContents(r.control) || strings.TrimSpace(r.control.EarlyHostGroup) != "" {
-		return false, nil
+		return false
 	}
 	var planned []string
 	if err := json.Unmarshal([]byte(r.plan.ItemsJSON), &planned); err != nil || len(planned) == 0 || len(r.control.Items) == 0 {
-		return false, nil
+		return false
 	}
 	var openPRs []supervisorforge.PRSummary
 	openLoaded := false
 	for _, it := range r.control.Items {
 		switch {
 		case it.PR > 0:
+			epic := strings.TrimSpace(it.Epic)
+			listedByPR := slices.ContainsFunc(planned, func(entry string) bool { return planListsItem(entry, it, "") })
+			listedByEpic := epic != "" && slices.ContainsFunc(planned, func(entry string) bool {
+				return strings.EqualFold(strings.TrimSpace(entry), epic)
+			})
+			if !listedByPR && !listedByEpic {
+				return false
+			}
 			pr, _, _, err := r.c.o.Forge.GetPR(r.ctx, r.repo, it.PR)
 			if err != nil {
-				return false, fmt.Errorf("reading planned #%d: %w", it.PR, err)
+				return false
 			}
 			if hasGuardedLabel(pr.Labels) {
-				return false, nil
+				return false
 			}
-			if !slices.ContainsFunc(planned, func(entry string) bool { return planListsItem(entry, it, pr.HeadRef) }) {
-				return false, nil
+			if !listedByPR && !slices.ContainsFunc(planned, func(entry string) bool { return planListsItem(entry, it, pr.HeadRef) }) {
+				return false
 			}
 		case strings.TrimSpace(it.Epic) != "":
 			if !slices.ContainsFunc(planned, func(entry string) bool {
 				return strings.EqualFold(strings.TrimSpace(entry), strings.TrimSpace(it.Epic))
 			}) {
-				return false, nil
+				return false
 			}
 			if !openLoaded {
 				var err error
 				openPRs, err = r.c.o.Forge.ListOpenPRs(r.ctx, r.repo, nil, nil)
 				if err != nil {
-					return false, fmt.Errorf("listing open PRs for %s: %w", it.Name(), err)
+					return false
 				}
 				openLoaded = true
 			}
 			for _, pr := range openPRs {
 				if strings.EqualFold(pr.HeadRef, "epic/"+strings.TrimSpace(it.Epic)) && hasGuardedLabel(pr.Labels) {
-					return false, nil
+					return false
 				}
 			}
 		default:
-			return false, nil
+			return false
 		}
 	}
-	return true, nil
+	return true
 }
 
 func (r *rcRun) createSingleGateGrant(card hubstore.Approval, digest string) (*rcSingleGateGrant, error) {
