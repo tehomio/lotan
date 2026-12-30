@@ -745,6 +745,8 @@ type approvalView struct {
 	CreatedAt    string          `json:"createdAt"`
 	ResolvedAt   string          `json:"resolvedAt,omitempty"`
 	Warnings     []string        `json:"warnings,omitempty"`
+	Queued       bool            `json:"queued,omitempty"`
+	QueuedReason string          `json:"queuedReason,omitempty"`
 }
 
 func rawJSON(s string) json.RawMessage {
@@ -3939,13 +3941,17 @@ func (s *Server) handleApprovalList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	allowed := hubRepoScope(r, st)
+	inFlight := releaseInFlightCache(r.Context(), st)
 	out := struct {
 		Approvals []approvalView `json:"approvals"`
 	}{Approvals: make([]approvalView, 0, len(list))}
 	for _, a := range list {
-		if allowed(a.HubRepoID) {
-			out.Approvals = append(out.Approvals, newApprovalView(a))
+		if !allowed(a.HubRepoID) {
+			continue
 		}
+		v := newApprovalView(a)
+		applyApprovalQueued(&v, a, inFlight)
+		out.Approvals = append(out.Approvals, v)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -4821,25 +4827,72 @@ func detachedReleaseCtx(r *http.Request) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(r.Context()), releaseFinalizeTimeout)
 }
 
+var releaseInFlightStates = []string{hubstore.ReleasePRMerging, hubstore.ReleasePRVerifyingRelease}
+
 // releaseInFlight returns a tracked release PR of the repository, other than
 // except, that is still merging or verifying_release, or nil. An untracked PR
 // has no row and so is not represented here.
 func releaseInFlight(ctx context.Context, st hubstore.Store, hubRepoID string, except int) (*hubstore.ReleasePR, error) {
 	rows, err := st.ListReleasePRs(ctx, hubstore.ReleasePRFilter{
 		HubRepoID: hubRepoID,
-		States:    []string{hubstore.ReleasePRMerging, hubstore.ReleasePRVerifyingRelease},
+		States:    releaseInFlightStates,
 	})
 	if err != nil {
 		return nil, err
 	}
+	return releaseInFlightFrom(rows, except), nil
+}
+
+func releaseInFlightFrom(rows []hubstore.ReleasePR, except int) *hubstore.ReleasePR {
 	if i := slices.IndexFunc(rows, func(p hubstore.ReleasePR) bool { return p.PRNumber != except }); i >= 0 {
-		return &rows[i], nil
+		return &rows[i]
 	}
-	return nil, nil
+	return nil
+}
+
+// releaseInFlightCache memoizes in-flight release PRs per hub_repo_id for one
+// list request. A store error is cached as empty (fail open: the queued hint
+// is omitted rather than failing the whole approvals list; enforcement on
+// decideReleasePRMergeApproval remains fail-closed).
+func releaseInFlightCache(ctx context.Context, st hubstore.Store) func(hubRepoID string, except int) *hubstore.ReleasePR {
+	byRepo := map[string][]hubstore.ReleasePR{}
+	return func(hubRepoID string, except int) *hubstore.ReleasePR {
+		rows, seen := byRepo[hubRepoID]
+		if !seen {
+			var err error
+			rows, err = st.ListReleasePRs(ctx, hubstore.ReleasePRFilter{
+				HubRepoID: hubRepoID,
+				States:    releaseInFlightStates,
+			})
+			if err != nil {
+				rows = nil
+			}
+			byRepo[hubRepoID] = rows
+		}
+		return releaseInFlightFrom(rows, except)
+	}
+}
+
+func applyApprovalQueued(v *approvalView, a hubstore.Approval, lookup func(hubRepoID string, except int) *hubstore.ReleasePR) {
+	if a.Status != hubstore.ApprovalPending || a.Kind != approvalKindReleasePRMerge || a.HubRepoID == "" || lookup == nil {
+		return
+	}
+	details, err := supervisorflows.ParseReleasePRApprovalDetails(a.DetailsJSON)
+	if err != nil {
+		return
+	}
+	if blocker := lookup(a.HubRepoID, details.PRNumber); blocker != nil {
+		v.Queued = true
+		v.QueuedReason = releaseQueuedReason(blocker)
+	}
 }
 
 func releaseInFlightMsg(hubRepoID string, p *hubstore.ReleasePR) string {
 	return fmt.Sprintf("release PR #%d of %s is still %s", p.PRNumber, hubRepoID, p.State)
+}
+
+func releaseQueuedReason(p *hubstore.ReleasePR) string {
+	return fmt.Sprintf("queued behind release PR #%d (%s)", p.PRNumber, p.State)
 }
 
 // decideSecurityRotateApproval executes an operator approval of a
