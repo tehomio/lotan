@@ -2855,6 +2855,7 @@ effort = "high"
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestITCondMultiHarnessACPAndSteering(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=lotan-3ou1
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-COND-12",
 		Boundary: "conductor",
