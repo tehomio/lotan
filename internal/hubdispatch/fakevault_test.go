@@ -22,6 +22,10 @@ type fakeBroker struct {
 	failRevoke bool
 	now        func() time.Time
 	mintCalls  int
+	// mintGate, when set, blocks MintForLease until it is closed, after
+	// closing mintEntered (once) to say a mint has begun.
+	mintGate    chan struct{}
+	mintEntered chan struct{}
 	// revokeGate, when set, blocks RevokeAccessor until it is closed, after
 	// closing revokeEntered (once) to say a revocation has begun.
 	revokeGate    chan struct{}
@@ -29,6 +33,16 @@ type fakeBroker struct {
 }
 
 func (b *fakeBroker) MintForLease(_ context.Context, leaseID, hubRepoID, _ string) (*hubvault.LeaseToken, error) {
+	b.mu.Lock()
+	gate, entered := b.mintGate, b.mintEntered
+	b.mintEntered = nil
+	b.mu.Unlock()
+	if entered != nil {
+		close(entered)
+	}
+	if gate != nil {
+		<-gate
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.mintCalls++
