@@ -166,6 +166,9 @@ type Dispatcher struct {
 	// revokeQueue holds ended leases whose Vault accessor still has to be
 	// revoked; flushVaultRevokes drains it outside mu.
 	revokeQueue []string
+	// refreshing holds lease IDs with an in-flight lock-free Vault token
+	// refresh during LeaseRenew so concurrent renewals do not double-mint.
+	refreshing map[string]bool
 	// wakeQueue holds acceptance escalation wakes; flushAcceptanceWakes
 	// emits them outside mu.
 	wakeQueue []supervisorflows.WakeException
@@ -204,6 +207,7 @@ func New(opts Options) (*Dispatcher, error) {
 	return &Dispatcher{
 		store: opts.Store, trackers: opts.Trackers, repos: opts.Repos, opts: opts, now: opts.Now, log: log,
 		wake: make(chan struct{}, 1), workers: map[string]*workerState{}, refusals: map[refusalKey]time.Time{},
+		refreshing: map[string]bool{},
 	}, nil
 }
 
