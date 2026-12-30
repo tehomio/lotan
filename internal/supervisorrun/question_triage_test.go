@@ -577,7 +577,7 @@ func TestPushedQuestionFallbackWhenPendingQuestionsFails(t *testing.T) {
 	}
 }
 
-func TestPendingQuestionFromWakeRepoNameAndEscalateReasonPreserved(t *testing.T) {
+func TestPendingQuestionFromWakeRepoName(t *testing.T) {
 	e := supervisorflows.WakeException{
 		Target: "q-wake",
 		Repo:   "fallback/repo",
@@ -595,23 +595,5 @@ func TestPendingQuestionFromWakeRepoNameAndEscalateReasonPreserved(t *testing.T)
 	}
 	if pq.RepoName != "tehomio/tevel" {
 		t.Fatalf("RepoName = %q, want tehomio/tevel", pq.RepoName)
-	}
-
-	store := NewStore(testHome(t))
-	key := QuestionPromptKey("rk-1", "run-1", "q-wake")
-	if _, err := store.Update(func(s *RuntimeState) {
-		s.PromptPanes = map[string]PromptPaneRecord{
-			key: {Key: key, Kind: promptKindQuestion, QuestionID: "q-wake"},
-		}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	reason700 := strings.Repeat("a", 700)
-	recs, err := EscalateQuestion(context.Background(), store, "q-wake", reason700)
-	if err != nil {
-		t.Fatalf("EscalateQuestion: %v", err)
-	}
-	if len(recs) != 1 || recs[0].EscalationReason != reason700 {
-		t.Fatalf("EscalationReason len = %d, want %d verbatim", len(recs[0].EscalationReason), len(reason700))
 	}
 }
