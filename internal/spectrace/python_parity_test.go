@@ -609,7 +609,7 @@ func TestPythonParityTraceabilityFixtures(t *testing.T) {
 			t.Fatalf("expected clean report with itaudit:drift-reviewed=pr-42, got %+v", goRep2.Findings)
 		}
 
-		// Empty itaudit:drift-reviewed= must report invalid-annotation at the exact line in both Go and Python.
+		// An empty drift-reviewed marker must report invalid-annotation at the exact line in both Go and Python.
 		emptyAckTest := strings.Replace(ackedTest, "itaudit:drift-reviewed=pr-42", "itaudit:drift-reviewed=", 1)
 		parityGitCommit(t, dir, map[string]string{
 			testPath: emptyAckTest,
