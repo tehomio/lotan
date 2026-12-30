@@ -16,6 +16,7 @@ import json
 import os
 import posixpath
 import re
+import stat
 import subprocess
 import sys
 import tomllib
@@ -382,11 +383,15 @@ def glob_files(root: Path, pattern: str) -> list[str]:
     prefix = glob_root(pattern)
     start = root if prefix == "." else root / prefix
     try:
-        os.stat(start)
+        st = os.stat(start)
     except FileNotFoundError:
         return []
     except OSError as exc:
         raise CheckerError(f"stat {start}: {exc}") from exc
+
+    if not stat.S_ISDIR(st.st_mode):
+        rel = start.relative_to(root).as_posix()
+        return [rel] if match_glob(pattern, rel) else []
 
     def _on_walk_error(exc: OSError) -> None:
         raise CheckerError(f"walk {exc.filename or start}: {exc}") from exc
@@ -1346,6 +1351,39 @@ def _parse_inline_link_tail(s: str, i: int) -> tuple[str, int] | None:
     return None
 
 
+_ATX_HEADING_RE = re.compile(r"^#{1,6}(?:[ \t]|$)")
+_THEMATIC_BREAK_RE = re.compile(
+    r"^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$"
+)
+_SETEXT_UNDERLINE_RE = re.compile(r"^(?:=+|-+)[ \t]*$")
+
+
+def _is_non_paragraph_block_line(raw: str, at_block_start: bool) -> bool:
+    """Return True if raw ends a non-paragraph block so the next line starts a block."""
+    if at_block_start:
+        cols = 0
+        for ch in raw:
+            if ch == " ":
+                cols += 1
+            elif ch == "\t":
+                cols += 4 - (cols % 4)
+            else:
+                break
+        if cols >= 4:
+            return True
+    lead = 0
+    while lead < len(raw) and raw[lead] == " ":
+        lead += 1
+    if lead > 3:
+        return False
+    rest = raw[lead:]
+    if _ATX_HEADING_RE.match(rest) or _THEMATIC_BREAK_RE.match(rest):
+        return True
+    if not at_block_start and _SETEXT_UNDERLINE_RE.match(rest):
+        return True
+    return False
+
+
 def _parse_ref_defs(
     lines: list[str], in_fence: list[bool]
 ) -> tuple[dict[str, str], list[bool]]:
@@ -1353,16 +1391,23 @@ def _parse_ref_defs(
     ref_defs: dict[str, str] = {}
     consumed = [False] * len(lines)
     total = len(lines)
+    at_block_start = True
     idx = 0
     while idx < total:
         if in_fence[idx] or not _go_trim_space(lines[idx]):
+            at_block_start = True
             idx += 1
             continue
         raw = lines[idx]
+        if not at_block_start:
+            at_block_start = _is_non_paragraph_block_line(raw, False)
+            idx += 1
+            continue
         lead = 0
         while lead < len(raw) and raw[lead] == " ":
             lead += 1
         if lead > 3 or lead >= len(raw) or raw[lead] != "[":
+            at_block_start = _is_non_paragraph_block_line(raw, True)
             idx += 1
             continue
 
@@ -1379,10 +1424,12 @@ def _parse_ref_defs(
 
         lbl_res = _parse_ref_label_bracket(chunk, lead)
         if lbl_res is None:
+            at_block_start = False
             idx += 1
             continue
         raw_label, pos = lbl_res
         if pos >= cn or chunk[pos] != ":" or not _is_valid_link_label(raw_label):
+            at_block_start = False
             idx += 1
             continue
         pos += 1  # consume ':'
@@ -1396,6 +1443,7 @@ def _parse_ref_defs(
 
         dest_res = _parse_link_destination(chunk, pos, allow_empty=False)
         if dest_res is None:
+            at_block_start = False
             idx += 1
             continue
         dest, pos = dest_res
@@ -1427,6 +1475,7 @@ def _parse_ref_defs(
                     valid_end = tend
 
         if valid_end is None:
+            at_block_start = False
             idx += 1
             continue
 
@@ -1436,6 +1485,7 @@ def _parse_ref_defs(
         lines_consumed = 1 + chunk.count("\n", 0, valid_end)
         for k in range(idx, idx + lines_consumed):
             consumed[k] = True
+        at_block_start = True
         idx += lines_consumed
 
     return ref_defs, consumed

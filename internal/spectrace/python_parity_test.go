@@ -737,7 +737,7 @@ func TestPythonStructuralLintAndConfigDiscovery(t *testing.T) {
 		}
 	})
 
-	t.Run("fail-closed walk on broken symlink and unreadable dir", func(t *testing.T) {
+	t.Run("fail-closed walk on broken symlink", func(t *testing.T) {
 		dir := t.TempDir()
 		specDir := filepath.Join(dir, "openspec", "specs", "app", "broken")
 		if err := os.MkdirAll(specDir, 0o755); err != nil {
@@ -757,9 +757,11 @@ func TestPythonStructuralLintAndConfigDiscovery(t *testing.T) {
 		if pyExit != spectrace.ExitError {
 			t.Fatalf("Python exit=%d (stderr=%q), want %d on broken symlink", pyExit, pyErr, spectrace.ExitError)
 		}
+	})
 
+	t.Run("fail-closed walk on unreadable dir", func(t *testing.T) {
 		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-			return
+			t.Skip("chmod 000 permission enforcement requires non-root POSIX")
 		}
 		dir2 := t.TempDir()
 		locked := filepath.Join(dir2, "openspec", "specs", "app", "locked")

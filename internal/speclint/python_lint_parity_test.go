@@ -373,6 +373,24 @@ func TestGoPythonStructuralLintParity(t *testing.T) {
 			wantExit:  0,
 			wantRules: nil,
 		},
+		{
+			name: "refdef as paragraph continuation is not a definition",
+			files: map[string]string{
+				"openspec/specs/domain/cap/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"See [bar] now.\n" +
+					"foo\n" +
+					"[bar]: missing.md\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: Paragraph continuation\n\n" +
+					"The linter SHALL follow CommonMark refdef block rules.\n\n" +
+					"#### Scenario: Continuation line\n\n" +
+					"- **WHEN** a refdef-shaped line continues a paragraph\n" +
+					"- **THEN** it is not treated as a link reference definition\n",
+			},
+			wantExit:  0,
+			wantRules: nil,
+		},
 	}
 
 	for _, tc := range cases {
