@@ -2707,6 +2707,147 @@ func TestReleasePRMergeApprovalDecideFailsClosedThenMerges(t *testing.T) {
 	}
 }
 
+type countingReleasePRStore struct {
+	hubstore.Store
+	listCalls int
+	listErr   error
+}
+
+func (c *countingReleasePRStore) ListReleasePRs(ctx context.Context, f hubstore.ReleasePRFilter) ([]hubstore.ReleasePR, error) {
+	c.listCalls++
+	if c.listErr != nil {
+		return nil, c.listErr
+	}
+	return c.Store.ListReleasePRs(ctx, f)
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Pending release-pr-merge approval views report queued state
+func TestApprovalListReportsQueuedStateForPendingReleasePRMerge(t *testing.T) {
+	ctx := context.Background()
+	baseStore := openTestStore(t)
+	seedRepo(t, baseStore)
+	const otherRepo = "other/repo"
+	if err := baseStore.UpsertRepo(ctx, hubstore.Repo{HubRepoID: otherRepo, RepoName: otherRepo}); err != nil {
+		t.Fatal(err)
+	}
+	st := &countingReleasePRStore{Store: baseStore}
+
+	putReleaseCard := func(repo string, number int, sha string) string {
+		t.Helper()
+		id := supervisorflows.ReleasePRApprovalID(repo, number, sha)
+		raw, err := json.Marshal(supervisorflows.ReleasePRApprovalDetails{
+			Repo: repo, PRNumber: number, HeadSHA: sha, MergeMethod: "squash",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.PutApproval(ctx, hubstore.Approval{
+			ApprovalID: id, HubRepoID: repo, Kind: supervisorflows.ReleasePRMergeApprovalKind,
+			TargetRef: "#" + strconv.Itoa(number), Summary: "Merge release PR", DetailsJSON: string(raw), CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	id10 := putReleaseCard(actionRepo, 10, "sha10")
+	id11 := putReleaseCard(actionRepo, 11, "sha11")
+	id12 := putReleaseCard(actionRepo, 12, "sha12")
+	idOther := putReleaseCard(otherRepo, 20, "sha20")
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "deploy-1", HubRepoID: actionRepo, Kind: approvalKindDeploy,
+		TargetRef: "prod", Summary: "Deploy", DetailsJSON: `{"commit":"abc"}`, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+		HubRepoID: actionRepo, PRNumber: 11, HeadRef: "release-please--branches--main--b", HeadSHA: "sha11",
+		State: hubstore.ReleasePRVerifyingRelease, ApprovalID: id11,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+
+	listByID := func() map[string]map[string]any {
+		t.Helper()
+		code, body := apiJSON(t, http.MethodGet, base+"/api/v1/approvals", testToken, "")
+		if code != http.StatusOK {
+			t.Fatalf("GET /api/v1/approvals = %d %v, want 200", code, body)
+		}
+		out := map[string]map[string]any{}
+		for _, raw := range body["approvals"].([]any) {
+			m := raw.(map[string]any)
+			out[m["approvalId"].(string)] = m
+		}
+		return out
+	}
+	wantNotQueued := func(label string, m map[string]any) {
+		t.Helper()
+		if _, ok := m["queued"]; ok {
+			t.Fatalf("%s unexpectedly has queued=%v", label, m["queued"])
+		}
+		if _, ok := m["queuedReason"]; ok {
+			t.Fatalf("%s unexpectedly has queuedReason=%v", label, m["queuedReason"])
+		}
+	}
+
+	// PR #11 verifying_release queues #10 and #12 in actionRepo, but not #11
+	// itself, not deploy-1, and not #20 in otherRepo; actionRepo is queried
+	// once despite three pending release-pr-merge cards.
+	st.listCalls = 0
+	cards := listByID()
+	if st.listCalls != 2 { // once for actionRepo, once for otherRepo
+		t.Fatalf("ListReleasePRs calls = %d, want 2 (memoized per repo)", st.listCalls)
+	}
+	for _, id := range []string{id10, id12} {
+		if cards[id]["queued"] != true || cards[id]["queuedReason"] != "queued behind release PR #11 (verifying_release)" {
+			t.Fatalf("card %s = %v, want queued=true reason verifying_release", id, cards[id])
+		}
+	}
+	wantNotQueued("self #11", cards[id11])
+	wantNotQueued("deploy-1", cards["deploy-1"])
+	wantNotQueued("otherRepo #20", cards[idOther])
+
+	// Rejecting #12 returns a decided view with queued/queuedReason omitted,
+	// and subsequent list responses omit queued on the non-pending card.
+	code, decided := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+id12+"/decide", testToken, `{"decision":"reject","note":"defer"}`)
+	if code != http.StatusOK || decided["status"] != hubstore.ApprovalRejected {
+		t.Fatalf("reject #12 = %d %v, want 200 rejected", code, decided)
+	}
+	wantNotQueued("decide response #12", decided)
+	cards = listByID()
+	wantNotQueued("rejected #12", cards[id12])
+
+	// Merging state reports (merging).
+	if err := st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+		HubRepoID: actionRepo, PRNumber: 11, HeadRef: "release-please--branches--main--b", HeadSHA: "sha11",
+		State: hubstore.ReleasePRMerging, ApprovalID: id11,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cards = listByID()
+	if cards[id10]["queued"] != true || cards[id10]["queuedReason"] != "queued behind release PR #11 (merging)" {
+		t.Fatalf("card #10 while merging = %v, want queued behind #11 (merging)", cards[id10])
+	}
+
+	// Store error computing queued state fails open (200 OK, fields omitted).
+	st.listErr = errors.New("db hiccup")
+	cards = listByID()
+	wantNotQueued("#10 on store error", cards[id10])
+	st.listErr = nil
+
+	// Once #11 reaches released, #10 is no longer queued.
+	if err := st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+		HubRepoID: actionRepo, PRNumber: 11, HeadRef: "release-please--branches--main--b", HeadSHA: "sha11",
+		State: hubstore.ReleasePRReleased, ApprovalID: id11,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cards = listByID()
+	wantNotQueued("#10 after release finished", cards[id10])
+}
+
 // TestApprovalRoutesFollowAdminTokenRepoScope: an admin token scoped to
 // another repository is refused deciding a card of any kind, exactly like the
 // other repo-scoped routes, and leaves the card and its plan untouched; the

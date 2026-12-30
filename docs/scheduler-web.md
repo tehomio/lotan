@@ -1566,6 +1566,14 @@ hub store.
   `allow_no_checks` policy). It then merges server-side, moves the tracked
   `hub_release_prs` row to `verifying_release` (`failed` with `last_error` when
   the forge merge fails), and audits `approval.decide` and `pr.merge`.
+  Pending `release-pr-merge` cards returned by `GET /api/v1/approvals` include
+  optional `queued` (`true`) and `queuedReason` (for example
+  `queued behind release PR #658 (verifying_release)`) when another tracked
+  release PR of the same repository (excluding the card's own `pr_number`) is
+  `merging` or `verifying_release`; both fields are omitted when not queued, on
+  non-pending or non-`release-pr-merge` cards (including decide responses), or
+  if the in-flight lookup fails (clients fail open while approval enforcement
+  stays fail-closed).
 - `GET /api/v1/release-prs?repo=&state=`: the tracked Release Please PRs as
   `{"releasePrs":[...]}`, filtered by hub repo id and/or comma-separated
   lifecycle states (repeatable; `400` on an unknown state). A repository-scoped
