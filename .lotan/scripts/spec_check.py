@@ -1356,6 +1356,38 @@ _THEMATIC_BREAK_RE = re.compile(
     r"^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$"
 )
 _SETEXT_UNDERLINE_RE = re.compile(r"^(?:=+|-+)[ \t]*$")
+_HTML_BLOCK_TYPE1_START_RE = re.compile(
+    r"^<(?:pre|script|style|textarea)(?:[ \t>]|$)", re.IGNORECASE
+)
+_HTML_BLOCK_TYPE1_END_RE = re.compile(
+    r"</(?:pre|script|style|textarea)>", re.IGNORECASE
+)
+_HTML_BLOCK_TYPE2_END_RE = re.compile(r"-->")
+_HTML_BLOCK_TYPE3_END_RE = re.compile(r"\?>")
+_HTML_BLOCK_TYPE4_START_RE = re.compile(r"^<![A-Za-z]")
+_HTML_BLOCK_TYPE4_END_RE = re.compile(r">")
+_HTML_BLOCK_TYPE5_END_RE = re.compile(r"\]\]>")
+
+
+def _html_block_end_re(raw: str) -> re.Pattern[str] | None:
+    """Return the CommonMark end-marker regex if raw starts an HTML block of types 1-5."""
+    lead = 0
+    while lead < len(raw) and raw[lead] == " ":
+        lead += 1
+    if lead > 3:
+        return None
+    rest = raw[lead:]
+    if _HTML_BLOCK_TYPE1_START_RE.match(rest):
+        return _HTML_BLOCK_TYPE1_END_RE
+    if rest.startswith("<!--"):
+        return _HTML_BLOCK_TYPE2_END_RE
+    if rest.startswith("<?"):
+        return _HTML_BLOCK_TYPE3_END_RE
+    if _HTML_BLOCK_TYPE4_START_RE.match(rest):
+        return _HTML_BLOCK_TYPE4_END_RE
+    if rest.startswith("<![CDATA["):
+        return _HTML_BLOCK_TYPE5_END_RE
+    return None
 
 
 def _is_non_paragraph_block_line(raw: str, at_block_start: bool) -> bool:
@@ -1399,6 +1431,14 @@ def _parse_ref_defs(
             idx += 1
             continue
         raw = lines[idx]
+        html_end = _html_block_end_re(raw)
+        if html_end is not None:
+            while idx < total and not html_end.search(lines[idx]):
+                idx += 1
+            if idx < total:
+                idx += 1
+            at_block_start = True
+            continue
         if not at_block_start:
             at_block_start = _is_non_paragraph_block_line(raw, False)
             idx += 1

@@ -391,6 +391,30 @@ func TestGoPythonStructuralLintParity(t *testing.T) {
 			wantExit:  0,
 			wantRules: nil,
 		},
+		{
+			name: "refdef immediately after HTML comment block is a definition",
+			files: map[string]string{
+				"openspec/specs/domain/cap/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"See [one]\n" +
+					"and [two].\n\n" +
+					"<!-- single -->\n" +
+					"[one]: missing1.md\n\n" +
+					"<!--\n" +
+					"multi\n" +
+					"-->\n" +
+					"[two]: missing2.md\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: HTML block terminator\n\n" +
+					"The linter SHALL treat refdefs after HTML blocks as definitions.\n\n" +
+					"#### Scenario: Comment before refdef\n\n" +
+					"- **WHEN** a refdef follows a single-line or multi-line HTML comment\n" +
+					"- **THEN** it is parsed as a link reference definition\n",
+			},
+			wantExit:  1,
+			wantRules: []string{speclint.RuleLinksValid},
+			wantLines: []int{5, 6},
+		},
 	}
 
 	for _, tc := range cases {
