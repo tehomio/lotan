@@ -40,6 +40,19 @@ export function banner() {
   ].join("\n");
 }
 
+// @opentelemetry/otlp-grpc-exporter-base's ESM build loads @grpc/grpc-js via
+// createRequire(import.meta.url), which esbuild cannot statically inline into a
+// standalone bundle. Its CJS entry uses plain require("@grpc/grpc-js") and bundles cleanly.
+const otlpGrpcCjsPlugin = {
+  name: "otlp-grpc-exporter-base-cjs",
+  setup(b) {
+    b.onResolve({ filter: /^@opentelemetry\/otlp-grpc-exporter-base$/ }, (args) => {
+      if (args.kind === "require-call") return null;
+      return b.resolve(args.path, { resolveDir: args.resolveDir, kind: "require-call" });
+    });
+  },
+};
+
 /** Builds the bundle from `root` into `outfile`. */
 export async function build(outfile = BUNDLE_PATH, root = SOURCE_DIR, agy = false) {
   mkdirSync(dirname(outfile), { recursive: true });
@@ -56,6 +69,7 @@ export async function build(outfile = BUNDLE_PATH, root = SOURCE_DIR, agy = fals
     legalComments: "eof",
     external: ["@earendil-works/pi-coding-agent"],
     mainFields: ["module", "main"],
+    plugins: [otlpGrpcCjsPlugin],
     banner: { js: agy ? banner().split("\n")[0] : banner() },
     logLevel: "warning",
   });

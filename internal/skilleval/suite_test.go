@@ -470,3 +470,68 @@ func TestRunSuiteRelativePlanResolvesPackageGraders(t *testing.T) {
 		}
 	})
 }
+
+func TestSuiteProviderRefusedAndWaive(t *testing.T) {
+	root := corpusRoot(t)
+	suite := prepareSuite(t, SuiteOptions{Root: root, Filters: []string{"solo", "maker"}})
+	r := modelRunner("1.0", func(s TrialSpec) TrialOutput {
+		if s.Skill != nil && s.Skill.Name == "solo" {
+			return TrialOutput{Status: StatusProviderRefused, RawStopReason: "refusal", RefusalReason: "Cyber safeguards flagged this message."}
+		}
+		if s.Skill == nil {
+			return okOutput("DONE", 1, false)
+		}
+		return okOutput("DONE", 1, true)
+	})
+	sum, err := RunSuite(context.Background(), suite.Dir, RunOptions{ApproveModelRun: true, Runner: r, Model: "acme/m", RunnerVersion: "v1.0.0", Credentials: "none"})
+	if err != nil {
+		t.Fatalf("RunSuite: %v", err)
+	}
+	if sum.ProviderRefused != 1 || sum.Invalid != 0 || !sum.Failed() || !strings.Contains(sum.Text(), "1 provider-refused") {
+		t.Fatalf("SuiteRunSummary = %+v\n%s", sum, sum.Text())
+	}
+
+	rep, err := ScoreSuite(suite.Dir)
+	if err != nil {
+		t.Fatalf("ScoreSuite before waive: %v", err)
+	}
+	if rep.Passed || rep.ProviderRefused != 1 || rep.Waived != 0 || rep.FailedSkills != 1 {
+		t.Fatalf("unwaived SuiteScoreReport = %+v", rep)
+	}
+	var refusedTrial string
+	for _, s := range rep.Results {
+		if s.Name == "solo" {
+			if !slices.Equal(s.FailingCases, []string{"c1"}) {
+				t.Fatalf("solo failing cases before waive = %v, want [c1]", s.FailingCases)
+			}
+			for _, tr := range s.Score.Results {
+				if tr.Status == StatusProviderRefused {
+					refusedTrial = tr.Trial
+				}
+			}
+		}
+	}
+
+	// --case without --skill is refused on a suite; --trial auto-locates the unique skill.
+	if _, err := WaiveSuite(suite.Dir, WaiveOptions{Case: "c1", Reason: "ok", Actor: "aaron"}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("WaiveSuite without --skill = %v, want ErrRefused", err)
+	}
+	wres, err := WaiveSuite(suite.Dir, WaiveOptions{Trial: refusedTrial, Reason: "safety filter false positive", Actor: "aaron"})
+	if err != nil || wres.Skill != "solo" || len(wres.Waivers) != 1 {
+		t.Fatalf("WaiveSuite = %+v, %v", wres, err)
+	}
+
+	// After waiver, 1-case skill passes (no bogus -1.0 lift / reject) and suite passes.
+	rep2, err := ScoreSuite(suite.Dir)
+	if err != nil {
+		t.Fatalf("ScoreSuite after waive: %v", err)
+	}
+	if !rep2.Passed || rep2.ProviderRefused != 1 || rep2.Waived != 1 || rep2.FailedSkills != 0 {
+		t.Fatalf("waived SuiteScoreReport = %+v\n%s", rep2, rep2.Text())
+	}
+	for _, s := range rep2.Results {
+		if s.Name == "solo" && len(s.FailingCases) != 0 {
+			t.Fatalf("solo failing cases after waive = %v, want empty", s.FailingCases)
+		}
+	}
+}

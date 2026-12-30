@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/tehomio/lotan/internal/skilleval"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 const (
@@ -159,6 +160,7 @@ func TestSkillTestRequireEvals(t *testing.T) {
 }
 
 func TestSkillUsageErrors(t *testing.T) {
+	t.Setenv(worker.EnvRun, "")
 	dir := demoSkill(t, skillBody, nil)
 	missing := filepath.Join(dir, "missing")
 	for _, argv := range [][]string{
@@ -170,6 +172,7 @@ func TestSkillUsageErrors(t *testing.T) {
 		{"skill", "eval"}, {"skill", "eval", "grade"},
 		{"skill", "eval", "prepare"}, {"skill", "eval", "prepare", "--skill", missing},
 		{"skill", "eval", "run"}, {"skill", "eval", "run", "--plan", missing, "--approve-model-run", "--runner", "codex"},
+		{"skill", "eval", "waive"}, {"skill", "eval", "waive", "--plan", missing, "--reason", "ok"},
 		{"skill", "eval", "score"}, {"skill", "eval", "score", "--plan", missing},
 		{"skill", "eval", "calibrate", "--plan", missing}, {"skill", "eval", "calibrate", "--plan", missing, "--human", missing},
 	} {
@@ -621,5 +624,132 @@ func TestSkillEvalRunUnsafeNoSandboxPassThrough(t *testing.T) {
 	}
 	if len(gotUnsafe) != 2 || gotUnsafe[0] || !gotUnsafe[1] {
 		t.Fatalf("unsafeNoSandbox pass-through = %v, want [false true]", gotUnsafe)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval` records provider safety refusals and accepts tamper-checked human waivers
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval score` aggregates suite verdicts and enforces tamper checks
+func TestSkillEvalProviderRefusalAndWaive(t *testing.T) {
+	t.Cleanup(func(old func(string, map[string]string, string, bool) skilleval.Runner) func() {
+		return func() { newTrialRunner = old }
+	}(newTrialRunner))
+	newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string, _ bool) skilleval.Runner {
+		return &skilleval.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+	t.Setenv(worker.EnvRun, "")
+
+	pi := fakeRefusalPi(t, "REFUSE_ME", "Cyber safeguards flagged this message")
+
+	// 1. Single-plan lifecycle: provider-refused -> unwaived score exit 1 ->
+	// $LOTAN_RUN refusal exit 2 -> waive by --trial (default --by) ->
+	// partially waived score exit 1 -> second waive -> fully waived score exit 0.
+	cases := `{"schema_version":1,"skill":"demo","evals":[
+		{"id":"ok-case","mode":"loaded","prompt":"Convert it.","expect":{"outcome":{"contains":["DONE"]}}},
+		{"id":"refused-case","mode":"loaded","prompt":"REFUSE_ME secret check.","expect":{"outcome":{"contains":["DONE"]}}}
+	]}`
+	skill := demoSkill(t, skillBody, map[string]string{"evals/evals.json": cases})
+	plan := filepath.Join(t.TempDir(), "single")
+	if code, _, errs := runCapture(t, "skill", "eval", "prepare", "--skill", skill, "--out", plan); code != exitOK {
+		t.Fatalf("prepare single: code=%d err=%q", code, errs)
+	}
+	code, out, errs := runCapture(t, "skill", "eval", "run", "--plan", plan, "--approve-model-run", "--pi", pi, "--model", "m")
+	if code != exitLintFindings || !strings.Contains(out, "0 invalid") || !strings.Contains(out, "2 provider-refused") {
+		t.Fatalf("single run with refusal: code=%d out=%q err=%q", code, out, errs)
+	}
+	code, doc := bothJSON(t, 3, "skill", "eval", "score", "--plan", plan)
+	if code != exitLintFindings || doc["provider_refused"] != float64(2) || doc["waived"] != float64(0) || doc["invalid"] != float64(0) || doc["missing"] != float64(0) {
+		t.Fatalf("unwaived single score: code=%d doc=%v", code, doc)
+	}
+
+	var results []struct {
+		Trial  string `json:"trial"`
+		Case   string `json:"case"`
+		Status string `json:"status"`
+	}
+	raw, _ := json.Marshal(doc["results"])
+	if err := json.Unmarshal(raw, &results); err != nil {
+		t.Fatal(err)
+	}
+	var refusedTrials []string
+	for _, r := range results {
+		if r.Status == skilleval.StatusProviderRefused {
+			refusedTrials = append(refusedTrials, r.Trial)
+		}
+	}
+	if len(refusedTrials) != 2 {
+		t.Fatalf("unexpected refused trials: %v", refusedTrials)
+	}
+
+	// Worker pane ($LOTAN_RUN set) must be refused with exit 2 and write no waivers/.
+	t.Setenv(worker.EnvRun, "worker-pane-1")
+	if code, out, errs := runCapture(t, "skill", "eval", "waive", "--plan", plan, "--trial", refusedTrials[0], "--reason", "human verified"); code != exitUsage || out != "" || !strings.Contains(errs, worker.EnvRun) {
+		t.Fatalf("waive inside $LOTAN_RUN: code=%d out=%q err=%q, want exit %d naming %s", code, out, errs, exitUsage, worker.EnvRun)
+	}
+	if _, err := os.Stat(filepath.Join(plan, "waivers")); err == nil {
+		t.Fatal("refused $LOTAN_RUN waive created waivers/")
+	}
+	t.Setenv(worker.EnvRun, "")
+
+	// Waive first refused trial with default --by (current OS user).
+	code, out, errs = runCapture(t, "skill", "eval", "waive", "--json", "--plan", plan, "--trial", refusedTrials[0], "--reason", "provider false positive")
+	if code != exitOK {
+		t.Fatalf("waive first trial: code=%d out=%q err=%q", code, out, errs)
+	}
+	wdoc := decode(t, out)
+	if wdoc["schema"] != skilleval.WaiveSchema {
+		t.Fatalf("waive first trial: doc=%v", wdoc)
+	}
+	waivers := wdoc["waivers"].([]any)
+	if len(waivers) != 1 || waivers[0].(map[string]any)["actor"] == "" {
+		t.Fatalf("waive default --by: waivers=%v", waivers)
+	}
+
+	// One refused trial still unwaived -> score exits 1.
+	if code, doc := bothJSON(t, 3, "skill", "eval", "score", "--plan", plan); code != exitLintFindings || doc["provider_refused"] != float64(2) || doc["waived"] != float64(1) {
+		t.Fatalf("partially waived single score: code=%d doc=%v", code, doc)
+	}
+
+	// Waive second refused trial -> score exits 0.
+	if code, out, errs := runCapture(t, "skill", "eval", "waive", "--plan", plan, "--trial", refusedTrials[1], "--reason", "provider false positive", "--by", "aaron"); code != exitOK || !strings.Contains(out, refusedTrials[1]) {
+		t.Fatalf("waive second trial: code=%d out=%q err=%q", code, out, errs)
+	}
+	if code, doc := bothJSON(t, 3, "skill", "eval", "score", "--plan", plan); code != exitOK || doc["provider_refused"] != float64(2) || doc["waived"] != float64(2) {
+		t.Fatalf("fully waived single score: code=%d doc=%v", code, doc)
+	}
+
+	// 2. Suite lifecycle: provider-refused -> unwaived suite score exit 1 ->
+	// waive by --skill/--case -> suite score exit 0.
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		".lotan/skills/demo.md":                    "---\nname: demo\ndescription: " + skillDesc + "\n---\n" + skillBody,
+		".lotan/skills/demo/evals/evals.json":      `{"schema_version":1,"skill":"demo","evals":[{"id":"c1","mode":"loaded","prompt":"REFUSE_ME secret check.","expect":{"outcome":{"contains":["DONE"]}}}]}`,
+		".lotan/skills/demo-step.md":               "---\nname: demo-step\ndescription: A demo step.\ndisable-model-invocation: true\n---\n" + skillBody,
+		".lotan/skills/demo-step/evals/evals.json": `{"schema_version":1,"skill":"demo-step","evals":[{"id":"c1","mode":"loaded","prompt":"Go.","expect":{"outcome":{"contains":["DONE"]}}}]}`,
+	})
+	base := filepath.Join(t.TempDir(), "base")
+	if code, _, errs := runCapture(t, "skill", "eval", "prepare", "--all", "--no-reuse", "--root", root, "--out", base); code != exitOK {
+		t.Fatalf("prepare base suite: code=%d err=%q", code, errs)
+	}
+	code, out, errs = runCapture(t, "skill", "eval", "run", "--plan", base, "--approve-model-run", "--pi", pi)
+	if code != exitLintFindings || !strings.Contains(out, "2 provider-refused") {
+		t.Fatalf("base suite run: code=%d out=%q err=%q", code, out, errs)
+	}
+	if code, doc := bothJSON(t, 3, "skill", "eval", "score", "--plan", base); code != exitLintFindings || doc["passed"] != false || doc["provider_refused"] != float64(2) || doc["waived"] != float64(0) {
+		t.Fatalf("unwaived base suite score: code=%d doc=%v", code, doc)
+	}
+
+	// Waive demo's refused case in suite mode.
+	code, out, errs = runCapture(t, "skill", "eval", "waive", "--json", "--plan", base, "--skill", "demo", "--case", "c1", "--reason", "verified safety filter false positive", "--by", "aaron")
+	if code != exitOK {
+		t.Fatalf("suite waive: code=%d out=%q err=%q", code, out, errs)
+	}
+	wdoc = decode(t, out)
+	if wdoc["schema"] != skilleval.WaiveSchema || wdoc["skill"] != "demo" || len(wdoc["waivers"].([]any)) != 2 {
+		t.Fatalf("suite waive json: %v", wdoc)
+	}
+	if code, doc := bothJSON(t, 3, "skill", "eval", "score", "--plan", base); code != exitOK || doc["passed"] != true || doc["provider_refused"] != float64(2) || doc["waived"] != float64(2) {
+		t.Fatalf("waived base suite score: code=%d doc=%v", code, doc)
 	}
 }

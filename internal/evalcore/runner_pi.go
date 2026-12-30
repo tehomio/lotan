@@ -215,7 +215,7 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 	}
 	out := TrialOutput{
 		Status: status, InvalidReason: reason, ExitCode: code, WallMS: wall.Milliseconds(),
-		Turns: tr.turns, StopReason: tr.stopReason, Settled: tr.settled, SkillRead: tr.skillRead,
+		Turns: tr.turns, StopReason: tr.stopReason, RawStopReason: tr.rawStopReason, Settled: tr.settled, SkillRead: tr.skillRead,
 		SkillFilesRead: tr.filesRead, Usage: tr.usage, Trajectory: tr.steps, Events: raw,
 	}
 	if tr.finalText != nil {
@@ -223,10 +223,13 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 	}
 	if status == StatusOK {
 		switch {
-		case code == nil || *code != 0:
-			out.Status, out.InvalidReason = StatusInvalid, "nonzero-exit"
 		case over:
 			out.Status, out.InvalidReason = StatusInvalid, "output-cap"
+		case tr.providerRefused:
+			out.Status = StatusProviderRefused
+			out.RefusalReason = truncate(mask.String(tr.refusalReason), maxErrorText)
+		case code == nil || *code != 0:
+			out.Status, out.InvalidReason = StatusInvalid, "nonzero-exit"
 		case tr.truncated:
 			out.Status, out.InvalidReason = StatusInvalid, "truncated:"+tr.stopReason
 		case tr.finalText == nil || strings.TrimSpace(*tr.finalText) == "":

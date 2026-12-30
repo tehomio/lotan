@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
+import type { ReadableSpan } from "@opentelemetry/sdk-trace";
 import type { ResourceMetrics } from "@opentelemetry/sdk-metrics";
 import register from "../src/adapter.ts";
 import type { HarnessApi, HarnessContext } from "../src/adapter.ts";

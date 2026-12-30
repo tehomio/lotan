@@ -18,7 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROOT_CONTEXT } from "@opentelemetry/api";
-import { BasicTracerProvider, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 import {
   LOCAL_LOG_MAX_SEGMENT,
   LocalLog,
@@ -207,7 +207,7 @@ test("onceReporter writes the first failure only, naming the directory and rule,
 
 test("the span exporter appends one OTLP JSON trace export request per export", async () => {
   const { log, dir, errors } = writer(104857600);
-  const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(localLogSpanExporter(log))] });
+  const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter: localLogSpanExporter(log) })] });
   const tracer = provider.getTracer("t");
   tracer.startSpan("one", {}, ROOT_CONTEXT).end();
   tracer.startSpan("two", {}, ROOT_CONTEXT).end();

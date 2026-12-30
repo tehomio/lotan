@@ -78,14 +78,15 @@ type RunOptions struct {
 // MaxParallel caps RunOptions.Parallel.
 const MaxParallel = evalcore.MaxParallelWorkers
 
-// RunSummary counts what Run did. Invalid > 0, JudgeInvalid > 0 or
-// BudgetExceeded is exit 1 for the CLI.
+// RunSummary counts what Run did. Invalid > 0, ProviderRefused > 0,
+// JudgeInvalid > 0 or BudgetExceeded is exit 1 for the CLI.
 type RunSummary struct {
-	Trials       int     `json:"trials"`
-	Invalid      int     `json:"invalid"`
-	Judged       int     `json:"judged"`
-	JudgeInvalid int     `json:"judge_invalid"`
-	CostUSD      float64 `json:"cost_usd,omitempty"`
+	Trials          int     `json:"trials"`
+	Invalid         int     `json:"invalid"`
+	ProviderRefused int     `json:"provider_refused"`
+	Judged          int     `json:"judged"`
+	JudgeInvalid    int     `json:"judge_invalid"`
+	CostUSD         float64 `json:"cost_usd,omitempty"`
 	// BudgetExceeded means --max-cost-usd stopped the run: the trials and
 	// judgments it never started are missing, so Score cannot pass it.
 	BudgetExceeded bool   `json:"budget_exceeded,omitempty"`
@@ -93,7 +94,9 @@ type RunSummary struct {
 }
 
 // Failed reports whether the run is not a clean, complete one.
-func (s RunSummary) Failed() bool { return s.Invalid > 0 || s.JudgeInvalid > 0 || s.BudgetExceeded }
+func (s RunSummary) Failed() bool {
+	return s.Invalid > 0 || s.ProviderRefused > 0 || s.JudgeInvalid > 0 || s.BudgetExceeded
+}
 
 // RequireApproval refuses without the operator's approval to call a model.
 func RequireApproval(approved bool) error {
@@ -152,6 +155,14 @@ func Run(ctx context.Context, planDir string, opts RunOptions) (RunSummary, erro
 	err = execute(ctx, units, opts, b)
 	sum := u.sum
 	sum.CostUSD, sum.BudgetExceeded, sum.BudgetReason = b.spent, b.exceeded, b.reason
+	if opts.JudgeOnly {
+		return sum, err
+	}
+	id := runIdentity(ctx, opts)
+	completed := time.Now().UTC().Format(time.RFC3339Nano)
+	if werr := writeRunManifest(u, "", nil, id, completed); werr != nil {
+		err = errors.Join(err, fmt.Errorf("skill eval run: %w", werr))
+	}
 	return sum, err
 }
 
@@ -396,7 +407,11 @@ func writeRecord(j trialJob, out TrialOutput, runErr error, w io.Writer) error {
 		return fmt.Errorf("skill eval run: %w", err)
 	}
 	u.sum.Trials++
-	if out.Status != StatusOK {
+	switch out.Status {
+	case StatusOK:
+	case StatusProviderRefused:
+		u.sum.ProviderRefused++
+	default:
 		u.sum.Invalid++
 	}
 	progress(w, "%s%s %s %s", u.prefix(), t.ID, c.Mode, out.Status)
