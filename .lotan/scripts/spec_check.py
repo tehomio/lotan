@@ -16,6 +16,7 @@ import json
 import os
 import posixpath
 import re
+import stat
 import subprocess
 import sys
 import tomllib
@@ -146,8 +147,7 @@ SECRET_LEAK_RES = (
     ("Anthropic API key", re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}")),
 )
 
-MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
-INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)*?\1")
+_CM_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 
 KNOWN_SPEC_CHECK_KEYS = frozenset(
     {
@@ -382,15 +382,27 @@ def glob_files(root: Path, pattern: str) -> list[str]:
     validate_glob(pattern)
     prefix = glob_root(pattern)
     start = root if prefix == "." else root / prefix
-    if not start.exists():
+    try:
+        st = os.stat(start)
+    except FileNotFoundError:
         return []
+    except OSError as exc:
+        raise CheckerError(f"stat {start}: {exc}") from exc
+
+    if not stat.S_ISDIR(st.st_mode):
+        rel = start.relative_to(root).as_posix()
+        return [rel] if match_glob(pattern, rel) else []
+
+    def _on_walk_error(exc: OSError) -> None:
+        raise CheckerError(f"walk {exc.filename or start}: {exc}") from exc
+
     out: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(start):
+    for dirpath, dirnames, filenames in os.walk(
+        start, onerror=_on_walk_error, followlinks=False
+    ):
         dirnames[:] = sorted(d for d in dirnames if d != ".git")
         for fname in filenames:
             full = Path(dirpath) / fname
-            if not full.is_file():
-                continue
             rel = full.relative_to(root).as_posix()
             if match_glob(pattern, rel):
                 out.append(rel)
@@ -437,6 +449,41 @@ def _split_lines(text: str) -> list[str]:
     return [line[:-1] if line.endswith("\r") else line for line in lines]
 
 
+class _FenceTracker:
+    """CommonMark fenced code block tracker (mirrors internal/speclint fenceTracker)."""
+
+    def __init__(self) -> None:
+        self.in_fence: bool = False
+        self.char: str = ""
+        self.length: int = 0
+
+    def update(self, line: str) -> bool:
+        trimmed = line.lstrip(" \t")
+        if len(trimmed) < 3:
+            return False
+        ch = trimmed[0]
+        if ch not in ("`", "~"):
+            return False
+        n = 0
+        while n < len(trimmed) and trimmed[n] == ch:
+            n += 1
+        if n < 3:
+            return False
+        if not self.in_fence:
+            if ch == "`" and "`" in trimmed[n:]:
+                return False
+            self.in_fence = True
+            self.char = ch
+            self.length = n
+            return True
+        if ch == self.char and n >= self.length and _go_trim_space(trimmed[n:]) == "":
+            self.in_fence = False
+            self.char = ""
+            self.length = 0
+            return True
+        return False
+
+
 def requirement_spans(text: str) -> list[Span]:
     spans: list[Span] = []
     last_non_blank = 0
@@ -445,15 +492,14 @@ def requirement_spans(text: str) -> list[Span]:
         if spans and spans[-1].end == 0:
             spans[-1].end = last_non_blank
 
-    fenced = False
+    fence = _FenceTracker()
     op = ""
     for line_no, raw in enumerate(_split_lines(text), start=1):
         trimmed = _go_trim_space(raw)
-        if trimmed.startswith("```") or trimmed.startswith("~~~"):
-            fenced = not fenced
+        if fence.update(raw):
             last_non_blank = line_no
             continue
-        if fenced:
+        if fence.in_fence:
             if trimmed:
                 last_non_blank = line_no
             continue
@@ -1115,96 +1161,549 @@ def run_traceability(
 # ---------------------------------------------------------------------------
 
 
-def _extract_link_dest(raw_dest: str) -> str:
-    dest = _go_trim_space(raw_dest)
-    if dest.startswith("<") and ">" in dest:
-        return _go_trim_space(dest[1 : dest.index(">")])
-    # Strip optional title: path "title" or path 'title'
-    parts = _go_fields(dest)
-    return parts[0] if parts else ""
+def _unescape_cm_punct(s: str) -> str:
+    if "\\" not in s:
+        return s
+    out: list[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        if s[i] == "\\" and i + 1 < n and s[i + 1] in _CM_PUNCT:
+            out.append(s[i + 1])
+            i += 2
+        else:
+            out.append(s[i])
+            i += 1
+    return "".join(out)
+
+
+def _normalize_link_label(label: str) -> str:
+    return " ".join(label.split()).casefold()
+
+
+def _is_valid_link_label(label: str) -> bool:
+    if len(label) > 999 or not label.strip():
+        return False
+    i = 0
+    n = len(label)
+    while i < n:
+        ch = label[i]
+        if ch == "\\" and i + 1 < n and label[i + 1] in _CM_PUNCT:
+            i += 2
+            continue
+        if ch in ("[", "]"):
+            return False
+        i += 1
+    return True
+
+
+def _skip_code_span(s: str, i: int) -> tuple[int, bool]:
+    n = len(s)
+    tick_len = 0
+    while i + tick_len < n and s[i + tick_len] == "`":
+        tick_len += 1
+    j = i + tick_len
+    while j < n:
+        if s[j] == "`":
+            run = 0
+            while j + run < n and s[j + run] == "`":
+                run += 1
+            if run == tick_len:
+                return j + run, True
+            j += run
+        else:
+            j += 1
+    return i + tick_len, False
+
+
+def _find_matching_bracket(s: str, open_idx: int) -> int:
+    n = len(s)
+    depth = 1
+    j = open_idx + 1
+    while j < n:
+        ch = s[j]
+        if ch == "\\" and j + 1 < n and s[j + 1] in _CM_PUNCT:
+            j += 2
+            continue
+        if ch == "`":
+            j, _ = _skip_code_span(s, j)
+            continue
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return j
+        j += 1
+    return -1
+
+
+def _parse_ref_label_bracket(s: str, open_idx: int) -> tuple[str, int] | None:
+    """Parse `[label]` (or empty `[]`) with no unescaped `[` or `]` inside."""
+    n = len(s)
+    j = open_idx + 1
+    while j < n and (j - open_idx - 1) <= 999:
+        ch = s[j]
+        if ch == "\\" and j + 1 < n and s[j + 1] in _CM_PUNCT:
+            j += 2
+            continue
+        if ch == "[":
+            return None
+        if ch == "]":
+            return s[open_idx + 1 : j], j + 1
+        j += 1
+    return None
+
+
+def _parse_link_destination(
+    s: str, i: int, *, allow_empty: bool = False
+) -> tuple[str, int] | None:
+    n = len(s)
+    if i < n and s[i] == "<":
+        j = i + 1
+        while j < n:
+            ch = s[j]
+            if ch in ("\n", "<"):
+                return None
+            if ch == "\\" and j + 1 < n and s[j + 1] in _CM_PUNCT:
+                j += 2
+                continue
+            if ch == ">":
+                return _unescape_cm_punct(s[i + 1 : j]), j + 1
+            j += 1
+        return None
+
+    j = i
+    paren_depth = 0
+    while j < n:
+        ch = s[j]
+        if ch in (" ", "\t", "\n", "\r") or ord(ch) < 0x20 or ord(ch) == 0x7F:
+            break
+        if ch == "\\" and j + 1 < n and s[j + 1] in _CM_PUNCT:
+            j += 2
+            continue
+        if ch == "(":
+            paren_depth += 1
+            j += 1
+            continue
+        if ch == ")":
+            if paren_depth == 0:
+                break
+            paren_depth -= 1
+            j += 1
+            continue
+        j += 1
+    if paren_depth != 0:
+        return None
+    if j == i and not allow_empty:
+        return None
+    return _unescape_cm_punct(s[i:j]), j
+
+
+def _parse_link_title(s: str, i: int) -> int | None:
+    n = len(s)
+    if i >= n or s[i] not in ('"', "'", "("):
+        return None
+    open_ch = s[i]
+    close_ch = ")" if open_ch == "(" else open_ch
+    j = i + 1
+    while j < n:
+        ch = s[j]
+        if ch == "\\" and j + 1 < n and s[j + 1] in _CM_PUNCT:
+            j += 2
+            continue
+        if open_ch == "(" and ch == "(":
+            return None
+        if ch == close_ch:
+            return j + 1
+        if ch == "\n" and j + 1 < n and s[j + 1] == "\n":
+            return None
+        j += 1
+    return None
+
+
+def _parse_inline_link_tail(s: str, i: int) -> tuple[str, int] | None:
+    """Parse `( optional_ws dest [ws title] optional_ws )` starting at `(`."""
+    n = len(s)
+    j = i + 1
+    while j < n and s[j] in (" ", "\t", "\n", "\r"):
+        j += 1
+    if j < n and s[j] == ")":
+        return "", j + 1
+    dest_res = _parse_link_destination(s, j, allow_empty=True)
+    if dest_res is None:
+        return None
+    dest, j = dest_res
+    ws_start = j
+    while j < n and s[j] in (" ", "\t", "\n", "\r"):
+        j += 1
+    if j < n and s[j] == ")":
+        return dest, j + 1
+    if j > ws_start and j < n and s[j] in ('"', "'", "("):
+        title_end = _parse_link_title(s, j)
+        if title_end is None:
+            return None
+        j = title_end
+        while j < n and s[j] in (" ", "\t", "\n", "\r"):
+            j += 1
+        if j < n and s[j] == ")":
+            return dest, j + 1
+    return None
+
+
+_ATX_HEADING_RE = re.compile(r"^#{1,6}(?:[ \t]|$)")
+_THEMATIC_BREAK_RE = re.compile(
+    r"^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$"
+)
+_SETEXT_UNDERLINE_RE = re.compile(r"^(?:=+|-+)[ \t]*$")
+_HTML_BLOCK_TYPE1_START_RE = re.compile(
+    r"^<(?:pre|script|style|textarea)(?:[ \t>]|$)", re.IGNORECASE
+)
+_HTML_BLOCK_TYPE1_END_RE = re.compile(
+    r"</(?:pre|script|style|textarea)>", re.IGNORECASE
+)
+_HTML_BLOCK_TYPE2_END_RE = re.compile(r"-->")
+_HTML_BLOCK_TYPE3_END_RE = re.compile(r"\?>")
+_HTML_BLOCK_TYPE4_START_RE = re.compile(r"^<![A-Za-z]")
+_HTML_BLOCK_TYPE4_END_RE = re.compile(r">")
+_HTML_BLOCK_TYPE5_END_RE = re.compile(r"\]\]>")
+
+
+def _html_block_end_re(raw: str) -> re.Pattern[str] | None:
+    """Return the CommonMark end-marker regex if raw starts an HTML block of types 1-5."""
+    lead = 0
+    while lead < len(raw) and raw[lead] == " ":
+        lead += 1
+    if lead > 3:
+        return None
+    rest = raw[lead:]
+    if _HTML_BLOCK_TYPE1_START_RE.match(rest):
+        return _HTML_BLOCK_TYPE1_END_RE
+    if rest.startswith("<!--"):
+        return _HTML_BLOCK_TYPE2_END_RE
+    if rest.startswith("<?"):
+        return _HTML_BLOCK_TYPE3_END_RE
+    if _HTML_BLOCK_TYPE4_START_RE.match(rest):
+        return _HTML_BLOCK_TYPE4_END_RE
+    if rest.startswith("<![CDATA["):
+        return _HTML_BLOCK_TYPE5_END_RE
+    return None
+
+
+def _is_non_paragraph_block_line(raw: str, at_block_start: bool) -> bool:
+    """Return True if raw ends a non-paragraph block so the next line starts a block."""
+    if at_block_start:
+        cols = 0
+        for ch in raw:
+            if ch == " ":
+                cols += 1
+            elif ch == "\t":
+                cols += 4 - (cols % 4)
+            else:
+                break
+        if cols >= 4:
+            return True
+    lead = 0
+    while lead < len(raw) and raw[lead] == " ":
+        lead += 1
+    if lead > 3:
+        return False
+    rest = raw[lead:]
+    if _ATX_HEADING_RE.match(rest) or _THEMATIC_BREAK_RE.match(rest):
+        return True
+    if not at_block_start and _SETEXT_UNDERLINE_RE.match(rest):
+        return True
+    return False
+
+
+def _parse_ref_defs(
+    lines: list[str], in_fence: list[bool]
+) -> tuple[dict[str, str], list[bool]]:
+    """Collect CommonMark link reference definitions `[label]: dest [title]`."""
+    ref_defs: dict[str, str] = {}
+    consumed = [False] * len(lines)
+    total = len(lines)
+    at_block_start = True
+    idx = 0
+    while idx < total:
+        if in_fence[idx] or not _go_trim_space(lines[idx]):
+            at_block_start = True
+            idx += 1
+            continue
+        raw = lines[idx]
+        html_end = _html_block_end_re(raw)
+        if html_end is not None:
+            while idx < total and not html_end.search(lines[idx]):
+                idx += 1
+            if idx < total:
+                idx += 1
+            at_block_start = True
+            continue
+        if not at_block_start:
+            at_block_start = _is_non_paragraph_block_line(raw, False)
+            idx += 1
+            continue
+        lead = 0
+        while lead < len(raw) and raw[lead] == " ":
+            lead += 1
+        if lead > 3 or lead >= len(raw) or raw[lead] != "[":
+            at_block_start = _is_non_paragraph_block_line(raw, True)
+            idx += 1
+            continue
+
+        # Collect contiguous non-fenced, non-blank lines as a candidate chunk.
+        chunk_end = idx + 1
+        while (
+            chunk_end < total
+            and not in_fence[chunk_end]
+            and _go_trim_space(lines[chunk_end]) != ""
+        ):
+            chunk_end += 1
+        chunk = "\n".join(lines[idx:chunk_end])
+        cn = len(chunk)
+
+        lbl_res = _parse_ref_label_bracket(chunk, lead)
+        if lbl_res is None:
+            at_block_start = False
+            idx += 1
+            continue
+        raw_label, pos = lbl_res
+        if pos >= cn or chunk[pos] != ":" or not _is_valid_link_label(raw_label):
+            at_block_start = False
+            idx += 1
+            continue
+        pos += 1  # consume ':'
+
+        while pos < cn and chunk[pos] in (" ", "\t"):
+            pos += 1
+        if pos < cn and chunk[pos] == "\n":
+            pos += 1
+            while pos < cn and chunk[pos] in (" ", "\t"):
+                pos += 1
+
+        dest_res = _parse_link_destination(chunk, pos, allow_empty=False)
+        if dest_res is None:
+            at_block_start = False
+            idx += 1
+            continue
+        dest, pos = dest_res
+
+        ws_start = pos
+        while pos < cn and chunk[pos] in (" ", "\t"):
+            pos += 1
+
+        valid_end: int | None = None
+        if pos == cn or chunk[pos] == "\n":
+            valid_end = pos
+            if pos < cn and chunk[pos] == "\n":
+                tpos = pos + 1
+                while tpos < cn and chunk[tpos] in (" ", "\t"):
+                    tpos += 1
+                if tpos < cn and chunk[tpos] in ('"', "'", "("):
+                    tend = _parse_link_title(chunk, tpos)
+                    if tend is not None:
+                        while tend < cn and chunk[tend] in (" ", "\t"):
+                            tend += 1
+                        if tend == cn or chunk[tend] == "\n":
+                            valid_end = tend
+        elif pos > ws_start and chunk[pos] in ('"', "'", "("):
+            tend = _parse_link_title(chunk, pos)
+            if tend is not None:
+                while tend < cn and chunk[tend] in (" ", "\t"):
+                    tend += 1
+                if tend == cn or chunk[tend] == "\n":
+                    valid_end = tend
+
+        if valid_end is None:
+            at_block_start = False
+            idx += 1
+            continue
+
+        norm = _normalize_link_label(raw_label)
+        if norm not in ref_defs:
+            ref_defs[norm] = dest
+        lines_consumed = 1 + chunk.count("\n", 0, valid_end)
+        for k in range(idx, idx + lines_consumed):
+            consumed[k] = True
+        at_block_start = True
+        idx += lines_consumed
+
+    return ref_defs, consumed
+
+
+def _scan_inline_links(
+    text: str,
+    start_line: int,
+    ref_defs: dict[str, str],
+    out: list[tuple[str, int]],
+) -> None:
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n and text[i + 1] in _CM_PUNCT:
+            i += 2
+            continue
+        if ch == "`":
+            i, _ = _skip_code_span(text, i)
+            continue
+        is_image = ch == "!" and i + 1 < n and text[i + 1] == "["
+        if ch == "[" or is_image:
+            open_bracket = i + 1 if is_image else i
+            close_bracket = _find_matching_bracket(text, open_bracket)
+            if close_bracket == -1:
+                i = open_bracket + 1
+                continue
+            inner = text[open_bracket + 1 : close_bracket]
+            link_line = start_line + text.count("\n", 0, open_bracket)
+            after = close_bracket + 1
+
+            # 1. Inline link/image: [text](dest "title")
+            if after < n and text[after] == "(":
+                tail = _parse_inline_link_tail(text, after)
+                if tail is not None:
+                    dest, end_pos = tail
+                    out.append((dest, link_line))
+                    if "![" in inner:
+                        _scan_inline_links(inner, link_line, ref_defs, out)
+                    i = end_pos
+                    continue
+
+            # 2. Full or collapsed reference link/image: [text][ref] or [ref][]
+            if after < n and text[after] == "[":
+                ref_res = _parse_ref_label_bracket(text, after)
+                if ref_res is not None:
+                    raw_ref, end_pos = ref_res
+                    lookup = inner if raw_ref == "" else raw_ref
+                    if _is_valid_link_label(lookup):
+                        key = _normalize_link_label(lookup)
+                        if key in ref_defs:
+                            out.append((ref_defs[key], link_line))
+                            if "![" in inner:
+                                _scan_inline_links(inner, link_line, ref_defs, out)
+                            i = end_pos
+                            continue
+                    # Per CommonMark §6.5, `[text][undef]` does not fall back to shortcut.
+                    i = open_bracket + 1
+                    continue
+
+            # 3. Shortcut reference link/image: [ref]
+            if _is_valid_link_label(inner):
+                key = _normalize_link_label(inner)
+                if key in ref_defs:
+                    out.append((ref_defs[key], link_line))
+                    if "![" in inner:
+                        _scan_inline_links(inner, link_line, ref_defs, out)
+                    i = close_bracket + 1
+                    continue
+
+            i = open_bracket + 1
+            continue
+        i += 1
+
+
+def _extract_markdown_links(lines: list[str]) -> list[tuple[str, int]]:
+    """Extract (destination, 1-based line) for CommonMark links/images outside code."""
+    fence = _FenceTracker()
+    in_fence: list[bool] = []
+    for raw in lines:
+        if fence.update(raw) or fence.in_fence:
+            in_fence.append(True)
+        else:
+            in_fence.append(False)
+
+    ref_defs, consumed_def = _parse_ref_defs(lines, in_fence)
+    out: list[tuple[str, int]] = []
+    total = len(lines)
+    idx = 0
+    while idx < total:
+        if in_fence[idx] or consumed_def[idx] or not _go_trim_space(lines[idx]):
+            idx += 1
+            continue
+        para_start = idx
+        while (
+            idx < total
+            and not in_fence[idx]
+            and not consumed_def[idx]
+            and _go_trim_space(lines[idx]) != ""
+        ):
+            idx += 1
+        para_text = "\n".join(lines[para_start:idx])
+        _scan_inline_links(para_text, para_start + 1, ref_defs, out)
+    return out
 
 
 def _check_relative_links(
     root: Path, root_resolved: Path, rel: str, lines: list[str]
 ) -> list[Finding]:
     out: list[Finding] = []
-    fenced = False
-    for line_no, raw in enumerate(lines, start=1):
-        trimmed = _go_trim_space(raw)
-        if trimmed.startswith("```") or trimmed.startswith("~~~"):
-            fenced = not fenced
+    for raw_dest, line_no in _extract_markdown_links(lines):
+        dest = _go_trim_space(raw_dest)
+        if not dest or SCHEME_RE.match(dest) or dest.startswith("//"):
             continue
-        if fenced:
+        path_part = dest.split("#", 1)[0].split("?", 1)[0]
+        if not path_part:
             continue
-        # Remove inline code spans so code examples don't trigger link checks.
-        cleaned = INLINE_CODE_RE.sub("", raw)
-        for m in MD_LINK_RE.finditer(cleaned):
-            dest = _extract_link_dest(m.group(1))
-            if not dest or SCHEME_RE.match(dest) or dest.startswith("//"):
-                continue
-            path_part = dest.split("#", 1)[0].split("?", 1)[0]
-            if not path_part:
-                continue
-            path_part = unquote(path_part)
-            if path_part.startswith("/") or "\\" in path_part:
-                out.append(
-                    Finding(
-                        severity=SEVERITY_ERROR,
-                        rule=RULE_LINKS_VALID,
-                        file=rel,
-                        line=line_no,
-                        message=f'link "{dest}" is not a relative path',
-                    )
+        path_part = unquote(path_part)
+        if path_part.startswith("/") or "\\" in path_part:
+            out.append(
+                Finding(
+                    severity=SEVERITY_ERROR,
+                    rule=RULE_LINKS_VALID,
+                    file=rel,
+                    line=line_no,
+                    message=f'link "{dest}" is not a relative path',
                 )
-                continue
-            target = posixpath.normpath(
-                posixpath.join(posixpath.dirname(rel), path_part)
             )
-            if target == ".." or target.startswith("../"):
+            continue
+        target = posixpath.normpath(
+            posixpath.join(posixpath.dirname(rel), path_part)
+        )
+        if target == ".." or target.startswith("../"):
+            out.append(
+                Finding(
+                    severity=SEVERITY_ERROR,
+                    rule=RULE_LINKS_VALID,
+                    file=rel,
+                    line=line_no,
+                    message=f'link "{dest}" leaves the repository root',
+                )
+            )
+            continue
+        full_target = root / target
+        if not full_target.exists():
+            out.append(
+                Finding(
+                    severity=SEVERITY_ERROR,
+                    rule=RULE_LINKS_VALID,
+                    file=rel,
+                    line=line_no,
+                    message=f'link "{dest}": {target} does not exist',
+                )
+            )
+            continue
+        try:
+            resolved = full_target.resolve()
+            if not resolved.is_relative_to(root_resolved):
                 out.append(
                     Finding(
                         severity=SEVERITY_ERROR,
                         rule=RULE_LINKS_VALID,
                         file=rel,
                         line=line_no,
-                        message=f'link "{dest}" leaves the repository root',
+                        message=f'link "{dest}" resolves outside the repository root',
                     )
                 )
-                continue
-            full_target = root / target
-            if not full_target.exists():
-                out.append(
-                    Finding(
-                        severity=SEVERITY_ERROR,
-                        rule=RULE_LINKS_VALID,
-                        file=rel,
-                        line=line_no,
-                        message=f'link "{dest}": {target} does not exist',
-                    )
+        except OSError:
+            out.append(
+                Finding(
+                    severity=SEVERITY_ERROR,
+                    rule=RULE_LINKS_VALID,
+                    file=rel,
+                    line=line_no,
+                    message=f'link "{dest}": cannot resolve {target}',
                 )
-                continue
-            try:
-                resolved = full_target.resolve()
-                if not resolved.is_relative_to(root_resolved):
-                    out.append(
-                        Finding(
-                            severity=SEVERITY_ERROR,
-                            rule=RULE_LINKS_VALID,
-                            file=rel,
-                            line=line_no,
-                            message=f'link "{dest}" resolves outside the repository root',
-                        )
-                    )
-            except OSError:
-                out.append(
-                    Finding(
-                        severity=SEVERITY_ERROR,
-                        rule=RULE_LINKS_VALID,
-                        file=rel,
-                        line=line_no,
-                        message=f'link "{dest}": cannot resolve {target}',
-                    )
-                )
+            )
     return out
 
 
@@ -1287,7 +1786,7 @@ def _lint_spec_file(
     purpose_non_empty = False
     has_requirements = False
     in_purpose = False
-    fenced = False
+    fence = _FenceTracker()
 
     seen_titles: dict[str, int] = {}
     req_count = 0
@@ -1339,12 +1838,11 @@ def _lint_spec_file(
 
     for line_no, raw in enumerate(lines, start=1):
         trimmed = _go_trim_space(raw)
-        if trimmed.startswith("```") or trimmed.startswith("~~~"):
-            fenced = not fenced
+        if fence.update(raw):
             if in_purpose:
                 purpose_non_empty = True
             continue
-        if fenced:
+        if fence.in_fence:
             if in_purpose and trimmed:
                 purpose_non_empty = True
             continue
@@ -1359,19 +1857,10 @@ def _lint_spec_file(
             has_requirements = True
             in_purpose = False
             continue
-        if raw.startswith("# ") or raw.startswith("## "):
-            close_req()
-            in_purpose = False
-            continue
-
-        if in_purpose:
-            if trimmed:
-                purpose_non_empty = True
-            continue
-
         rm = REQ_HEADING_RE.match(raw)
         if rm:
             close_req()
+            in_purpose = False
             req_count += 1
             title = normalize_title(rm.group(1))
             if title in seen_titles:
@@ -1395,6 +1884,15 @@ def _lint_spec_file(
             cur_req_has_scenario = False
             cur_req_in_scenario = False
             cur_req_prose = []
+            continue
+        if raw.startswith("# ") or raw.startswith("## "):
+            close_req()
+            in_purpose = False
+            continue
+
+        if in_purpose:
+            if trimmed:
+                purpose_non_empty = True
             continue
 
         if cur_req_title:

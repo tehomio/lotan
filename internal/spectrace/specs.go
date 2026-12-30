@@ -61,6 +61,50 @@ type span struct {
 	Start, End int    // 1-based, inclusive
 }
 
+// fenceTracker tracks CommonMark fenced code blocks (backtick or tilde,
+// length >= 3, rejecting backtick fences whose info string contains another
+// backtick, and closing only on matching char + length >= opening +
+// whitespace-only trailing text). Mirrors internal/speclint fenceTracker.
+type fenceTracker struct {
+	inFence bool
+	char    byte
+	length  int
+}
+
+func (ft *fenceTracker) update(line string) bool {
+	trimmed := strings.TrimLeft(line, " \t")
+	if len(trimmed) < 3 {
+		return false
+	}
+	ch := trimmed[0]
+	if ch != '`' && ch != '~' {
+		return false
+	}
+	n := 0
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return false
+	}
+	if !ft.inFence {
+		if ch == '`' && strings.ContainsRune(trimmed[n:], '`') {
+			return false
+		}
+		ft.inFence = true
+		ft.char = ch
+		ft.length = n
+		return true
+	}
+	if ch == ft.char && n >= ft.length && strings.TrimSpace(trimmed[n:]) == "" {
+		ft.inFence = false
+		ft.char = 0
+		ft.length = 0
+		return true
+	}
+	return false
+}
+
 // requirementSpans splits a spec into its `### Requirement:` sections. A
 // section ends at its last non-blank line before the next requirement, any
 // level-1/2 heading, or EOF; fenced code is never a heading.
@@ -74,17 +118,17 @@ func requirementSpans(src []byte) []span {
 	}
 	sc := bufio.NewScanner(bytes.NewReader(src))
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	line, fenced, op := 0, false, ""
+	var fence fenceTracker
+	line, op := 0, ""
 	for sc.Scan() {
 		line++
 		text := sc.Text()
 		trimmed := strings.TrimSpace(text)
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			fenced = !fenced
+		if fence.update(text) {
 			lastNonBlank = line
 			continue
 		}
-		if fenced {
+		if fence.inFence {
 			if trimmed != "" {
 				lastNonBlank = line
 			}

@@ -391,3 +391,28 @@ func TestLintExit2OnInvalidTargetGlobOversizeAndSymlinkEscape(t *testing.T) {
 		}
 	})
 }
+
+// @spec-ref: openspec/specs/lotan/testing/spec.md#OpenSpec storage taxonomy and structural quality standard
+func TestLintDiscoversNestedVendorCapabilityWhileSkippingRootDirs(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"openspec/specs/billing/vendor/spec.md":       validSpec,
+		"openspec/specs/vendor/spec.md":               "# Vendor\n\n## Purpose\n\nVendor rules.\n\n## Requirements\n\n### Requirement: Missing scenario\n\nThe system SHALL enforce rules.\n",
+		"openspec/specs/.git/Bad_Dir/spec.md":         "broken",
+		".worktrees/wt1/openspec/specs/Bad/spec.md":   "broken",
+		"node_modules/pkg/openspec/specs/Bad/spec.md": "broken",
+		"vendor/dep/openspec/specs/Bad/spec.md":       "broken",
+	})
+
+	rep, err := Lint(dir, Options{SpecGlob: "**/spec.md"})
+	if err != nil {
+		t.Fatalf("Lint: %v", err)
+	}
+	specs, _, _ := rep.SummaryCounts()
+	if specs != 2 {
+		t.Fatalf("specs_total = %d, want 2 (nested vendor capabilities only); files=%v", specs, rep.Files)
+	}
+	if got := errorRules(rep); !slices.Equal(got, []string{RuleScenarioRequired}) {
+		t.Fatalf("errorRules = %v, want [%s]\n%s", got, RuleScenarioRequired, rep.Text())
+	}
+}
