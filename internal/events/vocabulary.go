@@ -688,6 +688,16 @@ const (
 	RunClaimedLeaseIDKey      = "lease_id"
 	RunClaimedFencingTokenKey = "fencing_token"
 
+	// RunClaimedVaultTokenFileKey and RunClaimedVaultTokenExpiresAtKey are the
+	// additive, non-secret run.claimed data keys a hub-worker loop writes when
+	// a dispatched lease carries a brokered Vault token: the basename (never a
+	// path) of the staged vault-token-* file in the run directory, and its
+	// initial RFC 3339 UTC expiry. Raw token bytes are never written to the
+	// journal. Absent means no Vault token or a run started before these keys
+	// existed.
+	RunClaimedVaultTokenFileKey      = "vault_token_file"
+	RunClaimedVaultTokenExpiresAtKey = "vault_token_expires_at"
+
 	// RunClaimedClaimerPIDKey, RunClaimedClaimerTokenKey and
 	// RunClaimedClaimerStartKey are the additive run.claimed data keys naming
 	// the process that is starting the run: its pid, a random per-process-image

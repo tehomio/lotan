@@ -59,6 +59,9 @@ type Worker interface {
 	Capacity() *hubpb.WorkerCapacity
 	// RenewIDs is the lease ids to renew now.
 	RenewIDs() []string
+	// VaultTokenExpiries is the RFC 3339 UTC expiry of the Vault token
+	// currently staged on disk per held lease id, or nil/empty when none.
+	VaultTokenExpiries() map[string]string
 	// HeldLeaseDirs is the run directory and authoritative fencing token of
 	// each currently held lease, used to bridge worker Vault probe IPC.
 	HeldLeaseDirs() []worker.HeldLeaseDir
@@ -186,7 +189,11 @@ func (s *session) workerLoop(ctx context.Context, interval time.Duration) {
 			if len(ids) == 0 {
 				continue
 			}
-			if s.send(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_LeaseRenew{LeaseRenew: &hubpb.LeaseRenew{LeaseIds: ids}}}) != nil {
+			req := &hubpb.LeaseRenew{LeaseIds: ids}
+			if expiries := w.VaultTokenExpiries(); len(expiries) > 0 {
+				req.VaultTokenExpiresAt = expiries
+			}
+			if s.send(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_LeaseRenew{LeaseRenew: req}}) != nil {
 				return
 			}
 		}

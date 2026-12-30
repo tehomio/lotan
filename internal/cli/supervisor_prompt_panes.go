@@ -240,7 +240,7 @@ func (s *prodPendingQuestions) questionsOf(ctx context.Context, t supervisorTarg
 		}
 		for _, p := range board.PendingQuestions() {
 			out = append(out, supervisorrun.PendingQuestion{
-				RepoID: repoID, RepoRoot: t.RepoRoot, RunID: p.RunID, BeadID: board.Runs[p.RunID].BeadID, QuestionID: p.Question.ID,
+				RepoID: repoID, RepoName: t.RepoName, RepoRoot: t.RepoRoot, RunID: p.RunID, BeadID: board.Runs[p.RunID].BeadID, QuestionID: p.Question.ID,
 				Question: p.Question.Text, AskedBy: p.Question.Actor, Options: p.Question.Options, AdminOnly: p.Question.AdminOnly,
 			})
 		}
@@ -260,7 +260,7 @@ func (s *prodPendingQuestions) questionsOf(ctx context.Context, t supervisorTarg
 		}
 		for _, q := range fleet.GetQuestions() {
 			out = append(out, supervisorrun.PendingQuestion{
-				RepoID: repoID, ClientID: t.ClientID, RunID: q.GetRun(), BeadID: beads[q.GetRun()], QuestionID: q.GetQuestionId(),
+				RepoID: repoID, RepoName: t.RepoName, ClientID: t.ClientID, RunID: q.GetRun(), BeadID: beads[q.GetRun()], QuestionID: q.GetQuestionId(),
 				Question: q.GetQuestion(), AskedBy: q.GetAskedBy(), Options: q.GetOptions(), AdminOnly: q.GetAdminOnly(),
 			})
 		}

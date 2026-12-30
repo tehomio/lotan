@@ -186,3 +186,60 @@ func TestPromptTextUsesHarnessQuestionTool(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildPromptTextRemoteRepoNameAndReasonCap(t *testing.T) {
+	remoteWithRepo := &PendingQuestion{
+		RepoID:     "731a2a84e317aca7",
+		RepoName:   "tehomio/tevel",
+		ClientID:   "731a2a84e317aca7",
+		RunID:      "run-1",
+		QuestionID: "q-1",
+		Question:   "Proceed?",
+	}
+	text := BuildPromptText("host:default", PromptConfig{}, remoteWithRepo, nil)
+	if !strings.Contains(text, "Repo: tehomio/tevel\n") {
+		t.Fatalf("remote prompt missing RepoName:\n%s", text)
+	}
+
+	remoteFallback := &PendingQuestion{
+		RepoID:     "731a2a84e317aca7",
+		ClientID:   "731a2a84e317aca7",
+		RunID:      "run-1",
+		QuestionID: "q-1",
+		Question:   "Proceed?",
+	}
+	fallbackText := BuildPromptText("host:default", PromptConfig{}, remoteFallback, nil)
+	if !strings.Contains(fallbackText, "Repo: 731a2a84e317aca7\n") {
+		t.Fatalf("remote fallback prompt missing ClientID Repo line:\n%s", fallbackText)
+	}
+
+	longReason := strings.TrimSpace(strings.Repeat("Sentence one explains the blocker clearly. ", 44)) // ~1803 bytes (>1024, <=2048)
+	q1800 := &PendingQuestion{
+		RepoID:           "r1",
+		RepoName:         "tehomio/lotan",
+		ClientID:         "c1",
+		RunID:            "run-2",
+		QuestionID:       "q-2",
+		Question:         "Proceed?",
+		EscalationReason: longReason,
+	}
+	text1800 := BuildPromptText("host:default", PromptConfig{}, q1800, nil)
+	if !strings.Contains(text1800, "Supervisor escalation reason: "+q1800.EscalationReason+"\n") {
+		t.Fatalf("~1800-byte reason was unexpectedly truncated:\n%s", text1800)
+	}
+
+	over2048 := strings.Repeat("word ", 450) // 2250 bytes
+	qOver := &PendingQuestion{
+		RepoID:           "r1",
+		RepoName:         "tehomio/lotan",
+		ClientID:         "c1",
+		RunID:            "run-3",
+		QuestionID:       "q-3",
+		Question:         "Proceed?",
+		EscalationReason: strings.TrimSpace(over2048),
+	}
+	textOver := BuildPromptText("host:default", PromptConfig{}, qOver, nil)
+	if !strings.Contains(textOver, " word…\nQuestion:") {
+		t.Fatalf("over-2048 reason should truncate on a word boundary with ellipsis:\n%s", textOver)
+	}
+}

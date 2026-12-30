@@ -1,6 +1,7 @@
 package supervisorrun
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,8 +46,9 @@ const (
 
 // Bounds on a triage wake's untrusted strings.
 const (
-	maxTriageQuestionBytes = 1024
-	maxTriageFieldBytes    = 512
+	maxTriageQuestionBytes   = 1024
+	maxTriageFieldBytes      = 512
+	maxEscalationReasonBytes = 2048
 )
 
 // ErrUnknownQuestion: no tracked pending question has that id.
@@ -170,6 +172,7 @@ func (r *Runner) endTriage(key string) {
 type triageEnvelope struct {
 	Schema         string   `json:"schema"`
 	Repo           string   `json:"repo,omitempty"`
+	RepoName       string   `json:"repo_name,omitempty"`
 	RepoRoot       string   `json:"repo_root,omitempty"`
 	ClientID       string   `json:"client_id,omitempty"`
 	Run            string   `json:"run,omitempty"`
@@ -190,7 +193,7 @@ func buildTriageWake(pc PromptConfig, q PendingQuestion) Wake {
 	timeout := pc.triageTimeout()
 	sc := func(s string) string { return supervisorflows.Scrub(s, maxTriageFieldBytes) }
 	env := triageEnvelope{
-		Schema: QuestionTriageSchema, Repo: sc(q.RepoID), RepoRoot: sc(q.RepoRoot), ClientID: sc(q.ClientID),
+		Schema: QuestionTriageSchema, Repo: sc(q.RepoID), RepoName: sc(q.RepoName), RepoRoot: sc(q.RepoRoot), ClientID: sc(q.ClientID),
 		Run: sc(q.RunID), Bead: sc(q.BeadID), QuestionID: sc(q.QuestionID),
 		Question: supervisorflows.Scrub(q.Question, maxTriageQuestionBytes), AskedBy: sc(q.AskedBy),
 		AdminOnly: q.AdminOnly, TriageTimeoutS: int(timeout / time.Second),
@@ -236,7 +239,7 @@ func EscalateQuestion(ctx context.Context, store *Store, questionID, reason stri
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cleanReason := strings.TrimSpace(promptField(reason, maxTriageFieldBytes))
+	cleanReason := strings.TrimSpace(promptReasonField(reason, maxEscalationReasonBytes))
 	var marked []PromptPaneRecord
 	if _, err := store.Update(func(s *RuntimeState) {
 		for _, key := range sortedKeys(s.PromptPanes) {
@@ -304,6 +307,7 @@ func pendingQuestionFromWake(e supervisorflows.WakeException) (PendingQuestion, 
 	adminOnly, _ := e.Facts["admin_only"].(bool)
 	return PendingQuestion{
 		RepoID:     repoID,
+		RepoName:   cmp.Or(str("repo_name"), strings.TrimSpace(e.Repo)),
 		ClientID:   clientID,
 		RunID:      str("run"),
 		BeadID:     str("bead"),

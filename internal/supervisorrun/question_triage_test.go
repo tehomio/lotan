@@ -576,3 +576,24 @@ func TestPushedQuestionFallbackWhenPendingQuestionsFails(t *testing.T) {
 		t.Fatalf("after recovery and answer: escalations=%+v prompt_panes=%+v, want empty", st.Escalations, st.PromptPanes)
 	}
 }
+
+func TestPendingQuestionFromWakeRepoName(t *testing.T) {
+	e := supervisorflows.WakeException{
+		Target: "q-wake",
+		Repo:   "fallback/repo",
+		Facts: map[string]any{
+			"question_id": "q-wake",
+			"question":    "Ship?",
+			"client_id":   "c-1",
+			"repo_key":    "rk-1",
+			"repo_name":   "tehomio/tevel",
+		},
+	}
+	pq, ok := pendingQuestionFromWake(e)
+	if !ok {
+		t.Fatal("pendingQuestionFromWake returned false")
+	}
+	if pq.RepoName != "tehomio/tevel" {
+		t.Fatalf("RepoName = %q, want tehomio/tevel", pq.RepoName)
+	}
+}

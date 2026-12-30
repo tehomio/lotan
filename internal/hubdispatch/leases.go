@@ -250,15 +250,26 @@ func (d *Dispatcher) LeaseAck(ctx context.Context, clientID, sessionID string, a
 // saved, is answered valid without an extension: it never expires). A lease
 // the worker no longer holds (or that is already past expires_at, which is
 // expired on the spot) is answered LeaseRenewed{valid:false} plus AbortLease.
+// Active leases whose brokered Vault token is inside the refresh margin are
+// rotated outside d.mu and answered once the refresh completes.
 func (d *Dispatcher) LeaseRenew(ctx context.Context, clientID, sessionID string, r *hubpb.LeaseRenew) {
 	defer d.flushVaultRevokes(ctx) // after the unlock below
+	toRefresh := d.leaseRenewLocked(ctx, clientID, sessionID, r)
+	for _, cand := range toRefresh {
+		d.refreshLeaseVaultToken(ctx, cand)
+	}
+}
+
+func (d *Dispatcher) leaseRenewLocked(ctx context.Context, clientID, sessionID string, r *hubpb.LeaseRenew) []vaultRefreshCandidate {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	w := d.worker(clientID, sessionID)
 	if w == nil {
-		return
+		return nil
 	}
 	now := d.now()
+	workerExpiries := r.GetVaultTokenExpiresAt()
+	var toRefresh []vaultRefreshCandidate
 	for _, id := range r.GetLeaseIds() {
 		l, err := d.store.GetLease(ctx, id)
 		reason := staleReason(l, err, clientID, l.FencingToken)
@@ -276,7 +287,7 @@ func (d *Dispatcher) LeaseRenew(ctx context.Context, clientID, sessionID string,
 					d.log.Warn("hub dispatch: expiring late renewal", "lease", id, "err", err)
 				}
 				// takeBackLocked already sent AbortLease when it succeeded.
-				d.renewedLocked(w, l, false, "", reason)
+				d.renewedLocked(w, l, false, "", reason, nil)
 				continue
 			}
 			expires = now.Add(d.opts.LeaseTTL)
@@ -284,20 +295,31 @@ func (d *Dispatcher) LeaseRenew(ctx context.Context, clientID, sessionID string,
 				d.log.Warn("hub dispatch: renewing lease", "lease", id, "err", err)
 				continue
 			}
+			if d.shouldQueueVaultRefreshLocked(ctx, l.LeaseID, workerExpiries[l.LeaseID], now) {
+				d.refreshing[l.LeaseID] = true
+				toRefresh = append(toRefresh, vaultRefreshCandidate{
+					clientID:  clientID,
+					sessionID: sessionID,
+					lease:     l,
+					expiresAt: expires,
+				})
+				continue
+			}
 		}
 		if reason != "" {
-			d.renewedLocked(w, l, false, "", reason)
+			d.renewedLocked(w, l, false, "", reason, nil)
 			d.abortLocked(w, id, l.FencingToken, reason)
 			continue
 		}
-		d.renewedLocked(w, l, true, wireTime(expires), "")
+		d.renewedLocked(w, l, true, wireTime(expires), "", nil)
 	}
+	return toRefresh
 }
 
 // renewedLocked answers one renewal; send failures surface on the stream.
-func (d *Dispatcher) renewedLocked(w *workerState, l hubstore.Lease, valid bool, expiresAt, abortReason string) {
+func (d *Dispatcher) renewedLocked(w *workerState, l hubstore.Lease, valid bool, expiresAt, abortReason string, vt *hubpb.LeaseVaultToken) {
 	_ = w.Send(&hubpb.ConnectResponse{Body: &hubpb.ConnectResponse_LeaseRenewed{LeaseRenewed: &hubpb.LeaseRenewed{
-		LeaseId: l.LeaseID, FencingToken: l.FencingToken, ExpiresAt: expiresAt, Valid: valid, AbortReason: abortReason,
+		LeaseId: l.LeaseID, FencingToken: l.FencingToken, ExpiresAt: expiresAt, Valid: valid, AbortReason: abortReason, VaultToken: vt,
 	}}})
 }
 
