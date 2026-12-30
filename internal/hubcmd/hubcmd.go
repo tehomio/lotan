@@ -595,6 +595,13 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	if prCloseout != nil {
 		prCloseout.Wait()
 	}
+	if incidents != nil && incidents.Notifier() != nil {
+		wctx, cancel := context.WithTimeout(context.Background(), notifierShutdownTimeout)
+		if werr := incidents.Notifier().Wait(wctx); werr != nil {
+			log.Warn("notifier shutdown drain timed out; undelivered rows remain pending", "err", werr)
+		}
+		cancel()
+	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, program+":", err)
 		return 1

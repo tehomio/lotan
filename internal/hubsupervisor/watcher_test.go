@@ -7,11 +7,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/tehomio/lotan/internal/defects"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -1031,5 +1033,407 @@ func TestWatcherOperatorSeamsReturnTheirFailures(t *testing.T) {
 	}
 	if n := len(r.jobs(watcher.JobKindProbe)); n != 1 {
 		t.Fatalf("probe jobs = %d; want one", n)
+	}
+}
+
+func TestNotifierHubNotifyApprovalAsyncSeverityAndDedup(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	ns := hubserver.NewNotifyStore(st)
+	ops := &fakeNotifier{name: "ops"}
+	pager := &fakeNotifier{name: "pager"}
+	reg := watcher.NewRegistry()
+	for _, n := range []*fakeNotifier{ops, pager} {
+		_ = reg.Register(n)
+	}
+	clock := &fakeClock{now: watchStart}
+	nh := hubsupervisor.NewNotifierHub(hubsupervisor.NotifierHubOptions{
+		Routes: map[string]hubsupervisor.NotifierRoute{
+			"ops":   {Enabled: true, Plugin: "ops", Events: []string{hubsupervisor.NotifyApprovalPending}, MinSeverity: "sev3", Repos: []string{repoID}, RepeatInterval: time.Hour},
+			"pager": {Enabled: true, Plugin: "pager", Events: []string{hubsupervisor.NotifyApprovalPending}, MinSeverity: "sev1", Repos: []string{repoID}, RepeatInterval: time.Hour},
+		},
+		Plugins: reg, Store: st, Now: clock.Now,
+	})
+	ns.OnApprovalCreated(func(c context.Context, a hubstore.Approval) {
+		nh.NotifyApprovalAsync(c, a, func(dctx context.Context) string {
+			if repo, err := ns.GetRepo(dctx, a.HubRepoID); err == nil {
+				return repo.RepoName
+			}
+			return ""
+		})
+	})
+
+	// (a) A deploy card with no detail severity defaults to sev2: the sev3 route
+	// receives it, while the sev1 route does not.
+	deployCard, err := ns.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "ap-deploy-1", HubRepoID: repoID, Kind: "deploy", TargetRef: "bd-42",
+		Summary: "Deploy k8s for main", CreatedAt: clock.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nh.Wait(ctx); err != nil {
+		t.Fatalf("Wait after deploy card: %v", err)
+	}
+	// Re-notifying the same approval_id within repeat_interval deduplicates by approval_pending|<id>.
+	nh.NotifyApprovalAsync(ctx, deployCard, nil)
+	if err := nh.Wait(ctx); err != nil {
+		t.Fatalf("Wait after repeat NotifyApprovalAsync: %v", err)
+	}
+
+	wantDeployDedup := hubsupervisor.NotifyApprovalPending + "|" + deployCard.ApprovalID
+	gotOps := ops.got(hubsupervisor.NotifyApprovalPending)
+	if len(gotOps) != 1 || gotOps[0].ApprovalID != deployCard.ApprovalID || gotOps[0].Severity != "sev2" || gotOps[0].DedupKey != wantDeployDedup {
+		t.Fatalf("ops approval_pending = %+v; want 1 sev2 event for %s with dedup %q", gotOps, deployCard.ApprovalID, wantDeployDedup)
+	}
+	if got := pager.got(hubsupervisor.NotifyApprovalPending); len(got) != 0 {
+		t.Fatalf("pager (min_severity=sev1) received default-sev2 deploy card: %+v", got)
+	}
+
+	// (b) A card with details severity "critical" maps to sev1 and reaches the sev1 route.
+	secCard, err := ns.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "ap-sec-1", HubRepoID: repoID, Kind: "security-cve-merge", TargetRef: "#99",
+		Summary: "Merge critical CVE fix", DetailsJSON: `{"severity":"critical"}`, CreatedAt: clock.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nh.Wait(ctx); err != nil {
+		t.Fatalf("Wait after critical card: %v", err)
+	}
+
+	wantSecDedup := hubsupervisor.NotifyApprovalPending + "|" + secCard.ApprovalID
+	gotPager := pager.got(hubsupervisor.NotifyApprovalPending)
+	if len(gotPager) != 1 || gotPager[0].ApprovalID != secCard.ApprovalID || gotPager[0].Severity != "sev1" || gotPager[0].DedupKey != wantSecDedup {
+		t.Fatalf("pager approval_pending = %+v; want 1 sev1 event for %s with dedup %q", gotPager, secCard.ApprovalID, wantSecDedup)
+	}
+	gotOps = ops.got(hubsupervisor.NotifyApprovalPending)
+	if len(gotOps) != 2 || gotOps[1].ApprovalID != secCard.ApprovalID || gotOps[1].Severity != "sev1" || gotOps[1].DedupKey != wantSecDedup {
+		t.Fatalf("ops approval_pending = %+v; want 2 events ending with sev1 %s", gotOps, secCard.ApprovalID)
+	}
+
+	// (c) Stored rows: one sent row per matching route and approval_id with DedupKey "approval_pending|<id>".
+	rows, err := st.ListNotifications(ctx, hubstore.NotificationFilter{HubRepoID: repoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type routeKey struct{ notifier, dedupKey string }
+	counts := map[routeKey]int{}
+	for _, r := range rows {
+		if r.EventKind != hubsupervisor.NotifyApprovalPending {
+			continue
+		}
+		if r.Status != hubstore.NotificationSent {
+			t.Fatalf("row %s (%s) status = %q; want sent", r.Notifier, r.DedupKey, r.Status)
+		}
+		counts[routeKey{r.Notifier, r.DedupKey}]++
+	}
+	wantCounts := map[routeKey]int{
+		{"ops", wantDeployDedup}: 1,
+		{"ops", wantSecDedup}:    1,
+		{"pager", wantSecDedup}:  1,
+	}
+	if len(counts) != len(wantCounts) {
+		t.Fatalf("stored approval_pending rows = %+v; want %+v", counts, wantCounts)
+	}
+	for k, want := range wantCounts {
+		if counts[k] != want {
+			t.Fatalf("stored approval_pending count for %+v = %d; want %d", k, counts[k], want)
+		}
+	}
+}
+
+func TestNotifierHubNotifyApprovalAsyncDoesNotBlockPutApproval(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	ns := hubserver.NewNotifyStore(st)
+	started := make(chan string, 4)
+	release := make(chan struct{})
+	ops := &fakeNotifier{
+		name: "ops",
+		onNotify: func(dctx context.Context, req watcher.NotifyRequest) {
+			started <- req.Event.ApprovalID
+			select {
+			case <-release:
+			case <-dctx.Done():
+			}
+		},
+	}
+	reg := watcher.NewRegistry()
+	_ = reg.Register(ops)
+	clock := &fakeClock{now: watchStart}
+	nh := hubsupervisor.NewNotifierHub(hubsupervisor.NotifierHubOptions{
+		Routes: map[string]hubsupervisor.NotifierRoute{
+			"ops": {Enabled: true, Plugin: "ops", Events: []string{hubsupervisor.NotifyApprovalPending}, MinSeverity: "sev3", Repos: []string{repoID}, RepeatInterval: time.Hour},
+		},
+		Plugins: reg, Store: st, Now: clock.Now,
+	})
+	ns.OnApprovalCreated(func(c context.Context, a hubstore.Approval) {
+		if a.Kind == hubsupervisor.IncidentRemediateKind {
+			return
+		}
+		nh.NotifyApprovalAsync(c, a, func(dctx context.Context) string {
+			if repo, err := ns.GetRepo(dctx, a.HubRepoID); err == nil {
+				return repo.RepoName
+			}
+			return ""
+		})
+	})
+
+	// PutApproval must return without waiting for the blocked webhook delivery.
+	if _, err := ns.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "ap-async-1", HubRepoID: repoID, Kind: "deploy", TargetRef: "bd-1",
+		Summary: "Deploy 1", CreatedAt: clock.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case id := <-started:
+		if id != "ap-async-1" {
+			t.Fatalf("first started delivery = %q; want ap-async-1", id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for async delivery of ap-async-1 to start")
+	}
+	// A second PutApproval while the first delivery is blocked must also return immediately.
+	if _, err := ns.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "ap-async-2", HubRepoID: repoID, Kind: "deploy", TargetRef: "bd-2",
+		Summary: "Deploy 2", CreatedAt: clock.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Wait must respect context cancellation when delivery is still blocked.
+	cctx, cancelWait := context.WithCancel(ctx)
+	cancelWait()
+	if err := nh.Wait(cctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Wait(canceled) = %v; want context.Canceled", err)
+	}
+	close(release)
+	if err := nh.Wait(ctx); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+
+	rows, err := st.ListNotifications(ctx, hubstore.NotificationFilter{HubRepoID: repoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotByKey := map[string]hubstore.NotificationLog{}
+	for _, r := range rows {
+		if r.EventKind == hubsupervisor.NotifyApprovalPending {
+			gotByKey[r.DedupKey] = r
+		}
+	}
+	for _, id := range []string{"ap-async-1", "ap-async-2"} {
+		row, ok := gotByKey[hubsupervisor.NotifyApprovalPending+"|"+id]
+		if !ok || row.Status != hubstore.NotificationSent {
+			t.Fatalf("notification for %s = %+v (ok=%v); want sent", id, row, ok)
+		}
+	}
+}
+
+func TestNotifierHubNotifyApprovalAsyncSurvivesCallerCtxCancel(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	ns := hubserver.NewNotifyStore(st)
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var firstOnce sync.Once
+	ops := &fakeNotifier{
+		name: "ops",
+		onNotify: func(dctx context.Context, req watcher.NotifyRequest) {
+			if req.Event.ApprovalID == "ap-cancel-1" {
+				firstOnce.Do(func() { close(firstStarted) })
+				select {
+				case <-releaseFirst:
+				case <-dctx.Done():
+				}
+			}
+		},
+	}
+	reg := watcher.NewRegistry()
+	_ = reg.Register(ops)
+	clock := &fakeClock{now: watchStart}
+	nh := hubsupervisor.NewNotifierHub(hubsupervisor.NotifierHubOptions{
+		Routes: map[string]hubsupervisor.NotifierRoute{
+			"ops": {Enabled: true, Plugin: "ops", Events: []string{hubsupervisor.NotifyApprovalPending}, MinSeverity: "sev3", Repos: []string{repoID}, RepeatInterval: time.Hour},
+		},
+		Plugins: reg, Store: st, Now: clock.Now,
+	})
+	ns.OnApprovalCreated(func(c context.Context, a hubstore.Approval) {
+		if a.Kind == hubsupervisor.IncidentRemediateKind {
+			return
+		}
+		nh.NotifyApprovalAsync(c, a, func(dctx context.Context) string {
+			if repo, err := ns.GetRepo(dctx, a.HubRepoID); err == nil {
+				return repo.RepoName
+			}
+			return ""
+		})
+	})
+
+	// First card blocks the delivery worker so the second card is queued behind it.
+	if _, err := ns.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "ap-cancel-1", HubRepoID: repoID, Kind: "deploy", TargetRef: "bd-1",
+		Summary: "Slow deploy card", CreatedAt: clock.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-firstStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ap-cancel-1 delivery to start")
+	}
+
+	// Second card's caller context is canceled immediately after PutApproval succeeds,
+	// before the worker can enqueue or deliver its notification.
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	if _, err := ns.PutApproval(reqCtx, hubstore.Approval{
+		ApprovalID: "ap-cancel-2", HubRepoID: repoID, Kind: "deploy", TargetRef: "bd-2",
+		Summary: "Short-lived caller ctx card", CreatedAt: clock.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cancelReq()
+
+	close(releaseFirst)
+	if err := nh.Wait(ctx); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+
+	rows, err := st.ListNotifications(ctx, hubstore.NotificationFilter{HubRepoID: repoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	for _, r := range rows {
+		if r.EventKind == hubsupervisor.NotifyApprovalPending && r.DedupKey == hubsupervisor.NotifyApprovalPending+"|ap-cancel-2" {
+			count++
+			if r.Status != hubstore.NotificationSent {
+				t.Fatalf("ap-cancel-2 notification status = %q; want sent (err=%q)", r.Status, r.LastError)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("ap-cancel-2 approval_pending notification rows = %d; want 1", count)
+	}
+}
+
+func TestNotifierHubNotifyApprovalAsyncPersistsWhileFlushHoldsLock(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	ns := hubserver.NewNotifyStore(st)
+	flushStarted := make(chan struct{})
+	releaseFlush := make(chan struct{})
+	var flushOnce sync.Once
+	ops := &fakeNotifier{
+		name: "ops",
+		onNotify: func(dctx context.Context, req watcher.NotifyRequest) {
+			if req.Event.EventKind == hubsupervisor.NotifyIncidentOpened {
+				flushOnce.Do(func() { close(flushStarted) })
+				select {
+				case <-releaseFlush:
+				case <-dctx.Done():
+				}
+			}
+		},
+	}
+	reg := watcher.NewRegistry()
+	_ = reg.Register(ops)
+	clock := &fakeClock{now: watchStart}
+	nh := hubsupervisor.NewNotifierHub(hubsupervisor.NotifierHubOptions{
+		Routes: map[string]hubsupervisor.NotifierRoute{
+			"ops": {
+				Enabled:        true,
+				Plugin:         "ops",
+				Events:         []string{hubsupervisor.NotifyIncidentOpened, hubsupervisor.NotifyApprovalPending},
+				MinSeverity:    "sev3",
+				Repos:          []string{repoID},
+				RepeatInterval: time.Hour,
+				Timeout:        5 * time.Second,
+			},
+		},
+		Plugins: reg, Store: st, Now: clock.Now,
+	})
+	ns.OnApprovalCreated(func(c context.Context, a hubstore.Approval) {
+		if a.Kind == hubsupervisor.IncidentRemediateKind {
+			return
+		}
+		nh.NotifyApprovalAsync(c, a, func(dctx context.Context) string {
+			if repo, err := ns.GetRepo(dctx, a.HubRepoID); err == nil {
+				return repo.RepoName
+			}
+			return ""
+		})
+	})
+
+	// Seed a pending incident_opened row so Flush acquires and holds n.mu while delivering it.
+	if _, _, err := st.EnqueueNotification(ctx, hubstore.NotificationLog{
+		HubRepoID: repoID, Notifier: "ops", EventKind: hubsupervisor.NotifyIncidentOpened,
+		DedupKey: "inc-backlog-1", Severity: "sev2", Status: hubstore.NotificationPending,
+		PayloadJSON: `{"kind":"incident_opened","severity":"sev2","hub_repo_id":"` + repoID + `","title":"backlog"}`,
+		CreatedAt:   clock.Now(),
+	}, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	flushErr := make(chan error, 1)
+	go func() { flushErr <- nh.Flush(ctx) }()
+	select {
+	case <-flushStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Flush to acquire delivery lock")
+	}
+
+	// PutApproval while Flush holds n.mu must persist the approval_pending row immediately.
+	if _, err := ns.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "ap-flush-lock", HubRepoID: repoID, Kind: "deploy", TargetRef: "bd-9",
+		Summary: "Deploy behind flush lock", CreatedAt: clock.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := st.ListNotifications(ctx, hubstore.NotificationFilter{HubRepoID: repoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundPending bool
+	for _, r := range rows {
+		if r.EventKind == hubsupervisor.NotifyApprovalPending && r.DedupKey == hubsupervisor.NotifyApprovalPending+"|ap-flush-lock" {
+			if r.Status != hubstore.NotificationPending {
+				t.Fatalf("approval_pending status while Flush holds lock = %q; want pending", r.Status)
+			}
+			foundPending = true
+		}
+	}
+	if !foundPending {
+		t.Fatal("approval_pending row was not persisted immediately while Flush held delivery lock")
+	}
+
+	close(releaseFlush)
+	if err := <-flushErr; err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if err := nh.Wait(ctx); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+
+	rows, err = st.ListNotifications(ctx, hubstore.NotificationFilter{HubRepoID: repoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sentCount int
+	for _, r := range rows {
+		if r.EventKind == hubsupervisor.NotifyApprovalPending && r.DedupKey == hubsupervisor.NotifyApprovalPending+"|ap-flush-lock" {
+			sentCount++
+			if r.Status != hubstore.NotificationSent || r.Attempts != 1 {
+				t.Fatalf("approval_pending row after Flush + Wait = %+v; want status=sent attempts=1", r)
+			}
+		}
+	}
+	if sentCount != 1 {
+		t.Fatalf("approval_pending rows = %d; want 1", sentCount)
+	}
+	if got := ops.got(hubsupervisor.NotifyApprovalPending); len(got) != 1 || got[0].ApprovalID != "ap-flush-lock" {
+		t.Fatalf("delivered approval_pending events = %+v; want exactly 1 for ap-flush-lock", got)
 	}
 }

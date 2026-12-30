@@ -83,7 +83,8 @@ func (r *fakeWatchRunner) aborts() []*hubpb.AbortWatchJob {
 
 // fakeNotifier is a NotifierPlugin recording every delivered event.
 type fakeNotifier struct {
-	name string
+	name     string
+	onNotify func(context.Context, watcher.NotifyRequest)
 
 	mu     sync.Mutex
 	events []watcher.NotificationEvent
@@ -91,7 +92,10 @@ type fakeNotifier struct {
 
 func (n *fakeNotifier) Name() string { return n.name }
 
-func (n *fakeNotifier) Notify(_ context.Context, req watcher.NotifyRequest) (watcher.NotifyResult, error) {
+func (n *fakeNotifier) Notify(ctx context.Context, req watcher.NotifyRequest) (watcher.NotifyResult, error) {
+	if n.onNotify != nil {
+		n.onNotify(ctx, req)
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.events = append(n.events, req.Event)

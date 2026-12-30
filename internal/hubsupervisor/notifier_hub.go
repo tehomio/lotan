@@ -19,11 +19,11 @@ import (
 )
 
 // The hub's outbound notification plane: every incident lifecycle event,
-// pending incident approval, postmortem and needs-decision escalation goes
-// through NotifierHub, which routes it to the configured [notifiers.*],
-// deduplicates it in hub_notification_log within each notifier's
-// repeat_interval, holds non-bypass severities through quiet hours and
-// flushes them (as a morning digest) once the window ends.
+// newly created pending approval card, postmortem and needs-decision
+// escalation goes through NotifierHub, which routes it to the configured
+// [notifiers.*], deduplicates it in hub_notification_log within each
+// notifier's repeat_interval, holds non-bypass severities through quiet
+// hours and flushes them (as a morning digest) once the window ends.
 
 // Notification event kinds (hub_notification_log.event_kind).
 const (
@@ -38,6 +38,11 @@ const (
 
 // DefaultNotifierTimeout bounds one delivery whose route sets none.
 const DefaultNotifierTimeout = 10 * time.Second
+
+// approvalEnqueueTimeout bounds the synchronous DB writes (repo lookup +
+// hub_notification_log enqueue) performed on a detached context in
+// NotifyApprovalAsync.
+const approvalEnqueueTimeout = 5 * time.Second
 
 // NotifierRoute is one [notifiers.<name>] entry.
 type NotifierRoute struct {
@@ -75,6 +80,7 @@ type QuietHours struct {
 // NotificationStore is the hub_notification_log part of the hub store.
 type NotificationStore interface {
 	EnqueueNotification(ctx context.Context, n hubstore.NotificationLog, dedupWindow time.Duration) (hubstore.NotificationLog, bool, error)
+	GetNotification(ctx context.Context, notificationID string) (hubstore.NotificationLog, error)
 	ListNotifications(ctx context.Context, f hubstore.NotificationFilter) ([]hubstore.NotificationLog, error)
 	FlushHeldNotifications(ctx context.Context, now time.Time) ([]hubstore.NotificationLog, error)
 	RecordNotificationAttempt(ctx context.Context, notificationID, status, lastError string, now time.Time) error
@@ -114,12 +120,22 @@ type NotifyEvent struct {
 	OccurredAt time.Time `json:"occurred_at"`
 }
 
+type pendingDelivery struct {
+	ctx            context.Context
+	notificationID string
+}
+
 // NotifierHub routes, deduplicates, holds and delivers notifications.
 type NotifierHub struct {
 	o NotifierHubOptions
-	// mu serializes delivery so a flush never re-sends a row Notify is
-	// sending.
+	// mu serializes delivery so a flush never re-sends a row Notify or the
+	// async approval worker is sending.
 	mu sync.Mutex
+
+	queueMu      sync.Mutex
+	queue        []pendingDelivery
+	queueRunning bool
+	queueDone    chan struct{}
 }
 
 // NewNotifierHub builds a NotifierHub.
@@ -234,13 +250,15 @@ func scrubEvent(ev NotifyEvent) NotifyEvent {
 	return ev
 }
 
-// Notify routes ev to every matching notifier: a repeat of the same dedup key
-// inside a notifier's repeat_interval is skipped, a non-bypass severity during
-// quiet hours is held (status held_quiet until the window ends), and anything
-// else is delivered now. It returns the rows it created.
-func (n *NotifierHub) Notify(ctx context.Context, ev NotifyEvent) ([]hubstore.NotificationLog, error) {
+// enqueue persists one hub_notification_log row per matching route without
+// acquiring n.mu. EnqueueNotification deduplicates via SELECT-then-INSERT on
+// MySQL/Dolt, which is safe here because approval keys fire once per
+// PutApproval and coordinator calls hold c.mu, so no concurrent callers share
+// a dedup key. It returns the normalized event, all newly created rows
+// (pending or held_quiet), and any per-route store errors.
+func (n *NotifierHub) enqueue(ctx context.Context, ev NotifyEvent) (NotifyEvent, []hubstore.NotificationLog, error) {
 	if n == nil || n.o.Store == nil {
-		return nil, nil
+		return ev, nil, nil
 	}
 	now := n.o.Now().UTC()
 	ev.Severity = normSeverity(ev.Severity)
@@ -253,7 +271,7 @@ func (n *NotifierHub) Notify(ctx context.Context, ev NotifyEvent) ([]hubstore.No
 	}
 	payload, err := json.Marshal(ev)
 	if err != nil {
-		return nil, err
+		return ev, nil, err
 	}
 	holdUntil, quiet := n.o.QuietHours.QuietUntil(now)
 	if quiet && (ev.Severity == "sev1" || slices.Contains(n.o.QuietHours.BypassSeverities, ev.Severity)) {
@@ -264,8 +282,6 @@ func (n *NotifierHub) Notify(ctx context.Context, ev NotifyEvent) ([]hubstore.No
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	n.mu.Lock()
-	defer n.mu.Unlock()
 	var (
 		out  []hubstore.NotificationLog
 		errs []error
@@ -290,14 +306,69 @@ func (n *NotifierHub) Notify(ctx context.Context, ev NotifyEvent) ([]hubstore.No
 		if !created {
 			continue
 		}
-		if !quiet {
-			stored = n.deliverLocked(ctx, name, rt, stored, ev)
-		} else {
+		if quiet {
 			n.o.Metrics.RecordNotification(ctx, ev.HubRepoID, name, hubstore.NotificationHeldQuiet)
 		}
 		out = append(out, stored)
 	}
-	return out, errors.Join(errs...)
+	return ev, out, errors.Join(errs...)
+}
+
+// deliverIfPendingLocked re-reads notificationID under n.mu and delivers it
+// only if it is still pending with zero attempts, preventing double delivery
+// when Flush and Notify or the async worker race on the same row.
+func (n *NotifierHub) deliverIfPendingLocked(ctx context.Context, notificationID string, fallback *NotifyEvent) (hubstore.NotificationLog, bool) {
+	cur, err := n.o.Store.GetNotification(ctx, notificationID)
+	if err != nil {
+		if ctx.Err() == nil {
+			n.o.Log.Warn("notifier: loading pending notification failed", "notification_id", notificationID, "err", err)
+		}
+		return hubstore.NotificationLog{}, false
+	}
+	if cur.Status != hubstore.NotificationPending || cur.Attempts > 0 {
+		return cur, false
+	}
+	rt, ok := n.o.Routes[cur.Notifier]
+	if !ok || !rt.Enabled {
+		now := n.o.Now().UTC()
+		_ = n.o.Store.RecordNotificationAttempt(ctx, cur.NotificationID, hubstore.NotificationSuppressed, "notifier no longer configured", now)
+		cur.Status, cur.LastError, cur.Attempts = hubstore.NotificationSuppressed, "notifier no longer configured", cur.Attempts+1
+		return cur, false
+	}
+	ev := eventOf(cur)
+	if fallback != nil {
+		ev = *fallback
+	}
+	return n.deliverLocked(ctx, cur.Notifier, rt, cur, ev), true
+}
+
+// Notify routes ev to every matching notifier: a repeat of the same dedup key
+// inside a notifier's repeat_interval is skipped, a non-bypass severity during
+// quiet hours is held (status held_quiet until the window ends), and anything
+// else is delivered now. It returns the rows it created.
+func (n *NotifierHub) Notify(ctx context.Context, ev NotifyEvent) ([]hubstore.NotificationLog, error) {
+	ev, rows, err := n.enqueue(ctx, ev)
+	hasPending := false
+	for _, row := range rows {
+		if row.Status == hubstore.NotificationPending {
+			hasPending = true
+			break
+		}
+	}
+	if !hasPending {
+		return rows, err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for i, row := range rows {
+		if row.Status != hubstore.NotificationPending {
+			continue
+		}
+		if updated, _ := n.deliverIfPendingLocked(ctx, row.NotificationID, &ev); updated.NotificationID != "" {
+			rows[i] = updated
+		}
+	}
+	return rows, err
 }
 
 // deliverLocked sends one stored row and records the attempt.
@@ -461,4 +532,144 @@ func (n *NotifierHub) NotifyEscalations(ctx context.Context, escs []*hubpb.Super
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// approvalSeverity maps an optional card detail severity (watcher sev* or
+// security critical/high/medium/low) to a watcher severity; empty or unknown
+// defaults to sev2, matching NotifyEscalations.
+func approvalSeverity(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "sev1", "critical":
+		return "sev1"
+	case "sev2", "high":
+		return "sev2"
+	case "sev3", "medium":
+		return "sev3"
+	case "info", "low":
+		return "info"
+	default:
+		return "sev2"
+	}
+}
+
+func approvalEvent(a hubstore.Approval, repoName string) NotifyEvent {
+	fields := map[string]string{"kind": a.Kind}
+	if a.TargetRef != "" {
+		fields["target"] = a.TargetRef
+	}
+	var det struct {
+		Severity   string `json:"severity"`
+		IncidentID string `json:"incident_id"`
+		Service    string `json:"service"`
+		RunbookRef string `json:"runbook_ref"`
+	}
+	_ = json.Unmarshal([]byte(a.DetailsJSON), &det)
+	return NotifyEvent{
+		Kind:       NotifyApprovalPending,
+		Severity:   approvalSeverity(det.Severity),
+		HubRepoID:  a.HubRepoID,
+		RepoName:   repoName,
+		IncidentID: det.IncidentID,
+		ApprovalID: a.ApprovalID,
+		Service:    det.Service,
+		Title:      cmp.Or(a.Summary, a.Kind),
+		RunbookRef: det.RunbookRef,
+		Fields:     fields,
+		DedupKey:   NotifyApprovalPending + "|" + a.ApprovalID,
+		OccurredAt: a.CreatedAt,
+	}
+}
+
+// NotifyApprovalAsync durably persists the approval_pending notification rows
+// synchronously (without acquiring n.mu, on a detached context with a short
+// bounded timeout so caller cancellation or a long Flush cannot drop them),
+// then delivers any freshly-enqueued pending rows asynchronously off the
+// caller's request path. resolveRepo, if non-nil, is called on the detached
+// enqueue context to resolve the repository name. Call Wait during shutdown
+// to drain queued deliveries within a bounded context.
+func (n *NotifierHub) NotifyApprovalAsync(ctx context.Context, a hubstore.Approval, resolveRepo func(context.Context) string) {
+	if n == nil || n.o.Store == nil || a.ApprovalID == "" || (a.Status != "" && a.Status != hubstore.ApprovalPending) {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	base := context.WithoutCancel(ctx)
+	ectx, cancel := context.WithTimeout(base, approvalEnqueueTimeout)
+	defer cancel()
+	repoName := ""
+	if resolveRepo != nil {
+		repoName = resolveRepo(ectx)
+	}
+	_, rows, err := n.enqueue(ectx, approvalEvent(a, repoName))
+	if err != nil {
+		n.o.Log.Warn("approval_pending notification enqueue failed", "approval_id", a.ApprovalID, "kind", a.Kind, "err", err)
+	}
+	var items []pendingDelivery
+	for _, row := range rows {
+		if row.Status == hubstore.NotificationPending {
+			items = append(items, pendingDelivery{ctx: base, notificationID: row.NotificationID})
+		}
+	}
+	if len(items) == 0 {
+		return
+	}
+	n.queueMu.Lock()
+	n.queue = append(n.queue, items...)
+	if !n.queueRunning {
+		n.queueRunning = true
+		n.queueDone = make(chan struct{})
+		go n.drainApprovalQueue(n.queueDone)
+	}
+	n.queueMu.Unlock()
+}
+
+func (n *NotifierHub) drainApprovalQueue(done chan struct{}) {
+	for {
+		n.queueMu.Lock()
+		if len(n.queue) == 0 {
+			n.queueRunning = false
+			close(done)
+			n.queueMu.Unlock()
+			return
+		}
+		item := n.queue[0]
+		n.queue[0] = pendingDelivery{}
+		n.queue = n.queue[1:]
+		if len(n.queue) == 0 {
+			n.queue = nil
+		}
+		n.queueMu.Unlock()
+
+		n.mu.Lock()
+		n.deliverIfPendingLocked(item.ctx, item.notificationID, nil)
+		n.mu.Unlock()
+	}
+}
+
+// Wait blocks until all queued asynchronous deliveries started via
+// NotifyApprovalAsync have finished or ctx is canceled. If ctx ends early,
+// undelivered rows remain pending in hub_notification_log for Flush after
+// restart.
+func (n *NotifierHub) Wait(ctx context.Context) error {
+	if n == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		n.queueMu.Lock()
+		done := n.queueDone
+		running := n.queueRunning
+		n.queueMu.Unlock()
+		if !running {
+			return nil
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }

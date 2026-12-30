@@ -267,7 +267,7 @@ func TestITHub26WatcherRunnerPatrolRemediationAndMetrics(t *testing.T) {
 	optinHealthy.Store(true)
 
 	// ---- 2. Configuration files ----
-	repos := hubReposConfig(e, dolt)
+	repos := forgeHubRepos(e, dolt, e.Origin)
 
 	discordURLFile := filepath.Join(e.Root, "discord.url")
 	writeFile(t, discordURLFile, discordSrv.URL+"/webhook\n", 0o600)
@@ -545,6 +545,11 @@ api_version = "v1"
 command_name = "ApplicationIndexerSync"
 post_verify_path = "/api/v1/health"
 post_verify_delay = "10ms"
+
+[deploy.adapters.noop]
+command = ["/bin/true"]
+timeout = "30s"
+require_approval = true
 
 [notifiers.discord_ops]
 enabled = true
@@ -898,6 +903,60 @@ repeat_interval = "1h"
 	WaitFor(t, hubWait, "escalation_needs_decision delivered to Discord", func() bool {
 		return discordHas("human decision needed for watcher it25")
 	})
+
+	// Non-incident hub_approvals card (deploy) logs one deduplicated held_quiet
+	// approval_pending row on discord_ops through NotifyStore/NotifierHub, and
+	// the incident-remediate card's approval_pending row carries coordinator
+	// incident context (proving NotifyStore skipped it for WatcherCoordinator).
+	mainSHA := e.Git("--git-dir", e.Origin, "rev-parse", "main")
+	var deployResp struct {
+		Error      string `json:"error"`
+		ApprovalID string `json:"approvalId"`
+	}
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", operatorToken, map[string]any{
+		"adapter":   "noop",
+		"beadId":    "bd-it26-deploy",
+		"deploySha": mainSHA,
+	}); code != http.StatusConflict || json.Unmarshal(body, &deployResp) != nil || deployResp.Error != "approval-required" || deployResp.ApprovalID == "" {
+		t.Fatalf("POST /deploy for non-incident approval notification = %d %s; want 409 approval-required with approvalId", code, body)
+	}
+	nonIncDedup := "approval_pending|" + deployResp.ApprovalID
+	incDedup := "approval_pending|" + approvalInc.ApprovalID
+	var incPayloadJSON string
+	WaitFor(t, hubWait, "one deduplicated held_quiet approval_pending row per approval card on discord_ops", func() bool {
+		rows, _ := st.ListNotifications(ctx, hubstore.NotificationFilter{HubRepoID: hubRepoName})
+		var nonIncHeld, nonIncTotal, incHeld, incTotal int
+		incPayloadJSON = ""
+		for _, row := range rows {
+			if row.EventKind != "approval_pending" {
+				continue
+			}
+			if row.DedupKey == nonIncDedup {
+				nonIncTotal++
+			}
+			if row.DedupKey == incDedup {
+				incTotal++
+			}
+			switch {
+			case row.Notifier == "discord_ops" && row.DedupKey == nonIncDedup && row.Status == hubstore.NotificationHeldQuiet:
+				nonIncHeld++
+			case row.Notifier == "discord_ops" && row.DedupKey == incDedup && row.Status == hubstore.NotificationHeldQuiet:
+				incHeld++
+				incPayloadJSON = row.PayloadJSON
+			}
+		}
+		return nonIncHeld == 1 && nonIncTotal == 1 && incHeld == 1 && incTotal == 1
+	})
+	var incPayload struct {
+		IncidentID string            `json:"incident_id"`
+		Fields     map[string]string `json:"fields"`
+	}
+	if err := json.Unmarshal([]byte(incPayloadJSON), &incPayload); err != nil {
+		t.Fatalf("unmarshal incident approval_pending payload %q: %v", incPayloadJSON, err)
+	}
+	if incPayload.IncidentID != approvalInc.IncidentID || incPayload.Fields["check"] != "approval_check" {
+		t.Fatalf("incident approval_pending payload = %+v; want incident_id=%q and fields.check=%q", incPayload, approvalInc.IncidentID, "approval_check")
+	}
 
 	// ---- 13. Runner-offline self-monitor sev1 + auto-resolve on reconnect ----
 	runner.Stop()

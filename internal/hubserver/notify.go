@@ -18,12 +18,14 @@ import (
 // admin API) knowing about it. Hand the same NotifyStore to the Server
 // (Options.Store) and to whatever else writes: New binds it to the server's
 // registry. Until then, and when the store is not bound, writes publish
-// nothing.
+// nothing. OnApprovalCreated binds an additional hook fired whenever
+// PutApproval inserts a new pending hub_approvals card.
 type NotifyStore struct {
 	hubstore.Store
 
-	mu   sync.RWMutex
-	sink func(kind ChangeKind, hubRepoID string)
+	mu              sync.RWMutex
+	sink            func(kind ChangeKind, hubRepoID string)
+	approvalCreated func(ctx context.Context, a hubstore.Approval)
 }
 
 // NewNotifyStore wraps st.
@@ -33,6 +35,31 @@ func (n *NotifyStore) bind(sink func(ChangeKind, string)) {
 	n.mu.Lock()
 	n.sink = sink
 	n.mu.Unlock()
+}
+
+// OnApprovalCreated binds a hook called whenever PutApproval inserts a new
+// pending hub_approvals card (never on ErrApprovalExists or other errors).
+// Hooks that perform outbound I/O should dispatch asynchronously with a
+// detached context so PutApproval never blocks on delivery or drops
+// notifications when the caller context ends.
+func (n *NotifyStore) OnApprovalCreated(fn func(ctx context.Context, a hubstore.Approval)) {
+	n.mu.Lock()
+	n.approvalCreated = fn
+	n.mu.Unlock()
+}
+
+// PutApproval implements hubstore.Store.
+func (n *NotifyStore) PutApproval(ctx context.Context, a hubstore.Approval) (hubstore.Approval, error) {
+	out, err := n.Store.PutApproval(ctx, a)
+	if err == nil {
+		n.mu.RLock()
+		hook := n.approvalCreated
+		n.mu.RUnlock()
+		if hook != nil {
+			hook(ctx, out)
+		}
+	}
+	return out, err
 }
 
 func (n *NotifyStore) notify(kind ChangeKind, hubRepoID string) {
