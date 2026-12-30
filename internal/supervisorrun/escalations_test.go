@@ -489,6 +489,26 @@ func TestRecordClassifiesAlertStorageFaultsAndScopesOutNonAlerts(t *testing.T) {
 			wantSev:   supervisorflows.Sev1,
 			wantRisky: true,
 		},
+		{
+			name: "body-only sev1 storage alert stays sev1 with data/redundancy after Update AtRisk release",
+			wake: supervisorflows.WakeException{
+				Flow:     supervisorflows.AlertsFlowName,
+				Kind:     supervisorflows.AlertsWakeNewAlert,
+				Target:   "opaque3",
+				DedupKey: "alerts|new-alert|prom|opaque3|t1",
+				Facts: map[string]any{
+					"title":          "TrueNAS alert",
+					"body":           "Pool tank state is DEGRADED",
+					"alert_severity": "warning",
+					"cause":          "alert:prom|opaque3",
+					"alert_key":      "opaque3",
+					"at_risk":        []string{supervisorflows.AtRiskRedundancy, supervisorflows.AtRiskData},
+				},
+			},
+			update:    EscalationFields{AtRisk: []string{supervisorflows.AtRiskRelease}},
+			wantSev:   supervisorflows.Sev1,
+			wantRisky: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var seededID string
@@ -504,14 +524,67 @@ func TestRecordClassifiesAlertStorageFaultsAndScopesOutNonAlerts(t *testing.T) {
 			if updated.Severity != tc.wantSev {
 				t.Fatalf("after Update: severity = %q (at_risk=%v), want %q", updated.Severity, updated.AtRisk, tc.wantSev)
 			}
-			if tc.wantRisky && !supervisorflows.HasRedundancyOrDataAtRisk(updated.AtRisk) {
-				t.Fatalf("after Update: at_risk = %v, want data/redundancy", updated.AtRisk)
+			if tc.wantRisky && (!slices.Contains(updated.AtRisk, supervisorflows.AtRiskData) || !slices.Contains(updated.AtRisk, supervisorflows.AtRiskRedundancy)) {
+				t.Fatalf("after Update: at_risk = %v, want data and redundancy", updated.AtRisk)
 			}
 			if !tc.wantRisky && supervisorflows.HasRedundancyOrDataAtRisk(updated.AtRisk) {
 				t.Fatalf("after Update: at_risk = %v, want no data/redundancy", updated.AtRisk)
 			}
 		})
 	}
+
+	t.Run("merged HighCPU and TruenasCriticalAlerts card keeps sev1 with data/redundancy after Update AtRisk release", func(t *testing.T) {
+		firstWake := supervisorflows.WakeException{
+			Flow:     supervisorflows.AlertsFlowName,
+			Kind:     supervisorflows.AlertsWakeNewAlert,
+			Repo:     "r",
+			Target:   "merge-cpu",
+			Summary:  "New alert on prom/alerts: HighCPU",
+			DedupKey: "alerts|new-alert|prom|merge-cpu|t1",
+			Facts: map[string]any{
+				"title":          "HighCPU",
+				"alert_severity": "warning",
+				"cause":          "alert:prom|merge-cpu",
+				"alert_key":      "merge-cpu",
+				"bead":           "b-merge",
+			},
+		}
+		secondWake := supervisorflows.WakeException{
+			Flow:     supervisorflows.AlertsFlowName,
+			Kind:     supervisorflows.AlertsWakeNewAlert,
+			Repo:     "r",
+			Target:   "merge-truenas",
+			Summary:  "New alert on prom/alerts: TruenasCriticalAlerts",
+			DedupKey: "alerts|new-alert|prom|merge-truenas|t1",
+			Facts: map[string]any{
+				"title":          "TruenasCriticalAlerts",
+				"alert_severity": "warning",
+				"cause":          "alert:prom|merge-truenas",
+				"alert_key":      "merge-truenas",
+				"bead":           "b-merge",
+			},
+		}
+		var firstID, secondID string
+		if _, err := es.Store.Update(func(s *RuntimeState) {
+			firstID = seedEscalation(s, firstWake, true, now, time.Time{}).ID
+			secondID = seedEscalation(s, secondWake, true, now, time.Time{}).ID
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if firstID == "" || secondID != firstID {
+			t.Fatalf("merged wakes returned IDs %q and %q, want same card", firstID, secondID)
+		}
+		updated, err := es.Update(ctx, firstID, EscalationFields{AtRisk: []string{supervisorflows.AtRiskRelease}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if updated.Severity != supervisorflows.Sev1 {
+			t.Fatalf("after Update: severity = %q (at_risk=%v), want sev1", updated.Severity, updated.AtRisk)
+		}
+		if !slices.Contains(updated.AtRisk, supervisorflows.AtRiskData) || !slices.Contains(updated.AtRisk, supervisorflows.AtRiskRedundancy) {
+			t.Fatalf("after Update: at_risk = %v, want data and redundancy", updated.AtRisk)
+		}
+	})
 }
 
 func TestEscalationCapEvictsOldestParkedBeforeActive(t *testing.T) {

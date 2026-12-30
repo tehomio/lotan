@@ -46,6 +46,10 @@ const (
 	// FactBlocking is a bool: the condition blocks everything else (a stuck
 	// release or deploy).
 	FactBlocking = "blocking"
+	// FactStorageFault is a bool: the alert was classified as a storage or
+	// backup fault, persisted so reclassification keeps sev1 with data and
+	// redundancy at risk.
+	FactStorageFault = "storage_fault"
 	// FactAlertSeverity is the alert provider's severity word.
 	FactAlertSeverity = "alert_severity"
 	// FactAlertState is the alert's state: firing, resolved, ok, ...
@@ -190,6 +194,20 @@ func isAlertWake(flow, kind string, facts map[string]any) bool {
 		strings.HasPrefix(factString(facts, FactCause), "alert:")
 }
 
+// IsStorageBackupFaultWake reports whether the flow, kind and facts represent
+// an alert wake classified as a storage or backup fault (or a record that has
+// already persisted FactStorageFault).
+func IsStorageBackupFaultWake(flow, kind string, facts map[string]any) bool {
+	if sf, _ := facts[FactStorageFault].(bool); sf {
+		return true
+	}
+	if !isAlertWake(flow, kind, facts) || strings.HasPrefix(kind, "renovate-") || kind == WakeApprovalDecided {
+		return false
+	}
+	alertSev := normWord(factString(facts, FactAlertSeverity))
+	return isStorageBackupFaultFacts(facts, slices.Contains(sev1AlertSeverities, alertSev))
+}
+
 func isStorageBackupFaultFacts(facts map[string]any, pages bool) bool {
 	if len(facts) == 0 {
 		return false
@@ -242,7 +260,7 @@ func Classify(flow, kind string, wake WakeSeverity, facts map[string]any) (sev S
 		return Sev1, atRisk, impact
 	case slices.Contains(atRisk, AtRiskRelease) && blocking:
 		return Sev1, atRisk, impact
-	case isAlertWake(flow, kind, facts) && !strings.HasPrefix(kind, "renovate-") && kind != WakeApprovalDecided && isStorageBackupFaultFacts(facts, slices.Contains(sev1AlertSeverities, alertSev)):
+	case IsStorageBackupFaultWake(flow, kind, facts):
 		atRisk = factStrings(append(slices.Clone(atRisk), AtRiskData, AtRiskRedundancy))
 		return Sev1, atRisk, impact
 	case slices.Contains(sev1AlertSeverities, alertSev):

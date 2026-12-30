@@ -140,8 +140,8 @@ func recordFacts(r EscalationRecord) map[string]any {
 	if r.Cause != "" {
 		f[supervisorflows.FactCause] = r.Cause
 	}
-	if r.AlertTitle != "" {
-		f["title"] = r.AlertTitle
+	if r.StorageFault {
+		f[supervisorflows.FactStorageFault] = true
 	}
 	return f
 }
@@ -156,7 +156,12 @@ func (e EscalationRecord) snapshot() supervisorflows.Snapshot {
 // record held sev1 on load, see deriveLegacy) stays sev1 until a write gives
 // it facts: with nothing to judge by, the hub keeps showing it.
 func classifyRecord(r *EscalationRecord) {
-	sev, atRisk, impact := supervisorflows.Classify(r.Flow, r.Kind, "", recordFacts(*r))
+	facts := recordFacts(*r)
+	if supervisorflows.IsStorageBackupFaultWake(r.Flow, r.Kind, facts) {
+		r.StorageFault = true
+		facts[supervisorflows.FactStorageFault] = true
+	}
+	sev, atRisk, impact := supervisorflows.Classify(r.Flow, r.Kind, "", facts)
 	if r.Severity == supervisorflows.Sev1 && !hasClassificationFacts(*r) {
 		sev = supervisorflows.Sev1
 	}
@@ -180,9 +185,10 @@ func deriveRecord(r *EscalationRecord) {
 }
 
 // hasClassificationFacts reports whether r carries any fact Classify judges
-// by: at risk, blocking, alert severity, state or title, or a condition rank.
+// by: at risk, blocking, storage fault, alert severity or state, or a
+// condition rank.
 func hasClassificationFacts(r EscalationRecord) bool {
-	return len(r.AtRisk) > 0 || r.Blocking || r.AlertSeverity != "" || r.AlertState != "" || r.AlertTitle != "" || r.ConditionRank != 0
+	return len(r.AtRisk) > 0 || r.Blocking || r.StorageFault || r.AlertSeverity != "" || r.AlertState != "" || r.ConditionRank != 0
 }
 
 // deriveLegacy fills the severity and subject of a record an older binary

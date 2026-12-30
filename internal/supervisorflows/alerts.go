@@ -1241,6 +1241,7 @@ func addAlertSeverityFacts(facts map[string]any, source string, m AlertsFeedMess
 	// The alert's own words judge it, never its channel's name: any "error"
 	// alert in a channel such as alerts-backup is no storage fault.
 	if storageFault(alertPages(m.Severity), m.Title, m.Body) {
+		facts[FactStorageFault] = true
 		facts[FactAtRisk] = []string{AtRiskRedundancy, AtRiskData}
 		facts[FactImpact] = "Storage or backup fault (pool, disk, scrub or backup): redundancy or data may be at risk: " + Scrub(m.Title, alertsFieldBytes)
 	}
