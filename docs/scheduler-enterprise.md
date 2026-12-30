@@ -1637,8 +1637,9 @@ needing a person (`reauth-required`) and a rollback that left no verified
 runtime (`rollback-failed`) put production at risk (sev1); a closeout
 `release-failed` for a failed release run, failed Release Please PR CI, or CI
 hung past the 30-minute ceiling and a `release-soak-freeze` name the release as
-`blocking` (sev1), while Release Please PR CI still in progress past
-`release_please_wait_minutes` names only the release (sev2, triaging). A record an older binary wrote without a severity carries no facts:
+`blocking` (sev1), while Release Please PR CI still in progress or unknown past
+`release_please_wait_minutes` names only the release (sev2; `triaging` on the
+hub/server path, or a non-paging sev2 `needs_decision` in a local supervisor). A record an older binary wrote without a severity carries no facts:
 on load a `needs_decision` one that is not Renovate's stays sev1 until a write
 gives it facts. A sev1 wake opens its record at once, even an `actionable` one,
 and never as `triaging`. The record also carries `impact`, `at_risk`, a
@@ -1744,7 +1745,7 @@ stays: the harness, the attach socket, the hub bridge, the status collector
 reach the LLM as the same untrusted-data-framed exception prompt a local flow
 produced, and a non-actionable one also opens an escalation. A judgeable one
 (`non-transient-exhaustion`, `epic-wedged`, `branch-reset-exhausted`,
-`deploy-failed`, `blocked-run`) opens it `triaging` instead, hidden from the
+`release-failed`, `deploy-failed`, `blocked-run`) opens it `triaging` instead, hidden from the
 operator's `needs_decision` queue while the LLM verifies it (the wake line
 reads `[triaging escalation <id>]`). Its deadline starts as
 `triage_max_queue_wait_seconds` (600) after seeding and is re-anchored to
