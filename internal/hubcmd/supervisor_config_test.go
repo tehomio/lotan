@@ -1121,6 +1121,7 @@ ref = "release"
 		repo := "[repos.\"org/app\".release_control]\nenabled = true\n"
 		for name, tc := range map[string]struct{ doc, wantErr string }{
 			"too many attempts":        {releaseControlPrelude + repo + "max_attempts = 4\n", "max_attempts"},
+			"invalid approval mode":    {releaseControlPrelude + repo + "approval_mode = \"bogus_mode\"\n", "approval_mode"},
 			"zero attempts":            {releaseControlPrelude + repo + "max_attempts = 0\n", "max_attempts"},
 			"short soak":               {releaseControlPrelude + repo + "soak_minutes = 14\n", "soak_minutes"},
 			"long high risk soak":      {releaseControlPrelude + repo + "soak_minutes_high_risk = 1441\n", "soak_minutes_high_risk"},
@@ -1172,6 +1173,41 @@ ref = "release"
 	t.Run("a pipeline enabled for the repository alone is enough", func(t *testing.T) {
 		if _, err := ParseSupervisorConfig("[repos.\"org/app\".release_pipeline]\nenabled = true\n[repos.\"org/app\".release_control]\nenabled = true\n"); err != nil {
 			t.Fatal(err)
+		}
+	})
+
+	t.Run("approval_mode defaults to per_step and accepts single_gate", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig(releaseControlPrelude + `
+[repos."org/default".release_control]
+enabled = true
+[repos."org/explicit".release_control]
+enabled = true
+approval_mode = "per_step"
+[repos."org/single".release_control]
+enabled = true
+approval_mode = "single_gate"
+[repos."org/off".release_control]
+enabled = false
+approval_mode = "single_gate"
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := cfg.ReleaseControlPolicy(hubstore.Repo{HubRepoID: "org/default"}); p.ApprovalMode != "" || p.EffectiveApprovalMode() != hubsupervisor.ReleaseApprovalModePerStep || p.SingleGate() {
+			t.Fatalf("default policy = %+v, want effective per_step and SingleGate=false", p)
+		}
+		if p := cfg.ReleaseControlPolicy(hubstore.Repo{HubRepoID: "org/explicit"}); p.ApprovalMode != hubsupervisor.ReleaseApprovalModePerStep || p.EffectiveApprovalMode() != hubsupervisor.ReleaseApprovalModePerStep || p.SingleGate() {
+			t.Fatalf("explicit per_step policy = %+v, want per_step and SingleGate=false", p)
+		}
+		if p := cfg.ReleaseControlPolicy(hubstore.Repo{HubRepoID: "org/single"}); p.ApprovalMode != hubsupervisor.ReleaseApprovalModeSingleGate || p.EffectiveApprovalMode() != hubsupervisor.ReleaseApprovalModeSingleGate || !p.SingleGate() {
+			t.Fatalf("single_gate policy = %+v, want single_gate and SingleGate=true", p)
+		}
+		if p := cfg.ReleaseControlPolicy(hubstore.Repo{HubRepoID: "org/off"}); p.ApprovalMode != hubsupervisor.ReleaseApprovalModeSingleGate || p.SingleGate() {
+			t.Fatalf("disabled single_gate policy = %+v, want SingleGate=false when enabled=false", p)
+		}
+		_, err = ParseSupervisorConfig(releaseControlPrelude + "[repos.\"org/bad\".release_control]\nenabled = true\napproval_mode = \"secret_bad_value\"\n")
+		if err == nil || !strings.Contains(err.Error(), "approval_mode") || strings.Contains(err.Error(), "secret_bad_value") {
+			t.Fatalf("invalid approval_mode err = %v, want error naming approval_mode without echoing value", err)
 		}
 	})
 

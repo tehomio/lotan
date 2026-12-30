@@ -72,6 +72,7 @@ type fakeRCForge struct {
 	artifactErr    error
 	readFileErr    error
 	emptyCommitErr error
+	branchHeadErr  error
 	// emptyCommitChecks, when non-empty, sets the PR's ChecksState after CreateEmptyCommit.
 	emptyCommitChecks string
 }
@@ -233,10 +234,31 @@ func (f *fakeRCForge) ClosePR(_ context.Context, repo hubstore.Repo, number int,
 func (f *fakeRCForge) BranchHeadSHA(_ context.Context, repo hubstore.Repo, branch string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.record("branch %s/%s", repo.HubRepoID, branch)
+	if f.branchHeadErr != nil {
+		return "", f.branchHeadErr
+	}
 	if h, ok := f.heads[repo.HubRepoID+"/"+branch]; ok {
 		return h, nil
 	}
 	return "", errors.New("no such branch")
+}
+
+func (f *fakeRCForge) ListOpenPRSummaries(ctx context.Context, repo hubstore.Repo) ([]supervisorforge.PRSummary, error) {
+	return f.ListOpenPRs(ctx, repo, nil, nil)
+}
+
+func (f *fakeRCForge) HydratePRs(_ context.Context, _ hubstore.Repo, prs []supervisorforge.PRSummary) ([]supervisorforge.PRSummary, error) {
+	return prs, nil
+}
+
+func (f *fakeRCForge) ReopenPR(_ context.Context, repo hubstore.Repo, number int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p := f.prs[repo.HubRepoID][number]; p != nil {
+		p.closed = false
+	}
+	return nil
 }
 
 func (f *fakeRCForge) WorkflowRunsForSHA(_ context.Context, _ hubstore.Repo, sha string) ([]github.WorkflowRun, error) {
@@ -505,8 +527,8 @@ func (f *fakeControlHooks) Controls(repo hubstore.Repo) bool {
 	return f.controlled[repo.HubRepoID]
 }
 
-func (f *fakeControlHooks) PromoteCarried(context.Context, hubstore.Repo, string, string) (bool, error) {
-	return false, nil
+func (f *fakeControlHooks) PromoteCarried(context.Context, hubstore.Repo, string, string) (hubsupervisor.PromoteAuthority, error) {
+	return hubsupervisor.PromoteAuthority{}, nil
 }
 
 func (f *fakeControlHooks) PlanCardExtras(context.Context, hubstore.Repo, hubstore.ReleasePlan) (map[string]any, error) {

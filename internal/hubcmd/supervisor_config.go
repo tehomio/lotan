@@ -751,6 +751,7 @@ type repoVaultTable struct {
 // repoReleaseControlTable is the [repos."<id>".release_control] table.
 type repoReleaseControlTable struct {
 	Enabled             *bool                          `toml:"enabled"`
+	ApprovalMode        string                         `toml:"approval_mode"`
 	MaxAttempts         *int                           `toml:"max_attempts"`
 	SoakMinutes         *int                           `toml:"soak_minutes"`
 	SoakMinutesHighRisk *int                           `toml:"soak_minutes_high_risk"`
