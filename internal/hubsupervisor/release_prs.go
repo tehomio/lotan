@@ -845,6 +845,19 @@ func (r *prRun) approvalID(pr supervisorforge.PRSummary) string {
 	return supervisorflows.ReleasePRApprovalID(r.repo.HubRepoID, pr.Number, pr.HeadSHA)
 }
 
+type singleGateRevoker interface {
+	revokeRunSingleGate(ctx context.Context, hubRepoID, runID, planID, reason string) bool
+}
+
+func (r *prRun) revokeSingleGateIfNeeded(ctx context.Context) {
+	if r.plan == nil || r.plan.RunID == "" || strings.TrimSpace(r.plan.SingleGateRevokedReason) == "" {
+		return
+	}
+	if revoker, ok := r.m.Plans.(singleGateRevoker); ok {
+		revoker.revokeRunSingleGate(ctx, r.repo.HubRepoID, r.plan.RunID, r.plan.PlanID, r.plan.SingleGateRevokedReason)
+	}
+}
+
 func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error {
 	prev, tracked := r.rows[pr.Number]
 	if tracked {
@@ -929,11 +942,15 @@ func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error 
 	}
 
 	// Post-revocation fail-closed: once a single_gate grant is invalidated,
-	// every non-major Release PR for that plan opens an explicit human card
-	// even under release_pr_merge = "auto".
-	if class != releasetrain.ClassReleaseMajor && r.plan != nil && strings.TrimSpace(r.plan.SingleGateRevokedReason) != "" &&
+	// persist the revocation if still pending and require an explicit human
+	// card for every non-major Release PR for that plan even under
+	// release_pr_merge = "auto".
+	if r.plan != nil && strings.TrimSpace(r.plan.SingleGateRevokedReason) != "" &&
 		(role == releasetrain.PlanRoleRelease || strings.EqualFold(component, strings.TrimSpace(r.plan.Component))) {
-		return r.requestApproval(ctx, pr, &next, "single-gate-invalidated")
+		r.revokeSingleGateIfNeeded(ctx)
+		if class != releasetrain.ClassReleaseMajor {
+			return r.requestApproval(ctx, pr, &next, "single-gate-invalidated")
+		}
 	}
 
 	// The release run's own release PR merges on its approved plan's
@@ -1119,6 +1136,7 @@ func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *h
 		return fmt.Errorf("re-reading the release's holds, plan and owner: %w", err)
 	}
 	if openCard {
+		r.revokeSingleGateIfNeeded(ctx)
 		return r.requestApproval(ctx, pr, next, "single-gate-invalidated")
 	}
 	if why != "" {

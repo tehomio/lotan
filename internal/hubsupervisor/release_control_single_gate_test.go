@@ -1065,3 +1065,253 @@ func TestSingleGateCASAndReadOnlyPlanAuthorizationAndPerStepDefault(t *testing.T
 		}
 	})
 }
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+func TestSingleGateRejectedContentsNeverRebindOnNewRun(t *testing.T) {
+	ctx := context.Background()
+	const ctrlDoc = `{"items":[{"pr":10,"coupling":"none"}],"soakMinutes":15}`
+	sg := newSingleGateRig(t, ctrlDoc, hubsupervisor.ReleaseApprovalModeSingleGate)
+
+	// Approve relplan-* before attaching control contents.
+	sg.tickPipeline(t)
+	planCards, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+		HubRepoID: repoID, Kind: releaseplan.PlanApproveKind, Status: hubstore.ApprovalPending,
+	})
+	if err != nil || len(planCards) != 1 {
+		t.Fatalf("plan cards = %+v, %v; want 1", planCards, err)
+	}
+	sg.approve(t, planCards[0].ApprovalID)
+	sg.tickPipeline(t)
+
+	// Attach control (run A) and bind single_gate grant.
+	gotA, err := sg.c.AttachControl(ctx, repoID, rcPlan, []byte(ctrlDoc), supActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runA := gotA.Run.RunID
+	sg.tick(t)
+	if grant, ok := sg.grantStep(t, runA); !ok || grant.Status != hubstore.ReleaseStepSucceeded {
+		t.Fatalf("runA grant = %+v, ok=%v; want succeeded", grant, ok)
+	}
+
+	// Mutate migration versions -> grant revoked and relctl card opens.
+	plan, err := sg.st.GetReleasePlan(ctx, rcPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.MigrationVersionsJSON = `[999]`
+	if err := sg.st.UpdateReleasePlanIfState(ctx, plan, plan.State); err != nil {
+		t.Fatal(err)
+	}
+	sg.tick(t)
+	ctlCards, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+		HubRepoID: repoID, Kind: hubsupervisor.ReleaseControlApproveKind, Status: hubstore.ApprovalPending,
+	})
+	if err != nil || len(ctlCards) != 1 {
+		t.Fatalf("pending relctl cards = %+v, %v; want 1", ctlCards, err)
+	}
+
+	// Human rejects that relctl card; admin cancels run A; supervisor re-attaches as run B.
+	if err := sg.st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+		ApprovalID: ctlCards[0].ApprovalID, Status: hubstore.ApprovalRejected, DecidedBy: "aaron", Now: sg.clk.now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sg.c.Cancel(ctx, runA, adminActor); err != nil {
+		t.Fatal(err)
+	}
+	gotB, err := sg.c.AttachControl(ctx, repoID, rcPlan, []byte(ctrlDoc), supActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runB := gotB.Run.RunID
+	sg.tick(t)
+
+	if sg.run(t, runB).ControlDigest != "" {
+		t.Fatalf("run B ControlDigest = %q, want empty (rejected contents must not rebind via single_gate)", sg.run(t, runB).ControlDigest)
+	}
+	if grantB, ok := sg.grantStep(t, runB); ok {
+		t.Fatalf("run B grant step = %+v, want none after prior relctl rejection", grantB)
+	}
+	pendingB, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+		HubRepoID: repoID, Kind: hubsupervisor.ReleaseControlApproveKind, Status: hubstore.ApprovalPending,
+	})
+	if err != nil || len(pendingB) != 1 || pendingB[0].TargetRef != runB {
+		t.Fatalf("run B pending relctl cards = %+v, %v; want 1 pending card for %s", pendingB, err, runB)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+func TestSingleGateUnpinnedPlanRejectsUnseenAndGuardedContents(t *testing.T) {
+	cases := []struct {
+		name      string
+		ctrlDoc   string
+		prLabels  []string
+		configure func(*singleGateRig)
+	}{
+		{
+			name:    "operator_step",
+			ctrlDoc: `{"items":[{"pr":10,"coupling":"none"}],"operatorSteps":[{"target":"tf/vault-prod","after":"merge"}],"soakMinutes":15}`,
+			configure: func(sg *singleGateRig) {
+				sg.pol.OperatorTargets = map[string]hubsupervisor.ReleaseOperatorTarget{
+					"tf/vault-prod": {Workflow: "release_tf_vault_prod.yml"},
+				}
+			},
+		},
+		{
+			name:    "host_setting",
+			ctrlDoc: `{"items":[{"pr":10,"coupling":"none"}],"hostSettings":[{"repo":"tehomio/lotan","key":"acceptance.mode","value":"off","minVersion":"0.16.0"}],"soakMinutes":15}`,
+		},
+		{
+			name:    "companion",
+			ctrlDoc: `{"items":[{"pr":10,"coupling":"companion"}],"companions":[{"repo":"tehomio/tevel","pr":3598,"kind":"rollout"}],"soakMinutes":15}`,
+		},
+		{
+			name:     "needs_human_label",
+			ctrlDoc:  `{"items":[{"pr":10,"coupling":"none"}],"soakMinutes":15}`,
+			prLabels: []string{"needs-human"},
+		},
+		{
+			name:     "claim_replication_halted_label",
+			ctrlDoc:  `{"items":[{"pr":10,"coupling":"none"}],"soakMinutes":15}`,
+			prLabels: []string{"claim-replication-halted"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			sg := newSingleGateRig(t, tc.ctrlDoc, hubsupervisor.ReleaseApprovalModeSingleGate)
+			if tc.configure != nil {
+				tc.configure(sg)
+			}
+			if len(tc.prLabels) > 0 {
+				sg.f.setPR(repoID, 10, func(p *fakeRCPR) {
+					p.pr.Labels = append([]string(nil), tc.prLabels...)
+				})
+			}
+
+			// Approve relplan-* BEFORE attaching control (unpinned).
+			sg.tickPipeline(t)
+			planCards, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+				HubRepoID: repoID, Kind: releaseplan.PlanApproveKind, Status: hubstore.ApprovalPending,
+			})
+			if err != nil || len(planCards) != 1 {
+				t.Fatalf("plan cards = %+v, %v; want 1", planCards, err)
+			}
+			sg.approve(t, planCards[0].ApprovalID)
+			sg.tickPipeline(t)
+
+			got, err := sg.c.AttachControl(ctx, repoID, rcPlan, []byte(tc.ctrlDoc), supActor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runID := got.Run.RunID
+			sg.tick(t)
+
+			if sg.run(t, runID).ControlDigest != "" {
+				t.Fatalf("ControlDigest = %q, want empty (unseen/guarded contents must not auto-bind)", sg.run(t, runID).ControlDigest)
+			}
+			if grant, ok := sg.grantStep(t, runID); ok {
+				t.Fatalf("grant step = %+v, want none when unpinned plan encounters unseen/guarded contents", grant)
+			}
+			ctlCards, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+				HubRepoID: repoID, Kind: hubsupervisor.ReleaseControlApproveKind, Status: hubstore.ApprovalPending,
+			})
+			if err != nil || len(ctlCards) != 1 || ctlCards[0].TargetRef != runID {
+				t.Fatalf("pending relctl cards = %+v, %v; want 1 pending card for %s", ctlCards, err, runID)
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+func TestSingleGateRejectedReleasePRMergeCardRevokesGrant(t *testing.T) {
+	ctx := context.Background()
+	const ctrlDoc = `{"items":[{"pr":10,"coupling":"none"}],"soakMinutes":15}`
+	sg := newSingleGateRig(t, ctrlDoc, hubsupervisor.ReleaseApprovalModeSingleGate)
+	sg.releaseMode = hubsupervisor.ReleasePRMergeAuto
+
+	// Drive single_gate happy path to releasing.
+	sg.tickPipeline(t)
+	planCards, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+		HubRepoID: repoID, Kind: releaseplan.PlanApproveKind, Status: hubstore.ApprovalPending,
+	})
+	if err != nil || len(planCards) != 1 {
+		t.Fatalf("plan cards = %+v, %v; want 1", planCards, err)
+	}
+	sg.approve(t, planCards[0].ApprovalID)
+	sg.tickPipeline(t)
+
+	got, err := sg.c.AttachControl(ctx, repoID, rcPlan, []byte(ctrlDoc), supActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID := got.Run.RunID
+	for range 6 {
+		sg.clk.t = sg.clk.t.Add(time.Minute)
+		sg.tick(t)
+	}
+	mergedMainSHA := fmt.Sprintf("%040x", 0xabc000+10)
+	sg.recordQual(t, mergedMainSHA, hubstore.ReleaseQualPassed, 1)
+	sg.tickPipeline(t)
+	for range 4 {
+		sg.clk.t = sg.clk.t.Add(time.Minute)
+		sg.tick(t)
+	}
+	if state := sg.run(t, runID).State; state != hubstore.ReleaseRunReleasing {
+		t.Fatalf("run.State = %q, want releasing", state)
+	}
+
+	// Open major Release Please PR #25 -> major-release card opens; human rejects it.
+	sg.addReleasePR(25, "chore(main): release 1.0.0", rcRelSHA, mergedMainSHA)
+	sg.tickPRs(t)
+	prCards, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+		HubRepoID: repoID, Kind: "release-pr-merge", Status: hubstore.ApprovalPending,
+	})
+	if err != nil || len(prCards) != 1 {
+		t.Fatalf("major release-pr-merge cards = %+v, %v; want 1", prCards, err)
+	}
+	sg.clk.t = sg.clk.t.Add(time.Minute)
+	if err := sg.st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+		ApprovalID: prCards[0].ApprovalID, Status: hubstore.ApprovalRejected, DecidedBy: "aaron", Now: sg.clk.now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Update PR #25 to a minor release on a new head SHA and tick PR manager.
+	const newHeadSHA = "dddddddddddddddddddddddddddddddddddddddd"
+	sg.f.setPR(repoID, 25, func(p *fakeRCPR) {
+		p.pr.Title = "chore(main): release 0.16.0"
+		p.pr.HeadSHA = newHeadSHA
+	})
+	sg.clk.t = sg.clk.t.Add(time.Minute)
+	sg.tickPRs(t)
+
+	// Grant must be revoked (succeeded -> cancelled) and audited as release_run.grant_revoked.
+	grant, ok := sg.grantStep(t, runID)
+	if !ok || grant.Status != hubstore.ReleaseStepCancelled {
+		t.Fatalf("grant after release-pr-merge rejection = %+v, ok=%v; want cancelled", grant, ok)
+	}
+	audits, err := sg.st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(audits, func(a hubstore.AuditEntry) bool {
+		return a.Action == hubsupervisor.AuditActionReleaseRunGrantRevoked && a.Target == runID
+	}) {
+		t.Fatalf("expected %s audit entry for %s", hubsupervisor.AuditActionReleaseRunGrantRevoked, runID)
+	}
+
+	// PR #25 must not auto-merge (even under release_pr_merge = "auto") and must open a new human card.
+	_, _, merged, err := sg.f.GetPR(ctx, hubstore.Repo{HubRepoID: repoID}, 25)
+	if err != nil || merged {
+		t.Fatalf("PR #25 merged=%v, err=%v; want not merged after grant revocation", merged, err)
+	}
+	pendingPRCards, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+		HubRepoID: repoID, Kind: "release-pr-merge", Status: hubstore.ApprovalPending,
+	})
+	if err != nil || len(pendingPRCards) != 1 || !strings.Contains(pendingPRCards[0].DetailsJSON, newHeadSHA) {
+		t.Fatalf("pending release-pr-merge cards = %+v, %v; want 1 pending card for %s", pendingPRCards, err, newHeadSHA)
+	}
+}

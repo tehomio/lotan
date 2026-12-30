@@ -1572,7 +1572,7 @@ func (r *rcRun) bindApproval() {
 		case pinned == digest:
 			by = card.DecidedBy
 			if r.pol.SingleGate() {
-				ok, err := r.singleGateBindablePreconditions()
+				ok, err := r.singleGateBindablePreconditions(digest)
 				if err != nil {
 					r.fail("run %s: %w", r.run.RunID, err)
 					return
@@ -1587,7 +1587,7 @@ func (r *rcRun) bindApproval() {
 				}
 			}
 		case pinned == "" && r.pol.SingleGate():
-			ok, err := r.singleGateBindablePreconditions()
+			ok, err := r.singleGateBindablePreconditions(digest)
 			if err != nil {
 				r.fail("run %s: %w", r.run.RunID, err)
 				return
@@ -1650,9 +1650,21 @@ func (r *rcRun) bindApproval() {
 	}
 }
 
-// releaseGuardedLabels hold a pull request for a person: a patch plan whose
-// item carries one is never bound without a card.
+// releaseGuardedLabels hold a pull request for a person: an unpinned plan or
+// patch plan whose item carries one is never bound without a card.
 var releaseGuardedLabels = []string{"needs-human", "claim-replication-halted"}
+
+func controlHasExtraContents(c releasecontrol.Control) bool {
+	return len(c.Companions) > 0 || len(c.OperatorSteps) > 0 || len(c.HostSettings) > 0
+}
+
+func hasGuardedLabel(labels []string) bool {
+	return slices.ContainsFunc(labels, func(l string) bool {
+		return slices.ContainsFunc(releaseGuardedLabels, func(g string) bool {
+			return strings.EqualFold(strings.TrimSpace(l), g)
+		})
+	})
+}
 
 // patchBindable reports whether the run's contents may be bound without a
 // person: an auto-admitted patch plan that names nothing outside its
@@ -1662,7 +1674,7 @@ var releaseGuardedLabels = []string{"needs-human", "claim-replication-halted"}
 // rejected. Anything else opens the contents card.
 func (r *rcRun) patchBindable(in releasecontrol.DigestInput) (bool, error) {
 	if r.plan.RequiresPlanApproval || r.plan.TrainKind != hubstore.ReleaseTrainKindPatch || len(r.control.Items) == 0 ||
-		len(r.control.Companions) > 0 || len(r.control.OperatorSteps) > 0 || len(r.control.HostSettings) > 0 {
+		controlHasExtraContents(r.control) {
 		return false, nil
 	}
 	rejected, err := r.c.o.Store.ListApprovals(r.ctx, hubstore.ApprovalFilter{HubRepoID: r.repo.HubRepoID, Kind: ReleaseControlApproveKind, Status: hubstore.ApprovalRejected})
@@ -1683,9 +1695,7 @@ func (r *rcRun) patchBindable(in releasecontrol.DigestInput) (bool, error) {
 		if err != nil {
 			return false, fmt.Errorf("reading planned #%d: %w", it.PR, err)
 		}
-		if slices.ContainsFunc(pr.Labels, func(l string) bool {
-			return slices.ContainsFunc(releaseGuardedLabels, func(g string) bool { return strings.EqualFold(strings.TrimSpace(l), g) })
-		}) {
+		if hasGuardedLabel(pr.Labels) {
 			return false, nil
 		}
 		if !slices.ContainsFunc(planned, func(p string) bool { return planListsItem(p, it, pr.HeadRef) }) {
@@ -1957,6 +1967,10 @@ func (r *rcRun) planAuthorizationOf(rollback bool) (*releasetrain.PlanAuthorizat
 		case soakFailed || hasRollback || soakBreached:
 			a.SingleGateRevokedReason = "soak failure or rollback occurred"
 		default:
+			if rejectedPR, err := r.hasRejectedReleasePRMergeCard(g.ApprovedAt); err == nil && rejectedPR {
+				a.SingleGateRevokedReason = "release-pr-merge card was rejected"
+				break
+			}
 			a.SingleGate = true
 			a.SingleGateMainSHA = strings.ToLower(strings.TrimSpace(g.ApprovedMainSHA))
 			a.SingleGatePlanApprovalID = g.PlanApprovalID
@@ -2129,14 +2143,66 @@ func (r *rcRun) getSingleGateGrant() (rcStep, bool, error) {
 	return newRCStep(row), true, nil
 }
 
-func (r *rcRun) singleGateBindablePreconditions() (bool, error) {
+func (r *rcRun) hasRejectedReleasePRMergeCard(since time.Time) (bool, error) {
+	rejected, err := r.c.o.Store.ListApprovals(r.ctx, hubstore.ApprovalFilter{
+		HubRepoID: r.repo.HubRepoID,
+		Kind:      supervisorflows.ReleasePRMergeApprovalKind,
+		Status:    hubstore.ApprovalRejected,
+	})
+	if err != nil {
+		return false, fmt.Errorf("listing rejected release-pr-merge cards: %w", err)
+	}
+	wantComp := strings.TrimSpace(r.plan.Component)
+	for _, a := range rejected {
+		at := a.CreatedAt
+		if a.ResolvedAt != nil && !a.ResolvedAt.IsZero() {
+			at = *a.ResolvedAt
+		}
+		if !since.IsZero() && at.Before(since) {
+			continue
+		}
+		var d supervisorflows.ReleasePRApprovalDetails
+		if err := json.Unmarshal([]byte(a.DetailsJSON), &d); err != nil {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(d.Component), wantComp) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *rcRun) singleGateBindablePreconditions(digest string) (bool, error) {
 	rejected, err := r.c.o.Store.ListApprovals(r.ctx, hubstore.ApprovalFilter{
 		HubRepoID: r.repo.HubRepoID, Kind: ReleaseControlApproveKind, Status: hubstore.ApprovalRejected,
 	})
 	if err != nil {
 		return false, fmt.Errorf("listing rejected control cards: %w", err)
 	}
-	if slices.ContainsFunc(rejected, func(a hubstore.Approval) bool { return a.TargetRef == r.run.RunID }) {
+	if slices.ContainsFunc(rejected, func(a hubstore.Approval) bool {
+		if a.TargetRef == r.run.RunID {
+			return true
+		}
+		d := parseControlCard(a.DetailsJSON)
+		if d.PlanID != "" && d.PlanID == r.plan.PlanID {
+			return true
+		}
+		return digest != "" && d.ControlDigest != "" && d.ControlDigest == digest
+	}) {
+		return false, nil
+	}
+	rejectedPromos, err := r.c.o.Store.ListApprovals(r.ctx, hubstore.ApprovalFilter{
+		HubRepoID: r.repo.HubRepoID, Kind: releaseplan.PromoteKind, Status: hubstore.ApprovalRejected,
+	})
+	if err != nil {
+		return false, fmt.Errorf("listing rejected promote cards: %w", err)
+	}
+	if slices.ContainsFunc(rejectedPromos, func(a hubstore.Approval) bool { return a.TargetRef == r.plan.PlanID }) {
+		return false, nil
+	}
+	if rejectedPR, err := r.hasRejectedReleasePRMergeCard(r.plan.CreatedAt); err != nil {
+		return false, err
+	} else if rejectedPR {
 		return false, nil
 	}
 	if r.plan.RCCyclesUsed > 0 {
@@ -2172,22 +2238,24 @@ func (r *rcRun) singleGateBindablePreconditions() (bool, error) {
 }
 
 func (r *rcRun) planCoversControlItems() (bool, error) {
+	if controlHasExtraContents(r.control) {
+		return false, nil
+	}
 	var planned []string
 	if err := json.Unmarshal([]byte(r.plan.ItemsJSON), &planned); err != nil || len(planned) == 0 || len(r.control.Items) == 0 {
 		return false, nil
 	}
+	var openPRs []supervisorforge.PRSummary
+	openLoaded := false
 	for _, it := range r.control.Items {
 		switch {
 		case it.PR > 0:
-			if slices.ContainsFunc(planned, func(entry string) bool { return planListsItem(entry, it, "") }) {
-				continue
-			}
-			if strings.TrimSpace(it.Epic) == "" {
-				return false, nil
-			}
 			pr, _, _, err := r.c.o.Forge.GetPR(r.ctx, r.repo, it.PR)
 			if err != nil {
 				return false, fmt.Errorf("reading planned #%d: %w", it.PR, err)
+			}
+			if hasGuardedLabel(pr.Labels) {
+				return false, nil
 			}
 			if !slices.ContainsFunc(planned, func(entry string) bool { return planListsItem(entry, it, pr.HeadRef) }) {
 				return false, nil
@@ -2197,6 +2265,19 @@ func (r *rcRun) planCoversControlItems() (bool, error) {
 				return strings.EqualFold(strings.TrimSpace(entry), strings.TrimSpace(it.Epic))
 			}) {
 				return false, nil
+			}
+			if !openLoaded {
+				var err error
+				openPRs, err = r.c.o.Forge.ListOpenPRs(r.ctx, r.repo, nil, nil)
+				if err != nil {
+					return false, fmt.Errorf("listing open PRs for %s: %w", it.Name(), err)
+				}
+				openLoaded = true
+			}
+			for _, pr := range openPRs {
+				if strings.EqualFold(pr.HeadRef, "epic/"+strings.TrimSpace(it.Epic)) && hasGuardedLabel(pr.Labels) {
+					return false, nil
+				}
 			}
 		default:
 			return false, nil
@@ -2467,6 +2548,14 @@ func (r *rcRun) evaluateSingleGate(candidateHeadSHA string, checkLiveMain bool) 
 	currentDigest := releasecontrol.Digest(in)
 	if r.run.ControlDigest == "" || r.run.ControlDigest != grant.ControlDigest || currentDigest != grant.ControlDigest {
 		const why = "release control digest changed after approval"
+		r.revokeSingleGate(why)
+		return SingleGateDecision{RevokedReason: why}, nil
+	}
+	// Check 4b: rejected release-pr-merge card for this plan's component.
+	if rejectedPR, err := r.hasRejectedReleasePRMergeCard(grant.ApprovedAt); err != nil {
+		return SingleGateDecision{}, err
+	} else if rejectedPR {
+		const why = "release-pr-merge card was rejected"
 		r.revokeSingleGate(why)
 		return SingleGateDecision{RevokedReason: why}, nil
 	}
