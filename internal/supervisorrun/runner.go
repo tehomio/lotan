@@ -382,6 +382,9 @@ func DefaultBootstrapPrompt(s RuntimeState) string {
 	if n := len(parkedIDs); n > 0 {
 		fmt.Fprintf(&b, "Parked escalations (%d): %s. Read them with `lotan supervisor escalation list --json`.\n", n, strings.Join(parkedIDs, ", "))
 	}
+	if n := len(s.DigestQueue); n > 0 {
+		fmt.Fprintf(&b, "Pending daily ops digest queue: %d non-urgent item(s) waiting for the next digest flush.\n", n)
+	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
@@ -431,6 +434,10 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	}
 
+	// Flush any due or stranded digest queue (for example after restarting with
+	// digest batching disabled) before building the bootstrap prompt so the
+	// prompt reflects the flushed escalation rather than a phantom pending flush.
+	r.reconcileDigest()
 	if err := r.startDriver(ctx); err != nil {
 		return err
 	}
@@ -488,6 +495,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			r.reconcileTriage()
 			r.reconcilePrompts(ctx)
 			r.reconcileAnswered(ctx)
+			r.reconcileDigest()
 		case <-questionDeadlineC:
 			r.questionDeadlineTimer = nil
 			r.questionDeadlineAt = time.Time{}
@@ -993,6 +1001,22 @@ func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeExcepti
 		for _, c := range closed {
 			r.cfg.Logf("approval %s decided: escalation %s closed", e.Target, c.ID)
 		}
+	case !isWorkerQuestion && r.digestPolicy().ShouldBatch(e):
+		now := r.clock.Now()
+		var dres digestEnqueueResult
+		r.update(func(s *RuntimeState) { dres = enqueueDigestEntry(s, e, now) })
+		if dres.Quiet {
+			r.cfg.Logf("server flow %s: %s on an answered subject (escalation %s) did not get worse; kept quiet", e.Flow, e.Kind, dres.ID)
+		} else {
+			r.cfg.Logf("server flow %s: %s routed to daily ops digest (%d queued)", e.Flow, e.Kind, dres.Count)
+		}
+		if dres.Dropped > 0 {
+			r.cfg.Logf("digest: queue cap (%d) exceeded; dropped %d oldest item(s)", maxDigestEntries, dres.Dropped)
+		}
+		if dres.Count >= maxDigestEntries {
+			r.reconcileDigest()
+		}
+		return
 	case !isWorkerQuestion && seedsEscalation(e):
 		now := r.clock.Now()
 		deadline := r.triageSeedDeadline(e, now)

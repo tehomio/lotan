@@ -240,12 +240,18 @@ When server-hosted flows and `release_train.watch` run concurrently in `lotan-se
 
 ### Requirement: Read-only diagnostic subagent alert triage and durable escalation recording
 
-The `lotan-supervisor` and `lotan-supervisor-alerts` skills SHALL delegate every `new-alert` and `alert-recurring-noise` wake (Grafana and GitHub CI/drift alerts) to an isolated read-only diagnostic subagent (`capable` tier) to gather live evidence before filing or updating a bead, and SHALL record or update a durable escalation (`lotan supervisor escalation`) for every `needs-human` alert bead, held-plan operator action, or `alert-recurring-noise` wake.
+The `lotan-supervisor` and `lotan-supervisor-alerts` skills SHALL delegate every `new-alert` and `alert-recurring-noise` wake (Grafana and GitHub CI/drift alerts) to an isolated read-only diagnostic subagent (`capable` tier) to gather live evidence before filing or updating a bead, and SHALL record or update a durable escalation (`lotan supervisor escalation`) for every `needs-human` alert bead, held-plan operator action, or `alert-recurring-noise` wake. When `[supervisor.runtime.digest]` batching is enabled, non-urgent `alert-recurring-noise` wakes SHALL instead be batched into `digest_queue` and recorded durably via the flushed `daily-ops-digest` escalation rather than opening an individual `needs_decision` escalation immediately.
 
 #### Scenario: Alert triage gathers live evidence read-only and escalates `needs-human` and recurring noise
 
 - **WHEN** a thin supervisor handles a `new-alert` for a held Terraform drift plan or an `alert-recurring-noise` wake
 - **THEN** it delegates read-only diagnosis before mutating beads, never runs local `bd`/`gh`/live mutations, and creates or updates a durable escalation record via `lotan supervisor escalation`
+
+#### Scenario: Non-urgent recurring noise is recorded durably via the daily ops digest when digest batching is enabled
+
+- **WHEN** `[supervisor.runtime.digest]` batching is enabled and a non-urgent `sev2`/`sev3` `alert-recurring-noise` wake arrives
+- **THEN** the supervisor runner batches the wake into `digest_queue` without opening an individual `needs_decision` escalation or waking the LLM immediately
+- **AND** when the digest flushes, it records a durable `daily-ops-digest` escalation summarizing the batched recurring-noise item
 
 ### Requirement: Server-enforced epic acceptance merge gate on pull-request merge and closeout
 

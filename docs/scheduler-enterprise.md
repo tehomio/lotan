@@ -1413,6 +1413,15 @@ command = "grafana-mcp"              # stdio: program; also args = [...], env = 
 env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }  # stdio: child variable = host variable name
 # type = "http" | "sse": url = "https://mcp.example.com/sse" (no user info),
 # headers_from = { Authorization = "HOST_MCP_AUTH" }  # header = host variable name
+
+[supervisor.runtime.digest]          # batch non-urgent sev2/sev3 maintenance alerts into a daily ops digest
+enabled = true                       # false restores individual escalations
+interval_minutes = 1440              # 1..10080 (default daily)
+flows = ["renovate", "devops"]       # flows eligible for digest batching
+kinds = ["renovate-*", "alert-recurring-noise", "terraform_drift", "terraform-drift",
+  "ci-latency-regression", "test-latency-regression", "flaky-test-waste",
+  "cache-hit-collapse", "factory-velocity-regression", "slo-budget-breach"]
+alert_patterns = ["HostRebootRequired", "terraform_drift", "terraform-drift", "renovate hold"]
 ```
 
 **Harnesses.** The default harness is `agy`: the runner starts `agy acp` and
@@ -1490,6 +1499,34 @@ entries with `args` and `env`, `http`/`sse` entries with `headers`), resolving
 `env_from` and `headers_from` from the supervisor's environment at each harness
 start; an unset host variable is left out, and every resolved value is
 redacted from the harness stderr the runner logs.
+
+**Daily ops digest batching.** `[supervisor.runtime.digest]` (enabled by default,
+daily 1440-minute cadence) routes matching non-urgent `sev2`/`sev3` maintenance
+escalations (such as `HostRebootRequired`, non-destructive `terraform_drift`,
+benign Renovate holds, and low-priority DevOps regressions) into
+`runtime-state.json` (`digest_queue`) instead of opening individual
+`needs_decision` escalations. Only wakes that would otherwise open operator
+`needs_decision` escalations are batched; actionable/autonomous wakes (such as
+alert diagnosis or bead filing) stay on their existing path, and
+`alert_patterns` (3–256 bytes each) apply only to the `alerts` flow. Once
+`interval_minutes` elapses from `max(last_digest_at, oldest queued item)`—or
+early when `digest_queue` reaches its 64-item cap, or once on startup/reconcile
+if digest batching is disabled with queued items remaining—the runner flushes
+the queue into a timestamped `daily-ops-digest` summary escalation (`sev2` or
+`sev3`, never `sev1`) and one framed LLM wake, and stamps `last_digest_at`. Any
+items evicted if a single burst exceeds the 64-item cap are counted in
+`digest_dropped`, logged, and surfaced in the digest summary. `sev1`
+escalations, active worker questions (`question` flow), owner-only decisions
+(`IsOwnerDecisionKind`), Renovate major merge approvals, guardrail hits
+(`never_unattended_hit`), and any wake whose summary, target, or facts
+(scanned to full `WakeException` depth, failing safe on deeper truncation,
+excluding echoed guardrail config lists such as `never_unattended`) indicate
+destructive changes/infra (`.tf`, `terraform/`, `destroy`/`replace`/`delete`
+tokens or positive numeric counts), secrets, or production (environment/stage
+fields or standalone `prod`/`production` words in summary/title) always
+escalate immediately and are never batched. Wakes on a subject already covered
+by an open escalation are skipped, and worsening a queued item to `sev1` or
+clearing its cause removes it from `digest_queue`.
 
 Validation refuses, naming the dotted key, any value out of these bounds and any
 unknown key under `[supervisor.runtime]`. The runtime state file is

@@ -136,8 +136,12 @@ func (r *Runner) onFlowResult(res flowResult) {
 		r.cfg.Logf("flow %s (%s): %s", res.name, res.trigger, errText)
 	}
 	now := r.clock.Now()
+	policy := r.digestPolicy()
 	var pruned, cleared []EscalationRecord
+	var clearedDigest []DigestEntry
 	seeded := make([]seedResult, len(res.wakes))
+	batched := make([]bool, len(res.wakes))
+	digestResults := make([]digestEnqueueResult, len(res.wakes))
 	state := r.update(func(s *RuntimeState) {
 		if s.Flows == nil {
 			s.Flows = map[string]FlowStatus{}
@@ -147,16 +151,28 @@ func (r *Runner) onFlowResult(res flowResult) {
 		fs.Runs++
 		fs.Wakes += len(res.wakes)
 		s.Flows[res.name] = fs
+		clearedDigest = clearDigestCauses(s, res.name, res.report.Cleared)
 		cleared = clearCauses(s, res.name, res.report.Cleared, now)
 		if res.err == nil {
 			pruned = pruneEscalations(s, res.name, res.report, now)
 		}
 		for i, e := range res.wakes {
+			if e.Flow == "" {
+				e.Flow = res.name
+			}
+			if policy.ShouldBatch(e) {
+				batched[i] = true
+				digestResults[i] = enqueueDigestEntry(s, e, now)
+				continue
+			}
 			if seedsEscalation(e) {
 				seeded[i] = seedEscalation(s, e, r.flowTracks(res.name, e.Kind), now, time.Time{})
 			}
 		}
 	})
+	for _, d := range clearedDigest {
+		r.cfg.Logf("flow %s: digest item %s (%s) removed: cause cleared", res.name, d.ID, d.Kind)
+	}
 	for _, c := range cleared {
 		r.cfg.Logf("flow %s: escalation %s closed: %s", res.name, c.ID, c.CloseReason)
 	}
@@ -164,6 +180,17 @@ func (r *Runner) onFlowResult(res flowResult) {
 		r.cfg.Logf("flow %s: escalation %s closed: condition no longer holds", res.name, c.ID)
 	}
 	for i, e := range res.wakes {
+		if batched[i] {
+			if digestResults[i].Quiet {
+				r.cfg.Logf("flow %s: %s on an answered subject (escalation %s) did not get worse; kept quiet", res.name, e.Kind, digestResults[i].ID)
+			} else {
+				r.cfg.Logf("flow %s: %s routed to daily ops digest (%d queued)", res.name, e.Kind, digestResults[i].Count)
+			}
+			if digestResults[i].Dropped > 0 {
+				r.cfg.Logf("digest: queue cap (%d) exceeded; dropped %d oldest item(s)", maxDigestEntries, digestResults[i].Dropped)
+			}
+			continue
+		}
 		if seeded[i].Quiet {
 			r.cfg.Logf("flow %s: %s on an answered subject (escalation %s) did not get worse; kept quiet", res.name, e.Kind, seeded[i].ID)
 			continue
@@ -197,6 +224,9 @@ func (r *Runner) onFlowResult(res flowResult) {
 		w := Wake{Source: "operator", Summary: fmt.Sprintf("explicit run of flow %s failed: %s", res.name, errText)}
 		r.enqueueWake(w)
 		r.notify(w)
+	}
+	if len(state.DigestQueue) >= maxDigestEntries {
+		r.reconcileDigest()
 	}
 	if res.name == supervisorflows.DeployFlowName {
 		r.rerunDeploy(res.wakes)
