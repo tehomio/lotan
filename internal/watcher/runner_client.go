@@ -587,6 +587,11 @@ func (r *RunnerClient) execProbe(ctx context.Context, job *hubpb.WatchJob, spec 
 			res.EvidenceJson = string(b)
 		}
 	}
+	if res.Status != string(StatusOK) {
+		if sev := ClassifySeverity(Severity(res.Severity), []string{job.GetTargetName(), out.Summary, out.FingerprintHint}, out.Evidence, res.EvidenceJson); sev != "" {
+			res.Severity = string(sev)
+		}
+	}
 
 	if spec.Silence != nil && res.Status != string(StatusOK) {
 		if sil, sErr := r.checkJobSilence(ctx, spec.Silence); sErr == nil && sil.Silenced {

@@ -37,6 +37,22 @@ func TestClassify(t *testing.T) {
 		{"owner decision stays sev2", UnblockFlowName, WakeParkedNeedsHuman, WakeEscalate, nil, Sev2, nil},
 		{"warning alert", AlertsFlowName, AlertsWakeNewAlert, WakeActionable,
 			map[string]any{FactAlertSeverity: "warning", FactAlertState: "firing"}, Sev2, nil},
+		{"ProxmoxSmart* warning alert", AlertsFlowName, AlertsWakeNewAlert, WakeActionable,
+			map[string]any{"title": "ProxmoxSmartWarning", FactAlertSeverity: "warning", FactAlertState: "firing"}, Sev1, []string{AtRiskData, AtRiskRedundancy}},
+		{"TruenasPoolUnhealthy warning alert", AlertsFlowName, AlertsWakeNewAlert, WakeActionable,
+			map[string]any{"title": "TruenasPoolUnhealthy", FactAlertSeverity: "warning", FactAlertState: "firing"}, Sev1, []string{AtRiskData, AtRiskRedundancy}},
+		{"TruenasScrubErrors warning alert", AlertsFlowName, AlertsWakeNewAlert, WakeActionable,
+			map[string]any{"title": "TruenasScrubErrors", FactAlertSeverity: "warning", FactAlertState: "firing"}, Sev1, []string{AtRiskData, AtRiskRedundancy}},
+		{"TruenasCriticalAlerts warning alert", AlertsFlowName, AlertsWakeNewAlert, WakeActionable,
+			map[string]any{"title": "TruenasCriticalAlerts", FactAlertSeverity: "warning", FactAlertState: "firing"}, Sev1, []string{AtRiskData, AtRiskRedundancy}},
+		{"PbsBackupStale warning alert", AlertsFlowName, AlertsWakeNewAlert, WakeActionable,
+			map[string]any{"title": "PbsBackupStale", FactAlertSeverity: "warning", FactAlertState: "firing"}, Sev1, []string{AtRiskData, AtRiskRedundancy}},
+		{"PbsVerifyFailed warning alert", AlertsFlowName, AlertsWakeNewAlert, WakeActionable,
+			map[string]any{"title": "PbsVerifyFailed", FactAlertSeverity: "warning", FactAlertState: "firing"}, Sev1, []string{AtRiskData, AtRiskRedundancy}},
+		{"at_risk containing redundancy/data", AlertsFlowName, AlertsWakeNewAlert, WakeActionable,
+			map[string]any{FactAtRisk: "redundancy/data", FactAlertSeverity: "warning", FactAlertState: "firing"}, Sev1, []string{"redundancy/data"}},
+		{"capacity warning stays sev2", AlertsFlowName, AlertsWakeNewAlert, WakeActionable,
+			map[string]any{"title": "PBS datastore usage above 90%", FactAlertSeverity: "warning", FactAlertState: "firing"}, Sev2, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sev, risk, _ := Classify(tc.flow, tc.kind, tc.wake, tc.facts)

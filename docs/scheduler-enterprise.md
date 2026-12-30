@@ -1057,11 +1057,13 @@ Every alert wake carries `facts.cause` (`alert:<source>|<key>`), `alert_severity
 `data`, which makes it a sev1 whatever its severity word (`warning`, none or an unknown one),
 judged on the alert's own title and body, never its channel's name: a
 paging alert naming a pool or disk fault, or any alert naming storage or a backup together with
-something wrong with it (errors, failed, degraded, faulted, stale, missing, ...), such as
-`ProxmoxSmartSectorErrors`, `ProxmoxSmartMediaErrors`, `ProxmoxSmartSelfTestFailed`,
-`TruenasScrubErrors`, `PbsBackupStale` or `PbsVerifyFailed` (an alert name, camel case with
-all-caps runs such as `ProxmoxSMARTSelfTestFailed` or snake case such as `pbs_backup_stale`, is
-split into words first). A named fault wins over capacity words in the same alert (`datastore 81%
+something wrong with it (errors, failed, degraded, faulted, stale, missing, ...), or any
+named SMART/ZFS/PBS fault family (`ProxmoxSmart*`, `TruenasPoolUnhealthy`,
+`TruenasScrubErrors`, `TruenasCriticalAlerts`, `PbsBackupStale`, `PbsVerifyFailed`; camel
+case with all-caps runs such as `ProxmoxSMARTSelfTestFailed` or snake case such as
+`pbs_backup_stale` is split into words first). Watcher probes (`internal/watcher`) apply the
+same deterministic sev1 promotion for failing storage/backup faults and evidence carrying
+`at_risk` redundancy or data. A named fault wins over capacity words in the same alert (`datastore 81%
 full`); a capacity warning (space, usage, quota, a percentage) with no named fault is none. Its actionable `new-alert`
 wake still opens a card, as every sev1 wake does. With the defects flow hosted, a webhook alert goes
 to `DefectsFlow` instead of `AlertsFlow`; one that is a sev1 still wakes the supervisor with a sev1
@@ -1995,8 +1997,10 @@ supervisor is needed:
 - `resolve [--reason TEXT] [--cause-gone] ESCALATION_ID` closes an open
   record into `recently_closed`; `--cause-gone` also forgets its subject's
   answer, so a recurrence is a new episode.
-- `park [--reason TEXT] [--resume-condition TEXT] [--json] ESCALATION_ID` parks an
-  open record without resolving it.
+- `park [--reason TEXT] [--resume-condition TEXT] [--expires-at RFC3339] [--operator-ack TEXT] [--json] ESCALATION_ID` parks an
+  open record without resolving it. Silently parking a `sev1` escalation is
+  refused unless either a future `--expires-at` timestamp (which auto-reopens
+  the escalation when it elapses) or `--operator-ack` is supplied.
 - `unpark [--json] ESCALATION_ID` returns a parked record to `needs_decision`.
 
 Every text field the store writes (record, update, park) is passed through

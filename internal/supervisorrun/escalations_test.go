@@ -300,6 +300,80 @@ func TestEscalationParkUnparkAndPreservation(t *testing.T) {
 	}
 }
 
+func TestParkRefusesSilentlyParkingSev1WithoutExpiryOrOperatorAck(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock()
+	es := NewEscalationStore(NewStore(testHome(t)), clock)
+
+	rec, _, err := es.Record(ctx, EscalationFields{
+		Flow:          supervisorflows.AlertsFlowName,
+		Kind:          supervisorflows.AlertsWakeNewAlert,
+		Repo:          "tehomio/infra",
+		Target:        "ProxmoxSmartWarning",
+		Summary:       "ProxmoxSmartWarning on pve01",
+		AtRisk:        []string{supervisorflows.AtRiskRedundancy, supervisorflows.AtRiskData},
+		AlertSeverity: "warning",
+		AlertState:    "firing",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Severity != supervisorflows.Sev1 {
+		t.Fatalf("severity = %q, want sev1", rec.Severity)
+	}
+
+	// Silent park (no expiry, no operator ack) is refused and leaves the sev1 open.
+	if _, err := es.Park(ctx, rec.ID, "waiting on parts", "disk replaced"); !errors.Is(err, ErrEscalationRefused) {
+		t.Fatalf("Park(sev1) err = %v, want ErrEscalationRefused", err)
+	}
+	st, err := es.Store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active := st.ActiveEscalations(); len(active) != 1 || !active[0].NeedsDecision() || active[0].IsParked() {
+		t.Fatalf("sev1 state after refused park = %+v, want untouched needs_decision", active)
+	}
+
+	// Non-future expiry is rejected with ErrInvalidEscalation.
+	if _, err := es.ParkWithOptions(ctx, rec.ID, "waiting", "", ParkOptions{ExpiresAt: clock.Now()}); !errors.Is(err, ErrInvalidEscalation) {
+		t.Fatalf("ParkWithOptions(past expiry) err = %v, want ErrInvalidEscalation", err)
+	}
+
+	// Explicit future expiry allows parking and reopens once expired.
+	exp := clock.Now().Add(2 * time.Hour)
+	parked, err := es.ParkWithOptions(ctx, rec.ID, "replacement disk arriving", "disk replaced", ParkOptions{ExpiresAt: exp})
+	if err != nil {
+		t.Fatalf("ParkWithOptions(expiry) err = %v", err)
+	}
+	if !parked.IsParked() || !parked.ParkedUntil.Equal(exp.UTC()) {
+		t.Fatalf("parked with expiry = %+v, want ParkedUntil=%v", parked, exp.UTC())
+	}
+	clock.Advance(2 * time.Hour)
+	reopened, err := es.ReopenExpiredParks(ctx)
+	if err != nil {
+		t.Fatalf("ReopenExpiredParks: %v", err)
+	}
+	if len(reopened) != 1 || !reopened[0].NeedsDecision() || reopened[0].WhatChanged != "park expired" || !reopened[0].ParkedUntil.IsZero() {
+		t.Fatalf("reopened = %+v, want reopened needs_decision with cleared expiry", reopened)
+	}
+
+	// Explicit operator ack also allows parking a sev1, and Unpark clears it.
+	parkedAck, err := es.ParkWithOptions(ctx, rec.ID, "acknowledged by on-call", "disk replaced", ParkOptions{OperatorAck: "oidc:aaron"})
+	if err != nil {
+		t.Fatalf("ParkWithOptions(operator ack) err = %v", err)
+	}
+	if !parkedAck.IsParked() || parkedAck.ParkedAckBy != "oidc:aaron" {
+		t.Fatalf("parked with ack = %+v, want ParkedAckBy=oidc:aaron", parkedAck)
+	}
+	unparked, err := es.Unpark(ctx, rec.ID)
+	if err != nil {
+		t.Fatalf("Unpark: %v", err)
+	}
+	if !unparked.NeedsDecision() || unparked.ParkedAckBy != "" || !unparked.ParkedUntil.IsZero() {
+		t.Fatalf("unparked = %+v, want cleared park metadata", unparked)
+	}
+}
+
 func TestEscalationCapEvictsOldestParkedBeforeActive(t *testing.T) {
 	ctx := context.Background()
 	clock := newFakeClock()

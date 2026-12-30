@@ -268,6 +268,12 @@ type EscalationRecord struct {
 	ParkedReason    string    `json:"parked_reason,omitempty"`
 	ResumeCondition string    `json:"resume_condition,omitempty"`
 	ParkedAt        time.Time `json:"parked_at,omitempty"`
+	// ParkedUntil is an optional explicit expiry for a parked escalation
+	// (required, or ParkedAckBy, when parking a sev1 escalation).
+	ParkedUntil time.Time `json:"parked_until,omitempty"`
+	// ParkedAckBy records the operator acknowledgement authorizing parking a
+	// sev1 escalation.
+	ParkedAckBy string `json:"parked_ack_by,omitempty"`
 	// TriageDeliveredAt is when the triage wake reached the LLM; zero while
 	// it is queued. TriageDeadlineAt is when a triaging record fails open to
 	// needs_decision: the queue-starvation backstop until delivery, then the

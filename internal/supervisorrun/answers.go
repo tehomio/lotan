@@ -230,6 +230,7 @@ func reopenIfWorse(s *RuntimeState, r *EscalationRecord, before supervisorflows.
 func reopenParked(r *EscalationRecord, what string) {
 	r.Disposition, r.WhatChanged = EscalationDispositionNeedsDecision, what
 	r.ParkedReason, r.ResumeCondition, r.ParkedAt = "", "", time.Time{}
+	r.ParkedUntil, r.ParkedAckBy = time.Time{}, ""
 }
 
 // answeredSnapshot is the state the operator answered answered record r in:

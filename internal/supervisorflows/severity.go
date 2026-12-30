@@ -2,6 +2,7 @@ package supervisorflows
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -100,6 +101,61 @@ var sev1AlertSeverities = []string{"critical", "emergency", "alert", "fatal", "d
 // resolvedAlertStates are the alert states that mean the alert is over.
 var resolvedAlertStates = []string{"resolved", "ok", "inactive"}
 
+// storageFaultRE and storageCapacityRE tell a pool or disk integrity fault
+// from a capacity warning, which risks neither redundancy nor data. Named
+// storage/backup alert families (ProxmoxSmart*, TruenasPoolUnhealthy,
+// TruenasScrubErrors, TruenasCriticalAlerts, PbsBackupStale, PbsVerifyFailed)
+// and any alert naming storage or backups (storageThingRE) together with a
+// fault (storageWrongRE) are always sev1 regardless of severity word or
+// accompanying capacity text. Else a paging alert is a fault on any
+// storageFaultRE word unless it speaks of capacity. Alert names such as
+// ProxmoxSMARTSelfTestFailed or pbs_backup_stale are split into words first.
+var (
+	namedStorageAlertRE = regexp.MustCompile(`(?i)\b(proxmox\s+smart|truenas\s+(?:pool\s+unhealthy|scrub\s+errors?|critical\s+alerts?)|pbs\s+(?:backup\s+stale|verify\s+failed))\b`)
+	storageFaultRE      = regexp.MustCompile(`(?i)\b(pools?|zpool|vdevs?|disks?|drives?|scsi\d*|sata|nvme|smart|raid\w*|degraded|resilver\w*|faulted|unavail\w*|checksum)\b`)
+	storageThingRE      = regexp.MustCompile(`(?i)\b(pools?|zpool|vdevs?|disks?|drives?|scsi\d*|sata|nvme|smart|raid\w*|sectors?|scrub\w*|resilver\w*|backups?|pbs)\b`)
+	storageWrongRE      = regexp.MustCompile(`(?i)\b(errors?|fail\w*|degraded|faulted|unavail\w*|offline|removed|checksum|corrupt\w*|reallocated|uncorrectable|stale|missing|overdue|unhealthy|too\s+old|(?:did\s+)?not\s+run|didn'?t\s+run|missed)\b`)
+	storageCapacityRE   = regexp.MustCompile(`(?i)\b(space|usage|capacity|inodes?|quota)\b|\d\s*%`)
+	camelBoundaryRE     = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+	acronymBoundaryRE   = regexp.MustCompile(`([A-Z])([A-Z][a-z])`)
+)
+
+// IsStorageBackupFault reports whether texts describe a SMART/disk/ZFS/PBS
+// storage or backup fault that puts redundancy or data at risk (sev1)
+// regardless of the alert's label severity word. When pages is true (a
+// paging severity word), any non-capacity storage fault word also matches.
+func IsStorageBackupFault(pages bool, texts ...string) bool {
+	text := strings.ReplaceAll(strings.Join(texts, "\n"), "_", " ")
+	text = acronymBoundaryRE.ReplaceAllString(camelBoundaryRE.ReplaceAllString(text, "$1 $2"), "$1 $2")
+	if namedStorageAlertRE.MatchString(text) {
+		return true
+	}
+	if storageThingRE.MatchString(text) && storageWrongRE.MatchString(text) {
+		return true
+	}
+	return pages && !storageCapacityRE.MatchString(text) && storageFaultRE.MatchString(text)
+}
+
+func hasRedundancyOrData(atRisk []string) bool {
+	return slices.ContainsFunc(atRisk, func(s string) bool {
+		return strings.Contains(s, AtRiskRedundancy) || strings.Contains(s, AtRiskData)
+	})
+}
+
+func isStorageBackupFaultFacts(facts map[string]any, pages bool) bool {
+	if len(facts) == 0 {
+		return false
+	}
+	return IsStorageBackupFault(pages,
+		factString(facts, "alertname"),
+		factString(facts, "alert_name"),
+		factString(facts, "title"),
+		factString(facts, "body"),
+		factString(facts, FactAlertKey),
+		factString(facts, FactCause),
+	)
+}
+
 // Classify derives an escalation's severity from its facts, not from the flow
 // alone, and returns what is at risk and the impact sentence (FactImpact).
 // Rules, first match wins:
@@ -127,9 +183,12 @@ func Classify(flow, kind string, wake WakeSeverity, facts map[string]any) (sev S
 	switch {
 	case slices.Contains(resolvedAlertStates, state):
 		return Sev3, atRisk, impact
-	case hasAny(atRisk, sev1Classes):
+	case hasAny(atRisk, sev1Classes) || hasRedundancyOrData(atRisk):
 		return Sev1, atRisk, impact
 	case slices.Contains(atRisk, AtRiskRelease) && blocking:
+		return Sev1, atRisk, impact
+	case !strings.HasPrefix(kind, "renovate-") && kind != WakeApprovalDecided && isStorageBackupFaultFacts(facts, slices.Contains(sev1AlertSeverities, alertSev)):
+		atRisk = factStrings(append(slices.Clone(atRisk), AtRiskData, AtRiskRedundancy))
 		return Sev1, atRisk, impact
 	case slices.Contains(sev1AlertSeverities, alertSev):
 		if len(atRisk) == 0 {

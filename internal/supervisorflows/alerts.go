@@ -14,7 +14,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -1325,32 +1324,8 @@ func alertPages(severity string) bool {
 	return slices.Contains(sev1AlertSeverities, normWord(severity))
 }
 
-// storageFaultRE and storageCapacityRE tell a pool or disk integrity fault
-// from a capacity warning, which risks neither redundancy nor data. Any alert
-// whatever its severity word is a fault when it names storage or backups
-// (storageThingRE) and something wrong with them (storageWrongRE): a failing
-// disk, an unhealthy pool, scrub errors, a stale, too old, missed or failed
-// backup or verification, or one that did not run. A named fault
-// wins over capacity words ("datastore 81% full"). Else a paging alert is a
-// fault on any storageFaultRE word unless it speaks of capacity. Alert names
-// such as ProxmoxSMARTSelfTestFailed or pbs_backup_stale are split into words
-// first.
-var (
-	storageFaultRE    = regexp.MustCompile(`(?i)\b(pools?|zpool|vdevs?|disks?|drives?|scsi\d*|sata|nvme|smart|raid\w*|degraded|resilver\w*|faulted|unavail\w*|checksum)\b`)
-	storageThingRE    = regexp.MustCompile(`(?i)\b(pools?|zpool|vdevs?|disks?|drives?|scsi\d*|sata|nvme|smart|raid\w*|sectors?|scrub\w*|resilver\w*|backups?|pbs)\b`)
-	storageWrongRE    = regexp.MustCompile(`(?i)\b(errors?|fail\w*|degraded|faulted|unavail\w*|offline|removed|checksum|corrupt\w*|reallocated|uncorrectable|stale|missing|overdue|unhealthy|too\s+old|(?:did\s+)?not\s+run|didn'?t\s+run|missed)\b`)
-	storageCapacityRE = regexp.MustCompile(`(?i)\b(space|usage|capacity|inodes?|quota)\b|\d\s*%`)
-	camelBoundaryRE   = regexp.MustCompile(`([a-z0-9])([A-Z])`)
-	acronymBoundaryRE = regexp.MustCompile(`([A-Z])([A-Z][a-z])`)
-)
-
 func storageFault(pages bool, texts ...string) bool {
-	text := strings.ReplaceAll(strings.Join(texts, "\n"), "_", " ")
-	text = acronymBoundaryRE.ReplaceAllString(camelBoundaryRE.ReplaceAllString(text, "$1 $2"), "$1 $2")
-	if storageThingRE.MatchString(text) && storageWrongRE.MatchString(text) {
-		return true
-	}
-	return pages && !storageCapacityRE.MatchString(text) && storageFaultRE.MatchString(text)
+	return IsStorageBackupFault(pages, texts...)
 }
 
 func (r *alertsRun) channelName(m AlertsFeedMessage) string {
