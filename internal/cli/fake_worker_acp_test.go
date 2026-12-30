@@ -25,6 +25,12 @@ const (
 //     on session/prompt, waits for FAKE_WORKER_ACP_GATE, then ends the turn.
 //   - "complete": completes handshake and immediately ends the turn on
 //     session/prompt.
+//   - "handshake-exit": exits during initialize without answering, producing a
+//     real handshake-time agyacp.ErrNotRunning.
+//   - "handshake-auth-fail": writes a 401 Unauthorized error to stderr and
+//     exits during initialize.
+//   - "post-progress-exit": completes handshake, emits a text delta during
+//     session/prompt (advancing event_seq > 0), then exits 1.
 //
 // When FAKE_WORKER_ACP_SESSION_NEW_OUT is set, the raw JSON params of
 // session/new are written to that file before replying.
@@ -53,6 +59,13 @@ func runAsFakeWorkerACPChild() (int, bool) {
 			if json.Unmarshal(line, &msg) == nil {
 				switch msg.Method {
 				case "initialize":
+					switch mode {
+					case "handshake-exit":
+						return 0, true
+					case "handshake-auth-fail":
+						_, _ = fmt.Fprintln(os.Stderr, "HTTP 401 Unauthorized: invalid_api_key")
+						return 1, true
+					}
 					emit(map[string]any{"id": msg.ID, "result": map[string]any{
 						"protocolVersion":   1,
 						"agentCapabilities": map[string]any{},
@@ -75,6 +88,21 @@ func runAsFakeWorkerACPChild() (int, bool) {
 						return 127, true
 					case "complete":
 						emit(map[string]any{"id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
+					case "post-progress-exit":
+						emit(map[string]any{
+							"method": "session/update",
+							"params": map[string]any{
+								"sessionId": "sess-1",
+								"update": map[string]any{
+									"sessionUpdate": "agent_message_chunk",
+									"content": map[string]any{
+										"type": "text",
+										"text": "partial progress",
+									},
+								},
+							},
+						})
+						return 1, true
 					case "gate":
 						if ready := os.Getenv(fakeWorkerACPReadyEnv); ready != "" {
 							if f, oerr := os.OpenFile(ready, os.O_WRONLY, 0); oerr == nil {

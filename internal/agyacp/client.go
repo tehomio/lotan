@@ -244,6 +244,11 @@ func (c *Client) Start(ctx context.Context) error {
 		c.write.Unlock()
 		c.killProc(p)
 		<-p.exited
+		if errors.Is(err, ErrNotRunning) && !strings.Contains(err.Error(), "; stderr: ") {
+			if tail := p.stderr.Tail(defaultExitStderrTailBytes); tail != "" {
+				err = fmt.Errorf("%w; stderr: %s", err, tail)
+			}
+		}
 		return fmt.Errorf("agy acp handshake: %w", err)
 	}
 	return nil
