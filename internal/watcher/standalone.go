@@ -634,7 +634,8 @@ func (e *StandaloneEngine) evaluateRemediation(
 		return act.ActionID, act.Status, true
 	}
 
-	// Unattended opt-in (require_approval = false).
+	// Unattended opt-in (require_approval = false): persist as approved so
+	// executeRemediationAction enforces the single approved->dispatched CAS.
 	act := hubstore.IncidentAction{
 		ActionID:   newWatcherID("act"),
 		IncidentID: inc.IncidentID,
@@ -643,14 +644,16 @@ func (e *StandaloneEngine) evaluateRemediation(
 		Plugin:     pluginName,
 		TargetRef:  targetRef,
 		Tier:       1,
-		Status:     "dispatched",
+		Status:     "approved",
 		Actor:      "watcher-standalone",
 		ParamsJSON: string(paramsBytes),
 		ResultJSON: "{}",
 		StartedAt:  now,
 	}
-	_ = e.store.UpsertIncidentAction(ctx, act)
-	e.executeRemediationAction(ctx, &act, &inc, rem, validatedParams, now)
+	if err := e.store.UpsertIncidentAction(ctx, act); err != nil {
+		return "", "", false
+	}
+	_, _ = e.executeRemediationAction(ctx, &act, &inc, rem, validatedParams, now)
 	return act.ActionID, act.Status, false
 }
 
@@ -673,7 +676,7 @@ func (e *StandaloneEngine) runApprovedActions(ctx context.Context, now time.Time
 		}
 		var params map[string]any
 		_ = json.Unmarshal([]byte(act.ParamsJSON), &params)
-		e.executeRemediationAction(ctx, &act, &inc, rem, params, now)
+		_, _ = e.executeRemediationAction(ctx, &act, &inc, rem, params, now)
 	}
 }
 
@@ -684,7 +687,18 @@ func (e *StandaloneEngine) executeRemediationAction(
 	rem StandaloneRemediationConfig,
 	params map[string]any,
 	now time.Time,
-) {
+) (bool, error) {
+	dispatched := *act
+	dispatched.Status = "dispatched"
+	claimed, err := e.store.TransitionIncidentAction(ctx, "approved", dispatched)
+	if err != nil {
+		return false, err
+	}
+	if !claimed {
+		return false, nil
+	}
+	*act = dispatched
+
 	pluginName, _, secretRef := e.resolvePlugin(rem.Plugin, rem.Provider)
 	p, ok := e.reg.Remediation(pluginName)
 	if !ok {
@@ -692,7 +706,7 @@ func (e *StandaloneEngine) executeRemediationAction(
 		act.ErrorMessage = fmt.Sprintf("remediation plugin %q not registered", pluginName)
 		act.CompletedAt = &now
 		_ = e.store.UpsertIncidentAction(ctx, *act)
-		return
+		return true, nil
 	}
 	validated, vErr := rem.AllowedParams.Validate(params)
 	if vErr != nil {
@@ -700,7 +714,7 @@ func (e *StandaloneEngine) executeRemediationAction(
 		act.ErrorMessage = vErr.Error()
 		act.CompletedAt = &now
 		_ = e.store.UpsertIncidentAction(ctx, *act)
-		return
+		return true, nil
 	}
 	fixed := cloneMap(rem.FixedParams)
 	if secretRef != "" {
@@ -741,7 +755,7 @@ func (e *StandaloneEngine) executeRemediationAction(
 		act.CompletedAt = &now
 		_ = e.store.UpsertIncidentAction(ctx, *act)
 		e.onRemediationFailed(ctx, inc, act, now)
-		return
+		return true, nil
 	}
 
 	execRes, execErr := p.Execute(rctx, req)
@@ -756,7 +770,7 @@ func (e *StandaloneEngine) executeRemediationAction(
 		act.CompletedAt = &now
 		_ = e.store.UpsertIncidentAction(ctx, *act)
 		e.onRemediationFailed(ctx, inc, act, now)
-		return
+		return true, nil
 	}
 
 	post, postErr := p.PostVerify(rctx, req)
@@ -781,7 +795,7 @@ func (e *StandaloneEngine) executeRemediationAction(
 			*inc = resInc
 		}
 		e.notify(ctx, inc.HubRepoID, "incident_resolved", Severity(inc.Severity), *inc, "", now)
-		return
+		return true, nil
 	}
 
 	act.Status = "failed"
@@ -792,6 +806,7 @@ func (e *StandaloneEngine) executeRemediationAction(
 	}
 	_ = e.store.UpsertIncidentAction(ctx, *act)
 	e.onRemediationFailed(ctx, inc, act, now)
+	return true, nil
 }
 
 func (e *StandaloneEngine) onRemediationFailed(ctx context.Context, inc *hubstore.Incident, act *hubstore.IncidentAction, now time.Time) {
@@ -858,8 +873,12 @@ func DecideLocalAction(
 		act.Actor = actor
 		act.ErrorMessage = note
 		act.CompletedAt = &now
-		if err := store.UpsertIncidentAction(ctx, act); err != nil {
+		claimed, err := store.TransitionIncidentAction(ctx, "pending_approval", act)
+		if err != nil {
 			return LocalDecisionResult{}, err
+		}
+		if !claimed {
+			return LocalDecisionResult{}, fmt.Errorf("watcher: action %q is no longer pending_approval", act.ActionID)
 		}
 		inc.Status = "escalated"
 		inc.ApprovalID = ""
@@ -892,8 +911,12 @@ func DecideLocalAction(
 
 	act.Status = "approved"
 	act.Actor = actor
-	if err := store.UpsertIncidentAction(ctx, act); err != nil {
+	claimed, err := store.TransitionIncidentAction(ctx, "pending_approval", act)
+	if err != nil {
 		return LocalDecisionResult{}, err
+	}
+	if !claimed {
+		return LocalDecisionResult{}, fmt.Errorf("watcher: action %q is no longer pending_approval", act.ActionID)
 	}
 	inc.Status = "remediating"
 	inc.UpdatedAt = now
@@ -916,8 +939,11 @@ func DecideLocalAction(
 		if rem, ok := engine.cfg.Remediations[act.Playbook]; ok && rem.Enabled {
 			var params map[string]any
 			_ = json.Unmarshal([]byte(act.ParamsJSON), &params)
-			engine.executeRemediationAction(ctx, &act, &inc, rem, params, now)
-			executed = true
+			claimedDispatch, execErr := engine.executeRemediationAction(ctx, &act, &inc, rem, params, now)
+			if execErr != nil {
+				return LocalDecisionResult{}, execErr
+			}
+			executed = claimedDispatch
 		}
 	}
 	return LocalDecisionResult{Action: act, Incident: inc, Executed: executed}, nil

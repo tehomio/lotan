@@ -1387,6 +1387,19 @@ func (c *WatcherCoordinator) dispatchRemediation(ctx context.Context, inc hubsto
 	if c.o.Dispatcher == nil {
 		return fmt.Errorf("watcher: no watch dispatcher is configured: %w", ErrNoWatchRunner)
 	}
+	if act.Status == actionApproved {
+		dispatched := act
+		dispatched.Status = actionDispatched
+		claimed, err := c.o.Store.TransitionIncidentAction(ctx, actionApproved, dispatched)
+		if err != nil {
+			c.o.Log.Warn("watcher: claiming approved remediation for dispatch failed", "action", act.ActionID, "err", err)
+			return nil
+		}
+		if !claimed {
+			return nil
+		}
+		act = dispatched
+	}
 	ref, err := c.o.Dispatcher.Dispatch(ctx, WatchRequest{
 		HubRepoID: inc.HubRepoID, RepoName: repo.RepoName, IncidentID: inc.IncidentID, Kind: watcher.JobKindRemediate,
 		Plugin: pb.Plugin, Target: act.TargetRef, Tags: tags, Timeout: cmp.Or(pb.Timeout, c.o.Settings.JobTimeout),
@@ -1526,15 +1539,21 @@ func (c *WatcherCoordinator) applyDecision(ctx context.Context, a hubstore.Appro
 		return
 	}
 	now := c.now()
-	c.event(ctx, inc, "approval_decided", "incident card "+a.Status+" by "+cmp.Or(a.DecidedBy, "unknown"),
-		map[string]any{"approval_id": a.ApprovalID, "status": a.Status, "decided_by": a.DecidedBy})
+	recordDecision := func() {
+		c.event(ctx, inc, "approval_decided", "incident card "+a.Status+" by "+cmp.Or(a.DecidedBy, "unknown"),
+			map[string]any{"approval_id": a.ApprovalID, "status": a.Status, "decided_by": a.DecidedBy})
+	}
 	pb, pbOK := c.o.Settings.Remediations[act.Playbook]
 	act.Actor = cmp.Or(a.DecidedBy, act.Actor)
 	if a.Status == hubstore.ApprovalApproved && !c.o.Settings.Enabled {
 		// The kill switch is off: an approval dispatches nothing.
 		why := "Tier 1 " + act.Playbook + " approved but the watcher is disabled"
 		act.Status, act.CompletedAt, act.ErrorMessage = actionFailed, &now, "watcher disabled"
-		_ = c.o.Store.UpsertIncidentAction(ctx, act)
+		claimed, err := c.o.Store.TransitionIncidentAction(ctx, actionPendingApproval, act)
+		if err != nil || !claimed {
+			return
+		}
+		recordDecision()
 		c.audit(ctx, inc.HubRepoID, act.Actor, inc.IncidentID+":"+act.Playbook, hubstore.AuditDenied, why)
 		c.escalate(ctx, inc, why)
 		return
@@ -1544,25 +1563,41 @@ func (c *WatcherCoordinator) applyDecision(ctx context.Context, a hubstore.Appro
 		// closed, no job.
 		why := "Tier 1 " + act.Playbook + " approved but the playbook is no longer configured or enabled"
 		act.Status, act.CompletedAt, act.ErrorMessage = actionFailed, &now, "playbook missing or disabled"
-		_ = c.o.Store.UpsertIncidentAction(ctx, act)
+		claimed, err := c.o.Store.TransitionIncidentAction(ctx, actionPendingApproval, act)
+		if err != nil || !claimed {
+			return
+		}
+		recordDecision()
 		c.audit(ctx, inc.HubRepoID, act.Actor, inc.IncidentID+":"+act.Playbook, hubstore.AuditDenied, why)
 		c.escalate(ctx, inc, why)
 		return
 	}
 	if a.Status != hubstore.ApprovalApproved {
 		act.Status, act.CompletedAt, act.ErrorMessage = actionRejected, &now, watcher.ScrubSummary(cmp.Or(a.DecisionNote, "rejected"))
-		_ = c.o.Store.UpsertIncidentAction(ctx, act)
+		claimed, err := c.o.Store.TransitionIncidentAction(ctx, actionPendingApproval, act)
+		if err != nil || !claimed {
+			return
+		}
+		recordDecision()
 		c.escalate(ctx, inc, "Tier 1 "+act.Playbook+" card "+cmp.Or(a.Status, "rejected")+" by "+cmp.Or(a.DecidedBy, "an operator"))
 		return
 	}
 	if inc.CircuitOpenUntil != nil && now.Before(*inc.CircuitOpenUntil) {
 		act.Status, act.CompletedAt, act.ErrorMessage = actionCircuitOpen, &now, "circuit open"
-		_ = c.o.Store.UpsertIncidentAction(ctx, act)
+		claimed, err := c.o.Store.TransitionIncidentAction(ctx, actionPendingApproval, act)
+		if err != nil || !claimed {
+			return
+		}
+		recordDecision()
 		c.escalate(ctx, inc, "Tier 1 "+act.Playbook+" approved while its circuit is open")
 		return
 	}
 	act.Status = actionApproved
-	_ = c.o.Store.UpsertIncidentAction(ctx, act)
+	claimed, err := c.o.Store.TransitionIncidentAction(ctx, actionPendingApproval, act)
+	if err != nil || !claimed {
+		return
+	}
+	recordDecision()
 	if err := c.dispatchRemediation(ctx, inc, c.repoOf(ctx, inc.HubRepoID), pb, act); err != nil {
 		// The decided card cannot be retried: record the failure, audit it
 		// and escalate so a human takes over.

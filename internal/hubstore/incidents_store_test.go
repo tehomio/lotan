@@ -340,11 +340,25 @@ func testIncidentActionQueries(t *testing.T, s Store) {
 		t.Fatalf("pending actions = %+v, %v", pending, err)
 	}
 	pend.Status, pend.Actor = "rejected", "admin"
-	if err := s.UpsertIncidentAction(ctx, pend); err != nil {
-		t.Fatal(err)
+	if ok, err := s.TransitionIncidentAction(ctx, "pending_approval", pend); err != nil || !ok {
+		t.Fatalf("TransitionIncidentAction(pending_approval->rejected) = (%v, %v), want (true, nil)", ok, err)
 	}
 	if got, _ = s.GetIncidentAction(ctx, "p1"); got.Status != "rejected" || got.Actor != "admin" {
 		t.Fatalf("after reject = %+v", got)
+	}
+	// Stale expected status must not overwrite the winner; missing action_id returns false.
+	stale := pend
+	stale.Status, stale.Actor = "approved", "late-caller"
+	if ok, err := s.TransitionIncidentAction(ctx, "pending_approval", stale); err != nil || ok {
+		t.Fatalf("stale TransitionIncidentAction = (%v, %v), want (false, nil)", ok, err)
+	}
+	if got, _ = s.GetIncidentAction(ctx, "p1"); got.Status != "rejected" || got.Actor != "admin" {
+		t.Fatalf("stale CAS mutated row: %+v", got)
+	}
+	missing := stale
+	missing.ActionID = "missing"
+	if ok, err := s.TransitionIncidentAction(ctx, "pending_approval", missing); err != nil || ok {
+		t.Fatalf("missing TransitionIncidentAction = (%v, %v), want (false, nil)", ok, err)
 	}
 	if _, err := s.GetIncidentAction(ctx, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetIncidentAction(missing) = %v", err)

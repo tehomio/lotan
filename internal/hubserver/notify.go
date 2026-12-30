@@ -436,6 +436,15 @@ func (n *NotifyStore) UpsertIncidentAction(ctx context.Context, a hubstore.Incid
 	return err
 }
 
+// TransitionIncidentAction implements hubstore.Store.
+func (n *NotifyStore) TransitionIncidentAction(ctx context.Context, expectedStatus string, a hubstore.IncidentAction) (bool, error) {
+	ok, err := n.Store.TransitionIncidentAction(ctx, expectedStatus, a)
+	if err == nil && ok {
+		n.notify(ChangeIncidents, cmpOr(a.HubRepoID, func() string { return n.incidentRepo(ctx, a.IncidentID) }))
+	}
+	return ok, err
+}
+
 // TripIncidentCircuit implements hubstore.Store.
 func (n *NotifyStore) TripIncidentCircuit(ctx context.Context, incidentID string, until time.Time, actor, summary string, now time.Time) error {
 	err := n.Store.TripIncidentCircuit(ctx, incidentID, until, actor, summary, now)
