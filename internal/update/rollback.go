@@ -30,6 +30,7 @@ type RollbackRequest struct {
 	SkipHold        bool           // skip writing hold.json on healthy rollback
 	SkipHealth      bool           // skip post-rollback ProbeHealth
 	SkipVerifyUser  bool           // skip user-scope verify during post-rollback ProbeHealth
+	SkipAssets      bool           // skip user-asset reconcile during rollback (test seam)
 	ServerHealthURL string         // optional server /healthz URL during post-rollback ProbeHealth
 	Now             func() time.Time
 }
@@ -211,48 +212,50 @@ func Rollback(ctx context.Context, req RollbackRequest) (res RollbackResult, ret
 		postErr    error
 		legacyUser bool
 	)
-	workDir, dirErr := os.MkdirTemp("", "lotan-rollback-assets-*")
-	if dirErr != nil {
-		postErr = fmt.Errorf("restore user assets: temp dir: %w", dirErr)
-	} else {
-		defer func() { _ = os.RemoveAll(workDir) }()
-		legacyUser = probeLegacyUserFlag(runner, exeDst, workDir)
-		// Clear generated user-scope agent adapters written by this release
-		// before the restored binary reconciles its own payload, so agents
-		// added after the restored release do not linger as unexpected files
-		// during post-rollback verify. Skip when a fake runner is injected so
-		// unit tests that do not isolate HOME never touch the host's files.
-		if runner == process.Default {
-			if userTarget, tErr := install.Resolve(true, ""); tErr == nil {
-				if cErr := install.ClearUserGeneratedAdapters(userTarget); cErr != nil {
-					postErr = fmt.Errorf("clear generated user adapters before restore: %w", cErr)
+	if !req.SkipAssets {
+		workDir, dirErr := os.MkdirTemp("", "lotan-rollback-assets-*")
+		if dirErr != nil {
+			postErr = fmt.Errorf("restore user assets: temp dir: %w", dirErr)
+		} else {
+			defer func() { _ = os.RemoveAll(workDir) }()
+			legacyUser = probeLegacyUserFlag(runner, exeDst, workDir)
+			// Clear generated user-scope agent adapters written by this release
+			// before the restored binary reconciles its own payload, so agents
+			// added after the restored release do not linger as unexpected files
+			// during post-rollback verify. Skip when a fake runner is injected so
+			// unit tests that do not isolate HOME never touch the host's files.
+			if runner == process.Default {
+				if userTarget, tErr := install.Resolve(true, ""); tErr == nil {
+					if cErr := install.ClearUserGeneratedAdapters(userTarget); cErr != nil {
+						postErr = fmt.Errorf("clear generated user adapters before restore: %w", cErr)
+					}
 				}
 			}
-		}
-		if postErr == nil {
-			reconcileArgv := rollbackAssetsArgv(exeDst, legacyUser)
-			out, runErr := runner.Run(reconcileArgv, process.Options{
-				Cwd:     workDir,
-				Env:     UserScopeEnv(),
-				Timeout: 2 * time.Minute,
-				NoCheck: true,
-			})
-			switch {
-			case runErr != nil:
-				postErr = fmt.Errorf("restore user assets (%s): %w", strings.Join(reconcileArgv, " "), runErr)
-			case out.ReturnCode != 0:
-				detail := strings.TrimSpace(out.Stderr)
-				if detail == "" {
-					detail = strings.TrimSpace(out.Stdout)
-				}
-				detail = redact.SecretsAndPII(term.ScrubTerminalText(detail))
-				postErr = fmt.Errorf("restore user assets exited %d: %s", out.ReturnCode, detail)
-			default:
-				reset, chkErr := checkRollbackReconcileOutput(out.Stdout)
-				if chkErr != nil {
-					postErr = chkErr
-				} else {
-					res.AssetsReset = reset
+			if postErr == nil {
+				reconcileArgv := rollbackAssetsArgv(exeDst, legacyUser)
+				out, runErr := runner.Run(reconcileArgv, process.Options{
+					Cwd:     workDir,
+					Env:     UserScopeEnv(),
+					Timeout: 2 * time.Minute,
+					NoCheck: true,
+				})
+				switch {
+				case runErr != nil:
+					postErr = fmt.Errorf("restore user assets (%s): %w", strings.Join(reconcileArgv, " "), runErr)
+				case out.ReturnCode != 0:
+					detail := strings.TrimSpace(out.Stderr)
+					if detail == "" {
+						detail = strings.TrimSpace(out.Stdout)
+					}
+					detail = redact.SecretsAndPII(term.ScrubTerminalText(detail))
+					postErr = fmt.Errorf("restore user assets exited %d: %s", out.ReturnCode, detail)
+				default:
+					reset, chkErr := checkRollbackReconcileOutput(out.Stdout)
+					if chkErr != nil {
+						postErr = chkErr
+					} else {
+						res.AssetsReset = reset
+					}
 				}
 			}
 		}
