@@ -275,10 +275,12 @@ func TestScoreSuiteFailsOnAFailingSkill(t *testing.T) {
 	}
 }
 
-// onePerToken prices acme/m at one dollar per input token.
+// onePerToken prices acme/m at one dollar per 10,000 input tokens so a
+// passing(10_000) trial costs $1 while staged-bytes price-floor estimates
+// stay well below small runtime caps.
 func onePerToken(t *testing.T) *pricing.PriceTable {
 	t.Helper()
-	table, err := pricing.ParsePrices([]byte("version = \"t\"\ncurrency = \"USD\"\n[[price]]\nprovider = \"acme\"\nmodel = \"acme/m\"\ninput = 1000000.0\noutput = 0.0\ncache_read = 0.0\ncache_write = 0.0\n"))
+	table, err := pricing.ParsePrices([]byte("version = \"t\"\ncurrency = \"USD\"\n[[price]]\nprovider = \"acme\"\nmodel = \"acme/m\"\ninput = 100.0\noutput = 0.0\ncache_read = 0.0\ncache_write = 0.0\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,13 +296,13 @@ func TestRunMaxCostUSDStopsUnstartedTrialsAndFailsClosed(t *testing.T) {
 		trials      int
 		reason      string
 	}{
-		{"price table", "acme/m", passing(1), 3, "reaching --max-cost-usd"},
+		{"price table", "acme/m", passing(10_000), 3, "reaching --max-cost-usd"},
 		{"pi-reported cost", "other/x", func(s TrialSpec) TrialOutput {
-			o := passing(1)(s)
+			o := passing(10_000)(s)
 			o.Usage.CostUSD = 1.25
 			return o
 		}, 2, "reaching --max-cost-usd"},
-		{"unpriced model", "other/x", passing(1), 1, `no price for model "other/x"`},
+		{"unpriced model", "other/x", passing(10_000), 1, `no price for model "other/x"`},
 		{"total tokens only", "acme/m", func(s TrialSpec) TrialOutput {
 			o := passing(0)(s)
 			o.Usage.TotalTokens = 5
@@ -325,7 +327,7 @@ func TestRunMaxCostUSDStopsUnstartedTrialsAndFailsClosed(t *testing.T) {
 
 	// The single-skill run enforces the same cap.
 	single := prepare(t, PrepareOptions{Skill: filepath.Join(root, ".lotan", "skills", "solo.md"), Repeats: 3})
-	r := &fakeRunner{out: passing(1)}
+	r := &fakeRunner{out: passing(10_000)}
 	sum, err := Run(context.Background(), single.Dir, RunOptions{ApproveModelRun: true, Runner: r, Model: "acme/m",
 		MaxCostUSD: 2, Prices: onePerToken(t)})
 	if err != nil || !sum.BudgetExceeded || sum.Trials != 2 || sum.CostUSD != 2 || !sum.Failed() {

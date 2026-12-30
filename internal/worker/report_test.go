@@ -2,7 +2,9 @@ package worker
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -519,4 +521,35 @@ func TestWaitForAnswer_AdminOnlySkipsNonAdminAnswers(t *testing.T) {
 	if err != nil || !found || answer != "no" {
 		t.Fatalf("WaitForAnswer = %q, %v, %v; want the admin answer \"no\"", answer, found, err)
 	}
+}
+
+func TestWaitForAnswerContext(t *testing.T) {
+	t.Run("cancelled context stops waiting immediately", func(t *testing.T) {
+		path := journalPath(t)
+		qid, err := AskAdminOnly(path, "tevel-a1", "Proceed?", "", []string{"approve", "decline"}, frozen)
+		if err != nil {
+			t.Fatalf("AskAdminOnly: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		ans, found, err := WaitForAnswerContext(ctx, path, qid, time.Hour)
+		if !errors.Is(err, context.Canceled) || found || ans != "" {
+			t.Fatalf("WaitForAnswerContext = (%q, %v, %v), want (\"\", false, context.Canceled)", ans, found, err)
+		}
+	})
+
+	t.Run("returns recorded answer without waiting", func(t *testing.T) {
+		path := journalPath(t)
+		qid, err := AskAdminOnly(path, "tevel-a1", "Proceed?", "", []string{"approve", "decline"}, frozen)
+		if err != nil {
+			t.Fatalf("AskAdminOnly: %v", err)
+		}
+		if err := Answer(path, "tevel-a1", qid, "approve", events.ActorHuman, frozen); err != nil {
+			t.Fatalf("Answer: %v", err)
+		}
+		ans, found, err := WaitForAnswerContext(context.Background(), path, qid, time.Hour)
+		if err != nil || !found || ans != "approve" {
+			t.Fatalf("WaitForAnswerContext = (%q, %v, %v), want (\"approve\", true, nil)", ans, found, err)
+		}
+	})
 }

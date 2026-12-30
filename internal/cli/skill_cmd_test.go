@@ -365,6 +365,10 @@ func TestSkillEvalCorpusMode(t *testing.T) {
 		"--pi", fakePiSpending(t, "DONE"), "--max-cost-usd", "1")
 	if doc := decode(t, out); code != exitLintFindings || doc["schema"] != skilleval.SuiteRunSchema || doc["budget_exceeded"] != true || doc["trials"] != float64(1) {
 		t.Fatalf("capped run: code=%d doc=%v", code, doc)
+	} else if _, has := doc["estimated_cost_usd"]; has || doc["estimate_basis"] != skilleval.EstimateBasisUnknown {
+		// The model is unpriced and the store empty: the pre-run estimate is
+		// unknown, so it neither refuses the run nor reports a dollar figure.
+		t.Errorf("capped run estimate = %v (%v), want basis %q and no estimated_cost_usd", doc["estimated_cost_usd"], doc["estimate_basis"], skilleval.EstimateBasisUnknown)
 	}
 	code, out, _ = runCapture(t, "skill", "eval", "score", "--json", "--plan", suite)
 	if doc := decode(t, out); code != exitLintFindings || doc["passed"] != false || doc["missing"] != float64(3) {
@@ -399,6 +403,9 @@ func TestSkillEvalCorpusReuseAndEmptyAffected(t *testing.T) {
 	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir()) // no host login
+	store := t.TempDir()                         // the durable evidence store, never the host repository's
+	t.Cleanup(func(old func(string, bool) string) func() { return func() { evalEvidenceStore = old } }(evalEvidenceStore))
+	evalEvidenceStore = func(string, bool) string { return store }
 	loaded := func(name string) string {
 		return `{"schema_version":1,"skill":"` + name + `","evals":[{"id":"c1","mode":"loaded","prompt":"Go.","expect":{"outcome":{"contains":["DONE"]}}}]}`
 	}
@@ -499,6 +506,36 @@ func TestSkillEvalCorpusReuseAndEmptyAffected(t *testing.T) {
 	}
 	if code, text, _ := runCapture(t, "skill", "eval", "score", "--plan", next); code != exitOK || !strings.Contains(text, "reused base@"+head[:12]) {
 		t.Errorf("score text = %q, want the reused source suite and commit", text)
+	}
+
+	// The run published its verified results to the evidence store: a later
+	// prepare with no --reuse-from stages them, and --no-reuse skips the store.
+	if entries, _ := filepath.Glob(filepath.Join(store, "skills", "*", "*", "*", "run.json")); len(entries) != 3 {
+		t.Fatalf("evidence store holds %v, want demo plus both demo-step revisions", entries)
+	}
+	code, doc, stored := prepare("stored", "--all")
+	if code != exitOK {
+		t.Fatalf("prepare from the evidence store: code=%d", code)
+	}
+	for _, s := range doc["skills"].([]any) {
+		if s.(map[string]any)["reuse_candidate"] == nil {
+			t.Errorf("prepare staged no evidence-store candidate: %v", s)
+		}
+	}
+	if code, doc := run(stored, "--approve-model-run"); code != exitOK || doc["trials"] != float64(0) || len(doc["reused"].([]any)) != 2 {
+		t.Fatalf("store-reusing run: code=%d doc=%v; want every skill reused from the store", code, doc)
+	}
+	code, doc, fresh := prepare("no-reuse", "--all", "--no-reuse")
+	if code != exitOK {
+		t.Fatalf("prepare --no-reuse: code=%d", code)
+	}
+	for _, s := range doc["skills"].([]any) {
+		if s.(map[string]any)["reuse_candidate"] != nil {
+			t.Errorf("--no-reuse staged a candidate: %v", s)
+		}
+	}
+	if code, doc := run(fresh, "--approve-model-run"); code != exitOK || doc["trials"] != float64(4) {
+		t.Fatalf("--no-reuse run: code=%d doc=%v; want every skill run", code, doc)
 	}
 
 	// An unstamped dev build (no clean vcs revision) reuses nothing.

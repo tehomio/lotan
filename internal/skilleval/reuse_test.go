@@ -351,7 +351,7 @@ func TestSuiteNeverReusesAFailedSkill(t *testing.T) {
 	}{
 		{"a failing case", failSolo, 0},
 		{"an invalid trial", invalidSolo, 0},
-		{"a budget stop", passing(1), 3},
+		{"a budget stop", passing(10_000), 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := corpusRoot(t)
