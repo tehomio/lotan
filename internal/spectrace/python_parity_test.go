@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tehomio/lotan/internal/speclint"
 	"github.com/tehomio/lotan/internal/spectrace"
 )
 
@@ -397,8 +398,10 @@ func TestPythonParityTraceabilityFixtures(t *testing.T) {
 			"Contains non-LF separators: " + purposeSep + " end.\n" +
 			"Inline form feed before heading\x0c### Requirement: Ghost\n\n" +
 			"## Requirements\n\n" +
+			"###\x0bRequirement: GhostVT\n\n" +
 			"### Requirement: Alpha works\n" +
-			"Alpha SHALL work.\n\n" +
+			"Alpha SHALL work.\n" +
+			"\x1c\n\n" +
 			"### Requirement: Beta works\n" +
 			"Beta SHALL work.\n"
 		parityGitInit(t, dir, map[string]string{
@@ -421,11 +424,11 @@ func TestPythonParityTraceabilityFixtures(t *testing.T) {
 			t.Fatalf("expected 1 uncovered-requirement finding and 2 total requirements, got %+v", goRep)
 		}
 
-		// Changing covered Alpha's SHALL text without touching testPath must trigger spec-drift.
-		modAlpha := strings.Replace(modBeta, "Alpha SHALL work.", "Alpha SHALL work fast.", 1)
+		// Changing a \x1c-only line at the end of covered Alpha's body without touching testPath must trigger spec-drift.
+		modAlphaSep := strings.Replace(modBeta, "\n\x1c\n", "\n\x1c\x1d\n", 1)
 		parityGitCommit(t, dir, map[string]string{
-			specPath: modAlpha,
-		}, "modify alpha requirement")
+			specPath: modAlphaSep,
+		}, "modify x1c-only line in alpha body")
 
 		goRep2, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
 			TestGlobs:    []string{"tests/**/test_*.py"},
@@ -433,7 +436,30 @@ func TestPythonParityTraceabilityFixtures(t *testing.T) {
 			CoverageMode: spectrace.CoverageDiff,
 		})
 		if goRep2.ExitCode != spectrace.ExitFindings || len(goRep2.Findings) != 1 || goRep2.Findings[0].Rule != spectrace.RuleSpecDrift {
-			t.Fatalf("expected 1 spec-drift finding, got %+v", goRep2)
+			t.Fatalf("expected 1 spec-drift finding for x1c-only body line change, got %+v", goRep2)
+		}
+	})
+
+	t.Run("Go-space title normalization and RE2 marker whitespace", func(t *testing.T) {
+		dir := t.TempDir()
+		specPath := "openspec/specs/app/ws/spec.md"
+		testPath := "tests/test_ws.py"
+		specSrc := "# WS Specification\n\n## Requirements\n\n" +
+			"### Requirement: Alpha\x1cworks\nAlpha SHALL work.\n\n" +
+			"### Requirement: Beta works\nBeta SHALL work.\n"
+		testSrc := "# @spec-ref: " + specPath + "#Alpha works\n" +
+			"\x0b# @spec-ref: " + specPath + "#Beta works\n"
+		parityGitInit(t, dir, map[string]string{
+			specPath: specSrc,
+			testPath: testSrc,
+		})
+
+		goRep, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			TestGlobs:    []string{"tests/**/test_*.py"},
+			CoverageMode: spectrace.CoverageAll,
+		})
+		if goRep.ExitCode != spectrace.ExitFindings || len(goRep.Findings) != 3 {
+			t.Fatalf("expected 3 findings (dangling Alpha works + uncovered Alpha\\x1cworks + uncovered Beta works), got %+v", goRep.Findings)
 		}
 	})
 
@@ -632,6 +658,48 @@ func TestPythonStructuralLintAndConfigDiscovery(t *testing.T) {
 			"--all", "--test-glob", "tests/**/test_*.*", "--json")
 		if exitCode != spectrace.ExitClean || rep.ExitCode != spectrace.ExitClean || len(rep.Findings) != 0 {
 			t.Fatalf("Python checker expected clean 0 findings, got exit=%d stderr=%q rep=%+v", exitCode, stderr, rep)
+		}
+	})
+
+	t.Run("lint parity with non-LF separators and RE2 whitespace", func(t *testing.T) {
+		dir := t.TempDir()
+		specPath := "openspec/specs/app/sep/spec.md"
+		writeRepo(t, dir, map[string]string{
+			specPath: "# Sep Spec\r\n\r\n" +
+				"## Purpose\n" +
+				"Separators \u2028\u2029\u0085\x0b\x0c\x1c\x1d\x1e in purpose.\n\n" +
+				"## Requirements\n\n" +
+				"###\x0bRequirement: GhostVT\n\n" +
+				"### Requirement: Alpha\x1cworks\n" +
+				"Alpha SHALL work with /home/alice/secret.txt.\n",
+		})
+
+		goRep, err := speclint.Lint(dir, speclint.Options{})
+		if err != nil {
+			t.Fatalf("speclint.Lint error: %v", err)
+		}
+		pyRep, pyExit, stderr := runPythonChecker(t, py, script, dir, "--lint-only", "--json")
+		if pyExit != goRep.ExitCode() {
+			t.Fatalf("lint exit mismatch: python=%d (stderr=%q) go=%d", pyExit, stderr, goRep.ExitCode())
+		}
+		var goKeys, pyKeys []string
+		for _, f := range goRep.Findings {
+			if f.Severity == speclint.SeverityError {
+				goKeys = append(goKeys, f.Rule+"|"+f.Path+"|"+strconv.Itoa(f.Line))
+			}
+		}
+		for _, f := range pyRep.LintFindings {
+			if f.Severity == spectrace.SeverityError {
+				pyKeys = append(pyKeys, f.Rule+"|"+f.File+"|"+strconv.Itoa(f.Line))
+			}
+		}
+		slices.Sort(goKeys)
+		slices.Sort(pyKeys)
+		if !slices.Equal(pyKeys, goKeys) {
+			t.Fatalf("lint error findings mismatch:\npython: %v\ngo:     %v", pyKeys, goKeys)
+		}
+		if len(goKeys) != 2 {
+			t.Fatalf("expected 2 lint errors (scenario-required + path-leak), got %v", goKeys)
 		}
 	})
 }
