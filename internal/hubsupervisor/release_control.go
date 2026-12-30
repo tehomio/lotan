@@ -2187,6 +2187,9 @@ func (r *rcRun) hasRejectedReleasePRMergeCard(since time.Time) (bool, error) {
 }
 
 func (r *rcRun) singleGateBindablePreconditions(digest string) (bool, error) {
+	if r.run.Attempt != 1 {
+		return false, nil
+	}
 	planRuns, err := r.c.o.Store.ListReleaseRuns(r.ctx, hubstore.ReleaseRunFilter{
 		HubRepoID: r.repo.HubRepoID, PlanID: r.plan.PlanID,
 	})
@@ -2194,6 +2197,9 @@ func (r *rcRun) singleGateBindablePreconditions(digest string) (bool, error) {
 		return false, fmt.Errorf("listing release runs for plan %s: %w", r.plan.PlanID, err)
 	}
 	for _, pr := range planRuns {
+		if pr.RunID != r.run.RunID {
+			return false, nil
+		}
 		step, err := r.c.o.Store.GetReleaseStep(r.ctx, approvalGrantStepID(pr.RunID))
 		if errors.Is(err, hubstore.ErrNotFound) {
 			continue
@@ -2402,21 +2408,19 @@ func (r *rcRun) createSingleGateGrant(card hubstore.Approval, digest string) (*r
 	if len(grant.ItemHeads) == 0 {
 		grant.ItemHeads = nil
 	}
+	mainTip, err := r.c.o.Forge.BranchHeadSHA(r.ctx, r.repo, r.defaultBranch())
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", r.defaultBranch(), err)
+	}
+	tip := strings.ToLower(strings.TrimSpace(mainTip))
+	if tip == "" {
+		return nil, fmt.Errorf("reading %s: empty head SHA", r.defaultBranch())
+	}
+	grant.ApprovedMainSHA = tip
 	if rcHead := strings.ToLower(strings.TrimSpace(r.plan.RCHeadSHA)); rcHead != "" {
-		mainTip, err := r.c.o.Forge.BranchHeadSHA(r.ctx, r.repo, r.defaultBranch())
-		if err != nil {
-			return nil, fmt.Errorf("reading %s: %w", r.defaultBranch(), err)
-		}
 		grant.ApprovedHeadSHA = rcHead
-		grant.ApprovedMainSHA = strings.ToLower(strings.TrimSpace(mainTip))
 	} else if allMerged {
-		mainTip, err := r.c.o.Forge.BranchHeadSHA(r.ctx, r.repo, r.defaultBranch())
-		if err != nil {
-			return nil, fmt.Errorf("reading %s: %w", r.defaultBranch(), err)
-		}
-		tip := strings.ToLower(strings.TrimSpace(mainTip))
 		grant.ApprovedHeadSHA = tip
-		grant.ApprovedMainSHA = tip
 	}
 	raw, err := json.Marshal(rcDetail{Grant: &grant})
 	if err != nil {

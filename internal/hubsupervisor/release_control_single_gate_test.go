@@ -559,6 +559,49 @@ func TestSingleGateFailClosedOnSHADrift(t *testing.T) {
 		}); len(promCards) != 1 {
 			t.Fatalf("promote cards = %+v; want 1 human relprom-* card after PR head drift", promCards)
 		}
+
+		// A foreign commit on main between bind and StepMerge also revokes the grant
+		// (default-branch tip is pinned at bind, before the run's own merge latches it).
+		sg2 := newSingleGateRig(t, ctrlDoc, hubsupervisor.ReleaseApprovalModeSingleGate)
+		sg2.f.setPR(repoID, 10, func(p *fakeRCPR) {
+			p.pr.ChecksState = "PENDING"
+		})
+		sg2.tickPipeline(t)
+		planCards2, _ := sg2.st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: repoID, Kind: releaseplan.PlanApproveKind, Status: hubstore.ApprovalPending})
+		sg2.approve(t, planCards2[0].ApprovalID)
+		sg2.tickPipeline(t)
+		got2, err := sg2.c.AttachControl(ctx, repoID, rcPlan, []byte(ctrlDoc), supActor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sg2.tick(t)
+		sg2.f.mu.Lock()
+		sg2.f.heads[repoID+"/main"] = "9999999999999999999999999999999999999999"
+		sg2.f.mu.Unlock()
+		sg2.tick(t)
+		sg2.f.setPR(repoID, 10, func(p *fakeRCPR) {
+			p.pr.ChecksState = "SUCCESS"
+		})
+		for range 6 {
+			sg2.clk.t = sg2.clk.t.Add(time.Minute)
+			sg2.tick(t)
+		}
+		sg2.recordQual(t, mergedMainSHA, hubstore.ReleaseQualPassed, 1)
+		sg2.tickPipeline(t)
+		if grant2, ok := sg2.grantStep(t, got2.Run.RunID); !ok || grant2.Status != hubstore.ReleaseStepCancelled {
+			t.Fatalf("grant2 = %+v, ok=%v; want cancelled after foreign main commit before merge", grant2, ok)
+		}
+		if audits2, _ := sg2.st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: hubsupervisor.AuditActionReleaseRunGrantRevoked}); len(audits2) != 1 {
+			t.Fatalf("grant2 grant_revoked audits = %+v, want 1", audits2)
+		}
+		if plan2, _ := sg2.st.GetReleasePlan(ctx, rcPlan); plan2.State == hubstore.ReleasePlanPromoting {
+			t.Fatalf("plan2.State = %q; must not auto-promote after foreign main commit before merge", plan2.State)
+		}
+		if promCards2, _ := sg2.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+			HubRepoID: repoID, Kind: releaseplan.PromoteKind, Status: hubstore.ApprovalPending,
+		}); len(promCards2) != 1 {
+			t.Fatalf("promote cards2 = %+v; want 1 human relprom-* card after foreign main commit before merge", promCards2)
+		}
 	})
 
 	t.Run("base SHA drift or forge error before release-pr-merge fails closed even under release_pr_merge=auto", func(t *testing.T) {
@@ -1188,6 +1231,49 @@ func TestSingleGateRevokedOrRejectedNeverRebindsOnNewRun(t *testing.T) {
 			}
 		})
 	}
+
+	// A new single_gate grant may bind only on the first controlled run of a plan:
+	// even if run A had an intact grant and was cancelled by an admin, run B takes per_step.
+	ctx := context.Background()
+	const ctrlDoc = `{"items":[{"pr":10,"coupling":"none"}],"soakMinutes":15}`
+	sg := newSingleGateRig(t, ctrlDoc, hubsupervisor.ReleaseApprovalModeSingleGate)
+	sg.tickPipeline(t)
+	planCards, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+		HubRepoID: repoID, Kind: releaseplan.PlanApproveKind, Status: hubstore.ApprovalPending,
+	})
+	if err != nil || len(planCards) != 1 {
+		t.Fatalf("admin-cancel plan cards = %+v, %v; want 1", planCards, err)
+	}
+	sg.approve(t, planCards[0].ApprovalID)
+	sg.tickPipeline(t)
+	gotA, err := sg.c.AttachControl(ctx, repoID, rcPlan, []byte(ctrlDoc), supActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg.tick(t)
+	if grantA, ok := sg.grantStep(t, gotA.Run.RunID); !ok || grantA.Status != hubstore.ReleaseStepSucceeded {
+		t.Fatalf("admin-cancel runA grant = %+v, ok=%v; want succeeded", grantA, ok)
+	}
+	if _, err := sg.c.Cancel(ctx, gotA.Run.RunID, adminActor); err != nil {
+		t.Fatal(err)
+	}
+	gotB, err := sg.c.AttachControl(ctx, repoID, rcPlan, []byte(ctrlDoc), supActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg.tick(t)
+	if sg.run(t, gotB.Run.RunID).ControlDigest != "" {
+		t.Fatalf("admin-cancel run B ControlDigest = %q, want empty (only first run may bind single_gate)", sg.run(t, gotB.Run.RunID).ControlDigest)
+	}
+	if grantB, ok := sg.grantStep(t, gotB.Run.RunID); ok {
+		t.Fatalf("admin-cancel run B grant = %+v, want none", grantB)
+	}
+	pendingB, err := sg.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+		HubRepoID: repoID, Kind: hubsupervisor.ReleaseControlApproveKind, Status: hubstore.ApprovalPending,
+	})
+	if err != nil || !slices.ContainsFunc(pendingB, func(a hubstore.Approval) bool { return a.TargetRef == gotB.Run.RunID }) {
+		t.Fatalf("admin-cancel run B pending relctl cards = %+v, %v; want a pending card for %s", pendingB, err, gotB.Run.RunID)
+	}
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
@@ -1228,6 +1314,51 @@ func TestSingleGateUnpinnedPlanRejectsUnseenAndGuardedContents(t *testing.T) {
 	})
 	if err != nil || len(ctlCards) != 1 || ctlCards[0].TargetRef != runID {
 		t.Fatalf("pending relctl cards = %+v, %v; want 1 pending card for %s", ctlCards, err, runID)
+	}
+
+	// Under a live grant, if a planned PR gains a guarded label after bind,
+	// mergeOne revokes the grant before merging so the run follows per_step.
+	const cleanCtrl = `{"items":[{"pr":10,"coupling":"none"}],"soakMinutes":15}`
+	sg2 := newSingleGateRig(t, cleanCtrl, hubsupervisor.ReleaseApprovalModeSingleGate)
+	sg2.f.setPR(repoID, 10, func(p *fakeRCPR) { p.pr.ChecksState = "PENDING" })
+	sg2.tickPipeline(t)
+	planCards2, _ := sg2.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+		HubRepoID: repoID, Kind: releaseplan.PlanApproveKind, Status: hubstore.ApprovalPending,
+	})
+	sg2.approve(t, planCards2[0].ApprovalID)
+	sg2.tickPipeline(t)
+	got2, err := sg2.c.AttachControl(ctx, repoID, rcPlan, []byte(cleanCtrl), supActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg2.tick(t)
+	if grant2, ok := sg2.grantStep(t, got2.Run.RunID); !ok || grant2.Status != hubstore.ReleaseStepSucceeded {
+		t.Fatalf("guarded-label grant after bind = %+v, ok=%v; want succeeded", grant2, ok)
+	}
+	sg2.f.setPR(repoID, 10, func(p *fakeRCPR) {
+		p.pr.Labels = []string{"needs-human"}
+		p.pr.ChecksState = "SUCCESS"
+	})
+	for range 6 {
+		sg2.clk.t = sg2.clk.t.Add(time.Minute)
+		sg2.tick(t)
+	}
+	if grant2, ok := sg2.grantStep(t, got2.Run.RunID); !ok || grant2.Status != hubstore.ReleaseStepCancelled {
+		t.Fatalf("guarded-label grant = %+v, ok=%v; want cancelled before merge", grant2, ok)
+	}
+	if audits2, _ := sg2.st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: hubsupervisor.AuditActionReleaseRunGrantRevoked}); len(audits2) != 1 {
+		t.Fatalf("guarded-label grant_revoked audits = %+v, want 1", audits2)
+	}
+	mergedMainSHA := fmt.Sprintf("%040x", 0xabc000+10)
+	sg2.recordQual(t, mergedMainSHA, hubstore.ReleaseQualPassed, 1)
+	sg2.tickPipeline(t)
+	if plan2, _ := sg2.st.GetReleasePlan(ctx, rcPlan); plan2.State == hubstore.ReleasePlanPromoting {
+		t.Fatalf("guarded-label plan.State = %q; must not auto-promote", plan2.State)
+	}
+	if promCards2, _ := sg2.st.ListApprovals(ctx, hubstore.ApprovalFilter{
+		HubRepoID: repoID, Kind: releaseplan.PromoteKind, Status: hubstore.ApprovalPending,
+	}); len(promCards2) != 1 {
+		t.Fatalf("guarded-label promote cards = %+v; want 1 human relprom-* card", promCards2)
 	}
 }
 

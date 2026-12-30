@@ -797,6 +797,22 @@ func (r *rcRun) checkSingleGateItemHead(n int, actualSHA string) {
 	}
 }
 
+func (r *rcRun) checkSingleGateItemLabels(n int, labels []string) {
+	if !r.pol.SingleGate() || r.run.Attempt != 1 || !hasGuardedLabel(labels) {
+		return
+	}
+	grantStep, ok, err := r.getSingleGateGrant()
+	if err != nil {
+		r.c.o.Log.Warn("single-gate item label check unavailable; skipping revocation",
+			"repo", r.repo.HubRepoID, "run_id", r.run.RunID, "plan_id", r.plan.PlanID, "pr", n, "err", err)
+		return
+	}
+	if !ok || grantStep.row.Status != hubstore.ReleaseStepSucceeded || grantStep.detail.Grant == nil {
+		return
+	}
+	r.revokeSingleGate(fmt.Sprintf("planned PR #%d gained a guarded label after grant bind", n))
+}
+
 func (r *rcRun) checkSingleGateMainTip(actualSHA string) {
 	if !r.pol.SingleGate() || r.run.Attempt != 1 || strings.TrimSpace(actualSHA) == "" {
 		return
@@ -811,8 +827,37 @@ func (r *rcRun) checkSingleGateMainTip(actualSHA string) {
 		return
 	}
 	if pinned := strings.TrimSpace(grantStep.detail.Grant.ApprovedMainSHA); pinned != "" && !strings.EqualFold(strings.TrimSpace(actualSHA), pinned) {
-		r.revokeSingleGate(fmt.Sprintf("new commit on %s invalidated approved head SHA", r.defaultBranch()))
+		r.revokeSingleGate(fmt.Sprintf("new commit %s on %s invalidated approved head SHA %s", shortSHA(actualSHA), r.defaultBranch(), shortSHA(pinned)))
 	}
+}
+
+func (r *rcRun) checkSingleGateLiveMainTip() error {
+	if !r.pol.SingleGate() || r.run.Attempt != 1 {
+		return nil
+	}
+	grantStep, ok, err := r.getSingleGateGrant()
+	if err != nil {
+		r.c.o.Log.Warn("single-gate main tip check unavailable; skipping revocation",
+			"repo", r.repo.HubRepoID, "run_id", r.run.RunID, "plan_id", r.plan.PlanID, "err", err)
+		return nil
+	}
+	if !ok || grantStep.row.Status != hubstore.ReleaseStepSucceeded || grantStep.detail.Grant == nil {
+		return nil
+	}
+	pinned := strings.TrimSpace(grantStep.detail.Grant.ApprovedMainSHA)
+	if pinned == "" {
+		return nil
+	}
+	tip, err := r.c.o.Forge.BranchHeadSHA(r.ctx, r.repo, r.defaultBranch())
+	if err != nil {
+		r.c.o.Log.Warn("single-gate main tip check unavailable; skipping revocation",
+			"repo", r.repo.HubRepoID, "run_id", r.run.RunID, "plan_id", r.plan.PlanID, "err", err)
+		return err
+	}
+	if !strings.EqualFold(strings.TrimSpace(tip), pinned) {
+		r.revokeSingleGate(fmt.Sprintf("new commit %s on %s invalidated approved head SHA %s", shortSHA(tip), r.defaultBranch(), shortSHA(pinned)))
+	}
+	return nil
 }
 
 // mergeOne merges pull request n of repo on the plan's authority at its
@@ -830,8 +875,11 @@ func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanA
 		r.fail("run %s: reading %s: %w", r.run.RunID, key, err)
 		return false, false
 	}
+	var mainTipErr error
 	if item {
 		r.checkSingleGateItemHead(n, pr.HeadSHA)
+		r.checkSingleGateItemLabels(n, pr.Labels)
+		mainTipErr = r.checkSingleGateLiveMainTip()
 	}
 	if isMerged {
 		r.recordMerge(s, key, n, pr.HeadSHA, mergeSHA, "adopted", item)
@@ -906,6 +954,10 @@ func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanA
 		r.wait(s, fmt.Sprintf("%s is held: %s", key, scrubError(err)))
 		return false, false
 	}
+	if mainTipErr != nil {
+		r.wait(s, fmt.Sprintf("reading %s for single-gate check: %s", r.defaultBranch(), scrubError(mainTipErr)))
+		return false, false
+	}
 	s.detail.Merging = &rcMergeIntent{PR: n, HeadSHA: pr.HeadSHA}
 	if !r.putStep(s) {
 		return false, false
@@ -920,6 +972,19 @@ func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanA
 		r.fail("run %s: re-reading %s: %w", r.run.RunID, key, err)
 	}
 	r.recordMerge(s, key, n, pr.HeadSHA, mergeSHA, "merged", item)
+	if item && r.pol.SingleGate() && r.run.Attempt == 1 && strings.TrimSpace(mergeSHA) != "" {
+		merged := strings.ToLower(strings.TrimSpace(mergeSHA))
+		if _, err := r.updateSingleGateGrant(func(g *rcSingleGateGrant) bool {
+			if strings.EqualFold(strings.TrimSpace(g.ApprovedMainSHA), merged) {
+				return false
+			}
+			g.ApprovedMainSHA = merged
+			return true
+		}); err != nil {
+			r.fail("run %s: advancing single-gate main SHA: %w", r.run.RunID, err)
+			return false, false
+		}
+	}
 	r.audit(AuditActionReleaseRunMerge, key, hubstore.AuditOK, "merged on release plan "+r.plan.PlanID,
 		map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "authority": "release-plan", "head_sha": pr.HeadSHA, "merge_sha": mergeSHA})
 	return true, true
@@ -932,7 +997,7 @@ func (r *rcRun) recordMerge(s *rcStep, key string, n int, headSHA, mergeSHA, how
 		s.detail.Merged = map[string]string{}
 	}
 	s.detail.Merged[key] = cmp.Or(mergeSHA, how)
-	if strings.TrimSpace(headSHA) != "" {
+	if r.pol.SingleGate() && strings.TrimSpace(headSHA) != "" {
 		if s.detail.MergedHeads == nil {
 			s.detail.MergedHeads = map[string]string{}
 		}
@@ -993,8 +1058,10 @@ func (r *rcRun) execMainCI(steps []rcStep, s *rcStep) {
 		if !r.putStep(s) {
 			return
 		}
+	} else {
+		r.checkSingleGateMainTip(s.detail.HeadSHA)
+		_ = r.checkSingleGateLiveMainTip()
 	}
-	r.checkSingleGateMainTip(s.detail.HeadSHA)
 	runs, err := r.c.o.Forge.WorkflowRunsForSHA(r.ctx, r.repo, s.detail.HeadSHA)
 	if err != nil {
 		r.wait(s, "reading main CI: "+scrubError(err))

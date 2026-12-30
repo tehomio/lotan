@@ -96,12 +96,16 @@ A release run carries the plan's `lotan.release.control/v1` document:
   `relplan-*`, `relctl-*` (when not pinned on the plan card), `relprom-*`, and
   any human-gated `release-pr-merge`. With `approval_mode = "single_gate"`, a
   human's approval of `relplan-*` creates a persisted attempt-1 `approval_grant`
-  bound to the control digest and the planned-PR and main head SHAs pinned when
-  the grant binds (when the run attaches after plan approval, not at card-click
-  time) that automatically
+  on the **first** controlled run of the plan, bound to the control digest and
+  the planned-PR and main head SHAs pinned when the grant binds (when the run
+  attaches after plan approval, not at card-click time; if the default-branch
+  tip cannot be read at bind, no grant is created and the run falls back to
+  `per_step`). That grant automatically
   authorizes `relctl-*`, `relprom-*`, and non-major `release-pr-merge` end to
   end (each auto-approval is audited with the grant's `plan_approval_id` and
-  `approved_by`). When `relplan-*` was approved before control contents were
+  `approved_by`). If any earlier controlled run of the same plan already exists
+  (cancelled, failed, or completed, with or without a grant), later runs take
+  the `per_step` path with no grant. When `relplan-*` was approved before control contents were
   attached (unpinned), `single_gate` auto-binds only contents limited to the
   plan's listed items with no companions, operator steps, host settings, early
   host group, or `needs-human` / `claim-replication-halted` labels; anything
@@ -113,16 +117,18 @@ A release run carries the plan's `lotan.release.control/v1` document:
   audited as `release_run.grant_revoked`) and never self-heals if RC
   qualification fails, soak breaches, any new commit on a planned PR after the
   grant binds (including run-made fix commits) or on the default branch
-  invalidates an approved head SHA (including a default-branch tip or Release
-  PR base that moved off the approved main SHA when the release PR merges; a
-  transient forge error reading the tip opens the card without revoking), the
+  invalidates an approved head SHA (checked against the bind tip before each of
+  the run's own merges, advancing only to the run's own merge result, checked
+  against live default-branch tip during main CI, and checked against the
+  default-branch tip and Release PR base before promotion and release PR merge;
+  a transient forge error reading the tip holds or opens the card without
+  revoking), a planned PR gains a guarded label (`needs-human` or
+  `claim-replication-halted`) after bind before merging, the
   control digest mutates, or a human
   rejects a `relctl-*`, `relprom-*`, or `release-pr-merge` card; after
   invalidation, all subsequent gates — including every Release Please PR for the
   plan, even when `release_pr_merge = "auto"` — open explicit human approval
-  cards, and a revoked grant, rejected card, or undecided digest-change
-  `relctl-*` card blocks `single_gate` from re-binding on any later run of that
-  plan.
+  cards, and no later run of that plan ever binds a `single_gate` grant.
   Auto-admitted patch plans without a human `relplan-*` card do not receive a
   single-gate grant. An epic item that has no open PR when the grant binds has
   no pinned head: later commits there are not checked as planned-PR drift, and
