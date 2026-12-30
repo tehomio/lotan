@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -305,7 +307,7 @@ command_name = "ApplicationIndexerSync"
 	var incidentsDoc struct {
 		Schema    string `json:"schema"`
 		Incidents []struct {
-			IncidentID string `json:"incident_id"`
+			IncidentID string `json:"incidentId"`
 		} `json:"incidents"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &incidentsDoc); err != nil {
@@ -331,7 +333,7 @@ command_name = "ApplicationIndexerSync"
 	var showDoc struct {
 		Schema   string `json:"schema"`
 		Incident struct {
-			IncidentID string `json:"incident_id"`
+			IncidentID string `json:"incidentId"`
 		} `json:"incident"`
 		Actions []hubstore.IncidentAction `json:"actions"`
 	}
@@ -359,8 +361,8 @@ command_name = "ApplicationIndexerSync"
 		t.Fatalf("watcher checks exited %d: %s", code, stderr.String())
 	}
 	var checksDoc struct {
-		Schema string                   `json:"schema"`
-		Checks []hubstore.IncidentCheck `json:"checks"`
+		Schema string            `json:"schema"`
+		Checks []watcherCheckDoc `json:"checks"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &checksDoc); err != nil {
 		t.Fatalf("decode checks json: %v (raw=%s)", err, stdout.String())
@@ -877,7 +879,7 @@ expect_status = 200
 	}
 	var incDoc struct {
 		Incidents []struct {
-			IncidentID string `json:"incident_id"`
+			IncidentID string `json:"incidentId"`
 			Status     string `json:"status"`
 		} `json:"incidents"`
 	}
@@ -1098,9 +1100,9 @@ expect_status = 200
 		PendingApprovals int    `json:"pending_approvals"`
 	}
 	type checksDoc struct {
-		Schema    string                   `json:"schema"`
-		HubRepoID string                   `json:"hub_repo_id"`
-		Checks    []hubstore.IncidentCheck `json:"checks"`
+		Schema    string            `json:"schema"`
+		HubRepoID string            `json:"hub_repo_id"`
+		Checks    []watcherCheckDoc `json:"checks"`
 	}
 
 	// 1. status --local without --hub-repo covers every repo in the DB.
@@ -1141,7 +1143,7 @@ expect_status = 200
 	if err := json.Unmarshal(stdout.Bytes(), &chNamed); err != nil {
 		t.Fatalf("decode checks --check json: %v (raw=%s)", err, stdout.String())
 	}
-	if len(chNamed.Checks) != 1 || chNamed.Checks[0].HubRepoID != "org/homelab" || chNamed.Checks[0].Status != "failing" {
+	if len(chNamed.Checks) != 1 || chNamed.Checks[0].CheckName != "api_down" || chNamed.Checks[0].Status != "failing" {
 		t.Fatalf("unexpected checks --check api_down: %+v", chNamed)
 	}
 
@@ -1187,4 +1189,240 @@ expect_status = 200
 	if string(rawEmpty.Checks) != "[]" {
 		t.Fatalf("expected empty checks to encode as [], got %s (raw=%s)", string(rawEmpty.Checks), stdout.String())
 	}
+}
+
+func TestWatcherLocalAndHubJSONShapeParity(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "watcher-parity.sqlite")
+	st, err := hubstore.Open(ctx, hubstore.Config{
+		Driver: hubstore.DriverSQLite,
+		DSN:    dbPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	const repoID = "tehomio/lotan"
+	const adminTok = "hub-admin-tok-parity-test"
+	now := time.Now().UTC().Truncate(time.Second)
+	circuitUntil := now.Add(15 * time.Minute)
+	resolvedAt := now.Add(-5 * time.Minute)
+
+	if err := st.UpsertRepo(ctx, hubstore.Repo{
+		HubRepoID:     repoID,
+		RepoName:      repoID,
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed a root incident with minimal optional fields, and a child incident
+	// exercising every optional workflow field so both present and omitted
+	// keys are compared across --local and --hub.
+	rootUp, err := st.UpsertIncident(ctx, hubstore.Incident{
+		HubRepoID:    repoID,
+		Fingerprint:  "check:root_db",
+		Source:       "root_db",
+		SourceKind:   "probe",
+		Service:      "postgres",
+		CheckName:    "root_db",
+		Severity:     "sev1",
+		Status:       "open",
+		Title:        "postgres unreachable",
+		Summary:      "dial tcp refused",
+		FirstSeenAt:  now.Add(-10 * time.Minute),
+		LastSeenAt:   now,
+		UpdatedAt:    now,
+		EvidenceJSON: `{"port":5432}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	childUp, err := st.UpsertIncident(ctx, hubstore.Incident{
+		HubRepoID:   repoID,
+		Fingerprint: "check:api_health",
+		Source:      "api_health",
+		SourceKind:  "probe",
+		Service:     "api",
+		CheckName:   "api_health",
+		Severity:    "sev2",
+		Status:      "open",
+		Title:       "api 503",
+		Summary:     "upstream db down",
+		FirstSeenAt: now.Add(-9 * time.Minute),
+		LastSeenAt:  now,
+		UpdatedAt:   now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.LinkIncidentParent(ctx, childUp.Incident.IncidentID, rootUp.Incident.IncidentID, "watcher", "correlated", now); err != nil {
+		t.Fatal(err)
+	}
+	child := childUp.Incident
+	child.Diagnosis = "cascade from postgres"
+	child.RunbookRef = "docs/runbooks/api.md"
+	child.BeadID = "lotan-abc1"
+	child.PostmortemBeadID = "lotan-pm1"
+	child.ApprovalID = "appr-1"
+	child.RemediationAttempts = 2
+	child.CircuitOpenUntil = &circuitUntil
+	child.SuppressedBy = "maint-window"
+	child.ResolvedAt = &resolvedAt
+	child.Status = "resolved"
+	child.UpdatedAt = now
+	if err := st.UpdateIncident(ctx, child); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed checks: one fully populated with structured JSON evidence, and one
+	// with empty evidence (must serialize as JSON object {}, never a string).
+	if err := st.AppendIncidentCheck(ctx, hubstore.IncidentCheck{
+		CheckRunID:          "chk-rich",
+		HubRepoID:           repoID,
+		CheckName:           "api_health",
+		Plugin:              "http",
+		RunnerClientID:      "runner-1",
+		Status:              "failing",
+		Severity:            "sev2",
+		ConsecutiveFailures: 3,
+		SuppressedBy:        "maint-window",
+		IncidentID:          childUp.Incident.IncidentID,
+		DurationMS:          142,
+		Summary:             "http 503",
+		EvidenceJSON:        `{"statusCode":503,"body":"unavailable"}`,
+		CheckedAt:           now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendIncidentCheck(ctx, hubstore.IncidentCheck{
+		CheckRunID:   "chk-empty-ev",
+		HubRepoID:    repoID,
+		CheckName:    "root_db",
+		Plugin:       "tcp",
+		Status:       "ok",
+		DurationMS:   12,
+		Summary:      "ok",
+		EvidenceJSON: "",
+		CheckedAt:    now.Add(-time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hub := hubserver.New(hubserver.Options{
+		AuthToken: adminTok,
+		Store:     st,
+	})
+	ts := httptest.NewServer(hub.Handler())
+	t.Cleanup(ts.Close)
+
+	tokFile := filepath.Join(dir, "token")
+	if err := os.WriteFile(tokFile, []byte(adminTok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runMode := func(args ...string) map[string]any {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := runWatcherSubcommand(args, options{}, &stdout, &stderr); code != exitOK {
+			t.Fatalf("watcher %v exited %d: stderr=%s stdout=%s", args, code, stderr.String(), stdout.String())
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+			t.Fatalf("decode watcher %v json: %v (raw=%s)", args, err, stdout.String())
+		}
+		return doc
+	}
+
+	sortedKeys := func(m map[string]any) []string {
+		return slices.Sorted(maps.Keys(m))
+	}
+
+	assertParity := func(name, schema, listKey string, localDoc, hubDoc map[string]any) []map[string]any {
+		t.Helper()
+		if !slices.Equal(sortedKeys(localDoc), sortedKeys(hubDoc)) {
+			t.Fatalf("%s: top-level keys diverge: local=%v hub=%v", name, sortedKeys(localDoc), sortedKeys(hubDoc))
+		}
+		if localDoc["schema"] != schema || hubDoc["schema"] != schema {
+			t.Fatalf("%s: schema mismatch: local=%v hub=%v want=%q", name, localDoc["schema"], hubDoc["schema"], schema)
+		}
+		if localDoc["target"] != "local" || hubDoc["target"] != "hub" {
+			t.Fatalf("%s: unexpected targets: local=%v hub=%v", name, localDoc["target"], hubDoc["target"])
+		}
+		if localDoc["hub_repo_id"] != repoID || hubDoc["hub_repo_id"] != repoID {
+			t.Fatalf("%s: hub_repo_id mismatch: local=%v hub=%v", name, localDoc["hub_repo_id"], hubDoc["hub_repo_id"])
+		}
+
+		localList, okL := localDoc[listKey].([]any)
+		hubList, okH := hubDoc[listKey].([]any)
+		if !okL || !okH {
+			t.Fatalf("%s: %s must be JSON arrays (local=%T hub=%T)", name, listKey, localDoc[listKey], hubDoc[listKey])
+		}
+		if len(localList) == 0 || len(localList) != len(hubList) {
+			t.Fatalf("%s: %s length mismatch: local=%d hub=%d", name, listKey, len(localList), len(hubList))
+		}
+
+		out := make([]map[string]any, 0, len(localList))
+		for i := range localList {
+			lm, ok1 := localList[i].(map[string]any)
+			hm, ok2 := hubList[i].(map[string]any)
+			if !ok1 || !ok2 {
+				t.Fatalf("%s[%d]: expected JSON objects, got local=%T hub=%T", name, i, localList[i], hubList[i])
+			}
+			if !slices.Equal(sortedKeys(lm), sortedKeys(hm)) {
+				t.Fatalf("%s[%d]: item keys diverge:\nlocal=%v\nhub  =%v", name, i, sortedKeys(lm), sortedKeys(hm))
+			}
+			if !reflect.DeepEqual(lm, hm) {
+				t.Fatalf("%s[%d]: item values diverge:\nlocal=%#v\nhub  =%#v", name, i, lm, hm)
+			}
+			out = append(out, lm)
+		}
+		return out
+	}
+
+	// 1. lotan.watcher.incidents/v1
+	localInc := runMode("incidents", "--local", dbPath, "--hub-repo", repoID, "--json")
+	hubInc := runMode("incidents", "--hub", ts.URL, "--token-file", tokFile, "--hub-repo", repoID, "--json")
+	incItems := assertParity("incidents", watcherSchemaIncidents, "incidents", localInc, hubInc)
+	for i, item := range incItems {
+		if _, ok := item["incidentId"]; !ok {
+			t.Fatalf("incidents[%d]: missing canonical camelCase incidentId: %v", i, sortedKeys(item))
+		}
+		if _, ok := item["hubRepoId"]; !ok {
+			t.Fatalf("incidents[%d]: missing canonical camelCase hubRepoId: %v", i, sortedKeys(item))
+		}
+		if _, bad := item["incident_id"]; bad {
+			t.Fatalf("incidents[%d]: unexpected snake_case incident_id: %v", i, sortedKeys(item))
+		}
+	}
+
+	// 2. lotan.watcher.checks/v1 (latest)
+	localChecks := runMode("checks", "--local", dbPath, "--hub-repo", repoID, "--json")
+	hubChecks := runMode("checks", "--hub", ts.URL, "--token-file", tokFile, "--hub-repo", repoID, "--json")
+	checkItems := assertParity("checks", watcherSchemaChecks, "checks", localChecks, hubChecks)
+	for i, item := range checkItems {
+		for _, wantKey := range []string{"checkRunId", "checkName", "consecutiveFailures", "durationMs", "checkedAt", "evidence"} {
+			if _, ok := item[wantKey]; !ok {
+				t.Fatalf("checks[%d]: missing canonical camelCase key %q: %v", i, wantKey, sortedKeys(item))
+			}
+		}
+		for _, badKey := range []string{"CheckRunID", "CheckName", "ConsecutiveFailures", "EvidenceJSON"} {
+			if _, bad := item[badKey]; bad {
+				t.Fatalf("checks[%d]: unexpected PascalCase key %q: %v", i, badKey, sortedKeys(item))
+			}
+		}
+		if _, isObj := item["evidence"].(map[string]any); !isObj {
+			t.Fatalf("checks[%d]: evidence must be a JSON object, got %T (%v)", i, item["evidence"], item["evidence"])
+		}
+	}
+
+	// 3. lotan.watcher.checks/v1 (--check history)
+	localHist := runMode("checks", "--local", dbPath, "--hub-repo", repoID, "--check", "api_health", "--json")
+	hubHist := runMode("checks", "--hub", ts.URL, "--token-file", tokFile, "--hub-repo", repoID, "--check", "api_health", "--json")
+	assertParity("checks --check", watcherSchemaChecks, "checks", localHist, hubHist)
 }

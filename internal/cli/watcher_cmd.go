@@ -1356,48 +1356,121 @@ func runWatcherStatus(argv []string, opts options, stdout, stderr io.Writer) int
 
 // ---- subcommand: incidents ----
 
+func watcherFormatTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func watcherRawJSON(s string) json.RawMessage {
+	if s == "" || !json.Valid([]byte(s)) {
+		return json.RawMessage("{}")
+	}
+	return json.RawMessage(s)
+}
+
 type watcherIncidentDoc struct {
-	IncidentID          string          `json:"incident_id"`
-	HubRepoID           string          `json:"hub_repo_id"`
+	IncidentID          string          `json:"incidentId"`
+	HubRepoID           string          `json:"hubRepoId"`
 	Fingerprint         string          `json:"fingerprint"`
-	ParentIncidentID    string          `json:"parent_incident_id,omitempty"`
+	ParentIncidentID    string          `json:"parentIncidentId,omitempty"`
 	Source              string          `json:"source"`
-	SourceKind          string          `json:"source_kind"`
+	SourceKind          string          `json:"sourceKind"`
 	Service             string          `json:"service"`
-	CheckName           string          `json:"check_name"`
+	CheckName           string          `json:"checkName"`
 	Severity            string          `json:"severity"`
 	Status              string          `json:"status"`
 	Title               string          `json:"title"`
 	Summary             string          `json:"summary"`
-	RunbookRef          string          `json:"runbook_ref,omitempty"`
-	ApprovalID          string          `json:"approval_id,omitempty"`
-	OccurrenceCount     int             `json:"occurrence_count"`
-	ResolvedCount       int             `json:"resolved_count"`
-	RemediationAttempts int             `json:"remediation_attempts"`
-	FirstSeenAt         string          `json:"first_seen_at"`
-	LastSeenAt          string          `json:"last_seen_at"`
-	ResolvedAt          string          `json:"resolved_at,omitempty"`
+	Diagnosis           string          `json:"diagnosis,omitempty"`
+	RunbookRef          string          `json:"runbookRef,omitempty"`
+	BeadID              string          `json:"beadId,omitempty"`
+	PostmortemBeadID    string          `json:"postmortemBeadId,omitempty"`
+	ApprovalID          string          `json:"approvalId,omitempty"`
+	OccurrenceCount     int             `json:"occurrenceCount"`
+	ResolvedCount       int             `json:"resolvedCount"`
+	RemediationAttempts int             `json:"remediationAttempts"`
+	CircuitOpenUntil    string          `json:"circuitOpenUntil,omitempty"`
+	SuppressedBy        string          `json:"suppressedBy,omitempty"`
+	FirstSeenAt         string          `json:"firstSeenAt"`
+	LastSeenAt          string          `json:"lastSeenAt"`
+	ResolvedAt          string          `json:"resolvedAt,omitempty"`
+	UpdatedAt           string          `json:"updatedAt"`
 	Evidence            json.RawMessage `json:"evidence,omitempty"`
 }
 
 func incidentDocFromStore(in hubstore.Incident, withEvidence bool) watcherIncidentDoc {
 	d := watcherIncidentDoc{
-		IncidentID: in.IncidentID, HubRepoID: in.HubRepoID, Fingerprint: in.Fingerprint,
-		ParentIncidentID: in.ParentIncidentID, Source: in.Source, SourceKind: in.SourceKind,
-		Service: in.Service, CheckName: in.CheckName, Severity: in.Severity, Status: in.Status,
-		Title: in.Title, Summary: in.Summary, RunbookRef: in.RunbookRef, ApprovalID: in.ApprovalID,
-		OccurrenceCount: in.OccurrenceCount, ResolvedCount: in.ResolvedCount,
+		IncidentID:          in.IncidentID,
+		HubRepoID:           in.HubRepoID,
+		Fingerprint:         in.Fingerprint,
+		ParentIncidentID:    in.ParentIncidentID,
+		Source:              in.Source,
+		SourceKind:          in.SourceKind,
+		Service:             in.Service,
+		CheckName:           in.CheckName,
+		Severity:            in.Severity,
+		Status:              in.Status,
+		Title:               in.Title,
+		Summary:             in.Summary,
+		Diagnosis:           in.Diagnosis,
+		RunbookRef:          in.RunbookRef,
+		BeadID:              in.BeadID,
+		PostmortemBeadID:    in.PostmortemBeadID,
+		ApprovalID:          in.ApprovalID,
+		OccurrenceCount:     in.OccurrenceCount,
+		ResolvedCount:       in.ResolvedCount,
 		RemediationAttempts: in.RemediationAttempts,
-		FirstSeenAt:         in.FirstSeenAt.UTC().Format(time.RFC3339),
-		LastSeenAt:          in.LastSeenAt.UTC().Format(time.RFC3339),
+		SuppressedBy:        in.SuppressedBy,
+		FirstSeenAt:         watcherFormatTime(in.FirstSeenAt),
+		LastSeenAt:          watcherFormatTime(in.LastSeenAt),
+		UpdatedAt:           watcherFormatTime(in.UpdatedAt),
+	}
+	if in.CircuitOpenUntil != nil {
+		d.CircuitOpenUntil = watcherFormatTime(*in.CircuitOpenUntil)
 	}
 	if in.ResolvedAt != nil {
-		d.ResolvedAt = in.ResolvedAt.UTC().Format(time.RFC3339)
+		d.ResolvedAt = watcherFormatTime(*in.ResolvedAt)
 	}
-	if withEvidence && in.EvidenceJSON != "" {
-		d.Evidence = json.RawMessage(in.EvidenceJSON)
+	if withEvidence {
+		d.Evidence = watcherRawJSON(in.EvidenceJSON)
 	}
 	return d
+}
+
+type watcherCheckDoc struct {
+	CheckRunID          string          `json:"checkRunId"`
+	CheckName           string          `json:"checkName"`
+	Plugin              string          `json:"plugin"`
+	RunnerClientID      string          `json:"runnerClientId,omitempty"`
+	Status              string          `json:"status"`
+	Severity            string          `json:"severity,omitempty"`
+	ConsecutiveFailures int             `json:"consecutiveFailures"`
+	SuppressedBy        string          `json:"suppressedBy,omitempty"`
+	IncidentID          string          `json:"incidentId,omitempty"`
+	DurationMS          int64           `json:"durationMs"`
+	Summary             string          `json:"summary"`
+	Evidence            json.RawMessage `json:"evidence"`
+	CheckedAt           string          `json:"checkedAt"`
+}
+
+func checkDocFromStore(c hubstore.IncidentCheck) watcherCheckDoc {
+	return watcherCheckDoc{
+		CheckRunID:          c.CheckRunID,
+		CheckName:           c.CheckName,
+		Plugin:              c.Plugin,
+		RunnerClientID:      c.RunnerClientID,
+		Status:              c.Status,
+		Severity:            c.Severity,
+		ConsecutiveFailures: c.ConsecutiveFailures,
+		SuppressedBy:        c.SuppressedBy,
+		IncidentID:          c.IncidentID,
+		DurationMS:          c.DurationMS,
+		Summary:             c.Summary,
+		Evidence:            watcherRawJSON(c.EvidenceJSON),
+		CheckedAt:           watcherFormatTime(c.CheckedAt),
+	}
 }
 
 func runWatcherIncidents(argv []string, opts options, stdout, stderr io.Writer) int {
@@ -1490,6 +1563,9 @@ func runWatcherIncidents(argv []string, opts options, stdout, stderr io.Writer) 
 	}
 	if err := json.Unmarshal(raw, &reply); err != nil {
 		return hubUnreadable("watcher incidents", stderr)
+	}
+	if reply.Incidents == nil {
+		reply.Incidents = []json.RawMessage{}
 	}
 	out := struct {
 		Schema    string            `json:"schema"`
@@ -1629,16 +1705,17 @@ func runWatcherChecks(argv []string, opts options, stdout, stderr io.Writer) int
 			scrubbedPrintf(stderr, "%s: watcher checks: %v\n", config.Program, err)
 			return exitHubRefused
 		}
-		if runs == nil {
-			runs = []hubstore.IncidentCheck{}
+		checks := make([]watcherCheckDoc, 0, len(runs))
+		for _, r := range runs {
+			checks = append(checks, checkDocFromStore(r))
 		}
 		doc := struct {
-			Schema    string                   `json:"schema"`
-			Target    string                   `json:"target"`
-			HubRepoID string                   `json:"hub_repo_id,omitempty"`
-			Checks    []hubstore.IncidentCheck `json:"checks"`
-		}{watcherSchemaChecks, "local", repoID, runs}
-		emitTo(stdout, stderr, doc, fmt.Sprintf("%d check(s)", len(runs)), t.asJSON)
+			Schema    string            `json:"schema"`
+			Target    string            `json:"target"`
+			HubRepoID string            `json:"hub_repo_id,omitempty"`
+			Checks    []watcherCheckDoc `json:"checks"`
+		}{watcherSchemaChecks, "local", repoID, checks}
+		emitTo(stdout, stderr, doc, fmt.Sprintf("%d check(s)", len(checks)), t.asJSON)
 		return exitOK
 	}
 
