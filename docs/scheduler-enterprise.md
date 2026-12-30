@@ -1016,6 +1016,59 @@ config = { bucket = "prod" }          # freeform table, read by the skill
   key, so an untouched global key survives.
 - A custom plugin is `active` when it is enabled and has a `skill`.
 
+### Agent-army performance review cadence (opt-in)
+
+Operators can opt in to a **weekly (every 7 days)** and **post-minor-release**
+review using the existing `[supervisor.plugins.<name>]` custom-plugin surface —
+no new configuration keys or hub services are required. Because `skill` points
+at the strictly read-only `lotan-agent-army-performance-review` skill
+(`.lotan/skills/lotan-agent-army-performance-review.md`, hidden from model
+invocation), the supervisor itself runs the read-only review on each plugin wake
+(and at startup) and emits recommendations without mutating state:
+
+```toml
+# ~/.lotan/config.toml (local-only; opt-in)
+[supervisor.plugins.performance_review]
+enabled = true
+skill = "~/.lotan/user-assets/.lotan/skills/lotan-agent-army-performance-review.md"
+when = "weekly (every 7d) and after each minor release"
+notes = "read-only monitoring & operator-load audit; apply tuning thresholds as recommendations only"
+command = ["python3", "/home/<user>/.lotan/user-assets/.lotan/scripts/perf_review_cadence.py"]
+interval_seconds = 86400
+```
+
+- `command` is executed directly without a shell and does not expand `~` (only
+  `skill` expands `~`); inside a `tehomio/lotan` checkout,
+  `["python3", ".lotan/scripts/perf_review_cadence.py"]` also works because the
+  hook runs in `RepoRoot`. Operators can alternatively run the same script from
+  `cron` or a `systemd --user` timer.
+- **Read-only check & acknowledgement.** In default mode,
+  `perf_review_cadence.py` is strictly read-only: it checks `lotan --version`
+  (comparing `major.minor`) and an optional local state file
+  (`~/.lotan/supervisor/perf-review-last.json`, overridable via `--state-file`),
+  exiting `0` quietly when up to date and exiting `1` when `>= 7` days have
+  elapsed or a new minor release is running. Under
+  `[supervisor.plugins.performance_review]`, that non-zero wake triggers the
+  supervisor to run the read-only review skill (and standalone `cron` or
+  `systemd --user` timers receive a reminder pointing to
+  `/skill:lotan-agent-army-performance-review`). After reviewing the report, the
+  operator acknowledges it separately with
+  `python3 <path>/perf_review_cadence.py --record` (never invoked by the
+  read-only skill itself).
+- **Mechanical tuning thresholds (recommendations only).** Every review
+  evaluates three deterministic thresholds against live telemetry and reports
+  them as `triggered`, `clear`, or `n/a` without mutating beads, escalations,
+  approvals, or configuration:
+  1. **Rubber-stamp card consolidation:** `>= 10` approvals and `0%` rejections
+     over 14 days for a card class or flow → recommend collapsing multi-step
+     approval cards or raising autonomy.
+  2. **Noisy `sev1` demotion:** `> 50%` false-positive or self-resolving rate
+     on `sev1` escalations for a flow/kind → recommend demoting that alert/wake
+     class out of `sev1`.
+  3. **Dead-monitor detection:** `> 7` days shipped in the running version with
+     `0` data points (`hasData: false`, `runs: 0`, `HTTP 501`, or 0 events) →
+     recommend enabling/wiring (citing any open enablement bead) or retiring.
+
 ## Supervisor alert watch
 
 `[supervisor.alerts]` (local-only) lets a `lotan-supervisor` session poll alert
