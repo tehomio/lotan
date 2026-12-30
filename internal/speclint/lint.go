@@ -35,9 +35,10 @@ type Options struct {
 	MaxFileBytes int
 }
 
-// skipDirs are never descended into during repository discovery.
-var skipDirs = map[string]bool{
-	".git":         true,
+// rootSkipDirs are skipped only when directly under the repository root so
+// valid spec capability names such as openspec/specs/billing/vendor/spec.md
+// are never silently ignored.
+var rootSkipDirs = map[string]bool{
 	".worktrees":   true,
 	"node_modules": true,
 	"vendor":       true,
@@ -185,9 +186,10 @@ func globRoot(pattern string) string {
 	return strings.Join(lit, "/")
 }
 
-// discoverSpecs walks root for files matching specGlob, skipping skipDirs and
-// returning sorted repo-relative slash paths. It does not follow symlinked
-// directories; symlinked files are returned and later checked through os.Root.
+// discoverSpecs walks root for files matching specGlob, skipping .git at any
+// depth and rootSkipDirs only directly under root, returning sorted
+// repo-relative slash paths. It does not follow symlinked directories;
+// symlinked files are returned and later checked through os.Root.
 func discoverSpecs(root, specGlob string) ([]string, error) {
 	startRel := globRoot(specGlob)
 	startAbs := root
@@ -206,7 +208,7 @@ func discoverSpecs(root, specGlob string) ([]string, error) {
 			return err
 		}
 		if d.IsDir() {
-			if p != root && skipDirs[d.Name()] {
+			if p != root && (d.Name() == ".git" || (filepath.Dir(p) == root && rootSkipDirs[d.Name()])) {
 				return filepath.SkipDir
 			}
 			return nil

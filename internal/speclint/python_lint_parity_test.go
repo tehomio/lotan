@@ -147,6 +147,7 @@ func TestGoPythonStructuralLintParity(t *testing.T) {
 		files     map[string]string
 		wantExit  int
 		wantRules []string
+		wantLines []int
 	}{
 		{
 			name: "clean nested spec",
@@ -277,6 +278,101 @@ func TestGoPythonStructuralLintParity(t *testing.T) {
 			wantExit:  1,
 			wantRules: []string{speclint.RuleLinksValid},
 		},
+		{
+			name: "requirement directly after purpose without requirements heading",
+			files: map[string]string{
+				"openspec/specs/domain/cap/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"### Requirement: Uncovered under purpose\n\n" +
+					"The service SHALL validate requests.\n",
+			},
+			wantExit:  1,
+			wantRules: []string{speclint.RuleScenarioRequired, speclint.RuleSectionsRequired},
+		},
+		{
+			name: "nested vendor capability is linted",
+			files: map[string]string{
+				"openspec/specs/billing/vendor/spec.md": "# Vendor Specification\n\n" +
+					"## Purpose\n\n" +
+					"Billing vendor contract.\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: Vendor payout\n\n" +
+					"Payouts SHALL settle daily.\n",
+			},
+			wantExit:  1,
+			wantRules: []string{speclint.RuleScenarioRequired},
+		},
+		{
+			name: "commonmark links valid with parens angle brackets escapes and refs",
+			files: map[string]string{
+				"docs/foo(1).md": "# Foo\n",
+				"docs/ref.md":    "# Ref\n",
+				"openspec/specs/domain/cap/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"See [paren](../../../../docs/foo(1).md), [angle](<../../../../docs/foo(1).md>), " +
+					"[escaped \\[bracket\\]](../../../../docs/ref.md), [full][ref-doc], [ref-doc][], [shortcut], " +
+					"and inline code `[ignored](../../../../docs/missing.md)`.\n\n" +
+					"[ref-doc]: ../../../../docs/foo(1).md \"Title (1)\"\n" +
+					"[shortcut]: <../../../../docs/ref.md>\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: Link parsing\n\n" +
+					"The linter SHALL accept valid CommonMark links.\n\n" +
+					"#### Scenario: Valid links\n\n" +
+					"- **WHEN** lint runs\n" +
+					"- **THEN** it exits clean\n",
+			},
+			wantExit:  0,
+			wantRules: nil,
+		},
+		{
+			name: "commonmark broken reference and parenthesized links",
+			files: map[string]string{
+				"docs/foo.md": "# Foo\n",
+				"openspec/specs/domain/cap/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"See [paren](../../../../docs/missing(1).md)\n" +
+					"and [broken-ref][ref-miss]\n" +
+					"and [short-miss].\n\n" +
+					"[ref-miss]: ../../../../docs/no(2).md\n" +
+					"[short-miss]: <../../../../docs/no(3).md>\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: Link errors\n\n" +
+					"The linter SHALL flag broken CommonMark links.\n\n" +
+					"#### Scenario: Broken links\n\n" +
+					"- **WHEN** lint runs\n" +
+					"- **THEN** it reports links-valid\n",
+			},
+			wantExit:  1,
+			wantRules: []string{speclint.RuleLinksValid},
+			wantLines: []int{5, 6, 7},
+		},
+		{
+			name: "commonmark nested and tilde fences",
+			files: map[string]string{
+				"openspec/specs/domain/cap/spec.md": "# Cap Specification\n\n" +
+					"## Purpose\n\n" +
+					"Inline ```code``` on a line does not open a fence.\n\n" +
+					"````markdown\n" +
+					"```go\n" +
+					"### Requirement: Fake inside four-backtick fence\n" +
+					"[broken](../../../docs/missing.md)\n" +
+					"```\n" +
+					"````\n\n" +
+					"~~~text\n" +
+					"```\n" +
+					"### Requirement: Fake inside tilde fence\n" +
+					"[broken2](../../../docs/missing2.md)\n" +
+					"~~~\n\n" +
+					"## Requirements\n\n" +
+					"### Requirement: Real requirement\n\n" +
+					"The system SHALL honor CommonMark fences.\n\n" +
+					"#### Scenario: Nested fences\n\n" +
+					"- **WHEN** lint parses nested fences\n" +
+					"- **THEN** inner headings and links are ignored\n",
+			},
+			wantExit:  0,
+			wantRules: nil,
+		},
 	}
 
 	for _, tc := range cases {
@@ -312,6 +408,72 @@ func TestGoPythonStructuralLintParity(t *testing.T) {
 			if !slices.Equal(goRules, pyRules) {
 				t.Errorf("error rule mismatch: Go=%v Python=%v", goRules, pyRules)
 			}
+			if tc.wantLines != nil {
+				var goLines, pyLines []int
+				for _, f := range goRep.Findings {
+					if f.Severity == speclint.SeverityError {
+						goLines = append(goLines, f.Line)
+					}
+				}
+				for _, f := range pyRep.LintFindings {
+					if f.Severity == "error" {
+						pyLines = append(pyLines, f.Line)
+					}
+				}
+				slices.Sort(goLines)
+				slices.Sort(pyLines)
+				if !slices.Equal(goLines, tc.wantLines) || !slices.Equal(pyLines, tc.wantLines) {
+					t.Errorf("error lines mismatch: Go=%v Python=%v want=%v", goLines, pyLines, tc.wantLines)
+				}
+			}
 		})
 	}
+}
+
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Zero-dependency Python standalone checker parity
+func TestGoPythonStructuralLintFailClosedWalkParity(t *testing.T) {
+	py := requirePython311(t)
+	script := specCheckScriptPath(t)
+
+	t.Run("broken symlink matching spec glob fails closed", func(t *testing.T) {
+		root := t.TempDir()
+		specDir := filepath.Join(root, "openspec", "specs", "domain", "cap")
+		if err := os.MkdirAll(specDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(specDir, "does-not-exist.md"), filepath.Join(specDir, "spec.md")); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := speclint.Lint(root, speclint.Options{}); err == nil {
+			t.Fatal("Go speclint.Lint succeeded on broken symlink, want error")
+		}
+		_, pyExit, pyErr := runPythonLintOnly(t, py, script, root)
+		if pyExit != 2 {
+			t.Fatalf("Python exit=%d (stderr=%q), want 2 on broken symlink", pyExit, pyErr)
+		}
+	})
+
+	t.Run("unreadable directory fails closed", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("chmod 000 permission enforcement requires non-root POSIX")
+		}
+		root := t.TempDir()
+		locked := filepath.Join(root, "openspec", "specs", "domain", "locked")
+		if err := os.MkdirAll(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+
+		if _, err := speclint.Lint(root, speclint.Options{}); err == nil {
+			t.Fatal("Go speclint.Lint succeeded on chmod 000 dir, want error")
+		}
+		_, pyExit, pyErr := runPythonLintOnly(t, py, script, root)
+		if pyExit != 2 {
+			t.Fatalf("Python exit=%d (stderr=%q), want 2 on chmod 000 dir", pyExit, pyErr)
+		}
+	})
 }

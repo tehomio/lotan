@@ -702,4 +702,84 @@ func TestPythonStructuralLintAndConfigDiscovery(t *testing.T) {
 			t.Fatalf("expected 2 lint errors (scenario-required + path-leak), got %v", goKeys)
 		}
 	})
+
+	t.Run("CommonMark nested fences and tilde fences in requirementSpans", func(t *testing.T) {
+		dir := t.TempDir()
+		specPath := "openspec/specs/app/fences/spec.md"
+		testPath := "tests/test_fences.py"
+		parityGitInit(t, dir, map[string]string{
+			specPath: "# Fences Spec\n\n" +
+				"## Purpose\n\n" +
+				"Inline ```code``` does not open a fence.\n\n" +
+				"## Requirements\n\n" +
+				"### Requirement: Outer rule\n\n" +
+				"The system SHALL ignore nested fenced headings.\n\n" +
+				"````markdown\n" +
+				"```go\n" +
+				"### Requirement: Ghost in four-backtick fence\n" +
+				"```\n" +
+				"````\n\n" +
+				"~~~text\n" +
+				"```\n" +
+				"### Requirement: Ghost in tilde fence\n" +
+				"~~~\n\n" +
+				"### Requirement: After fences\n\n" +
+				"The system SHALL parse requirements after fences close.\n",
+			testPath: "# @spec-ref: openspec/specs/app/fences/spec.md#Outer rule\n" +
+				"# @spec-ref: openspec/specs/app/fences/spec.md#After fences\n",
+		})
+		goRep, _ := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+			CoverageMode:     spectrace.CoverageAll,
+			RequireEverySpec: true,
+		})
+		if goRep.ExitCode != spectrace.ExitClean || goRep.RequirementsTotal != 2 {
+			t.Fatalf("expected clean report with 2 requirements, got %+v", goRep)
+		}
+	})
+
+	t.Run("fail-closed walk on broken symlink and unreadable dir", func(t *testing.T) {
+		dir := t.TempDir()
+		specDir := filepath.Join(dir, "openspec", "specs", "app", "broken")
+		if err := os.MkdirAll(specDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(specDir, "missing.md"), filepath.Join(specDir, "spec.md")); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := spectrace.Check(spectrace.Options{
+			FS:           os.DirFS(dir),
+			CoverageMode: spectrace.CoverageAll,
+		}); err == nil {
+			t.Fatal("Go spectrace.Check succeeded on broken symlink, want error")
+		}
+		_, pyExit, pyErr := runPythonChecker(t, py, script, dir, "--no-lint", "--all", "--json")
+		if pyExit != spectrace.ExitError {
+			t.Fatalf("Python exit=%d (stderr=%q), want %d on broken symlink", pyExit, pyErr, spectrace.ExitError)
+		}
+
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			return
+		}
+		dir2 := t.TempDir()
+		locked := filepath.Join(dir2, "openspec", "specs", "app", "locked")
+		if err := os.MkdirAll(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+
+		if _, err := spectrace.Check(spectrace.Options{
+			FS:           os.DirFS(dir2),
+			CoverageMode: spectrace.CoverageAll,
+		}); err == nil {
+			t.Fatal("Go spectrace.Check succeeded on chmod 000 dir, want error")
+		}
+		_, pyExit2, pyErr2 := runPythonChecker(t, py, script, dir2, "--no-lint", "--all", "--json")
+		if pyExit2 != spectrace.ExitError {
+			t.Fatalf("Python exit=%d (stderr=%q), want %d on chmod 000 dir", pyExit2, pyErr2, spectrace.ExitError)
+		}
+	})
 }
