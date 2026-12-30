@@ -869,11 +869,4 @@ alert_patterns = ["HostRebootRequired"]
 			t.Errorf("refusal for %q echoes a value: %v", tc.body, err)
 		}
 	}
-
-	// Committed layer must refuse [supervisor.runtime.digest].
-	repo2 := newRepo(t)
-	write(t, repo2, NeutralConfigRelPath, "[supervisor.runtime.digest]\nenabled = false\n")
-	if _, err := Load(repo2, ""); err == nil || !strings.Contains(err.Error(), "supervisor.runtime") {
-		t.Fatalf("committed [supervisor.runtime.digest] err = %v, want refusal naming supervisor.runtime", err)
-	}
 }

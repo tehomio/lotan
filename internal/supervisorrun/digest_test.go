@@ -470,33 +470,56 @@ func TestRunnerDigestFlushesEarlyAtCapAndSurfacesDrops(t *testing.T) {
 		t.Fatalf("unexpected drop notice after early flush: %q", st.Escalations[0].Summary)
 	}
 
-	// 2. If a burst exceeds maxDigestEntries before a flush runs, dropped items
-	//    are never lost silently: the dropped count is recorded and surfaced.
-	var burst RuntimeState
-	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
-	for i := range maxDigestEntries + 6 {
-		e := supervisorflows.WakeException{
+	// 2. If a single flow tick emits more than maxDigestEntries digest-eligible
+	//    wakes, dropped items are never lost silently: the runner flushes into
+	//    one daily-ops-digest escalation and LLM wake surfacing the dropped count.
+	f := &supervisorflows.FakeFlow{
+		FlowName: supervisorflows.DevOpsFlowName, Every: time.Minute, Ticked: make(chan struct{}, 8),
+	}
+	burst := make([]supervisorflows.WakeException, maxDigestEntries+6)
+	for i := range burst {
+		burst[i] = supervisorflows.WakeException{
 			Kind: supervisorflows.DevOpsWakeCILatency, Severity: supervisorflows.WakeEscalate,
 			Repo: fmt.Sprintf("org/burst%02d", i), Target: fmt.Sprintf("ci-%02d", i),
 			Summary: fmt.Sprintf("CI latency regression on burst%02d", i),
-		}.Normalize(supervisorflows.DevOpsFlowName, now.Add(time.Duration(i)*time.Second))
-		enqueueDigestEntry(&burst, e, now.Add(time.Duration(i)*time.Second))
+		}
 	}
-	if burst.DigestDropped != 6 {
-		t.Fatalf("DigestDropped = %d, want 6", burst.DigestDropped)
+	f.Set(nil, burst...)
+	reg, err := supervisorflows.NewRegistry(f)
+	if err != nil {
+		t.Fatal(err)
 	}
-	rec, entries, dropped, ok := flushDigestQueue(&burst, now.Add(25*time.Hour))
-	if !ok || len(entries) != maxDigestEntries || dropped != 6 {
-		t.Fatalf("flushDigestQueue = (entries=%d, dropped=%d, ok=%v), want (%d, 6, true)", len(entries), dropped, ok, maxDigestEntries)
+	gBurst := newRig(t, func(c *RunnerConfig) {
+		c.Flows = reg
+		c.Runtime.IdleRecycleMinutes = 0
+	})
+	gBurst.prompt() // bootstrap
+	gBurst.settle()
+	gBurst.clock.waitFor(FlowPollInterval)
+
+	gBurst.clock.Advance(FlowPollInterval)
+	mustReceive(t, f.Ticked, "burst tick")
+	f.Set(nil) // quiet subsequent ticks
+
+	burstWake := gBurst.prompt()
+	if !strings.Contains(burstWake, supervisorflows.DigestWakeSummary) ||
+		!strings.Contains(burstWake, fmt.Sprintf("%d items", maxDigestEntries)) ||
+		!strings.Contains(burstWake, "6 earlier item(s) dropped") {
+		t.Fatalf("burst flush wake = %q, want %s with %d items and dropped notice", burstWake, supervisorflows.DigestWakeSummary, maxDigestEntries)
 	}
-	if burst.DigestDropped != 0 {
-		t.Fatalf("DigestDropped after flush = %d, want 0", burst.DigestDropped)
+	gBurst.settle()
+	stBurst := gBurst.state()
+	if len(stBurst.DigestQueue) != 0 {
+		t.Fatalf("DigestQueue after burst flush = %d, want 0", len(stBurst.DigestQueue))
 	}
-	if !strings.Contains(rec.Summary, "6 earlier item(s) dropped") {
-		t.Fatalf("digest summary missing dropped count: %q", rec.Summary)
+	if len(stBurst.Escalations) != 1 || stBurst.Escalations[0].Kind != supervisorflows.DigestWakeSummary {
+		t.Fatalf("Escalations after burst flush = %+v, want 1 %s", stBurst.Escalations, supervisorflows.DigestWakeSummary)
 	}
-	if !strings.Contains(rec.Diagnosis, "6 earlier item(s) dropped") {
-		t.Fatalf("digest diagnosis missing dropped count: %q", rec.Diagnosis)
+	if !strings.Contains(stBurst.Escalations[0].Summary, "6 earlier item(s) dropped") {
+		t.Fatalf("digest summary missing dropped count: %q", stBurst.Escalations[0].Summary)
+	}
+	if !strings.Contains(stBurst.Escalations[0].Diagnosis, "6 earlier item(s) dropped") {
+		t.Fatalf("digest diagnosis missing dropped count: %q", stBurst.Escalations[0].Diagnosis)
 	}
 }
 

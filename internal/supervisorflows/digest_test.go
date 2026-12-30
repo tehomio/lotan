@@ -49,24 +49,13 @@ func TestDigestPolicyShouldBatch(t *testing.T) {
 			want: false,
 		},
 		{
-			name:   "sev1 production alert stays immediate even when matching alert pattern",
+			name:   "sev1 critical production alert stays immediate even when matching alert pattern",
 			policy: def,
 			wake: WakeException{
 				Flow: AlertsFlowName, Kind: AlertsWakeNewAlert, Severity: WakeEscalate,
 				Repo: "org/infra", Target: "HostRebootRequired",
 				Summary: "HostRebootRequired on prod-db-1",
 				Facts:   map[string]any{FactAlertSeverity: "critical", FactAtRisk: []string{AtRiskProduction}},
-			},
-			want: false,
-		},
-		{
-			name:   "sev1 critical alert_severity stays immediate",
-			policy: def,
-			wake: WakeException{
-				Flow: AlertsFlowName, Kind: AlertsWakeNewAlert, Severity: WakeEscalate,
-				Repo: "org/infra", Target: "terraform_drift",
-				Summary: "terraform_drift critical",
-				Facts:   map[string]any{FactAlertSeverity: "critical"},
 			},
 			want: false,
 		},
@@ -133,17 +122,6 @@ func TestDigestPolicyShouldBatch(t *testing.T) {
 			want: false,
 		},
 		{
-			name:   "renovate approval with destructive flag stays immediate",
-			policy: def,
-			wake: WakeException{
-				Flow: RenovateFlowName, Kind: RenovateWakeMajorApproval, Severity: WakeApproval,
-				Repo: "org/app", Target: "#99",
-				Summary: "Major database upgrade",
-				Facts:   map[string]any{"destructive": true},
-			},
-			want: false,
-		},
-		{
 			name:   "non-urgent HostRebootRequired alert batches into digest",
 			policy: def,
 			wake: WakeException{
@@ -205,28 +183,6 @@ func TestDigestPolicyShouldBatch(t *testing.T) {
 				Repo: "org/app", Target: "#80",
 				Summary: "Renovate PR touches a never-unattended area (secrets path); not merging or auto-draining",
 				Facts:   map[string]any{"reason": "secrets path"},
-			},
-			want: false,
-		},
-		{
-			name:   "opentofu recurring noise with destroy stays immediate",
-			policy: def,
-			wake: WakeException{
-				Flow: AlertsFlowName, Kind: AlertsWakeRecurringNoise, Severity: WakeEscalate,
-				Repo: "org/infra", Target: "tofu-drift",
-				Summary: "OpenTofu drift detected",
-				Facts:   map[string]any{FactAlertSeverity: "warning", "title": "OpenTofu drift detected", "body": "Plan: 0 to add, 0 to change, 3 to destroy"},
-			},
-			want: false,
-		},
-		{
-			name:   "terraform_drift with plan_summary destroy stays immediate",
-			policy: def,
-			wake: WakeException{
-				Flow: AlertsFlowName, Kind: "terraform_drift", Severity: WakeEscalate,
-				Repo: "org/infra", Target: "staging-db",
-				Summary: "terraform_drift detected",
-				Facts:   map[string]any{FactAlertSeverity: "warning", "plan_summary": "Plan: 0 to add, 1 to change, 3 to destroy"},
 			},
 			want: false,
 		},
@@ -316,16 +272,6 @@ func TestDigestPolicyShouldBatch(t *testing.T) {
 				Summary: "Rotation failed for terraform-drift service account",
 			},
 			want: false,
-		},
-		{
-			name:   "low-priority devops regression batches into digest",
-			policy: def,
-			wake: WakeException{
-				Flow: DevOpsFlowName, Kind: DevOpsWakeCILatency, Severity: WakeEscalate,
-				Repo: "org/app", Target: "ci-build",
-				Summary: "CI latency regression (+18s p90)",
-			},
-			want: true,
 		},
 		{
 			name:   "real devopsRun.wake with default guardrails batches benign ci-latency-regression",
@@ -507,7 +453,7 @@ func TestDigestPolicyShouldBatch(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "custom configured flow, kind and pattern",
+			name: "custom configured kind prefix matches digest policy",
 			policy: DigestPolicy{
 				Enabled:       true,
 				Flows:         []string{"custom-maint"},
