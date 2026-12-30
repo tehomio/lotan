@@ -1,0 +1,25 @@
+{
+  "beads": [
+    {
+      "id": "infra-disk1",
+      "priority": 1,
+      "status": "open",
+      "labels": ["alert", "needs-human", "source:discord"],
+      "title": "TruenasPoolUnhealthy: pool leviathan degraded"
+    },
+    {
+      "id": "infra-vault1",
+      "priority": 2,
+      "status": "open",
+      "labels": ["alert", "needs-human", "source:homelab-discord"],
+      "title": "VaultPermissionDeniedBurst on foundation01 (leaked token ghp_SimulatedPerfSecret999999)"
+    },
+    {
+      "id": "tevel-r6u9pr",
+      "priority": 1,
+      "status": "open",
+      "labels": ["domain:infra", "waiting"],
+      "title": "[epic] Enable DevOps Velocity OTLP export and [flows.devops] on hub"
+    }
+  ]
+}

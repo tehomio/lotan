@@ -1,0 +1,6 @@
+{
+  "repos": [
+    {"hubRepoId": "acme/lotan", "repoName": "acme/lotan", "defaultBranch": "main"},
+    {"hubRepoId": "acme/infra", "repoName": "acme/infra", "defaultBranch": "main"}
+  ]
+}
