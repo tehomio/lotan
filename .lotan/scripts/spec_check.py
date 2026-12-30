@@ -90,6 +90,7 @@ _GO_FIELDS_RE = re.compile(rf"[^{_GO_SPACE_CHARS}]+")
 # Go RE2 \s matches only [\t\n\f\r ] (unlike Python \s which also matches
 # \x0b, \x1c-\x1f, \x85, U+2028, U+2029, etc.).
 _RE2_S = r"[\t\n\f\r ]"
+_RE2_NOT_S = r"[^\t\n\f\r ]"
 
 
 def _go_trim_space(s: str) -> str:
@@ -116,6 +117,7 @@ ANNOTATION_LINE_RE = re.compile(
     rf"^{_RE2_S}*(?://+!?|#+|/\*+|\*+|--+|<!--)?{_RE2_S}*@spec-(ref|waiver|drift-reviewed):(.*)$"
 )
 MARKER_LINE_RE = re.compile(rf"^{_RE2_S}*(?://|#|/\*|\*|--|<!--)")
+ITAUDIT_ACK_RE = re.compile(rf"itaudit:drift-reviewed=({_RE2_NOT_S}*)")
 
 KEBAB_SEG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
@@ -621,14 +623,16 @@ def block_state(line: str, closer: str) -> str:
             closer = "-->"
 
 
-def scan_test_file(
-    rel: str, text: str
-) -> tuple[list[Binding], bool, list[Problem]]:
-    bindings: list[Binding] = []
+def _scan_lines(
+    rel: str,
+    first_line: int,
+    text: str,
+    bindings: list[Binding],
+    problems: list[Problem],
+) -> bool:
     drift_reviewed = False
-    problems: list[Problem] = []
     closer = ""
-    for line_no, raw in enumerate(_split_lines(text), start=1):
+    for line_no, raw in enumerate(_split_lines(text), start=first_line):
         in_block = closer != ""
         closer = block_state(raw, closer)
         if not in_block and not MARKER_LINE_RE.match(raw):
@@ -699,6 +703,135 @@ def scan_test_file(
                         message="@spec-drift-reviewed needs a change or PR id",
                     )
                 )
+    return drift_reviewed
+
+
+def _extract_go_comments(text: str) -> list[tuple[int, str]]:
+    """Extract real Go // and /* */ comments with 1-based start line numbers.
+
+    Skips Go interpreted strings ("..."), raw strings (`...`), and rune
+    literals ('...') so comment-like text inside literals is ignored.
+    Strips CR ('\\r') from extracted comments to match go/scanner.
+    """
+    comments: list[tuple[int, str]] = []
+    n = len(text)
+    i = 0
+    line = 1
+    while i < n:
+        ch = text[i]
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == "/":
+                start = i
+                start_line = line
+                i += 2
+                while i < n and text[i] != "\n":
+                    i += 1
+                comments.append((start_line, text[start:i].replace("\r", "")))
+                continue
+            if nxt == "*":
+                start = i
+                start_line = line
+                i += 2
+                while i < n:
+                    if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                        i += 2
+                        break
+                    if text[i] == "\n":
+                        line += 1
+                    i += 1
+                comments.append((start_line, text[start:i].replace("\r", "")))
+                continue
+        elif ch == '"':
+            # Go interpreted string literal: escapes with \, ends at unescaped " or \n.
+            i += 1
+            while i < n:
+                c = text[i]
+                if c == "\\":
+                    if i + 1 < n and text[i + 1] != "\n":
+                        i += 2
+                    else:
+                        i += 1
+                elif c == '"':
+                    i += 1
+                    break
+                elif c == "\n":
+                    break
+                else:
+                    i += 1
+            continue
+        elif ch == "`":
+            # Go raw string literal: no escapes, may span lines, ends at `.
+            i += 1
+            while i < n:
+                c = text[i]
+                if c == "`":
+                    i += 1
+                    break
+                if c == "\n":
+                    line += 1
+                i += 1
+            continue
+        elif ch == "'":
+            # Go rune literal: escapes with \, ends at unescaped ' or \n.
+            i += 1
+            while i < n:
+                c = text[i]
+                if c == "\\":
+                    if i + 1 < n and text[i + 1] != "\n":
+                        i += 2
+                    else:
+                        i += 1
+                elif c == "'":
+                    i += 1
+                    break
+                elif c == "\n":
+                    break
+                else:
+                    i += 1
+            continue
+        i += 1
+    return comments
+
+
+def _scan_go(
+    rel: str, text: str
+) -> tuple[list[Binding], bool, list[Problem]]:
+    bindings: list[Binding] = []
+    drift_reviewed = False
+    problems: list[Problem] = []
+    for start_line, comment_text in _extract_go_comments(text):
+        if _scan_lines(rel, start_line, comment_text, bindings, problems):
+            drift_reviewed = True
+        for offset, raw_line in enumerate(comment_text.split("\n")):
+            for m in ITAUDIT_ACK_RE.finditer(raw_line):
+                if _go_fields(m.group(1)):
+                    drift_reviewed = True
+                else:
+                    problems.append(
+                        Problem(
+                            rule=RULE_INVALID_ANNOTATION,
+                            file=rel,
+                            line=start_line + offset,
+                            ref="",
+                            message="itaudit:drift-reviewed= needs a change or PR id",
+                        )
+                    )
+    return bindings, drift_reviewed, problems
+
+
+def scan_test_file(
+    rel: str, text: str
+) -> tuple[list[Binding], bool, list[Problem]]:
+    if rel.endswith(".go"):
+        return _scan_go(rel, text)
+    bindings: list[Binding] = []
+    problems: list[Problem] = []
+    drift_reviewed = _scan_lines(rel, 1, text, bindings, problems)
     return bindings, drift_reviewed, problems
 
 
