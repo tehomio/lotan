@@ -8,14 +8,15 @@ import (
 )
 
 // ClassifySeverity returns SeveritySev1 when explicit alert-name texts or
-// structured alert evidence (alertname/alert_name/title fields on evidence,
-// labels, or breaches) describe a SMART/disk/ZFS/PBS storage or backup fault
-// (ProxmoxSmart*, TruenasPoolUnhealthy / TrueNASPoolUnhealthy,
-// TruenasScrubErrors / TrueNASScrubErrors, TruenasCriticalAlerts /
-// TrueNASCriticalAlerts, PbsBackupStale, PbsVerifyFailed, or general
-// storage/backup integrity faults) or when evidence carries an at_risk token
-// matching "redundancy" or "data", regardless of the base severity word (for
-// example warning, sev2, or sev3). Otherwise it returns base unchanged.
+// structured alert evidence (alertname/alert_name fields on evidence, labels,
+// or breaches, or title inside a structured alert/breach object) describe a
+// SMART/disk/ZFS/PBS storage or backup fault (ProxmoxSmart*,
+// TruenasPoolUnhealthy / TrueNASPoolUnhealthy, TruenasScrubErrors /
+// TrueNASScrubErrors, TruenasCriticalAlerts / TrueNASCriticalAlerts,
+// PbsBackupStale, PbsVerifyFailed, or general storage/backup integrity faults)
+// or when evidence carries an at_risk token matching "redundancy" or "data",
+// regardless of the base severity word (for example warning, sev2, or sev3).
+// Otherwise it returns base unchanged.
 func ClassifySeverity(base Severity, texts []string, evidence map[string]any, evidenceJSON string) Severity {
 	if base == SeveritySev1 {
 		return SeveritySev1
@@ -68,20 +69,24 @@ func extractEvidenceSeveritySignals(ev map[string]any) (atRisk []string, texts [
 		if v := strings.TrimSpace(labels["at_risk"]); v != "" {
 			atRisk = append(atRisk, v)
 		}
-		for _, k := range []string{"alertname", "alert_name", "title"} {
+		for _, k := range []string{"alertname", "alert_name"} {
 			if v := strings.TrimSpace(labels[k]); v != "" {
 				texts = append(texts, v)
 			}
 		}
 	}
-	collectMap := func(m map[string]any) {
+	collectMap := func(m map[string]any, includeTitle bool) {
 		atRisk = append(atRisk, collectStrings(m["at_risk"])...)
-		for _, k := range []string{"alertname", "alert_name", "title"} {
+		keys := []string{"alertname", "alert_name"}
+		if includeTitle {
+			keys = append(keys, "title")
+		}
+		for _, k := range keys {
 			texts = append(texts, collectStrings(m[k])...)
 		}
 		if labels, ok := m["labels"].(map[string]any); ok {
 			atRisk = append(atRisk, collectStrings(labels["at_risk"])...)
-			for _, k := range []string{"alertname", "alert_name", "title"} {
+			for _, k := range []string{"alertname", "alert_name"} {
 				texts = append(texts, collectStrings(labels[k])...)
 			}
 		}
@@ -89,12 +94,15 @@ func extractEvidenceSeveritySignals(ev map[string]any) (atRisk []string, texts [
 			collectLabelsStringMap(labels)
 		}
 	}
-	collectMap(ev)
+	collectMap(ev, false)
+	if alertObj, ok := ev["alert"].(map[string]any); ok {
+		collectMap(alertObj, true)
+	}
 	switch breaches := ev["breaches"].(type) {
 	case []any:
 		for _, b := range breaches {
 			if bm, ok := b.(map[string]any); ok {
-				collectMap(bm)
+				collectMap(bm, true)
 			}
 		}
 	case []MetricSample:

@@ -35,6 +35,7 @@ func TestClassifySeverityPromotesStorageAndBackupFaultsToSev1(t *testing.T) {
 		{name: "at_risk metadata stays base", base: watcher.SeveritySev3, evidence: map[string]any{"at_risk": "metadata"}, want: watcher.SeveritySev3},
 		{name: "at_risk database stays base", base: watcher.SeveritySev2, evJSON: `{"at_risk":"database"}`, want: watcher.SeveritySev2},
 		{name: "ordinary non-storage warning stays base", base: watcher.SeveritySev3, texts: []string{"api_latency", "PBS datastore usage above 90%"}, want: watcher.SeveritySev3},
+		{name: "top-level evidence title does not promote", base: watcher.SeveritySev3, evidence: map[string]any{"title": "Backup Server - Login failed"}, want: watcher.SeveritySev3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := watcher.ClassifySeverity(tc.base, tc.texts, tc.evidence, tc.evJSON); got != tc.want {

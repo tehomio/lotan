@@ -396,16 +396,16 @@ func TestRecordClassifiesAlertStorageFaultsAndScopesOutNonAlerts(t *testing.T) {
 	sourceLeakRec, _, err := es.Record(ctx, EscalationFields{
 		Flow:          supervisorflows.AlertsFlowName,
 		Kind:          supervisorflows.AlertsWakeNewAlert,
-		Target:        "alert-2",
-		Summary:       "HighErrorRate",
+		Target:        "t5",
+		Summary:       "New alert on pbs/general: HighCPU errors",
 		AlertSeverity: "warning",
-		Cause:         "alert:pbs|HighErrorRate",
+		Cause:         "alert:pbs|HighCPU",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if sourceLeakRec.Severity != supervisorflows.Sev2 {
-		t.Fatalf("pbs source HighErrorRate severity = %q, want sev2", sourceLeakRec.Severity)
+		t.Fatalf("pbs source summary HighCPU severity = %q, want sev2", sourceLeakRec.Severity)
 	}
 
 	choreRec, _, err := es.Record(ctx, EscalationFields{
@@ -421,6 +421,74 @@ func TestRecordClassifiesAlertStorageFaultsAndScopesOutNonAlerts(t *testing.T) {
 	}
 	if choreRec.Severity != supervisorflows.Sev2 {
 		t.Fatalf("chore failing-disk severity = %q, want sev2", choreRec.Severity)
+	}
+
+	// Seeded alert wakes must preserve severity across Update without leaking
+	// generated summary source/channel text into storage classification.
+	now := es.now()
+	for _, tc := range []struct {
+		name      string
+		wake      supervisorflows.WakeException
+		wantSev   supervisorflows.Severity
+		wantRisky bool
+	}{
+		{
+			name: "warning alert in backup-failures channel stays sev2 after Update",
+			wake: supervisorflows.WakeException{
+				Flow:     supervisorflows.AlertsFlowName,
+				Kind:     supervisorflows.AlertsWakeNewAlert,
+				Target:   "k1",
+				Summary:  "New alert on prom/backup-failures: HighCPU",
+				DedupKey: "alerts|new-alert|prom|k1|t1",
+				Facts: map[string]any{
+					"title":          "HighCPU",
+					"alert_severity": "warning",
+					"cause":          "alert:prom|k1",
+					"alert_key":      "k1",
+				},
+			},
+			wantSev: supervisorflows.Sev2,
+		},
+		{
+			name: "existing sev1 storage alert stays sev1 after Update",
+			wake: supervisorflows.WakeException{
+				Flow:     supervisorflows.AlertsFlowName,
+				Kind:     supervisorflows.AlertsWakeNewAlert,
+				Target:   "k2",
+				Summary:  "New alert on prom/alerts: ProxmoxSMARTSelfTestFailed",
+				DedupKey: "alerts|new-alert|prom|k2|t1",
+				Facts: map[string]any{
+					"title":          "ProxmoxSMARTSelfTestFailed",
+					"alert_severity": "warning",
+					"cause":          "alert:prom|k2",
+					"alert_key":      "k2",
+				},
+			},
+			wantSev:   supervisorflows.Sev1,
+			wantRisky: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seededID string
+			if _, err := es.Store.Update(func(s *RuntimeState) {
+				seededID = seedEscalation(s, tc.wake, true, now, time.Time{}).ID
+			}); err != nil {
+				t.Fatal(err)
+			}
+			updated, err := es.Update(ctx, seededID, EscalationFields{Recommendation: "watch it"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if updated.Severity != tc.wantSev {
+				t.Fatalf("after Update: severity = %q (at_risk=%v), want %q", updated.Severity, updated.AtRisk, tc.wantSev)
+			}
+			if tc.wantRisky && !supervisorflows.HasRedundancyOrDataAtRisk(updated.AtRisk) {
+				t.Fatalf("after Update: at_risk = %v, want data/redundancy", updated.AtRisk)
+			}
+			if !tc.wantRisky && supervisorflows.HasRedundancyOrDataAtRisk(updated.AtRisk) {
+				t.Fatalf("after Update: at_risk = %v, want no data/redundancy", updated.AtRisk)
+			}
+		})
 	}
 }
 
