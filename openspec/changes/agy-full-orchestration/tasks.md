@@ -81,7 +81,7 @@
 
 ## Wave 3 — `lotan worker` ACP Runner, Steering IPC, Heartbeat, & In-Pane Subagent Broker
 
-- [ ] **T8: `lotan worker` ACP runner (`--harness agy`, `--oneshot`), run-dir steering IPC, heartbeat, and streamed logs**
+- [x] **T8: `lotan worker` ACP runner (`--harness agy`, `--oneshot`), run-dir steering IPC, heartbeat, and streamed logs**
   - **Owner:** `senior-engineer`
   - **Depends on:** T3, T5, T6
   - **Files:** `internal/worker/worker.go`, `internal/worker/acp_runner.go`, `internal/worker/acp_runner_test.go`, `internal/worker/steer.go`, `internal/worker/steer_test.go`, `internal/cli/worker_cmd.go`, `internal/cli/worker_cmd_test.go`
@@ -91,7 +91,7 @@
     - Streams formatted logs to stdout and bounded rolling `<StateRunDir>/worker-stream.jsonl`, writes atomic `0600` `worker-acp.json` and `worker-heartbeat.json`, polls atomic `0600` `steer-*.json` -> `acpClient.Steer`, and enforces clean `Abort`/process-group teardown on `SIGINT`/`SIGTERM`.
     - Unit tests bind `@spec-ref:`; `mise run go:test`, `mise run go:test:race`, and `mise run go:lint` pass.
 
-- [ ] **T9: In-pane subagent broker (`internal/subagent`) and `lotan subagent run|mcp` with cross-family failover**
+- [x] **T9: In-pane subagent broker (`internal/subagent`) and `lotan subagent run|mcp` with cross-family failover**
   - **Owner:** `senior-engineer`
   - **Depends on:** T2, T4, T7
   - **Files:** `internal/subagent/broker.go`, `internal/subagent/broker_test.go`, `internal/subagent/mcp.go`, `internal/subagent/mcp_test.go`, `internal/cli/subagent_cmd.go`, `internal/cli/subagent_cmd_test.go`, `internal/cli/dispatch.go`, `internal/cli/argv.go`, `internal/cli/probe_guard.go`
@@ -104,7 +104,7 @@
 
 ## Wave 4 — Scheduler Integration, `lotan attach --run`, & Hub `PaneDigest`
 
-- [ ] **T10: Scheduler `agy` pane model resolution, ACP steering delivery, heartbeat stalls/activity, and `main-sync --oneshot`**
+- [x] **T10: Scheduler `agy` pane model resolution, ACP steering delivery, heartbeat stalls/activity, and `main-sync --oneshot`**
   - **Owner:** `mid-engineer`
   - **Depends on:** T2, T5, T7, T8
   - **Files:** `internal/scheduler/deliver.go`, `internal/scheduler/panemodel.go`, `internal/scheduler/paneorchestrator.go`, `internal/scheduler/spawnpane.go`, `internal/scheduler/brief.go`, `internal/scheduler/refreshphase.go`, `internal/scheduler/reviewloop.go`, `internal/scheduler/throttlephase.go`, `internal/scheduler/stalls.go`, `internal/scheduler/providerhold.go`, `internal/scheduler/paneactivity.go`, `internal/scheduler/mainsync.go`, `internal/scheduler/panemodel_harness_test.go`, `internal/scheduler/paneorchestrator_test.go`, `internal/scheduler/agy_acp_scheduler_test.go`
@@ -115,7 +115,7 @@
     - `stalls.go`, `providerhold.go` (new `observePaneRateLimit` helper extracted from `observePaneScreen`), and `paneactivity.go` read `worker-heartbeat.json` (detecting streaming progress and structured rate limits without calling `Mux.DumpScreen` or `budget.ClassifyScreen`).
     - Unit tests cover all paths and bind `@spec-ref:`; `mise run go:test` and `mise run go:lint` pass.
 
-- [ ] **T11: Operator inspection and steering via `lotan attach --run`, ACP-aware `lotan brief`, and heartbeat-backed Hub `PaneDigest`**
+- [x] **T11: Operator inspection and steering via `lotan attach --run`, ACP-aware `lotan brief`, and heartbeat-backed Hub `PaneDigest`**
   - **Owner:** `mid-engineer`
   - **Depends on:** T7, T8
   - **Files:** `internal/cli/conduct.go`, `internal/cli/conduct_flags.go`, `internal/cli/worker_attach_cmd.go`, `internal/cli/worker_attach_cmd_test.go`, `internal/cli/lifecycle_cmd.go`, `internal/cli/lifecycle_cmd_test.go`, `internal/hubclient/actions.go`, `internal/hubclient/actions_test.go`
@@ -127,7 +127,7 @@
 
 ## Wave 5 — Integration Journeys, Architecture/Docs, & Audit Verification
 
-- [ ] **T12: Tier-1 `agy` worker orchestration & dual-family throttle journeys (`IT-COND-12`, `IT-THR-05`) and Tier-2 live `agy` sandbox leg (`IT-LIVE-03`)**
+- [x] **T12: Tier-1 `agy` worker orchestration & dual-family throttle journeys (`IT-COND-12`, `IT-THR-05`) and Tier-2 live `agy` sandbox leg (`IT-LIVE-03`)**
   - **Owner:** `mid-engineer`
   - **Depends on:** T9, T10, T11
   - **Files:** `internal/itest/shims_test.go`, `internal/itest/seam_conductor_test.go`, `internal/itest/seam_throttle_test.go`, `internal/itest/live/seam_sandbox_live_test.go`
@@ -138,7 +138,7 @@
     - Adds `agy` sandbox confinement leg to `IT-LIVE-03` (`seam_sandbox_live_test.go`).
     - `mise run go:test:it`, `mise run go:it:audit` (total Tier-1 count = 48 < 50), and `mise run go:lint` pass.
 
-- [ ] **T13: Update `ARCHITECTURE.md`, `openspec/specs/lotan/README.md`, and scheduler reference docs; verify full spec-test traceability**
+- [x] **T13: Update `ARCHITECTURE.md`, `openspec/specs/lotan/README.md`, and scheduler reference docs; verify full spec-test traceability**
   - **Owner:** `junior-engineer`
   - **Depends on:** T12
   - **Files:** `ARCHITECTURE.md`, `openspec/specs/lotan/README.md`, `docs/scheduler-enterprise.md`, `docs/scheduler-usage-throttle.md`, `.agents/docs/reference/scheduler-cli.md`
