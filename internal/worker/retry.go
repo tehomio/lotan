@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tehomio/lotan/internal/agyacp"
 	"github.com/tehomio/lotan/internal/audit"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/redact"
@@ -95,7 +96,8 @@ func ClassifyError(err error) Classification {
 	if err == nil {
 		return Classification{}
 	}
-	detail := singleLinePreview(err.Error(), 240)
+	full := strings.Join(strings.Fields(err.Error()), " ")
+	detail := singleLinePreview(full, 240)
 
 	var re *RetryError
 	if errors.As(err, &re) && re.Class != "" {
@@ -110,7 +112,7 @@ func ClassifyError(err error) Classification {
 		return Classification{Class: ErrorClassFatal, Category: CategoryCanceled, Detail: detail}
 	}
 
-	lower := strings.ToLower(detail)
+	lower := strings.ToLower(full)
 
 	// Explicitly typed fatal errors.
 	if errors.Is(err, errs.ErrConfig) {
@@ -206,7 +208,7 @@ func ClassifyError(err error) Classification {
 	}
 
 	// Text-based transient checks (reusing classifyRateLimit from acp_runner.go).
-	if rl, _ := classifyRateLimit(detail); rl {
+	if rl, _ := classifyRateLimit(full); rl {
 		return Classification{Class: ErrorClassTransient, Category: CategoryRateLimit, Detail: detail}
 	}
 	if containsAny(lower,
@@ -226,6 +228,10 @@ func ClassifyError(err error) Classification {
 		return Classification{Class: ErrorClassTransient, Category: CategoryTimeout, Detail: detail}
 	}
 	if containsAny(lower, "unexpected eof", "event stream closed unexpectedly") || containsWord(lower, "eof") {
+		return Classification{Class: ErrorClassTransient, Category: CategoryStartupEOF, Detail: detail}
+	}
+	if errors.Is(err, agyacp.ErrNotRunning) &&
+		containsAny(lower, "agy acp handshake", "start acp session") {
 		return Classification{Class: ErrorClassTransient, Category: CategoryStartupEOF, Detail: detail}
 	}
 	if containsAny(lower,

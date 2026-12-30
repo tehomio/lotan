@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -245,4 +246,98 @@ func TestWorkerACPSessionNewWiresSubagentMCPAndDelegationPrompt(t *testing.T) {
 	if !strings.Contains(appendText, subagent.MCPToolName) || !strings.Contains(appendText, "lotan subagent run") {
 		t.Errorf("session/new _meta.antigravity.systemPrompt.append = %q, want delegation prompt naming %s and lotan subagent run", appendText, subagent.MCPToolName)
 	}
+}
+
+// TestWorkerACPHandshakeExitRetriesAsStartupEOF drives a real child subprocess
+// through newWorkerACPSession -> agyacp.Client -> worker.RunACPWithRetry to
+// verify handshake-time agyacp.ErrNotRunning retries as transient startup_eof
+// while preserving fatal/auth stderr precedence.
+func TestWorkerACPHandshakeExitRetriesAsStartupEOF(t *testing.T) {
+	t.Run("transient_startup_eof_retries_and_recovers", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		var attempts int
+		var retryCats []worker.ErrorCategory
+		factory := func(fctx context.Context, attempt int) (worker.ACPSession, error) {
+			attempts = attempt
+			mode := "complete"
+			if attempt == 1 {
+				mode = "handshake-exit"
+			}
+			return newWorkerACPSession(fctx, worker.ACPLaunch{
+				Argv: []string{os.Args[0], "-test.run=^$"},
+				Env:  append(os.Environ(), fakeWorkerACPModeEnv+"="+mode),
+			})
+		}
+
+		var diag bytes.Buffer
+		code, err := worker.RunACPWithRetry(ctx, factory, worker.ACPRunOptions{
+			RunDir:        t.TempDir(),
+			SpawnToken:    "spn-handshake-eof",
+			Harness:       "agy",
+			InitialPrompt: "go",
+			Output:        io.Discard,
+			Diagnostics:   &diag,
+			AbortGrace:    5 * time.Second,
+			Retry: &worker.RetryPolicy{
+				MaxAttempts: 3,
+				Sleep:       func(context.Context, time.Duration) error { return nil },
+				OnRetry: func(_ int, cl worker.Classification, _ time.Duration, _ error) {
+					retryCats = append(retryCats, cl.Category)
+				},
+			},
+		})
+		if code != 0 || err != nil {
+			t.Fatalf("RunACPWithRetry = (%d, %v), want (0, nil) (diag=%q)", code, err, diag.String())
+		}
+		if attempts != 2 {
+			t.Fatalf("attempts = %d, want 2", attempts)
+		}
+		if !slices.Equal(retryCats, []worker.ErrorCategory{worker.CategoryStartupEOF}) {
+			t.Fatalf("retry categories = %v, want [%s]", retryCats, worker.CategoryStartupEOF)
+		}
+		if !strings.Contains(diag.String(), "retryable startup_eof failure") {
+			t.Fatalf("diag = %q, want substring %q", diag.String(), "retryable startup_eof failure")
+		}
+	})
+
+	t.Run("fatal_auth_stderr_during_handshake_fails_fast", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		var attempts int
+		factory := func(fctx context.Context, attempt int) (worker.ACPSession, error) {
+			attempts = attempt
+			return newWorkerACPSession(fctx, worker.ACPLaunch{
+				Argv: []string{os.Args[0], "-test.run=^$"},
+				Env:  append(os.Environ(), fakeWorkerACPModeEnv+"=handshake-auth-fail"),
+			})
+		}
+
+		var diag bytes.Buffer
+		code, err := worker.RunACPWithRetry(ctx, factory, worker.ACPRunOptions{
+			RunDir:        t.TempDir(),
+			SpawnToken:    "spn-handshake-auth",
+			Harness:       "agy",
+			InitialPrompt: "go",
+			Output:        io.Discard,
+			Diagnostics:   &diag,
+			AbortGrace:    5 * time.Second,
+			Retry: &worker.RetryPolicy{
+				MaxAttempts: 3,
+				Sleep:       func(context.Context, time.Duration) error { return nil },
+			},
+		})
+		if code == 0 || err == nil {
+			t.Fatalf("RunACPWithRetry = (%d, %v), want non-zero exit and error", code, err)
+		}
+		if attempts != 1 {
+			t.Fatalf("attempts = %d, want 1 (fatal auth stderr must fail fast)", attempts)
+		}
+		var re *worker.RetryError
+		if !errors.As(err, &re) || re.Class != worker.ErrorClassFatal || re.Category != worker.CategoryAuth {
+			t.Fatalf("err = %v, want *worker.RetryError{Class:fatal Category:auth}", err)
+		}
+	})
 }

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/agyacp"
 	"github.com/tehomio/lotan/internal/errs"
 )
 
@@ -74,6 +75,27 @@ func TestClassifyError(t *testing.T) {
 			wantCls:  ErrorClassTransient,
 			wantCat:  CategoryStartupEOF,
 			retryble: true,
+		},
+		{
+			name:     "handshake agyacp.ErrNotRunning is startup EOF",
+			err:      fmt.Errorf("start acp session: agy acp handshake: %w (agy acp exited)", agyacp.ErrNotRunning),
+			wantCls:  ErrorClassTransient,
+			wantCat:  CategoryStartupEOF,
+			retryble: true,
+		},
+		{
+			name:     "handshake agyacp.ErrNotRunning preserves fatal auth stderr precedence",
+			err:      fmt.Errorf("start acp session: agy acp handshake: %w (agy acp exited: exit status 1; stderr: HTTP 401 Unauthorized: invalid_api_key)", agyacp.ErrNotRunning),
+			wantCls:  ErrorClassFatal,
+			wantCat:  CategoryAuth,
+			retryble: false,
+		},
+		{
+			name:     "bare agyacp.ErrNotRunning outside handshake stays fatal unknown",
+			err:      agyacp.ErrNotRunning,
+			wantCls:  ErrorClassFatal,
+			wantCat:  CategoryUnknown,
+			retryble: false,
 		},
 
 		// Fatal failures
