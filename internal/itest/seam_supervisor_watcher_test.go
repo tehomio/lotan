@@ -283,8 +283,8 @@ severity = "sev3"
 	}
 	rawIncs, _ := json.Marshal(incDoc["incidents"])
 	var incidents []struct {
-		IncidentID string `json:"incident_id"`
-		CheckName  string `json:"check_name"`
+		IncidentID string `json:"incidentId"`
+		CheckName  string `json:"checkName"`
 		Status     string `json:"status"`
 	}
 	if err := json.Unmarshal(rawIncs, &incidents); err != nil {
@@ -300,17 +300,17 @@ severity = "sev3"
 	}
 	rawChecks, _ := json.Marshal(checksDoc["checks"])
 	var checks []struct {
-		CheckName string `json:"CheckName"`
-		Status    string `json:"Status"`
-		Summary   string `json:"Summary"`
+		CheckName string `json:"checkName"`
+		Status    string `json:"status"`
+		Summary   string `json:"summary"`
 	}
 	if err := json.Unmarshal(rawChecks, &checks); err != nil {
 		t.Fatalf("decode checks: %v", err)
 	}
 	if !slices.ContainsFunc(checks, func(c struct {
-		CheckName string `json:"CheckName"`
-		Status    string `json:"Status"`
-		Summary   string `json:"Summary"`
+		CheckName string `json:"checkName"`
+		Status    string `json:"status"`
+		Summary   string `json:"summary"`
 	}) bool {
 		return c.CheckName == "ext_exec_check" && c.Status == "ok" && strings.Contains(c.Summary, "exec probe clean")
 	}) {
