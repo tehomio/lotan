@@ -21,19 +21,6 @@
 #### Scenario: Legacy or canonical mutating tool on a review persona fails persona audit
 - **WHEN** a review persona's Agy adapter grants `write_file`, `edit_file`, `write_to_file`, `replace_file_content`, `invoke_subagent`, or (outside `review_shell`) `run_command`
 - **THEN** `personaaudit.Audit` reports a `review-agy-mutating-tool` error finding
-<<<<<<<< HEAD:openspec/changes/agy-full-orchestration/specs/lotan/payload/install-and-rendering/spec.md
-|||||||| 3b22cb1b:openspec/changes/agy-full-orchestration/specs/lotan/payload/spec.md
-
-## MODIFIED Requirements
-
-### Requirement: Bundled qa-breaker review persona with audited shell-review isolation
-Payload SHALL bundle `.lotan/personas/qa-breaker.md` (`role = "review"`) across Pi, Claude, Codex, and Agy. Pi/Claude SHALL mask edit/write/spawn while keeping shell; Agy SHALL grant `run_command` only via `review_shell` while masking canonical and legacy write/edit/spawn tools (`write_file`, `edit_file`, `write_to_file`, `replace_file_content`, `invoke_subagent`), verified by `personaaudit`. `qa-breaker` MUST receive only specs, public interfaces, and git diff, and leave a clean tree.
-
-#### Scenario: qa-breaker renders safely across all harnesses while other reviewers stay shell-masked on Agy
-- **WHEN** `mise run go:adapters:render` and `mise run go:personas:lint` run
-- **THEN** `qa-breaker` masks `edit`/`write` on Pi/Claude and receives `run_command` without `write_file`/`edit_file`/`write_to_file`/`replace_file_content`/`invoke_subagent` on Agy
-- **AND** granting `run_command` to any review persona not declared in `review_shell` fails `personaaudit`
-========
 
 ### Requirement: Payload runtime-bundle completeness check and `lotan verify` harness-bundle finding
 `archive.HarnessBundles` SHALL declare each harness's required runtime bundle (`pi`: `index.js`; `agy`: `plugin.json`, `hooks.json`, `index.cjs`). `archive.HarnessBundle`, `payload.HarnessBundle`, `VerifyHarnessBundles`, and `payload/gen` SHALL fail closed on unknown harnesses or missing/empty required files. In repository scope, `lotan verify` SHALL check `payload.HarnessBundle` for each configured harness and emit a `harness-bundle` finding on failure.
@@ -55,4 +42,3 @@ Payload SHALL bundle `.lotan/personas/qa-breaker.md` (`role = "review"`) across 
 - **WHEN** `mise run go:adapters:render` and `mise run go:personas:lint` run
 - **THEN** `qa-breaker` masks `edit`/`write` on Pi/Claude and receives `run_command` without `write_file`/`edit_file`/`write_to_file`/`replace_file_content`/`invoke_subagent` on Agy
 - **AND** granting `run_command` to any review persona not declared in `review_shell` fails `personaaudit`
->>>>>>>> origin/main:openspec/changes/archive/2026-12-30-agy-full-orchestration/specs/lotan/payload/spec.md

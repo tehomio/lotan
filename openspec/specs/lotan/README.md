@@ -109,7 +109,7 @@ deltas and rationale, see `openspec/changes/archive/`.
 - **Specs:** `worker/multiplexer/spec.md`, `worker/execution/spec.md`, `worker/isolation/spec.md`
 - **Owns:** backend-neutral multiplexer pane contract (`zellij`, `herdr`, `herdr-core`, `tmux`, `headless`), Research and Build worker launch, model/effort/provider selection, sync/parking lifecycles, environment scrubbing, OS sandbox confinement (`bwrap`/Seatbelt/`pasta`), and process-group/Git isolation.
 - **Public surfaces:** worker wrapper invocation, prompt/brief and report protocol, `[multiplexer]`/`[worker]`/`[sandbox]` behavior, and sandbox confinement guarantees.
-- **Code paths:** `internal/worker/`, `internal/watchdog/`, `internal/prompts/`, `internal/multiplexer/`, `internal/zellij/`, `internal/herdr/`, `internal/herdrcore/`, `internal/herdrapp/`, `internal/sandbox/`
+- **Code paths:** `internal/worker/`, `internal/watchdog/`, `internal/prompts/`, `internal/multiplexer/`, `internal/zellij/`, `internal/herdr/`, `internal/herdrcore/`, `internal/herdrapp/`, `internal/agyacp/`, `internal/sandbox/`
 
 ## Not in This Realm
 
