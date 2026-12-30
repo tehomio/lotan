@@ -1381,3 +1381,12 @@ When telemetry is enabled, the scheduler SHALL export observable gauges `lotan.h
 - **WHEN** `lotan-server` runs with `OTEL_EXPORTER_OTLP_ENDPOINT` pointed at a collector and `DevOpsFlow` evaluates CI runs, tests, SLOs, and regressions
 - **THEN** the collector receives `lotan.devops.*` points carrying `service.name="lotan-server"`, `lotan.component="server"`, `lotan.version`, closed-set labels capped at 32 workflows/suites per repo (`"other"` overflow), and zero `head_sha`, `run_id`, `pr_number`, `bead_id`, or `test_name` attributes
 - **AND** when the collector is unreachable, `lotan-server` continues serving requests and running flows without error
+
+### Requirement: Bounded-cardinality lotan.incident.* OpenTelemetry metrics
+
+`lotan-server` SHALL emit six bounded-cardinality OpenTelemetry metrics for the Incident Response Watcher: `lotan.incident.checks` (counter), `lotan.incident.check.duration` (histogram, seconds), `lotan.incident.open` (gauge), `lotan.incident.remediations` (counter), `lotan.incident.notifications` (counter), and `lotan.incident.runners.connected` (gauge). Dynamic check and playbook labels SHALL be capped per repository at 32 distinct values (notifier labels at 16) with overflow bucketed to `"other"`, and high-cardinality identifiers (`incident_id`, `job_id`, `fingerprint`, `pod`, `bead_id`, commit SHAs) SHALL never appear as metric attributes.
+
+#### Scenario: Check, open incident, remediation, notification, and runner metrics enforce per-repo cardinality caps and omit high-cardinality identifiers
+
+- **WHEN** `lotan-server` records patrol checks, open incidents, Tier 1 remediations, outbound notifications, and runner connections across more than 32 distinct check names in one repository
+- **THEN** all six `lotan.incident.*` instruments record accurate observations, check names beyond the per-repo cap aggregate under `"other"`, and no high-cardinality identifier attributes are emitted
