@@ -243,7 +243,7 @@ type IncidentBeadReconciliation struct {
 // IncidentBeadReconciler is optionally implemented by IncidentBeads backends
 // that reconcile a linked bead when its incident resolves.
 type IncidentBeadReconciler interface {
-	ReconcileResolvedBead(ctx context.Context, hubRepoID, beadID, note, closeReason string) (IncidentBeadReconciliation, error)
+	ReconcileResolvedBead(ctx context.Context, hubRepoID, beadID, dedupLabel, note, closeReason string) (IncidentBeadReconciliation, error)
 }
 
 // IncidentBeadTracker is the Dolt tracker subset DoltIncidentBeads uses;
@@ -306,7 +306,7 @@ var _ IncidentBeadReconciler = (*DoltIncidentBeads)(nil)
 // ReconcileResolvedBead implements IncidentBeadReconciler: comments note on an
 // open linked bead, auto-closes auto-filed beads that do not carry needs-human,
 // and reports needs-human beads so the coordinator can trigger a recheck wake.
-func (b *DoltIncidentBeads) ReconcileResolvedBead(ctx context.Context, hubRepoID, beadID, note, closeReason string) (IncidentBeadReconciliation, error) {
+func (b *DoltIncidentBeads) ReconcileResolvedBead(ctx context.Context, hubRepoID, beadID, dedupLabel, note, closeReason string) (IncidentBeadReconciliation, error) {
 	if b == nil || b.Trackers == nil {
 		return IncidentBeadReconciliation{}, errors.New("incident beads: no tracker opener configured")
 	}
@@ -338,7 +338,7 @@ func (b *DoltIncidentBeads) ReconcileResolvedBead(ctx context.Context, hubRepoID
 	if supervisorflows.NeverUnattendedLabelToken(rec.Labels, []string{"needs-human"}) != "" {
 		return IncidentBeadReconciliation{Found: true, NeedsHuman: true}, nil
 	}
-	if isAutoFiledIncidentBead(rec.Labels) {
+	if isAutoFiledIncidentBead(rec.Labels, dedupLabel) {
 		if closer, ok := cli.(interface {
 			Close(beadID, reason string) error
 		}); ok {
@@ -351,14 +351,11 @@ func (b *DoltIncidentBeads) ReconcileResolvedBead(ctx context.Context, hubRepoID
 	return IncidentBeadReconciliation{Found: true}, nil
 }
 
-func isAutoFiledIncidentBead(labels []string) bool {
-	for _, l := range labels {
-		if l == "incident" || l == "source:watcher" || l == "alert" ||
-			strings.HasPrefix(l, "incident-fp:") || strings.HasPrefix(l, "alert-fp:") || strings.HasPrefix(l, "source:") {
-			return true
-		}
+func isAutoFiledIncidentBead(labels []string, dedupLabel string) bool {
+	if dedupLabel == "" {
+		return false
 	}
-	return false
+	return slices.Contains(labels, dedupLabel)
 }
 
 // WatcherCoordinatorOptions configures a WatcherCoordinator.
@@ -1839,7 +1836,8 @@ func (c *WatcherCoordinator) reconcileResolvedBead(ctx context.Context, inc hubs
 	}
 	note := watcher.ScrubSummary(fmt.Sprintf("[watcher] Incident %s resolved: %s", inc.IncidentID, why))
 	closeReason := watcher.ScrubSummary(fmt.Sprintf("incident %s resolved: %s", inc.IncidentID, why))
-	res, err := rec.ReconcileResolvedBead(ctx, inc.HubRepoID, inc.BeadID, note, closeReason)
+	dedupLabel := "incident-fp:" + incidentKey(inc.HubRepoID, inc.Fingerprint)
+	res, err := rec.ReconcileResolvedBead(ctx, inc.HubRepoID, inc.BeadID, dedupLabel, note, closeReason)
 	if err != nil {
 		c.o.Log.Warn("watcher: reconciling resolved incident bead failed", "incident", inc.IncidentID, "bead", inc.BeadID, "err", err)
 		return

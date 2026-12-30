@@ -957,7 +957,7 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 // once instead of waiting for the next reconcile tick.
 func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeException) {
 	if e.Flow == supervisorflows.ReleaseRunFlowName && e.Kind == wakeKindReleaseState {
-		if snap, ok := releaseRunFromWake(e, r.clock.Now()); ok && isClearReleaseState(snap.State) {
+		if snap, ok := releaseRunFromWake(e, r.clock.Now()); ok && isTerminalReleaseState(snap.State) {
 			var closed []EscalationRecord
 			r.update(func(s *RuntimeState) {
 				closed = closeAnsweredForRun(s, snap.RunID, snap.Repo, "release run "+snap.RunID+" "+snap.State, r.clock.Now())

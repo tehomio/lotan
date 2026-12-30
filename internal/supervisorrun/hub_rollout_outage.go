@@ -82,7 +82,11 @@ func isRolloutOutageState(state string) bool {
 
 func isClearReleaseState(state string) bool {
 	s := strings.ToLower(strings.TrimSpace(state))
-	return s == stateSoakEnded || releasecontrol.RunState(s) == releasecontrol.StateReleased || releasecontrol.RunState(s) == releasecontrol.StateCancelled
+	return s == stateSoakEnded || releasecontrol.RunState(s).Terminal()
+}
+
+func isTerminalReleaseState(state string) bool {
+	return releasecontrol.RunState(strings.ToLower(strings.TrimSpace(state))).Terminal()
 }
 
 func isReleaseRunExpired(run ReleaseRunSnapshot, now time.Time) bool {
@@ -286,6 +290,7 @@ func (b *HubBridge) ObserveReleaseRun(snap ReleaseRunSnapshot) {
 	}
 	key := releaseRunKey(snap)
 	clear := isClearReleaseState(snap.State)
+	terminal := isTerminalReleaseState(snap.State)
 
 	b.mu.Lock()
 	if b.releaseRuns == nil {
@@ -308,7 +313,9 @@ func (b *HubBridge) ObserveReleaseRun(snap ReleaseRunSnapshot) {
 				if len(s.ReleaseRuns) == 0 {
 					s.ReleaseRuns = nil
 				}
-				closeAnsweredForRun(s, snap.RunID, snap.Repo, "release run "+snap.RunID+" "+snap.State, now)
+				if terminal {
+					closeAnsweredForRun(s, snap.RunID, snap.Repo, "release run "+snap.RunID+" "+snap.State, now)
+				}
 				return
 			}
 			if s.ReleaseRuns == nil {

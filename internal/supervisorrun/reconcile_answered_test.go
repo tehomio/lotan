@@ -118,7 +118,7 @@ func TestAnsweredEscalationAutoClosesOnBackingResolution(t *testing.T) {
 		}
 	})
 
-	t.Run("ObserveReleaseRun terminal state closes answered release-run escalation", func(t *testing.T) {
+	t.Run("ObserveReleaseRun and onServerWake close answered escalation only on terminal state, not soak_ended", func(t *testing.T) {
 		ctx := context.Background()
 		clock := newFakeClock()
 		store := NewStore(testHome(t))
@@ -145,14 +145,35 @@ func TestAnsweredEscalationAutoClosesOnBackingResolution(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		bridge.ObserveReleaseRun(ReleaseRunSnapshot{RunID: "rel-7", Repo: "o/r", State: "released"})
+		bridge.ObserveReleaseRun(ReleaseRunSnapshot{RunID: "rel-7", Repo: "o/r", State: "soaking"})
+		bridge.ObserveReleaseRun(ReleaseRunSnapshot{RunID: "rel-7", Repo: "o/r", State: stateSoakEnded})
 
-		open, err := es.List(ctx)
+		st, err := store.Load()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(open) != 0 {
-			t.Fatalf("open escalations = %+v, want none after terminal release run", open)
+		if len(st.ReleaseRuns) != 0 {
+			t.Fatalf("ReleaseRuns = %+v, want outage-watch cache cleared on soak_ended", st.ReleaseRuns)
+		}
+		if open, err := es.List(ctx); err != nil || len(open) != 1 {
+			t.Fatalf("open escalations after soak_ended = %+v (err=%v), want answered escalation kept open", open, err)
+		}
+
+		r := &Runner{
+			cfg:   RunnerConfig{Store: store, Logf: func(string, ...any) {}},
+			clock: clock,
+		}
+		r.onServerWake(ctx, supervisorflows.WakeException{
+			Flow: supervisorflows.ReleaseRunFlowName, Kind: wakeKindReleaseState, Repo: "o/r", Target: "rel-7",
+			Facts: map[string]any{"run_id": "rel-7", "state": stateSoakEnded},
+		})
+		if open, err := es.List(ctx); err != nil || len(open) != 1 {
+			t.Fatalf("open escalations after onServerWake soak_ended = %+v (err=%v), want answered escalation kept open", open, err)
+		}
+
+		bridge.ObserveReleaseRun(ReleaseRunSnapshot{RunID: "rel-7", Repo: "o/r", State: "released"})
+		if open, err := es.List(ctx); err != nil || len(open) != 0 {
+			t.Fatalf("open escalations after released = %+v (err=%v), want none", open, err)
 		}
 	})
 

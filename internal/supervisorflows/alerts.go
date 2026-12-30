@@ -1067,7 +1067,7 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) (bool, error
 			switch {
 			case isNeedsHumanAlertBead(bead.Labels):
 				r.wakes = append(r.wakes, r.resolvedRecheckWake(m, channel, repo, fp, key, bead, as))
-			case isAutoFiledAlertBead(bead, r.name):
+			case isAutoFiledAlertBead(bead, key):
 				if closer, ok := r.flow.Beads.(AlertBeadCloser); ok {
 					reason := fmt.Sprintf("[alert-watch] alert resolved: %s (%s)", Scrub(m.Title, alertsFieldBytes), as.LastSeen)
 					if err := closer.CloseBead(ctx, repo, bead.ID, reason); err != nil {
@@ -1302,17 +1302,11 @@ func isNeedsHumanAlertBead(labels []string) bool {
 	return NeverUnattendedLabelToken(labels, []string{"needs-human"}) != ""
 }
 
-func isAutoFiledAlertBead(b *AlertBead, source string) bool {
-	if b == nil {
+func isAutoFiledAlertBead(b *AlertBead, key string) bool {
+	if b == nil || key == "" {
 		return false
 	}
-	wantSource := "source:" + source
-	for _, l := range b.Labels {
-		if l == wantSource || l == "alert" || strings.HasPrefix(l, alertBeadLabelPrefix) {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(b.Labels, alertBeadLabelPrefix+key)
 }
 
 // addSeverityFacts stamps the facts Classify, Subject and Cause read: the
@@ -1549,7 +1543,10 @@ func AlertBeadMatch(open []AlertBead, source string, m AlertsFeedMessage) *Alert
 	return matchAlertBead(open, alertKey(source, fp), m, fp)
 }
 
-var alertStatePrefixRE = regexp.MustCompile(`(?i)^\s*\[(?:resolved|firing(?::\d+)?)\]\s*`)
+var (
+	alertStatePrefixRE    = regexp.MustCompile(`(?i)^\s*\[(?:resolved|firing(?::\d+)?)\]\s*`)
+	alertResolvedPrefixRE = regexp.MustCompile(`(?i)^\s*\[resolved\]\s*`)
+)
 
 func stripAlertStatePrefix(s string) string {
 	return alertStatePrefixRE.ReplaceAllString(s, "")
@@ -1575,24 +1572,63 @@ func normalizeAlertText(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
 }
 
-// matchAlertBead finds the open bead that covers the alert: one labelled
-// alert-fp:<key>, one naming the feed's own fingerprint or the key, or one
-// whose title or description carries the alert's title.
+func hasAlertFPLabel(labels []string) bool {
+	for _, l := range labels {
+		if strings.HasPrefix(l, alertBeadLabelPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchAlertBead finds the open bead that covers the alert in strict priority
+// order: first an exact alert-fp:<key> label, then an explicit key or feed
+// fingerprint mention in title/description, then a title match on beads not
+// already stamped with a different alert-fp: label. When a leading
+// [FIRING]/[RESOLVED] prefix was stripped, the stripped title matches only an
+// exact normalized bead title so short alert names never substring-match
+// unrelated bead text.
 func matchAlertBead(open []AlertBead, key string, m AlertsFeedMessage, fp string) *AlertBead {
-	title := normalizeAlertText(stripAlertStatePrefix(m.Title))
+	wantLabel := alertBeadLabelPrefix + key
+	for i := range open {
+		if slices.Contains(open[i].Labels, wantLabel) {
+			return &open[i]
+		}
+	}
+	normFP := ""
+	if m.Fingerprint != "" {
+		normFP = normalizeAlertText(fp)
+	}
 	for i := range open {
 		b := &open[i]
-		if slices.Contains(b.Labels, alertBeadLabelPrefix+key) {
+		text := normalizeAlertText(b.Title + "\n" + b.Description)
+		if strings.Contains(text, key) || (normFP != "" && strings.Contains(text, normFP)) {
 			return b
 		}
-		text := normalizeAlertText(b.Title + "\n" + b.Description)
-		switch {
-		case strings.Contains(text, key):
-			return b
-		case m.Fingerprint != "" && strings.Contains(text, normalizeAlertText(fp)):
-			return b
-		case title != "" && strings.Contains(text, title):
-			return b
+	}
+	rawTitle := normalizeAlertText(m.Title)
+	if rawTitle != "" {
+		for i := range open {
+			b := &open[i]
+			if hasAlertFPLabel(b.Labels) {
+				continue
+			}
+			text := normalizeAlertText(b.Title + "\n" + b.Description)
+			if strings.Contains(text, rawTitle) {
+				return b
+			}
+		}
+	}
+	strippedTitle := normalizeAlertText(stripAlertStatePrefix(m.Title))
+	if strippedTitle != "" && strippedTitle != rawTitle {
+		for i := range open {
+			b := &open[i]
+			if hasAlertFPLabel(b.Labels) {
+				continue
+			}
+			if normalizeAlertText(stripAlertStatePrefix(b.Title)) == strippedTitle {
+				return b
+			}
 		}
 	}
 	return nil
@@ -1603,7 +1639,7 @@ func alertResolved(m AlertsFeedMessage) bool {
 		return true
 	}
 	// Chat/webhook relays sometimes omit state and prefix the title with [RESOLVED].
-	if strings.TrimSpace(m.State) == "" && strings.Contains(strings.ToUpper(m.Title), "[RESOLVED]") {
+	if strings.TrimSpace(m.State) == "" && alertResolvedPrefixRE.MatchString(m.Title) {
 		return true
 	}
 	return false

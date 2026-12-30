@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/defects"
+	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -1511,6 +1512,34 @@ func TestWatcherResolveReconcilesLinkedBead(t *testing.T) {
 		}
 		if found == nil || !strings.Contains(found.GetDetailsJson(), `"severity":"actionable"`) {
 			t.Fatalf("wakes = %+v, want actionable %s wake for %s", e.sink.got(), hubsupervisor.WakeIncidentResolvedRecheck, inc.BeadID)
+		}
+	})
+
+	t.Run("human-filed bead without incident-fp marker stays open with resolution note", func(t *testing.T) {
+		e, inc := setup(t)
+		human, err := e.tracker.Create(doltbeads.CreateBeadRequest{
+			Title:  "Track disk sdh replacement with vendor (ops)",
+			Labels: []string{"incident", "source:watcher"},
+		})
+		if err != nil {
+			t.Fatalf("Create human bead: %v", err)
+		}
+		inc.BeadID = human.ID
+		if err := e.st.UpdateIncident(e.ctx, inc); err != nil {
+			t.Fatalf("UpdateIncident: %v", err)
+		}
+		if _, err := e.c.ResolveIncident(e.ctx, inc.IncidentID, "watcher", "check recovered"); err != nil {
+			t.Fatalf("ResolveIncident: %v", err)
+		}
+		rec, err := e.tracker.Show(human.ID)
+		if err != nil {
+			t.Fatalf("Show(%s): %v", human.ID, err)
+		}
+		if rec.Status == "closed" {
+			t.Fatalf("human-filed bead %s was auto-closed", human.ID)
+		}
+		if comments := e.tracker.comments[human.ID]; len(comments) == 0 || !strings.Contains(comments[len(comments)-1], "resolved") {
+			t.Fatalf("comments on %s = %q, want resolution note", human.ID, comments)
 		}
 	})
 }
