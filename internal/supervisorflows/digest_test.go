@@ -152,6 +152,72 @@ func TestDigestPolicyShouldBatch(t *testing.T) {
 			want: true,
 		},
 		{
+			name:   "renovate guardrail destructive infra path and reason stay immediate",
+			policy: def,
+			wake: WakeException{
+				Flow: RenovateFlowName, Kind: RenovateWakeGuardrail, Severity: WakeEscalate,
+				Repo: "org/infra", Target: "#78",
+				Summary: "Renovate PR touches a never-unattended area (destructive infra); not merging or auto-draining",
+				Facts:   map[string]any{"path": "terraform/prod/main.tf", "reason": "destructive infra"},
+			},
+			want: false,
+		},
+		{
+			name:   "renovate guardrail terraform .tf path alone stays immediate",
+			policy: def,
+			wake: WakeException{
+				Flow: RenovateFlowName, Kind: RenovateWakeGuardrail, Severity: WakeEscalate,
+				Repo: "org/infra", Target: "#79",
+				Summary: "Renovate hold on PR #79",
+				Facts:   map[string]any{"path": "infra/modules/net/main.tf"},
+			},
+			want: false,
+		},
+		{
+			name:   "renovate guardrail secrets reason stays immediate",
+			policy: def,
+			wake: WakeException{
+				Flow: RenovateFlowName, Kind: RenovateWakeGuardrail, Severity: WakeEscalate,
+				Repo: "org/app", Target: "#80",
+				Summary: "Renovate PR touches a never-unattended area (secrets path); not merging or auto-draining",
+				Facts:   map[string]any{"reason": "secrets path"},
+			},
+			want: false,
+		},
+		{
+			name:   "opentofu recurring noise with destroy stays immediate",
+			policy: def,
+			wake: WakeException{
+				Flow: AlertsFlowName, Kind: AlertsWakeRecurringNoise, Severity: WakeEscalate,
+				Repo: "org/infra", Target: "tofu-drift",
+				Summary: "OpenTofu drift detected",
+				Facts:   map[string]any{FactAlertSeverity: "warning", "title": "OpenTofu drift detected", "body": "Plan: 0 to add, 0 to change, 3 to destroy"},
+			},
+			want: false,
+		},
+		{
+			name:   "terraform_drift with plan_summary destroy stays immediate",
+			policy: def,
+			wake: WakeException{
+				Flow: AlertsFlowName, Kind: "terraform_drift", Severity: WakeEscalate,
+				Repo: "org/infra", Target: "staging-db",
+				Summary: "terraform_drift detected",
+				Facts:   map[string]any{FactAlertSeverity: "warning", "plan_summary": "Plan: 0 to add, 1 to change, 3 to destroy"},
+			},
+			want: false,
+		},
+		{
+			name:   "drift with []string body containing destroy stays immediate",
+			policy: def,
+			wake: WakeException{
+				Flow: AlertsFlowName, Kind: AlertsWakeRecurringNoise, Severity: WakeEscalate,
+				Repo: "org/infra", Target: "drift-list",
+				Summary: "OpenTofu drift detected",
+				Facts:   map[string]any{FactAlertSeverity: "warning", "body": []string{"3 to destroy"}},
+			},
+			want: false,
+		},
+		{
 			name:   "renovate major approval stays immediate even without explicit destructive flag",
 			policy: def,
 			wake: WakeException{

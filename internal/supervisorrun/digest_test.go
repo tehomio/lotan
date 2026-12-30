@@ -2,6 +2,7 @@ package supervisorrun
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -179,17 +180,24 @@ func TestRunnerDigestKeepsSev1QuestionsAndDestructiveProdApprovalsImmediate(t *t
 		Repo: "org/app", Target: "dep-42",
 		Summary: "Approve production deploy v1.2.3",
 	})
-	// 4. Active worker question reaches the LLM immediately.
+	// 4. Renovate guardrail touching destructive infra / prod escalates immediately.
+	sendWake(supervisorflows.RenovateFlowName, supervisorflows.WakeException{
+		Kind: supervisorflows.RenovateWakeGuardrail, Severity: supervisorflows.WakeEscalate,
+		Repo: "org/infra", Target: "#104",
+		Summary: "Renovate PR touches a never-unattended area (destructive infra); not merging or auto-draining",
+		Facts:   map[string]any{"path": "terraform/prod/main.tf", "reason": "destructive infra"},
+	})
+	// 5. Active worker question reaches the LLM immediately.
 	sendWake(QuestionWakeFlow, supervisorflows.WakeException{
 		Kind: QuestionWakeKind, Severity: supervisorflows.WakeActionable,
 		Repo: "org/app", Target: "q-99",
 		Summary: "Confirm migration target?",
 	})
 
-	eventually(t, "3 immediate escalations (sev1, destructive drift, deploy approval)", func() bool {
-		return len(g.state().Escalations) == 3
+	eventually(t, "4 immediate escalations (sev1, destructive drift, deploy approval, destructive guardrail)", func() bool {
+		return len(g.state().Escalations) == 4
 	})
-	wantWakes := []string{"HostRebootRequired:prod-db", "terraform_drift", "deploy-approval", "[flow:question]"}
+	wantWakes := []string{"HostRebootRequired:prod-db", "terraform_drift", "deploy-approval", "renovate-guardrail", "[flow:question]"}
 	var wakes strings.Builder
 	hasAll := func() bool {
 		s := wakes.String()
@@ -415,5 +423,160 @@ func TestRunnerDigestSkipsSubjectCoveredByOpenEscalation(t *testing.T) {
 	}
 	if len(st.Escalations) != 1 || st.Escalations[0].Severity != supervisorflows.Sev1 {
 		t.Fatalf("Escalations = %+v, want open sev1 preserved", st.Escalations)
+	}
+}
+
+func TestRunnerDigestFlushesEarlyAtCapAndSurfacesDrops(t *testing.T) {
+	// 1. Live runner flushes early when DigestQueue reaches maxDigestEntries (64)
+	//    so no items are dropped.
+	g := newRig(t, func(c *RunnerConfig) {
+		c.Runtime.IdleRecycleMinutes = 0
+	})
+	g.prompt() // bootstrap
+	g.settle()
+
+	for i := range maxDigestEntries {
+		e := supervisorflows.WakeException{
+			Kind: supervisorflows.DevOpsWakeCILatency, Severity: supervisorflows.WakeEscalate,
+			Repo: fmt.Sprintf("org/repo%02d", i), Target: fmt.Sprintf("ci-%02d", i),
+			Summary: fmt.Sprintf("CI latency regression on repo%02d", i),
+		}.Normalize(supervisorflows.DevOpsFlowName, g.clock.Now())
+		if err := g.runner.Send(context.Background(), Input{Kind: InputWake, Exception: &e}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	wake := g.prompt()
+	if !strings.Contains(wake, supervisorflows.DigestWakeSummary) || !strings.Contains(wake, "64 items") {
+		t.Fatalf("early cap flush wake = %q, want %s with 64 items", wake, supervisorflows.DigestWakeSummary)
+	}
+	g.settle()
+	st := g.state()
+	if len(st.DigestQueue) != 0 {
+		t.Fatalf("DigestQueue after early cap flush = %d, want 0", len(st.DigestQueue))
+	}
+	if len(st.Escalations) != 1 {
+		t.Fatalf("Escalations after early cap flush = %d, want 1", len(st.Escalations))
+	}
+	if strings.Contains(st.Escalations[0].Summary, "dropped") {
+		t.Fatalf("unexpected drop notice after early flush: %q", st.Escalations[0].Summary)
+	}
+
+	// 2. If a burst exceeds maxDigestEntries before a flush runs, dropped items
+	//    are never lost silently: the dropped count is recorded and surfaced.
+	var burst RuntimeState
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	for i := range maxDigestEntries + 6 {
+		e := supervisorflows.WakeException{
+			Kind: supervisorflows.DevOpsWakeCILatency, Severity: supervisorflows.WakeEscalate,
+			Repo: fmt.Sprintf("org/burst%02d", i), Target: fmt.Sprintf("ci-%02d", i),
+			Summary: fmt.Sprintf("CI latency regression on burst%02d", i),
+		}.Normalize(supervisorflows.DevOpsFlowName, now.Add(time.Duration(i)*time.Second))
+		enqueueDigestEntry(&burst, e, now.Add(time.Duration(i)*time.Second))
+	}
+	if burst.DigestDropped != 6 {
+		t.Fatalf("DigestDropped = %d, want 6", burst.DigestDropped)
+	}
+	rec, entries, dropped, ok := flushDigestQueue(&burst, now.Add(25*time.Hour))
+	if !ok || len(entries) != maxDigestEntries || dropped != 6 {
+		t.Fatalf("flushDigestQueue = (entries=%d, dropped=%d, ok=%v), want (%d, 6, true)", len(entries), dropped, ok, maxDigestEntries)
+	}
+	if burst.DigestDropped != 0 {
+		t.Fatalf("DigestDropped after flush = %d, want 0", burst.DigestDropped)
+	}
+	if !strings.Contains(rec.Summary, "6 earlier item(s) dropped") {
+		t.Fatalf("digest summary missing dropped count: %q", rec.Summary)
+	}
+	if !strings.Contains(rec.Diagnosis, "6 earlier item(s) dropped") {
+		t.Fatalf("digest diagnosis missing dropped count: %q", rec.Diagnosis)
+	}
+}
+
+func TestRunnerDigestDisabledFlushesStrandedQueueAndAnchorsSporadicItems(t *testing.T) {
+	// 1. Restarting with digest disabled flushes any stranded DigestQueue once
+	//    and bootstrap prompt does not claim items are waiting for a future flush.
+	queuedAt := time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
+	gDisabled := newRig(t, func(c *RunnerConfig) {
+		if _, err := c.Store.Update(func(s *RuntimeState) {
+			e := supervisorflows.WakeException{
+				Kind: supervisorflows.DevOpsWakeCILatency, Severity: supervisorflows.WakeEscalate,
+				Repo: "org/app", Target: "ci-build", Summary: "CI latency regression (+12s)",
+			}.Normalize(supervisorflows.DevOpsFlowName, queuedAt)
+			enqueueDigestEntry(s, e, queuedAt)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		c.Runtime.Digest.Enabled = false
+		c.Runtime.IdleRecycleMinutes = 0
+	})
+	boot := gDisabled.prompt()
+	if strings.Contains(boot, "waiting for the next digest flush") {
+		t.Fatalf("bootstrap prompt claimed pending flush while digest disabled: %q", boot)
+	}
+	gDisabled.settle()
+	wake := gDisabled.prompt()
+	if !strings.Contains(wake, supervisorflows.DigestWakeSummary) {
+		t.Fatalf("expected stranded queue flush wake, got %q", wake)
+	}
+	gDisabled.settle()
+	st := gDisabled.state()
+	if len(st.DigestQueue) != 0 {
+		t.Fatalf("DigestQueue after disabled drain = %d, want 0", len(st.DigestQueue))
+	}
+	if len(st.Escalations) != 1 || st.Escalations[0].Kind != supervisorflows.DigestWakeSummary {
+		t.Fatalf("Escalations after disabled drain = %+v, want 1 daily-ops-digest", st.Escalations)
+	}
+
+	// 2. A lone sporadic item arriving after a quiet period waits for a full
+	//    interval from its arrival rather than flushing immediately on the next tick.
+	g := newRig(t, func(c *RunnerConfig) {
+		c.Runtime.Digest.IntervalMinutes = 60
+		c.Runtime.IdleRecycleMinutes = 0
+	})
+	g.prompt() // bootstrap
+	g.settle()
+	g.clock.waitFor(PromptReconcileInterval)
+
+	send := func(target string) {
+		t.Helper()
+		e := supervisorflows.WakeException{
+			Kind: supervisorflows.DevOpsWakeCILatency, Severity: supervisorflows.WakeEscalate,
+			Repo: "org/app", Target: target, Summary: "CI latency regression on " + target,
+		}.Normalize(supervisorflows.DevOpsFlowName, g.clock.Now())
+		if err := g.runner.Send(context.Background(), Input{Kind: InputWake, Exception: &e}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	send("first")
+	eventually(t, "first queued", func() bool { return len(g.state().DigestQueue) == 1 })
+	g.clock.Advance(61 * time.Minute)
+	g.prompt()
+	g.settle()
+
+	// Stay quiet for 3 hours (well past the 60m interval).
+	g.clock.Advance(3 * time.Hour)
+	g.sync()
+	g.noPrompt()
+
+	// Now send one sporadic item; 15s later it must still be queued, not flushed.
+	send("sporadic")
+	eventually(t, "sporadic queued", func() bool { return len(g.state().DigestQueue) == 1 })
+	g.clock.Advance(PromptReconcileInterval)
+	g.sync()
+	g.noPrompt()
+	if len(g.state().DigestQueue) != 1 {
+		t.Fatalf("sporadic item flushed too early; DigestQueue = %d, want 1", len(g.state().DigestQueue))
+	}
+
+	// After a full 60m interval from arrival, it flushes.
+	g.clock.Advance(60 * time.Minute)
+	wake2 := g.prompt()
+	if !strings.Contains(wake2, supervisorflows.DigestWakeSummary) {
+		t.Fatalf("expected sporadic flush after interval, got %q", wake2)
+	}
+	g.settle()
+	if len(g.state().DigestQueue) != 0 {
+		t.Fatalf("DigestQueue after interval = %d, want 0", len(g.state().DigestQueue))
 	}
 }

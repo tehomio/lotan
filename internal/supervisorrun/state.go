@@ -176,6 +176,10 @@ type RuntimeState struct {
 	// next scheduled daily ops digest summary instead of opening individual
 	// needs_decision escalations. Older binaries ignore the field.
 	DigestQueue []DigestEntry `json:"digest_queue,omitempty"`
+	// DigestDropped counts queued digest items evicted because DigestQueue
+	// exceeded maxDigestEntries before a flush could run; surfaced on the next
+	// flush and then reset. Older binaries ignore the field.
+	DigestDropped int `json:"digest_dropped,omitempty"`
 	// LastDigestAt is the UTC timestamp of the most recent emitted daily ops
 	// digest summary. Older binaries ignore the field.
 	LastDigestAt time.Time `json:"last_digest_at,omitempty"`

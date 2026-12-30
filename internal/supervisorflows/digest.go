@@ -1,6 +1,7 @@
 package supervisorflows
 
 import (
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -202,39 +203,59 @@ func isDestructiveOrProd(e WakeException, flow, kind string, atRisk []string) bo
 			return true
 		}
 	}
-	textFacts := []string{
-		factString(e.Facts, "title"),
-		factString(e.Facts, "body"),
-		factString(e.Facts, "message"),
-		factString(e.Facts, "description"),
-		factString(e.Facts, "detail"),
-		factString(e.Facts, "plan"),
-		factString(e.Facts, "reason"),
-		factString(e.Facts, "major_reason"),
+	if p := strings.ToLower(factString(e.Facts, "path")); p != "" && isSecretsPath(p, path.Base(p)) {
+		return true
 	}
-	isTerraform := containsFold(kind, "terraform") ||
-		containsFold(e.Target, "terraform") ||
-		containsFold(e.Summary, "terraform") ||
-		containsFold(factString(e.Facts, FactAlertKey), "terraform") ||
-		containsFold(factString(e.Facts, "alert_name"), "terraform") ||
-		containsFold(factString(e.Facts, "alert"), "terraform")
-	if !isTerraform {
-		for _, t := range textFacts {
-			if containsFold(t, "terraform") {
-				isTerraform = true
-				break
+	factTexts := collectFactTexts(e.Facts)
+	texts := make([]string, 0, 3+len(factTexts))
+	texts = append(texts, kind, e.Target, e.Summary)
+	texts = append(texts, factTexts...)
+	if hasDestructiveOrProdToken(texts...) {
+		return true
+	}
+	if kind == RenovateWakeGuardrail {
+		for _, t := range texts {
+			if containsFold(t, "security policy") {
+				return true
 			}
 		}
 	}
-	if e.Severity == WakeApproval || isTerraform {
-		texts := make([]string, 0, 3+len(textFacts))
-		texts = append(texts, kind, e.Target, e.Summary)
-		texts = append(texts, textFacts...)
-		if hasDestructiveOrProdToken(texts...) {
-			return true
+	return false
+}
+
+func collectFactTexts(facts map[string]any) []string {
+	if len(facts) == 0 {
+		return nil
+	}
+	var out []string
+	appendFactTexts(&out, facts, 0)
+	return out
+}
+
+func appendFactTexts(out *[]string, v any, depth int) {
+	if v == nil || depth > 4 {
+		return
+	}
+	switch x := v.(type) {
+	case string:
+		if x != "" {
+			*out = append(*out, x)
+		}
+	case []string:
+		for _, s := range x {
+			if s != "" {
+				*out = append(*out, s)
+			}
+		}
+	case []any:
+		for _, elem := range x {
+			appendFactTexts(out, elem, depth+1)
+		}
+	case map[string]any:
+		for _, elem := range x {
+			appendFactTexts(out, elem, depth+1)
 		}
 	}
-	return false
 }
 
 func containsFold(s, sub string) bool {
@@ -252,20 +273,27 @@ func factBool(facts map[string]any, key string) bool {
 }
 
 // zeroDestructiveCountRe strips explicit zero-count phrases such as
-// "0 to destroy" or "0 replaced" so Terraform summaries with zero destroys are
+// "0 to destroy" or "0 replaced" so drift summaries with zero destroys are
 // treated as non-destructive while any positive count (e.g. "3 to destroy")
 // still triggers the destructive token check.
 var zeroDestructiveCountRe = regexp.MustCompile(`\b0\s+(?:to\s+)?(?:destroy|destroys|destroyed|replace|replaces|replaced|delete|deletes|deleted)\b`)
 
-// hasDestructiveOrProdToken checks tokenized text for destructive/production
-// terms after removing explicit "non-destructive" / "nondestructive" and
-// zero-count phrases.
+// destructiveInfraPathRe matches Terraform file references (.tf / .tfvars) or
+// terraform/ directory paths in any wake text or fact.
+var destructiveInfraPathRe = regexp.MustCompile(`(?i)(?:terraform/|(?:^|[\s/\\("',;:])[^\s/\\("',;:]+\.tf(?:vars)?(?:$|[\s)"',;:]))`)
+
+// hasDestructiveOrProdToken checks tokenized text for destructive, secret,
+// destructive-infra path, or production terms after removing explicit
+// "non-destructive" / "nondestructive" and zero-count phrases.
 func hasDestructiveOrProdToken(texts ...string) bool {
 	for _, raw := range texts {
 		if raw == "" {
 			continue
 		}
 		s := strings.ToLower(raw)
+		if destructiveInfraPathRe.MatchString(s) {
+			return true
+		}
 		s = strings.ReplaceAll(s, "non-destructive", " ")
 		s = strings.ReplaceAll(s, "nondestructive", " ")
 		s = zeroDestructiveCountRe.ReplaceAllString(s, " ")
@@ -274,7 +302,8 @@ func hasDestructiveOrProdToken(texts ...string) bool {
 			case "destructive", "destroy", "destroys", "destroyed",
 				"replace", "replaces", "replaced", "replacement", "replacements",
 				"delete", "deletes", "deleted", "deletion",
-				"prod", "production":
+				"prod", "production",
+				"secret", "secrets":
 				return true
 			}
 		}

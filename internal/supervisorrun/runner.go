@@ -434,12 +434,15 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	}
 
+	// Flush any due or stranded digest queue (for example after restarting with
+	// digest batching disabled) before building the bootstrap prompt so the
+	// prompt reflects the flushed escalation rather than a phantom pending flush.
+	r.reconcileDigest()
 	if err := r.startDriver(ctx); err != nil {
 		return err
 	}
 	r.reconcilePrompts(ctx)
 	r.reconcileAnswered(ctx)
-	r.reconcileDigest()
 	if vaultC != nil && ctx.Err() == nil {
 		// Renew once at the start, not a whole interval later: a supervisor
 		// restarted more often than renew_interval_minutes would otherwise
@@ -1006,6 +1009,12 @@ func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeExcepti
 			r.cfg.Logf("server flow %s: %s on an answered subject (escalation %s) did not get worse; kept quiet", e.Flow, e.Kind, dres.ID)
 		} else {
 			r.cfg.Logf("server flow %s: %s routed to daily ops digest (%d queued)", e.Flow, e.Kind, dres.Count)
+		}
+		if dres.Dropped > 0 {
+			r.cfg.Logf("digest: queue cap (%d) exceeded; dropped %d oldest item(s)", maxDigestEntries, dres.Dropped)
+		}
+		if dres.Count >= maxDigestEntries {
+			r.reconcileDigest()
 		}
 		return
 	case !isWorkerQuestion && seedsEscalation(e):
