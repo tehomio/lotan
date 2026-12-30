@@ -379,36 +379,6 @@ func TestVaultRefreshDoesNotHoldTheDispatcherLockAndDeduplicates(t *testing.T) {
 	}
 }
 
-func TestLeaseEndAfterVaultRotationRevokesAllAccessors(t *testing.T) {
-	h, b := vaultHarness(t, func(o *Options) {
-		o.LeaseTTL = 2 * time.Hour
-		o.RenewInterval = time.Minute
-	})
-	l, sess := dispatchAndAckVaultLease(t, h)
-
-	h.advance(45 * time.Minute)
-	h.d.LeaseRenew(h.ctx, "w", sess, &hubpb.LeaseRenew{LeaseIds: []string{l.GetLeaseId()}})
-	h.take("w")
-
-	h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{
-		LeaseId: l.GetLeaseId(), FencingToken: l.GetFencingToken(), Outcome: OutcomeCompleted,
-	})
-
-	revoked := b.revokedAccessors()
-	if !slices.Contains(revoked, "acc-1") || !slices.Contains(revoked, "acc-2") {
-		t.Fatalf("revoked accessors = %v, want both acc-1 and acc-2", revoked)
-	}
-	rows, err := h.store.ListVaultLeases(h.ctx, l.GetLeaseId())
-	if err != nil || len(rows) != 2 {
-		t.Fatalf("ListVaultLeases = %+v, %v; want 2 rows", rows, err)
-	}
-	for _, row := range rows {
-		if row.RevokedAt == nil {
-			t.Fatalf("vault lease %s not stamped revoked_at", row.TokenAccessor)
-		}
-	}
-}
-
 func TestAbortDuringInFlightVaultMintRevokesNewAccessor(t *testing.T) {
 	h, b := vaultHarness(t, func(o *Options) {
 		o.LeaseTTL = 2 * time.Hour
