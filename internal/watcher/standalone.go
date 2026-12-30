@@ -427,6 +427,15 @@ func (e *StandaloneEngine) runCheck(
 	}
 
 	if checkRow.Status == string(StatusSuppressed) {
+		if inc, gErr := e.store.GetIncidentByFingerprint(ctx, repoID, fp); gErr == nil {
+			checkRow.IncidentID = inc.IncidentID
+			rep.IncidentID = inc.IncidentID
+			why := "check suppressed"
+			if suppressedBy != "" {
+				why = "check suppressed: " + suppressedBy
+			}
+			e.withdrawPendingActions(ctx, inc, why, now)
+		}
 		if aErr := e.store.AppendIncidentCheck(ctx, checkRow); aErr != nil {
 			return rep, false, false, false, false, aErr
 		}
@@ -435,7 +444,8 @@ func (e *StandaloneEngine) runCheck(
 
 	if checkRow.Status == string(StatusOK) {
 		if inc, gErr := e.store.GetIncidentByFingerprint(ctx, repoID, fp); gErr == nil {
-			if inc.Status != "resolved" && inc.Status != "suppressed" {
+			e.withdrawPendingActions(ctx, inc, "incident resolved: check recovered", now)
+			if isActiveIncident(inc) {
 				if resInc, rErr := e.store.ResolveIncident(ctx, inc.IncidentID, "watcher-standalone", "check recovered", now); rErr == nil {
 					resolved = true
 					checkRow.IncidentID = resInc.IncidentID
@@ -838,6 +848,9 @@ func DecideLocalAction(
 	if err != nil {
 		return LocalDecisionResult{}, err
 	}
+	if !isActiveIncident(inc) {
+		return LocalDecisionResult{}, fmt.Errorf("watcher: incident %q is %q, not active", inc.IncidentID, inc.Status)
+	}
 
 	note = ScrubSummary(note)
 	if !approve {
@@ -908,6 +921,44 @@ func DecideLocalAction(
 		}
 	}
 	return LocalDecisionResult{Action: act, Incident: inc, Executed: executed}, nil
+}
+
+func isActiveIncident(inc hubstore.Incident) bool {
+	return inc.IncidentID != "" && inc.Status != "resolved" && inc.Status != "suppressed"
+}
+
+// withdrawPendingActions suppresses any pending_approval local Tier 1 actions
+// for inc and clears awaiting_approval/ApprovalID on the incident row.
+func (e *StandaloneEngine) withdrawPendingActions(ctx context.Context, inc hubstore.Incident, why string, now time.Time) {
+	acts, err := e.store.ListIncidentActions(ctx, hubstore.IncidentActionFilter{
+		IncidentID: inc.IncidentID,
+		Status:     "pending_approval",
+	})
+	if err != nil || len(acts) == 0 {
+		return
+	}
+	reason := ScrubSummary(why)
+	for _, a := range acts {
+		a.Status = "suppressed"
+		a.ErrorMessage = reason
+		a.CompletedAt = &now
+		_ = e.store.UpsertIncidentAction(ctx, a)
+	}
+	if cur, gErr := e.store.GetIncident(ctx, inc.IncidentID); gErr == nil {
+		changed := false
+		if cur.Status == "awaiting_approval" {
+			cur.Status = "open"
+			changed = true
+		}
+		if cur.ApprovalID != "" {
+			cur.ApprovalID = ""
+			changed = true
+		}
+		if changed {
+			cur.UpdatedAt = now
+			_ = e.store.UpdateIncident(ctx, cur)
+		}
+	}
 }
 
 func findPendingLocalAction(ctx context.Context, store hubstore.Store, id string) (hubstore.IncidentAction, error) {
