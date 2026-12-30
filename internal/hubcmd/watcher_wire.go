@@ -31,6 +31,11 @@ import (
 // notifier repeat_interval).
 const escalationNotifyInterval = 30 * time.Second
 
+// notifierShutdownTimeout bounds how long serve waits for in-flight
+// asynchronous approval_pending deliveries during shutdown; any undelivered
+// rows remain pending in hub_notification_log for Flush after restart.
+const notifierShutdownTimeout = 10 * time.Second
+
 // incidentRetention is the retention of the daily PruneIncidents.
 func (c SupervisorConfig) incidentRetention() hubstore.IncidentRetention {
 	day := 24 * time.Hour
