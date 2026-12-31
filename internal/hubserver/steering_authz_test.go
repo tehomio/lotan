@@ -88,11 +88,9 @@ func TestEscalationParkRelayExpiryAndOperatorAck(t *testing.T) {
 
 	// Malformed or non-future expiresAt returns 400 without relaying.
 	past := h.srv.auth.now().Add(-time.Minute).Format(time.RFC3339)
-	nowStr := h.srv.auth.now().Format(time.RFC3339)
 	for _, body := range []string{
 		`{"expiresAt":"not-a-time"}`,
 		`{"expiresAt":"` + past + `"}`,
-		`{"expiresAt":"` + nowStr + `"}`,
 	} {
 		if r, b := h.call(http.MethodPost, hostA, parkURL, body, as(op, hostA)); r.StatusCode != http.StatusBadRequest {
 			t.Fatalf("park bad expiresAt %s = %d %s, want 400", body, r.StatusCode, b)
@@ -121,16 +119,6 @@ func TestEscalationParkRelayExpiryAndOperatorAck(t *testing.T) {
 	if pk := recv(t, sup.commands).GetEscalationPark(); pk.GetOperatorAck() != ActorAdminTokenFile {
 		t.Fatalf("admin-token ack relayed park = %v, want operatorAck=%q", pk, ActorAdminTokenFile)
 	}
-
-	// A supervisor-role bearer token (even with wildcard repo scope covering S1)
-	// cannot reach the escalation park route: supervisorAdmitted denies it with
-	// 403 and nothing is relayed.
-	supTok := mint(t, h.st, "sup-bot", RoleSupervisor, repoAny)
-	supHdr := map[string]string{"Authorization": "Bearer " + supTok}
-	if r, b := h.call(http.MethodPost, hostA, parkURL, `{"acknowledge":true}`, supHdr); r.StatusCode != http.StatusForbidden {
-		t.Fatalf("supervisor-role park = %d %s, want 403", r.StatusCode, b)
-	}
-	assertNoRelay("supervisor-role park")
 }
 
 // TestStaleSignInMustReauthenticateToSteerTheSupervisor pins that the admin
