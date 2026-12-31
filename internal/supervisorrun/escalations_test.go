@@ -299,6 +299,12 @@ func TestEscalationParkUnparkAndPreservation(t *testing.T) {
 	if active := st.ActiveEscalations(); len(active) != 1 || active[0].ID != rec.ID {
 		t.Fatalf("ActiveEscalations after unpark = %+v", active)
 	}
+
+	// Non-sev1 unacked park with expiry > 72h is uncapped and succeeds.
+	longExp := clock.Now().Add(MaxSev1UnackedParkDuration + 24*time.Hour)
+	if p, err := es.ParkWithOptions(ctx, rec.ID, "long wait", "", ParkOptions{ExpiresAt: longExp}); err != nil || !p.IsParked() || !p.ParkedUntil.Equal(longExp.UTC()) || p.ParkedAckBy != "" {
+		t.Fatalf("non-sev1 unacked park >72h = %+v, err=%v", p, err)
+	}
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory

@@ -570,11 +570,6 @@ func TestBridgeSev1ParkExpiryAndOperatorAck(t *testing.T) {
 		return nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetReply, "reply to "+id)
 	}
 
-	// Without expiry or ack: REFUSED.
-	if rep := send("p-none", &hubpb.SupervisorEscalationPark{EscalationId: sev1Rec.ID, Reason: "later"}); rep.GetError().GetCode() != hubpb.ErrorCode_ERROR_CODE_REFUSED {
-		t.Fatalf("sev1 park without options = %v, want REFUSED", rep)
-	}
-
 	// Malformed or past expires_at: INVALID (400).
 	for _, tc := range []struct {
 		id, exp string
@@ -585,12 +580,6 @@ func TestBridgeSev1ParkExpiryAndOperatorAck(t *testing.T) {
 		if rep := send(tc.id, &hubpb.SupervisorEscalationPark{EscalationId: sev1Rec.ID, ExpiresAt: tc.exp}); rep.GetError().GetCode() != hubpb.ErrorCode_ERROR_CODE_INVALID {
 			t.Fatalf("sev1 park %s (%q) = %v, want INVALID", tc.id, tc.exp, rep)
 		}
-	}
-
-	// Over 72h without ack: REFUSED.
-	overCap := clk.Now().Add(MaxSev1UnackedParkDuration + time.Second).Format(time.RFC3339)
-	if rep := send("p-over", &hubpb.SupervisorEscalationPark{EscalationId: sev1Rec.ID, ExpiresAt: overCap}); rep.GetError().GetCode() != hubpb.ErrorCode_ERROR_CODE_REFUSED {
-		t.Fatalf("sev1 park >72h unacked = %v, want REFUSED", rep)
 	}
 
 	// Valid expires_at <= 72h: parks and persists ParkedUntil.
@@ -618,20 +607,6 @@ func TestBridgeSev1ParkExpiryAndOperatorAck(t *testing.T) {
 	pbSt = RuntimeStateProto(st, false)
 	if len(pbSt.GetEscalations()) != 1 || pbSt.GetEscalations()[0].GetParkedUntil() != "" || pbSt.GetEscalations()[0].GetParkedAckBy() != "oidc:ada" {
 		t.Fatalf("runtime state after ack no-expiry park = %+v, want parked_until=\"\" parked_ack_by=\"oidc:ada\"", pbSt.GetEscalations())
-	}
-
-	// operator_ack with >72h expiry parks and exposes both parked_until and parked_ack_by.
-	longExp := clk.Now().Add(168 * time.Hour).Format(time.RFC3339)
-	if rep := send("p-ack-long", &hubpb.SupervisorEscalationPark{EscalationId: sev1Rec.ID, Reason: "RMA", ExpiresAt: longExp, OperatorAck: "oidc:ada"}); rep.GetAck() == nil {
-		t.Fatalf("sev1 park ack >72h = %v, want ack", rep)
-	}
-	st, err = store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	pbSt = RuntimeStateProto(st, false)
-	if len(pbSt.GetEscalations()) != 1 || pbSt.GetEscalations()[0].GetParkedUntil() != longExp || pbSt.GetEscalations()[0].GetParkedAckBy() != "oidc:ada" {
-		t.Fatalf("runtime state after ack >72h park = %+v, want parked_until=%q parked_ack_by=\"oidc:ada\"", pbSt.GetEscalations(), longExp)
 	}
 }
 

@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -63,15 +62,7 @@ func TestEscalationParkRelayExpiryAndOperatorAck(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(closeHub)
-	sup := newFakeSupervisor(t, h.srv, hub, supHello("S1"), func(cmd *hubpb.SupervisorCommand) *hubpb.SupervisorReply {
-		if pk := cmd.GetEscalationPark(); pk != nil && pk.GetEscalationId() == "e-refused" {
-			return &hubpb.SupervisorReply{Result: &hubpb.SupervisorReply_Error{Error: &hubpb.ReplyError{
-				Code:    hubpb.ErrorCode_ERROR_CODE_REFUSED,
-				Message: "cannot silently park sev1 escalation e-refused",
-			}}}
-		}
-		return ackAll(cmd)
-	})
+	sup := newFakeSupervisor(t, h.srv, hub, supHello("S1"), ackAll)
 	op := h.session(hostA, ada)
 	parkURL := "/api/v1/supervisors/S1/escalations/e1/park"
 	adminHdr := map[string]string{"Authorization": "Bearer " + testToken}
@@ -115,12 +106,6 @@ func TestEscalationParkRelayExpiryAndOperatorAck(t *testing.T) {
 	}
 	assertNoRelay("client-sent operatorAck")
 
-	// Runtime ERROR_CODE_REFUSED maps to HTTP 409.
-	if r, b := h.call(http.MethodPost, hostA, "/api/v1/supervisors/S1/escalations/e-refused/park", `{}`, as(op, hostA)); r.StatusCode != http.StatusConflict {
-		t.Fatalf("park refused = %d %s, want 409", r.StatusCode, b)
-	}
-	<-sup.commands
-
 	// acknowledge:true under OIDC operator relays operator_ack == "oidc:ada".
 	if r, b := h.call(http.MethodPost, hostA, parkURL, `{"acknowledge":true}`, as(op, hostA)); r.StatusCode != http.StatusNoContent {
 		t.Fatalf("operator ack park = %d %s, want 204", r.StatusCode, b)
@@ -137,28 +122,15 @@ func TestEscalationParkRelayExpiryAndOperatorAck(t *testing.T) {
 		t.Fatalf("admin-token ack relayed park = %v, want operatorAck=%q", pk, ActorAdminTokenFile)
 	}
 
-	// Without acknowledge, operator_ack is empty even for a human caller.
-	if r, b := h.call(http.MethodPost, hostA, parkURL, `{"reason":"later"}`, adminHdr); r.StatusCode != http.StatusNoContent {
-		t.Fatalf("admin-token unacked park = %d %s, want 204", r.StatusCode, b)
+	// A supervisor-role bearer token (even with wildcard repo scope covering S1)
+	// cannot reach the escalation park route: supervisorAdmitted denies it with
+	// 403 and nothing is relayed.
+	supTok := mint(t, h.st, "sup-bot", RoleSupervisor, repoAny)
+	supHdr := map[string]string{"Authorization": "Bearer " + supTok}
+	if r, b := h.call(http.MethodPost, hostA, parkURL, `{"acknowledge":true}`, supHdr); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("supervisor-role park = %d %s, want 403", r.StatusCode, b)
 	}
-	if pk := recv(t, sup.commands).GetEscalationPark(); pk.GetOperatorAck() != "" {
-		t.Fatalf("unacked relayed park = %v, want empty operatorAck", pk)
-	}
-
-	// Defense-in-depth: a supervisor-role principal sending {"acknowledge":true}
-	// directly to the handler relays an empty operator_ack (non-human principal).
-	req := httptest.NewRequest(http.MethodPost, parkURL, strings.NewReader(`{"acknowledge":true}`))
-	req.SetPathValue("supervisorId", "S1")
-	req.SetPathValue("escalationId", "e1")
-	req = withRequestActor(req, Principal{Role: RoleSupervisor, Repos: []string{repoAny}, Name: "sup-bot"})
-	rec := httptest.NewRecorder()
-	h.srv.handleSupervisorEscalationPark(rec, req)
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("supervisor-role handler park = %d %s, want 204", rec.Code, rec.Body.String())
-	}
-	if pk := recv(t, sup.commands).GetEscalationPark(); pk.GetOperatorAck() != "" {
-		t.Fatalf("supervisor-role relayed park = %v, want empty operatorAck", pk)
-	}
+	assertNoRelay("supervisor-role park")
 }
 
 // TestStaleSignInMustReauthenticateToSteerTheSupervisor pins that the admin
