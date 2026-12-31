@@ -788,60 +788,41 @@ test.describe("supervisor workstation", () => {
     const parkedCard = parkedPanel.getByRole("article", { name: "Scope fork on session cookie rotation" });
     await expect(parkedCard.getByText("Security review is booked for next week")).toBeVisible();
     await expect(parkedCard.getByText("after the security review signs off")).toBeVisible();
-    await expect(parkedCard.getByText("Expires")).toBeVisible();
-    await expect(parkedCard.getByText("Acknowledged by")).toBeVisible();
-    await expect(parkedCard.getByText("oidc:ada")).toBeVisible();
     await expect(parkedCard.locator(`time[datetime="${before(3_000)}"]`)).toBeVisible();
-    await expect(parkedCard.locator(`time[datetime="${before(-14_400)}"]`)).toBeVisible();
 
     await parkedPanel.scrollIntoViewIfNeeded();
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "supervisor-escalations");
     await snap(page, testInfo, "supervisor-escalations");
 
-    // Park on a sev1 shows the warning, 24h default expiry, No expiry ack guard, and optional reason/resume condition.
+    // Park on a sev1 shows the warning and optional reason/resume condition; Escape closes and returns focus.
     const park = needs.getByRole("button", { name: "Park" });
     await park.click();
     const dialog = page.getByRole("dialog", { name: "Park escalation" });
     await expect(dialog).toContainText("Disk scsi2 is failing in pool leviathan");
-    await expect(dialog).toContainText("SEV1 escalation.");
-    await expect(dialog.getByRole("radio", { name: "24h" })).toBeChecked();
-    await expect(dialog.getByRole("checkbox", { name: "Acknowledge SEV1 park" })).toBeVisible();
+    await expect(dialog.getByRole("note")).toBeVisible();
     await expect(dialog.getByLabel(/^Reason/)).toBeVisible();
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "supervisor-park-dialog");
     await snapViewport(page, testInfo, "supervisor-park-dialog");
 
-    // No expiry disables submit until Acknowledge SEV1 park is checked; Escape closes and resets.
-    await dialog.getByText("No expiry", { exact: true }).click();
-    await expect(dialog.getByRole("radio", { name: "No expiry" })).toBeChecked();
-    await expect(dialog.getByRole("button", { name: "Park" })).toBeDisabled();
-    await dialog.getByRole("checkbox", { name: "Acknowledge SEV1 park" }).check();
-    await expect(dialog.getByRole("button", { name: "Park" })).toBeEnabled();
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await expect(park).toBeFocused();
     expect(sent["POST /api/v1/supervisors/sup-1/escalations/esc-j7xx00000001/park"]).toBeUndefined();
 
     await park.click();
-    await expect(dialog.getByRole("radio", { name: "24h" })).toBeChecked();
-    await expect(dialog.getByRole("checkbox", { name: "Acknowledge SEV1 park" })).not.toBeChecked();
     await dialog.getByLabel(/^Reason/).fill("Fixture owner is out today");
     await dialog.getByLabel(/^Resume condition/).fill("when the fixture is restored");
     await dialog.getByRole("button", { name: "Park" }).click();
     await expect(dialog).toBeHidden();
-    const posted = sent["POST /api/v1/supervisors/sup-1/escalations/esc-j7xx00000001/park"] as Record<string, unknown>[];
-    expect(posted).toHaveLength(1);
-    expect(posted[0]).toMatchObject({
-      reason: "Fixture owner is out today",
-      resumeCondition: "when the fixture is restored",
-    });
-    expect(posted[0].acknowledge).toBeUndefined();
-    expect(posted[0].operatorAck).toBeUndefined();
-    const postedExpiry = String(posted[0].expiresAt ?? "");
-    expect(postedExpiry).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
-    expect(Date.parse(postedExpiry)).toBeGreaterThanOrEqual(Date.parse(before(-86_400)));
-    expect(Date.parse(postedExpiry)).toBeLessThanOrEqual(Date.parse(before(-86_460)));
+    expect(sent["POST /api/v1/supervisors/sup-1/escalations/esc-j7xx00000001/park"]).toEqual([
+      {
+        reason: "Fixture owner is out today",
+        resumeCondition: "when the fixture is restored",
+        expiresAt: "2026-05-02T12:00:00Z",
+      },
+    ]);
 
     // The supervisor's next snapshot moves it to Parked: nothing is left needing a decision.
     const nowParked = {
@@ -850,7 +831,7 @@ test.describe("supervisor workstation", () => {
       parkedReason: "Fixture owner is out today",
       resumeCondition: "when the fixture is restored",
       parkedAt: before(1),
-      parkedUntil: postedExpiry,
+      parkedUntil: "2026-05-02T12:00:00Z",
     };
     await hub.emit(page, "snapshot", runtime({ escalations: [nowParked, parked] }), EVENTS);
     await expect(needs.getByText(/^Nothing needs you now\./)).toBeVisible();

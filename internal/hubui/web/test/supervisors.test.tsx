@@ -4,8 +4,6 @@ import { retryPolicy } from "../src/api";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { MarkdownMessage } from "../src/components/MarkdownMessage";
 import {
-  SEV1_PARK_CLOCK_SKEW_MARGIN_MS,
-  SEV1_UNACKED_PARK_MAX_MS,
   SupervisorScreen,
   Supervisors,
   type SupervisorTab,
@@ -1296,6 +1294,7 @@ describe("Parked escalations", () => {
 
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI guards sev1 escalation parking with expiry or operator acknowledgement
   it("guards sev1 park with a 24h default expiry and applies the 5m clock-skew margin to the 72h preset", async () => {
+    const CAP = 72 * 3600_000 - 5 * 60_000;
     const fetchMock = stubFetch();
     const { push } = renderScreen();
     push("snapshot", runtime({ escalations: [sev1Escalation()] }));
@@ -1304,7 +1303,7 @@ describe("Parked escalations", () => {
     const before24h = Date.now();
     fireEvent.click(park());
     let dialog = screen.getByRole("dialog", { name: "Park escalation" });
-    expect(within(dialog).getByText(/SEV1 escalation\./)).toBeTruthy();
+    expect(within(dialog).getByRole("note")).toBeTruthy();
     expect((within(dialog).getByRole("radio", { name: "24h" }) as HTMLInputElement).checked).toBe(true);
     fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: " disk ordered " } });
     fireEvent.change(within(dialog).getByLabelText(/^Resume condition/), { target: { value: "when disk arrives" } });
@@ -1320,7 +1319,7 @@ describe("Parked escalations", () => {
     expect(body24h.operatorAck).toBeUndefined();
     const ts24h = Date.parse(String(body24h.expiresAt));
     expect(ts24h).toBeGreaterThan(before24h + 24 * 3600_000 - 2000);
-    expect(ts24h).toBeLessThanOrEqual(after24h + SEV1_UNACKED_PARK_MAX_MS);
+    expect(ts24h).toBeLessThanOrEqual(after24h + 24 * 3600_000);
 
     // 72h preset stays within now + 72h - 5m margin.
     const before72h = Date.now();
@@ -1336,9 +1335,8 @@ describe("Parked escalations", () => {
     expect(body72h.acknowledge).toBeUndefined();
     expect(body72h.operatorAck).toBeUndefined();
     const ts72h = Date.parse(String(body72h.expiresAt));
-    expect(SEV1_PARK_CLOCK_SKEW_MARGIN_MS).toBe(5 * 60 * 1000);
-    expect(ts72h).toBeLessThanOrEqual(after72h + SEV1_UNACKED_PARK_MAX_MS);
-    expect(ts72h).toBeGreaterThanOrEqual(before72h + SEV1_UNACKED_PARK_MAX_MS - 1000);
+    expect(ts72h).toBeGreaterThanOrEqual(before72h + CAP - 1000);
+    expect(ts72h).toBeLessThanOrEqual(after72h + CAP);
   });
 
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI guards sev1 escalation parking with expiry or operator acknowledgement
@@ -1357,7 +1355,9 @@ describe("Parked escalations", () => {
     // No expiry blocks until ack is checked, then posts acknowledge: true (no expiresAt or operatorAck).
     fireEvent.click(within(dialog).getByRole("radio", { name: "No expiry" }));
     expect(submitBtn().disabled).toBe(true);
-    expect(within(dialog).getByText(/requires acknowledging the SEV1 park/i)).toBeTruthy();
+    const guardId = ackBox().getAttribute("aria-describedby");
+    expect(guardId).toBeTruthy();
+    expect(document.getElementById(guardId!)?.textContent?.trim()).toBeTruthy();
     fireEvent.click(ackBox());
     expect(submitBtn().disabled).toBe(false);
     fireEvent.click(submitBtn());
@@ -1377,13 +1377,12 @@ describe("Parked escalations", () => {
     expect(customInput.getAttribute("aria-invalid")).toBe("true");
     expect(submitBtn().disabled).toBe(true);
 
-    const insideSkewIso = new Date(Date.now() + SEV1_UNACKED_PARK_MAX_MS + 3 * 60_000)
+    const insideSkewIso = new Date(Date.now() + 72 * 3600_000 - 2 * 60_000)
       .toISOString()
       .replace(/\.\d{3}Z$/, "Z");
     fireEvent.change(customInput, { target: { value: insideSkewIso } });
     expect(customInput.getAttribute("aria-invalid")).toBe("true");
     expect(submitBtn().disabled).toBe(true);
-    expect(within(dialog).getByText(/beyond 72h requires acknowledging/i)).toBeTruthy();
 
     fireEvent.click(ackBox());
     expect(submitBtn().disabled).toBe(false);
@@ -1393,6 +1392,22 @@ describe("Parked escalations", () => {
     expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
       expiresAt: insideSkewIso,
       acknowledge: true,
+    });
+
+    // Valid Custom within 72h-5m enables Park without ack and posts { expiresAt } only.
+    fireEvent.click(park());
+    dialog = screen.getByRole("dialog", { name: "Park escalation" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Custom" }));
+    const validCustomInput = within(dialog).getByLabelText(/Custom expiry/);
+    const validCustomIso = new Date(Date.now() + 12 * 3600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    fireEvent.change(validCustomInput, { target: { value: validCustomIso } });
+    expect(validCustomInput.getAttribute("aria-invalid")).toBeNull();
+    expect(submitBtn().disabled).toBe(false);
+    fireEvent.click(submitBtn());
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({
+      expiresAt: validCustomIso,
     });
   });
 

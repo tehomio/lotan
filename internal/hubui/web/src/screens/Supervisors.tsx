@@ -1175,8 +1175,8 @@ const MAX_PARK_FIELD_BYTES = 512;
  * minus a fixed 5-minute clock-skew margin. Shared by both the 72h preset and
  * Custom expiry validation.
  */
-export const SEV1_PARK_CLOCK_SKEW_MARGIN_MS = 5 * 60 * 1000;
-export const SEV1_UNACKED_PARK_MAX_MS = 72 * 60 * 60 * 1000 - SEV1_PARK_CLOCK_SKEW_MARGIN_MS;
+const SEV1_PARK_CLOCK_SKEW_MARGIN_MS = 5 * 60 * 1000;
+const SEV1_UNACKED_PARK_MAX_MS = 72 * 60 * 60 * 1000 - SEV1_PARK_CLOCK_SKEW_MARGIN_MS;
 
 type ParkExpiryMode = "4h" | "24h" | "72h" | "custom" | "no-expiry";
 
