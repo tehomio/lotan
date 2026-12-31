@@ -287,7 +287,7 @@ function incidentsHub(hub: HubMock) {
 }
 
 test.describe("incidents", () => {
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
   test("shows check health, the runner-offline alert, blast-radius groups and the timeline drawer, and follows incidents events", async ({ page, hub }, testInfo) => {
     const { state } = incidentsHub(hub);
     await page.goto("/repos/c01/incidents");
@@ -354,7 +354,7 @@ test.describe("incidents", () => {
     await expect(list).toContainText("Linked to a root incident");
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
   test("resolves and suppresses behind a confirmation, runs a check, and turns the controls off on a role refusal", async ({ page, hub }, testInfo) => {
     const { state, sent } = incidentsHub(hub);
     let role: "operator" | "viewer" = "operator";
@@ -460,7 +460,7 @@ test.describe("incidents", () => {
 });
 
 test.describe("incident-remediate approvals", () => {
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
   test("lists the card beside a pull request card with its playbook details and decides it", async ({ page, hub }, testInfo) => {
     hub.clients = [client({ clientId: "c01", mode: "worker", hubRepoId: REPO, repoName: REPO })];
     hub.states = { c01: repoState() };

@@ -13,6 +13,10 @@
 //   - LOTAN_SEAM_FOLLOW_INTERVAL: how often a hub-following loop or
 //     supervisor ([update] follow = "hub") runs a follow step, instead of
 //     update.FollowInterval.
+//   - LOTAN_SEAM_HUB_BACKOFF: base reconnect backoff duration for the hub
+//     client (max backoff is 2x this value), instead of hubclient's defaults.
+//   - LOTAN_SEAM_SKIP_ASSET_RECONCILE: when "1" or "true", skips user-asset
+//     reconciliation during hub-follow binary swaps and rollbacks.
 //
 // Everything else (argv, the LOTAN_* variables, the configuration layers) is
 // lotan's own.
@@ -26,8 +30,12 @@ import (
 	"github.com/tehomio/lotan/internal/cli"
 )
 
-// envFollowInterval is the seam lotan's own environment variable.
-const envFollowInterval = "LOTAN_SEAM_FOLLOW_INTERVAL"
+// Seam environment variables read only by seamlotan.
+const (
+	envFollowInterval     = "LOTAN_SEAM_FOLLOW_INTERVAL"
+	envHubBackoff         = "LOTAN_SEAM_HUB_BACKOFF"
+	envSkipAssetReconcile = "LOTAN_SEAM_SKIP_ASSET_RECONCILE"
+)
 
 // version is the build version, stamped by the suite as the release stamps
 // cmd/lotan's.
@@ -51,6 +59,20 @@ func seams(getenv func(string) string) ([]cli.Option, error) {
 			return nil, fmt.Errorf("%s: %q is not a positive duration", envFollowInterval, v)
 		}
 		opts = append(opts, cli.WithFollowInterval(d))
+	}
+	if v := getenv(envHubBackoff); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("%s: %q is not a positive duration", envHubBackoff, v)
+		}
+		opts = append(opts, cli.WithHubBackoff(d, 2*d))
+	}
+	switch v := getenv(envSkipAssetReconcile); v {
+	case "":
+	case "1", "true":
+		opts = append(opts, cli.WithSkipAssetReconcile())
+	default:
+		return nil, fmt.Errorf("%s: %q is not \"1\" or \"true\"", envSkipAssetReconcile, v)
 	}
 	return opts, nil
 }

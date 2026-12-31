@@ -105,7 +105,7 @@ func (m *minVersionDispatch) leases(clientID string) []string {
 // workers from 0.16.0 (the plan's own version).
 var minVersionControl = strings.Replace(lotanControl, `"coupling":"companion"`, `"coupling":"companion","minClientVersion":"0.16.0"`, 1)
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Asset updates wait for the repository's workers
 func TestReleaseControlRefusesMinClientVersionAbovePlanVersion(t *testing.T) {
 	above := strings.Replace(lotanControl, `"coupling":"companion"`, `"coupling":"companion","minClientVersion":"0.17.0"`, 1)
 	g := newRCRig(t, above)
@@ -119,7 +119,7 @@ func TestReleaseControlRefusesMinClientVersionAbovePlanVersion(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Asset updates wait for the repository's workers
 func TestReleaseControlKeepsTheRepositorysBeadsFromWorkersBelowThePlansMinimumClientVersion(t *testing.T) {
 	g := newRCRig(t, minVersionControl)
 	disp := newMinVersionDispatch(t, g, "b1")
@@ -189,7 +189,7 @@ func TestReleaseControlKeepsTheRepositorysBeadsFromWorkersBelowThePlansMinimumCl
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Asset updates wait for the repository's workers
 func TestReleaseControlLiftsTheMinimumClientVersionWhenTheRunEnds(t *testing.T) {
 	g := newRCRig(t, minVersionControl)
 	disp := newMinVersionDispatch(t, g, "b1")
@@ -213,7 +213,7 @@ func TestReleaseControlLiftsTheMinimumClientVersionWhenTheRunEnds(t *testing.T) 
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Asset updates wait for the repository's workers
 func TestReleaseControlPlanRequiringOwnVersionFinishesThroughConflictAndFailedSoak(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, minVersionControl)

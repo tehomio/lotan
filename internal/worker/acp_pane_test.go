@@ -35,7 +35,7 @@ func waitFor[T any](t *testing.T, ch <-chan T, what string) T {
 // the live session, a steer-*.json written by the scheduler is steered into
 // it, and the exit is journalled as for any other agent.
 //
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestRunAgyHarnessDrivesACPSession(t *testing.T) {
 	journalFile := journalPath(t)
 	runDir := filepath.Dir(journalFile)
@@ -154,7 +154,7 @@ func TestRunAgyHarnessJournalsAStartFailure(t *testing.T) {
 // directory: the prompt goes over ACP, the per-run variables stay out of the
 // agent's environment, and the turn's outcome is the exit code.
 //
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestRunOneshotDrivesOneACPTurn(t *testing.T) {
 	fake := newFakeACPSession(0)
 	launches := make(chan ACPLaunch, 1)
@@ -194,7 +194,7 @@ func TestRunOneshotDrivesOneACPTurn(t *testing.T) {
 // LOTAN_AGY_APP_DATA_DIR to the launched agy acp argv without duplicating
 // flags already present.
 //
-// @spec-ref: openspec/specs/lotan/worker/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
+// @spec-ref: openspec/specs/lotan/worker/isolation/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
 func TestRunAgySandboxDirFlags(t *testing.T) {
 	cases := []struct {
 		name     string

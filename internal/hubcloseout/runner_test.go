@@ -187,7 +187,7 @@ func (h *hub) merge() string {
 	return git(h.t, h.work, "rev-parse", "HEAD")
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#Server-side epic closeout for hub-managed repositories
+// @spec-ref: openspec/specs/lotan/admission/closeout-and-acceptance/spec.md#Server-side epic closeout for hub-managed repositories
 func TestEpicCloseoutIntegrationPRReleaseGateAndRestarts(t *testing.T) {
 	h := newHub(t)
 

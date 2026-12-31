@@ -41,7 +41,7 @@ slice = "mine"
 
 const legacyWarning = ": warning: [selection] mode = \"legacy\" is retired and ignored; drains mode applies\n"
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Selection mode key
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Selection mode key
 func TestSelectionModeResolvesAndRefusesTypos(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -93,7 +93,7 @@ func TestSelectionModeResolvesAndRefusesTypos(t *testing.T) {
 // TestTheLegacyWarningNamesTheLayerThatSetTheMode: the last layer setting the
 // mode is named, and a later layer's drains cancels the warning.
 //
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Selection mode key
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Selection mode key
 func TestTheLegacyWarningNamesTheLayerThatSetTheMode(t *testing.T) {
 	t.Run("the last legacy layer", func(t *testing.T) {
 		warnings := captureRetiredWarnings(t)
@@ -125,7 +125,7 @@ func TestTheLegacyWarningNamesTheLayerThatSetTheMode(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Selection mode key
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Selection mode key
 func TestLegacyModeWarnsOnceAndTheRetiredKeysAreClearedBesideIt(t *testing.T) {
 	warnings := captureRetiredWarnings(t)
 	repo := newRepo(t)
@@ -149,7 +149,7 @@ func TestLegacyModeWarnsOnceAndTheRetiredKeysAreClearedBesideIt(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired selection and fleet keys are warned about and ignored
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Retired selection and fleet keys are warned about and ignored
 func TestDrainsModeWarnsOncePerRetiredKeyAndClearsThem(t *testing.T) {
 	warnings := captureRetiredWarnings(t)
 	repo := newRepo(t)
@@ -194,7 +194,7 @@ func TestDrainsModeWarnsOncePerRetiredKeyAndClearsThem(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired selection and fleet keys are warned about and ignored
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Retired selection and fleet keys are warned about and ignored
 func TestDrainsModeClearsKeysAcrossLayersInEitherOrder(t *testing.T) {
 	t.Run("mode in a later layer", func(t *testing.T) {
 		warnings := captureRetiredWarnings(t)

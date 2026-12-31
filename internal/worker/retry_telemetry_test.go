@@ -14,9 +14,9 @@ import (
 	"github.com/tehomio/lotan/internal/telemetry/telemetrytest"
 )
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Dynamic fleet operational metrics
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Structured fleet audit log records (lotan.fleet.audit/v1)
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Fleet audit record redaction and bounds
+// @spec-ref: openspec/specs/lotan/observability/metrics-and-logs/spec.md#Dynamic fleet operational metrics
+// @spec-ref: openspec/specs/lotan/observability/metrics-and-logs/spec.md#Structured fleet audit log records (lotan.fleet.audit/v1)
+// @spec-ref: openspec/specs/lotan/observability/metrics-and-logs/spec.md#Fleet audit record redaction and bounds
 func TestRunACPWithRetryEmitsMetricsAndRedactedAudit(t *testing.T) {
 	rec := telemetrytest.Install(t)
 

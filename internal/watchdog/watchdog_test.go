@@ -7,7 +7,7 @@ import (
 
 var t0 = time.Date(2026, 7, 28, 12, 0, 0, 0, time.UTC)
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
 func TestAssess(t *testing.T) {
 	policy := Policy{StaleAfter: 10 * time.Minute, CrashGrace: time.Minute}
 	cases := []struct {
@@ -43,7 +43,7 @@ func TestAssess(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
 func TestAssessZeroThresholdsSwitchChecksOff(t *testing.T) {
 	obs := Observation{
 		Now: t0, ProcessGone: true, LastActivity: t0.Add(-time.Hour),
@@ -58,7 +58,7 @@ func TestAssessZeroThresholdsSwitchChecksOff(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
 func TestDecideBoundsReplacements(t *testing.T) {
 	bad := Verdict{State: Unresponsive}
 	policy := Policy{MaxReplacements: 2}

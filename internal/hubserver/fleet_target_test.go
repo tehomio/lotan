@@ -13,7 +13,7 @@ import (
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Hosts follow the hub-approved version safely
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Hosts follow the hub-approved version safely
 func TestFleetTargetReachesItsGroupsHostsAndReportsTheLaggingOnes(t *testing.T) {
 	srv, base := startServer(t, Options{AllowUnauthenticated: true, FleetGroup: func(host string) string {
 		if host == "early-1" {
@@ -103,7 +103,7 @@ func TestFleetTargetReachesItsGroupsHostsAndReportsTheLaggingOnes(t *testing.T) 
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Asset updates wait for the repository's workers
 // @spec-drift-reviewed: lotan-o9e6p
 func TestAssetPRMergeWaitsForEveryLiveWorkerOfItsRepository(t *testing.T) {
 	st := openTestStore(t)
@@ -134,7 +134,7 @@ func TestAssetPRMergeWaitsForEveryLiveWorkerOfItsRepository(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Hosts follow the hub-approved version safely
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Hosts follow the hub-approved version safely
 func TestAllGroupsTargetCountsAGroupWhoseFirstHostJoinsLater(t *testing.T) {
 	srv, base := startServer(t, Options{AllowUnauthenticated: true, FleetGroup: func(host string) string {
 		if host == "late-1" {

@@ -52,7 +52,7 @@ func diskGCReport(applied bool) disk.GCReport {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan disk` reports disk breakdown and runs manual reclaim
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#`lotan disk` reports disk breakdown and runs manual reclaim
 func TestDiskReportsJSONAndTextWithoutReclaiming(t *testing.T) {
 	globals := diskArgs(t)
 	fake := &fakeDiskEngine{inspect: diskInspectReport()}
@@ -92,7 +92,7 @@ func TestDiskReportsJSONAndTextWithoutReclaiming(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan disk` reports disk breakdown and runs manual reclaim
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#`lotan disk` reports disk breakdown and runs manual reclaim
 func TestDiskGCPlansUnlessApplied(t *testing.T) {
 	globals := diskArgs(t)
 	fake := &fakeDiskEngine{gc: diskGCReport(false)}
@@ -129,7 +129,7 @@ func TestDiskGCPlansUnlessApplied(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan disk` reports disk breakdown and runs manual reclaim
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#`lotan disk` reports disk breakdown and runs manual reclaim
 func TestDiskGCExitsNonZeroWhenAReclaimActionFails(t *testing.T) {
 	globals := diskArgs(t)
 	failed := diskGCReport(true)

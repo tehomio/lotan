@@ -557,7 +557,7 @@ func TestInitRefusesAnUnsafeHome(t *testing.T) {
 // Source-scope init treats a refused config layer as consumer init does: an unsafe home layer
 // exits 2 naming it before anything is written, and a layer that is safe but does not load
 // exits 2 naming it, never only telemetry's "config-error".
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#Lotan resolves one install scope per invocation
 func TestInitSourceScopeRefusesARefusedConfigLayer(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string

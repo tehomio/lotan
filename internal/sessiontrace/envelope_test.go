@@ -71,7 +71,7 @@ func envHasEvent(sv sessionView, name string) bool {
 	return false
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Run span error status (R2)
+// @spec-ref: openspec/specs/lotan/observability/tracing/spec.md#Run span error status (R2)
 func TestRunStatusTable(t *testing.T) {
 	rows := []struct {
 		name     string
@@ -124,7 +124,7 @@ func TestRunStatusTable(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Run envelope span (R2)
+// @spec-ref: openspec/specs/lotan/observability/tracing/spec.md#Run envelope span (R2)
 func TestIncidentCountsAndEvents(t *testing.T) {
 	j := newTestJournal(t, "run-1")
 	j.claim(nil)
@@ -179,7 +179,7 @@ func TestIncidentCountsAndEvents(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Stage envelope spans (R2)
+// @spec-ref: openspec/specs/lotan/observability/tracing/spec.md#Stage envelope spans (R2)
 func TestEnvStageSpans(t *testing.T) {
 	j := newTestJournal(t, "run-1")
 	c := j.claim(nil)
@@ -250,7 +250,7 @@ func envWaitNames(ws []envWait) string {
 	return strings.Join(out, ",")
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Wait envelope spans (R2)
+// @spec-ref: openspec/specs/lotan/observability/tracing/spec.md#Wait envelope spans (R2)
 func TestEnvWaitSpans(t *testing.T) {
 	t.Run("FIFO pairing", func(t *testing.T) {
 		j := newTestJournal(t, "run-1")
@@ -342,7 +342,7 @@ func TestEnvWaitSpans(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Worker envelope span (R2)
+// @spec-ref: openspec/specs/lotan/observability/tracing/spec.md#Worker envelope span (R2)
 func TestEnvWorkerSpans(t *testing.T) {
 	j := newTestJournal(t, "run-1")
 	j.claim(nil)
@@ -441,7 +441,7 @@ func TestEnvWorkerStatusRows(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Run result (R2)
+// @spec-ref: openspec/specs/lotan/observability/tracing/spec.md#Run result (R2)
 func TestEnvRunResultTable(t *testing.T) {
 	type tc struct {
 		name     string

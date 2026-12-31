@@ -40,8 +40,8 @@ func stepDetail(t *testing.T, s hubstore.ReleaseStep) map[string]any {
 	return d
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A rollback never waits on a migration collision
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A rollback never waits on a migration collision
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A person's hold, freeze or ownership stops every release action
 // A migration collision never stops the rollback: a plan with the same
 // migration version created during the soak is frozen by the failed soak
 // and holds nothing, and a collision found on the run's own plan does not
@@ -83,8 +83,8 @@ func TestReleaseControlRollsBackPastAMigrationCollision(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A rollback never waits on a migration collision
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A rollback never waits on a migration collision
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A person's hold, freeze or ownership stops every release action
 // Another open plan with an unresolved collision still stops every forward
 // merge; a frozen one (the failed soak froze it) holds nothing.
 func TestReleaseControlMergesNothingWhileAnotherOpenPlanCollides(t *testing.T) {
@@ -107,8 +107,8 @@ func TestReleaseControlMergesNothingWhileAnotherOpenPlanCollides(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run stops at once when a person cancels or resumes it
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run stops at once when a person cancels or resumes it
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A person's hold, freeze or ownership stops every release action
 // A person's cancel stops the pass in progress: the run merges, dispatches
 // and reverts nothing more after it, and writes no wait to the cancelled
 // run's steps.
@@ -181,8 +181,8 @@ func TestReleaseControlActsNoMoreInThePassAPersonCancelsIt(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Only a checked fix pull request passes the run's hold
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Only a checked fix pull request passes the run's hold
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A failed release retries at most twice before a human decides
 // A fix pull request whose files cannot be read is not checked, so it is
 // not the run's fix: it never passes the run's hold, and the run waits.
 func TestReleaseControlKeepsAnUncheckedFixPROutOfTheRunsFixes(t *testing.T) {
@@ -212,7 +212,7 @@ func TestReleaseControlKeepsAnUncheckedFixPROutOfTheRunsFixes(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Only a checked fix pull request passes the run's hold
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Only a checked fix pull request passes the run's hold
 // P2-5: A fix PR checked at head A is pinned to head A; if head B touches a gated path
 // and PRFiles fails transiently, CheckPlanAuthorization / hubcloseout.CheckMerge refuses head B
 // through the run's hold while head A remains allowed.
@@ -260,8 +260,8 @@ func TestReleaseControlPinsCheckedFixPRHead(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A stopped release run always has a card
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Held time is not counted and a resume restarts a failed rollback
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A stopped release run always has a card
 // P3-4: Staged-monorepo rollout with no instance pin PR waits ReleaseMergeWaitTimeout
 // (excluding held time), then fails with stopMergeStuck, moves to needs_human, and emits WakeReleaseNeedsHuman.
 func TestReleaseControlStopsWhenInstancePinPRNeverOpens(t *testing.T) {

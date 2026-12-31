@@ -97,21 +97,21 @@ var localOnlyBodies = []struct{ key, body string }{
 	{"disk.tmp_dir", "[disk]\ntmp_dir = \"/tmp/hostile\"\n"},
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Corporate git hygiene, forge, and repository mode tables
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only optional deterministic `command` check hook on `[supervisor.plugins.<name>]`
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Research command key
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Usage billing mode key
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Hardened `[server]` and decoupled `[update] auto_update` defaults
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.renovate]` schema, defaults, and trust boundary
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Unified local-only built-in supervisor plugin tables
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only custom supervisor plugins (`[supervisor.plugins.<name>]`)
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor]` launch configuration
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.alerts]` schema and defaults
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[supervisor.runtime]` is strictly local-only configuration
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[supervisor.unblock]` is strictly local-only opt-in configuration
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.runtime]` triage SLA and ACP MCP configuration
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[disk]` hygiene, thresholds, and retention configuration
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Sandbox isolated network posture and host-port allowlist
+// @spec-ref: openspec/specs/lotan/configuration/lifecycle/spec.md#Corporate git hygiene, forge, and repository mode tables
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Local-only optional deterministic `command` check hook on `[supervisor.plugins.<name>]`
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Research command key
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Usage billing mode key
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Hardened `[server]` and decoupled `[update] auto_update` defaults
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Local-only `[supervisor.renovate]` schema, defaults, and trust boundary
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Unified local-only built-in supervisor plugin tables
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Local-only custom supervisor plugins (`[supervisor.plugins.<name>]`)
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Local-only `[supervisor]` launch configuration
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Local-only `[supervisor.alerts]` schema and defaults
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#`[supervisor.runtime]` is strictly local-only configuration
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#`[supervisor.unblock]` is strictly local-only opt-in configuration
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Local-only `[supervisor.runtime]` triage SLA and ACP MCP configuration
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Local-only `[disk]` hygiene, thresholds, and retention configuration
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Sandbox isolated network posture and host-port allowlist
 func TestCommittedLayerRefusesEveryLocalOnlyKey(t *testing.T) {
 	for _, tc := range localOnlyBodies {
 		t.Run(tc.key, func(t *testing.T) {
@@ -124,7 +124,7 @@ func TestCommittedLayerRefusesEveryLocalOnlyKey(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Corporate git hygiene, forge, and repository mode tables
+// @spec-ref: openspec/specs/lotan/configuration/lifecycle/spec.md#Corporate git hygiene, forge, and repository mode tables
 func TestCommittedLayerKeepsCommittableKeys(t *testing.T) {
 	cfg := mustLoad(t, "poll_interval_seconds = 7\n[git]\nmerge_strategy = \"rebase\"\n"+
 		"[forge.review_loop]\nmode = \"manual\"\n"+
@@ -141,7 +141,7 @@ func TestCommittedLayerKeepsCommittableKeys(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Hardened `[server]` and decoupled `[update] auto_update` defaults
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Hardened `[server]` and decoupled `[update] auto_update` defaults
 func TestDefaultsAreHardened(t *testing.T) {
 	cfg := mustLoad(t, "")
 	if cfg.Server.Enabled || cfg.Server.AutoStart || !IsLoopbackAddress(cfg.Server.Address) {
@@ -159,8 +159,8 @@ func TestDefaultsAreHardened(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Corporate git hygiene, forge, and repository mode tables
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Sandbox isolated network posture and host-port allowlist
+// @spec-ref: openspec/specs/lotan/configuration/lifecycle/spec.md#Corporate git hygiene, forge, and repository mode tables
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Sandbox isolated network posture and host-port allowlist
 func TestInvalidEnterpriseValuesAreRefusedNamingTheKey(t *testing.T) {
 	for _, tc := range []struct{ body, key string }{
 		{"[git]\nmerge_strategy = \"fast-forward\"\n", "git.merge_strategy"},
@@ -197,7 +197,7 @@ func TestSandboxProxyAndCredentialPathsAcceptValidLocalValues(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Sandbox isolated network posture and host-port allowlist
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Sandbox isolated network posture and host-port allowlist
 func TestSandboxIsolatedNetworkAndAllowHostPortsAcceptValidLocalValues(t *testing.T) {
 	cfg, _, err := loadLayer(t, LocalConfigRelPath, "[worker.sandbox]\nnetwork = \"isolated\"\nallow_host_ports = [4318, 5432]\n")
 	if err != nil {

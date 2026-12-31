@@ -811,6 +811,9 @@ func TestHarnessRegistryContract(t *testing.T) {
 		{"malformed ID", "ID", itest.Scenario{ID: "cond-1", Boundary: "hub", Invariant: "wiring:x"}},
 		{"no binding", "neither SpecRefs nor an Invariant", itest.Scenario{ID: "IT-SYNTH-90", Boundary: "hub"}},
 		{"bad SpecRef", "SpecRef", itest.Scenario{ID: "IT-SYNTH-91", Boundary: "hub", SpecRefs: []string{"docs/cli.md"}}},
+		{"SpecRef parent traversal", "SpecRef", itest.Scenario{ID: "IT-SYNTH-97", Boundary: "hub", SpecRefs: []string{"openspec/specs/lotan/a/../b/spec.md#Req"}}},
+		{"SpecRef uppercase segment", "SpecRef", itest.Scenario{ID: "IT-SYNTH-98", Boundary: "hub", SpecRefs: []string{"openspec/specs/lotan/A/b/spec.md#Req"}}},
+		{"SpecRef non-spec.md file", "SpecRef", itest.Scenario{ID: "IT-SYNTH-99", Boundary: "hub", SpecRefs: []string{"openspec/specs/lotan/a/b/notes.md#Req"}}},
 		{"bad invariant class", "invariant", itest.Scenario{ID: "IT-SYNTH-92", Boundary: "hub", Invariant: "speed:fast"}},
 		{"unknown boundary", "boundary", itest.Scenario{ID: "IT-SYNTH-93", Invariant: "wiring:x", Boundary: "ui"}},
 		{"no boundary", "boundary", itest.Scenario{ID: "IT-SYNTH-95", Invariant: "wiring:x"}},
@@ -844,6 +847,21 @@ func TestHarnessRegistryContract(t *testing.T) {
 	}
 	if dup := probe("TestProbeOther", func(p *probeTB) { register(p, valid) }); !dup.Failed() || !strings.Contains(dup.text(), "duplicate") {
 		t.Errorf("a second test claiming IT-SYNTH-01: failed=%v msgs=%q; want a duplicate failure", dup.Failed(), dup.text())
+	}
+
+	// Nested leaf SpecRef paths are accepted at arbitrary kebab-case depth.
+	nested := itest.Scenario{
+		ID:       "IT-SYNTH-04",
+		Boundary: "conductor",
+		SpecRefs: []string{
+			"openspec/specs/lotan/cli/release/spec.md#Epic closeout",
+			"openspec/specs/lotan/a/b/c/spec.md#Deep req",
+		},
+	}
+	nestedProbe := probe("TestProbeNested", func(p *probeTB) { register(p, nested) })
+	nestedProbe.finish()
+	if nestedProbe.Failed() {
+		t.Errorf("nested leaf SpecRefs failed: %q", nestedProbe.text())
 	}
 
 	// A live (Tier-2) scenario may take longer than the Tier-1 ceiling.

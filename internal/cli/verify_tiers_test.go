@@ -62,7 +62,7 @@ func TestCheckTiersCatalogVerified(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#verify refuses tier model ids absent from the harness catalog
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#verify refuses tier model ids absent from the harness catalog
 func TestCheckTiersCatalogRefusedAbsentModel(t *testing.T) {
 	p := &tiersPayload{Personas: []tiersPersonaPayload{
 		tiersPersona("a", "top", tiersBinding("anthropic", "m-gone", "high")),
@@ -83,7 +83,7 @@ func TestCheckTiersCatalogRefusedAbsentModel(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#verify reports effort clamped by pi
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#verify reports effort clamped by pi
 func TestCheckTiersCatalogClampedOnlyWhenEffortIsNotOff(t *testing.T) {
 	p := &tiersPayload{Personas: []tiersPersonaPayload{
 		tiersPersona("a", "top", tiersBinding("anthropic", "m-plain", "high")),
@@ -105,7 +105,7 @@ func TestCheckTiersCatalogClampedOnlyWhenEffortIsNotOff(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#verify reports providers it cannot check as unverified
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#verify reports providers it cannot check as unverified
 func TestCheckTiersCatalogProviderWithoutRowsIsUnverified(t *testing.T) {
 	p := &tiersPayload{Personas: []tiersPersonaPayload{
 		tiersPersona("a", "top", tiersBinding("other", "x", "high")),
@@ -124,7 +124,7 @@ func TestCheckTiersCatalogProviderWithoutRowsIsUnverified(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#verify reports providers it cannot check as unverified
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#verify reports providers it cannot check as unverified
 func TestCheckTiersCatalogProbeFailureLeavesEveryBindingUnverified(t *testing.T) {
 	p := &tiersPayload{Personas: []tiersPersonaPayload{
 		tiersPersona("a", "top", tiersBinding("anthropic", "m-think", "high"), tiersBinding("openai", "o-think", "high")),
@@ -233,7 +233,7 @@ func TestTiersInUse(t *testing.T) {
 // A repository configuration that fails to load is reported by verify as a
 // tiers refusal, so it exits exitDrift (1), not the configuration-error status
 // (exitError, 2) other subcommands use. The documented exit table says so.
-// @spec-ref: openspec/specs/lotan/cli/spec.md#The tier binding table in JSON and on load failure
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#The tier binding table in JSON and on load failure
 func TestVerifyReportsARepositoryConfigurationLoadFailureAsExitOne(t *testing.T) {
 	// A clean asset report: only the configuration is broken.
 	repo := billingVerifyRepo(t, "[usage\nmode = \"api\"\n")

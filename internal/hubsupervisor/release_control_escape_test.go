@@ -236,7 +236,7 @@ func escape(t *testing.T, g *rcRig, base, card string) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin can always leave a release run, plan or freeze
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#An admin can always leave a release run, plan or freeze
 // Every stored run state crossed with every hold, freeze, collision and
 // owner: the admin leaves each through the hub's routes, and the hub's
 // next passes bring nothing back.

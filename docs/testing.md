@@ -140,10 +140,11 @@ Every scenario is registered with `itest.Register(t, itest.Scenario{...})`
 
 - a unique `ID` (`IT-<SEAM>-<NN>`) and a `Boundary` (`conductor`, `hub`,
   `supervisor`, `isolation`, `trust`, `throttle`, or `live` for Tier 2);
-- **`SpecRefs`** (`openspec/specs/lotan/<cap>/spec.md#<Requirement Title>`) naming
-  the exact `### Requirement:` heading it protects, **or** an **`Invariant`**
-  (`wiring:`, `concurrency:`, `isolation:`, `resilience:`, `compat:` plus a name)
-  when no requirement fits. One of the two is mandatory;
+- **`SpecRefs`** (`openspec/specs/lotan/<path>/spec.md#<Requirement Title>`,
+  where `<path>` is one or more `/`-separated kebab-case segments, e.g.
+  `cli/release`) naming the exact `### Requirement:` heading it protects, **or**
+  an **`Invariant`** (`wiring:`, `concurrency:`, `isolation:`, `resilience:`,
+  `compat:` plus a name) when no requirement fits. One of the two is mandatory;
 - optionally a `RegressionBead` and a `MaxDuration`.
 
 Keep the `Scenario` literal a plain composite literal: `mise run go:it:audit`
@@ -284,7 +285,7 @@ table, which this repository enables in `.agents/lifecycle.toml`:
 ```toml
 [spec_tests]
 enabled = true
-spec_glob = "openspec/specs/lotan/*/spec.md"
+spec_glob = "openspec/specs/lotan/**/spec.md"
 test_globs = [
   "internal/**/*_test.go",
   ".lotan/harness/lotan/test/*.test.ts",
@@ -304,10 +305,11 @@ and Playwright specs, so a requirement binds at whichever boundary verifies it
 most cheaply. `coverage_mode = "all"` holds every canonical requirement to a
 binding or a waiver, not just the ones a branch touches.
 
-`test_globs` is required when `enabled` is true; `run_command` is a single line
-that `lotan` never runs itself (a Build or Epic Acceptance gate runs it); the
-globs and `waiver_file` are clean repository-relative paths. The full key list
-and layering are in
+`test_globs` is required when `enabled` is true; `run_command` and
+`check_command` are optional single-line commands that `lotan` config resolution
+never runs itself (a Build or Epic Acceptance gate runs them); the globs and
+`waiver_file` are clean repository-relative paths. The full key list and
+layering are in
 [`scheduler-lifecycle-selection.md`](./scheduler-lifecycle-selection.md#the-acceptance-and-spec_tests-tables).
 
 ### Binding a test to a requirement
@@ -358,25 +360,31 @@ prose to avoid a waiver either: that is a prohibited prose test.
 ### `lotan spec check`
 
 ```sh
-lotan spec check [--diff-base <ref>] [--all] [--require-every-spec] [--json]
+lotan spec check [--diff-base <ref>] [--all] [--require-every-spec] \
+  [--spec-glob <glob>] [--test-glob <glob>]... [--waiver-file <path>] [--json]
 mise exec -- go run ./cmd/lotan spec check --diff-base origin/main
 ```
 
 It reads files and git history only and emits `lotan.spec.check/v1` with
-`--json`. With `[spec_tests]` disabled and neither strict flag it reports the
-check as skipped and exits `0`. Otherwise it checks both directions:
+`--json`. CLI override flags (`--spec-glob`, repeatable `--test-glob`,
+`--waiver-file`) take precedence over `[spec_tests]` and enable the check even
+without `.agents/lifecycle.toml`. With `[spec_tests]` disabled and no strict
+or override flag it reports the check as skipped and exits `0`. Otherwise it
+checks both directions:
 
 - **Test to spec:** a reference naming no requirement (`dangling-ref`), a waiver
   without a reason (`invalid-waiver`), and a test still bound to a `REMOVED`
   requirement, or to a `MODIFIED` one from an unchanged file with no drift-review
   note (`spec-drift`).
-- **Spec to test:** a requirement with neither a binding nor a waiver
-  (`uncovered-requirement`) is a finding for the requirements the diff against
-  `--diff-base` adds or modifies (`coverage_mode = "diff"`, the default; the base
-  defaults to `[worktree] base_ref`) or for every requirement (`coverage_mode =
-  "all"`, or `--all`). With `require_every_spec` (or `--require-every-spec`) a
-  spec file with no binding at all and an unwaived requirement is an
-  `uncovered-spec-file`.
+- **Spec to test:** duplicate normalized `### Requirement:` headings within one
+  canonical spec file are always a `duplicate-requirement` error regardless of
+  `coverage_mode` or `--diff-base`. A requirement with neither a binding nor a
+  waiver (`uncovered-requirement`) is a finding for the requirements the diff
+  against `--diff-base` adds or modifies (`coverage_mode = "diff"`, the default;
+  the base defaults to `[worktree] base_ref`) or for every requirement
+  (`coverage_mode = "all"`, or `--all`). With `require_every_spec` (or
+  `--require-every-spec`) a spec file with no binding at all and an unwaived
+  requirement is an `uncovered-spec-file`.
 - **Planning deltas:** both coverage modes, and the drift rules, see only
   canonical spec files under `spec_glob`. An unarchived delta under
   `openspec/changes/<change>/specs/` describes work not built yet, so it is not
@@ -395,3 +403,57 @@ requests (drift is diff-scoped) and without one on `main`, next to
 bound or waived on every run, so a change that adds or modifies a requirement
 binds or waives it in the same change, and
 `lotan spec check --all --require-every-spec --json` exits `0` with no findings.
+
+### `lotan spec` standards, lint, audit, and export-checker
+
+Alongside `spec check`, `lotan spec` provides offline commands for OpenSpec
+structural standards and standalone checker export:
+
+```sh
+lotan spec standards [--standards <file>] [--json]
+lotan spec lint <path> [--spec-glob <glob>] [--json]
+lotan spec audit <path> [--standards <file>] [--spec-glob <glob>] [--waiver-file <path>] [--rubric] [--json]
+lotan spec export-checker [--out <path>] [--force] [--check] [--init-config] [--json]
+```
+
+- `spec standards` prints the active standards manifest (`lotan.spec.standards/v1`)
+  merged with `.agents/spec-standards.toml` (or `--standards`).
+- `spec lint` checks the 7 locked structural error rules (`lotan.spec.lint/v1`).
+- `spec audit` runs locked and advisory rules against the resolved overlay,
+  audits waiver categories, and optionally attaches rubric criteria with
+  `--rubric` (`lotan.spec.audit/v1`). This repository runs it in CI via
+  `mise run go:specs:lint`.
+- `spec export-checker` writes the embedded zero-dependency Python 3.11+
+  checker to `scripts/spec_check.py` (refusing overwrite without `--force` and
+  refusing path traversal), drift-checks it with `--check` (exit `0` match, `1`
+  missing/drifted), and scaffolds `openspec/spec-check.toml` plus a copy-paste
+  GitHub Actions snippet with `--init-config` without touching `.github/`
+  (`lotan.spec.export-checker/v1`).
+
+### Dual-mode enforcement and the standalone checker
+
+Spec-to-test enforcement runs in two modes that agree on the schema
+(`lotan.spec.check/v1`), the annotation grammar and the rules:
+
+- **Lotan mode** (a `lotan` binary on `PATH`): the Build and Epic Acceptance
+  gates run `[spec_tests].check_command` when it is set (a single-line command
+  that `lotan` config resolution never runs itself; set it to an alternate
+  checker such as `python3 scripts/spec_check.py --diff-base origin/main`),
+  else `lotan spec check --diff-base origin/<base>`, plus `run_command` when
+  set. Both only run with `[spec_tests].enabled = true`.
+- **Standalone mode** (no `lotan`): the gates look for and run
+  `python3 scripts/spec_check.py --diff-base origin/<base>`.
+  `lotan spec export-checker` writes that zero-dependency Python 3.11+ script
+  (it also carries the structural lint and `--lint-only`/`--no-lint`/`--json`),
+  and `--init-config` adds `openspec/spec-check.toml` (`spec_glob`,
+  `test_globs`, `coverage_mode`, `require_every_spec`, `lint`,
+  `waiver_categories`) so a repository without Lotan enforces the same rules in
+  CI. `lotan spec export-checker --check` fails (exit `1`) when the committed
+  copy is missing or drifted from the embedded one.
+
+`.agents/spec-standards.toml` is the optional repository overlay for
+`lotan spec standards` and `lotan spec audit` (`lotan spec lint` does not load
+it): it may tighten limits, promote or suppress
+unlocked warnings and customize `waiver_categories`, never relax a locked rule.
+IT-COND-11 exercises `spec audit`, `export-checker --init-config`/`--check` and
+the exported `scripts/spec_check.py --json` end to end on a temp repository.

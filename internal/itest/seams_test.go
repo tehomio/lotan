@@ -333,9 +333,12 @@ min_severity = "sev3"
 	}
 }
 
-// seamEnvFollowInterval is the seam lotan's environment
-// (internal/itest/seamlotan): the hub follow's step cadence.
-const seamEnvFollowInterval = "LOTAN_SEAM_FOLLOW_INTERVAL"
+// Seam lotan environment variables (internal/itest/seamlotan).
+const (
+	seamEnvFollowInterval     = "LOTAN_SEAM_FOLLOW_INTERVAL"
+	seamEnvHubBackoff         = "LOTAN_SEAM_HUB_BACKOFF"
+	seamEnvSkipAssetReconcile = "LOTAN_SEAM_SKIP_ASSET_RECONCILE"
+)
 
 // TestHarnessReleaseLotanHasNoSeamSwitch is the no-switch proof of the
 // lotan CLI's test seam (lotan-cxpa7.16): a lotan built exactly as the

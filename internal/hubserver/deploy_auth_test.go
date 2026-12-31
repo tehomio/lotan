@@ -41,7 +41,7 @@ func deployAuthURL(base, repo string) string {
 	return base + "/api/v1/repos/" + url.PathEscape(repo) + "/deploy-auth"
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push
 // @spec-drift-reviewed: lotan-cxpa7.19
 func TestDeployAuthRBACAdminGrantsSupervisorAndWorkerReadOnlyWithinScope(t *testing.T) {
 	st := openTestStore(t)
@@ -319,7 +319,7 @@ func TestDeployAuthStateIsPushedToConnectedWorkersOnConnectGrantHoldAndRevoke(t 
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push
 // effective follows an admin's release ownership: taking it turns an active
 // grant ineffective and returning it restores it, each pushed to the
 // repository's connected workers; an owner record that cannot be read counts

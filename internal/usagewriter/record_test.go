@@ -36,7 +36,7 @@ func statRecord(t *testing.T, root string) unix.Stat_t {
 	return st
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#The usage-writer record names the last lease holder
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#The usage-writer record names the last lease holder
 func TestUsageRecordAbsentReadsEmpty(t *testing.T) {
 	root := privateHome(t)
 	check := func(what string) {
@@ -81,7 +81,7 @@ func TestUsageRecordReadsUnderAnInstallerRoot(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#The usage-writer record names the last lease holder
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#The usage-writer record names the last lease holder
 func TestUsageRecordRefusesMalformedContents(t *testing.T) {
 	cases := map[string]string{
 		"empty":            "",
@@ -110,7 +110,7 @@ func TestUsageRecordRefusesMalformedContents(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#The usage-writer record names the last lease holder
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#The usage-writer record names the last lease holder
 func TestUsageRecordRefusesAnUntrustedFile(t *testing.T) {
 	record := func(root string) string { return filepath.Join(root, RecordFileName) }
 	cases := []struct {
@@ -169,7 +169,7 @@ func TestUsageRecordRefusesAnUntrustedFile(t *testing.T) {
 // which only root can make; the refusal itself is covered unprivileged by
 // fspath's own tests.
 //
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#The usage-writer record names the last lease holder
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#The usage-writer record names the last lease holder
 func TestUsageRecordRefusesAForeignOwnedFile(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("a foreign-owned fixture needs root; fspath tests the owner check through its own seam")
@@ -188,7 +188,7 @@ func TestUsageRecordRefusesAForeignOwnedFile(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#The usage-writer record names the last lease holder
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#The usage-writer record names the last lease holder
 func TestUsageRecordReadNeverTouchesTheLease(t *testing.T) {
 	root := privateHome(t)
 	writeRecordFile(t, root, recordKey+"\n", 0o600)
@@ -213,7 +213,7 @@ func TestUsageRecordReadNeverTouchesTheLease(t *testing.T) {
 	runtime.KeepAlive(holder)
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#The usage-writer record names the last lease holder
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#The usage-writer record names the last lease holder
 func TestUsageRecordWriteRoundTrips(t *testing.T) {
 	root := privateHome(t)
 	if err := WriteRecord(root, recordKey); err != nil {
@@ -247,7 +247,7 @@ func assertOnlyRecord(t *testing.T, root string) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#The usage-writer record names the last lease holder
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#The usage-writer record names the last lease holder
 func TestUsageRecordWriteReplacesAtomically(t *testing.T) {
 	root := privateHome(t)
 	writeRecordFile(t, root, strings.Repeat("cd", 32)+"\n", 0o644)
@@ -281,7 +281,7 @@ func TestUsageRecordWriteRefusesABadKey(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#The usage-writer record names the last lease holder
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#The usage-writer record names the last lease holder
 func TestUsageRecordWriteNeverCreatesTheHome(t *testing.T) {
 	root := privateHome(t)
 	if err := os.Remove(root); err != nil {

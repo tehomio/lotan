@@ -154,7 +154,7 @@ describe("activeQuestions", () => {
 });
 
 describe("supervisorAttentionCount", () => {
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   it("counts only needs-you escalations, never questions, approvals, open, digest, parked or triaging ones", () => {
     const supervisors = [
       supervisor({ supervisorId: "a", needsYouEscalations: 1, openEscalations: 4, digestEscalations: 9, pendingApprovals: 10 }),
@@ -163,7 +163,7 @@ describe("supervisorAttentionCount", () => {
     expect(supervisorAttentionCount({ supervisors })).toBe(3);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
   it("is zero with no needs-you escalation, and tolerates absent counts", () => {
     const supervisors = [
       supervisor({ openEscalations: 5, parkedEscalations: 4, triagingEscalations: 6 }),
@@ -174,7 +174,7 @@ describe("supervisorAttentionCount", () => {
 });
 
 describe("escalation dispositions", () => {
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
   it("needs a decision unless parked, triaging or answered, failing open on empty, absent or unknown dispositions", () => {
     const needs = (disposition?: string) =>
       isEscalationNeedsDecision(escalation({ disposition: disposition as "needs_decision" | undefined }));
@@ -186,7 +186,7 @@ describe("escalation dispositions", () => {
     expect(isEscalationTriaging(escalation({ disposition: "parked" }))).toBe(false);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   it("needs you only when the hub flags it and it still needs a decision", () => {
     expect(isEscalationNeedsYou(sev1Escalation())).toBe(true);
     expect(isEscalationNeedsYou(sev1Escalation({ needsYou: false }))).toBe(false);

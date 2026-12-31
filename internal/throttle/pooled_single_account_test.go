@@ -9,7 +9,7 @@ import (
 // With one account, the pooled rule must collapse to the single-account rule:
 // the same sample, fresh, yields the same state, decision and ledger records.
 //
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#A single account behaves as before
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#A single account behaves as before
 func TestAdvancePooledOneFreshAccountEqualsTheSingleAccountRule(t *testing.T) {
 	now := pooledNow
 	reset := now.Add(3 * time.Hour)

@@ -275,7 +275,7 @@ func TestITThrProviderHoldAttribution(t *testing.T) {
 	ctx := itest.Register(t, itest.Scenario{
 		ID:             "IT-THR-01",
 		Boundary:       "throttle",
-		SpecRefs:       []string{"openspec/specs/lotan/throttling/spec.md#Each provider has its own throttle level"},
+		SpecRefs:       []string{"openspec/specs/lotan/throttling/usage-and-fallback/spec.md#Each provider has its own throttle level"},
 		Invariant:      "isolation:provider-429-attribution",
 		RegressionBead: "lotan-qrev",
 	})
@@ -470,19 +470,19 @@ func TestITThrAgyFallbackLatch(t *testing.T) {
 		ID:       "IT-THR-02",
 		Boundary: "throttle",
 		SpecRefs: []string{
-			"openspec/specs/lotan/throttling/spec.md#Persisted google-ai-ultra fallback latch with monthly auto-clear",
+			"openspec/specs/lotan/throttling/usage-and-fallback/spec.md#Persisted google-ai-ultra fallback latch with monthly auto-clear",
 			"openspec/specs/lotan/harness/spec.md#Telemetry-independent google-ai-ultra 429 detection",
 			"openspec/specs/lotan/harness/spec.md#Dynamic N-provider cross-family reviewer routing",
 			"openspec/specs/lotan/harness/spec.md#Fallback subagent delegation via antigravity_delegate",
 			"openspec/specs/lotan/tiers/spec.md#Bindings resolve per persona and provider",
-			"openspec/specs/lotan/cli/spec.md#Fallback management subcommand",
-			"openspec/specs/lotan/cli/spec.md#`activate` in a consumer repository and outside any repository",
-			"openspec/specs/lotan/cli/spec.md#Offline `lotan tiers resolve` resolves the detected scope's ladder",
-			"openspec/specs/lotan/cli/spec.md#User-scope installs publish inlined `agy` and Pi persona agents with absolute references",
-			"openspec/specs/lotan/cli/spec.md#User-scope `lotan install` publishes supervisor skills for `agy`",
+			"openspec/specs/lotan/cli/suites/spec.md#Fallback management subcommand",
+			"openspec/specs/lotan/cli/core/spec.md#`activate` in a consumer repository and outside any repository",
+			"openspec/specs/lotan/cli/suites/spec.md#Offline `lotan tiers resolve` resolves the detected scope's ladder",
+			"openspec/specs/lotan/cli/core/spec.md#User-scope installs publish inlined `agy` and Pi persona agents with absolute references",
+			"openspec/specs/lotan/cli/core/spec.md#User-scope `lotan install` publishes supervisor skills for `agy`",
 			"openspec/specs/lotan/tiers/spec.md#The tier ladder composes core, user and committed layers",
 			"openspec/specs/lotan/tiers/spec.md#Split-root and four-layer Antigravity (`agy-tiers.toml`) resolution",
-			"openspec/specs/lotan/payload/spec.md#Overlay agy agents are installed per repository under namespaced names",
+			"openspec/specs/lotan/payload/install-and-rendering/spec.md#Overlay agy agents are installed per repository under namespaced names",
 		},
 		RegressionBead: "lotan-831o",
 	})
@@ -913,10 +913,10 @@ func TestITThrTierLadderOrchestratorFloor(t *testing.T) {
 		Boundary: "throttle",
 		SpecRefs: []string{
 			"openspec/specs/lotan/tiers/spec.md#Bindings resolve per persona and provider",
-			"openspec/specs/lotan/worker/spec.md#Build pane model comes from the orchestrator persona",
-			"openspec/specs/lotan/cli/spec.md#Worktree sweep never touches owned or open work",
-			"openspec/specs/lotan/cli/spec.md#`lotan disk` and `lotan disk gc` include the `handoff_archive` category",
-			"openspec/specs/lotan/throttling/spec.md#Automatic TTL pruning of archived session handoffs",
+			"openspec/specs/lotan/worker/execution/spec.md#Build pane model comes from the orchestrator persona",
+			"openspec/specs/lotan/cli/release/spec.md#Worktree sweep never touches owned or open work",
+			"openspec/specs/lotan/cli/release/spec.md#`lotan disk` and `lotan disk gc` include the `handoff_archive` category",
+			"openspec/specs/lotan/throttling/disk-and-hygiene/spec.md#Automatic TTL pruning of archived session handoffs",
 		},
 		Invariant:      "wiring:tier-ladder-orchestrator-floor",
 		RegressionBead: "lotan-66x4",
@@ -1539,15 +1539,15 @@ model = "itest-claude-efficient"
 effort = "low"
 `
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#Dual-family Agy subscription quota throttling and forced handoff
 func TestITThrAgyDualFamilyThrottleAndHandoff(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-THR-05",
 		Boundary: "throttle",
 		SpecRefs: []string{
-			"openspec/specs/lotan/throttling/spec.md#Each provider has its own throttle level",
-			"openspec/specs/lotan/throttling/spec.md#Hardening and the forced handoff act per provider",
+			"openspec/specs/lotan/throttling/usage-and-fallback/spec.md#Each provider has its own throttle level",
+			"openspec/specs/lotan/throttling/usage-and-fallback/spec.md#Hardening and the forced handoff act per provider",
 		},
 	})
 

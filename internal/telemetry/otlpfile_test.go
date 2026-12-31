@@ -132,7 +132,7 @@ func TestValidateOTLPVectorsRejectsMisplacedKind(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#User telemetry configuration file format (R13)
+// @spec-ref: openspec/specs/lotan/observability/telemetry-config/spec.md#User telemetry configuration file format (R13)
 func TestOTLPConfigVectors(t *testing.T) {
 	raw, err := os.ReadFile("testdata/otlp-config-vectors.json")
 	if err != nil {
@@ -419,7 +419,7 @@ func writeOTLPTest(t *testing.T, path, content string, mode os.FileMode) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#User telemetry configuration file refusal (R13)
+// @spec-ref: openspec/specs/lotan/observability/telemetry-config/spec.md#User telemetry configuration file refusal (R13)
 func TestReadOTLPFileRefusals(t *testing.T) {
 	const secret = "s3cr3t-token"
 	line := "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20" + secret + "\n"
@@ -827,7 +827,7 @@ func TestReadOTLPFileUnreadable(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#XDG telemetry paths and `otlp.env` keys
+// @spec-ref: openspec/specs/lotan/observability/telemetry-config/spec.md#XDG telemetry paths and `otlp.env` keys
 func TestReadOTLPFileRejectsLegacyShacharKeys(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "otlp.env")
 	writeOTLPTest(t, p, "SHACHAR_TELEMETRY_DISABLED=true\n", 0o600)

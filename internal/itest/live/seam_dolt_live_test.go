@@ -178,7 +178,7 @@ func TestITLiveDoltHubDispatchClaimsAndClosesRealBeads(t *testing.T) {
 		Boundary: "live",
 		SpecRefs: []string{
 			"openspec/specs/lotan/testing/spec.md#Tier-2 live integration tests exercise real external dependencies",
-			"openspec/specs/lotan/admission/spec.md#Centralized hub bead dispatch and capability-aware routing",
+			"openspec/specs/lotan/admission/research-and-hub/spec.md#Centralized hub bead dispatch and capability-aware routing",
 		},
 		RegressionBead: "lotan-wyzs",
 		MaxDuration:    4 * time.Minute,

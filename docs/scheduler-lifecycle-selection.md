@@ -551,6 +551,14 @@ Every key may come from a committed layer.
 - `test_globs`: repository-relative globs of test files, default `[]`.
 - `run_command`: optional single-line command; an empty string clears a lower
   layer's value.
+- `check_command`: optional single-line command (data only, never executed by
+  config resolution) naming an alternate spec-check command; an empty string
+  clears a lower layer's value. When `enabled` is `true` and `lotan` is on
+  `PATH`, the Build, Build Direct and Epic Acceptance gates run it in place of
+  the default `lotan spec check --diff-base origin/<base>` (`run_command`, when
+  set, still runs too); with no `lotan` they run the standalone
+  `python3 scripts/spec_check.py --diff-base origin/<base>` when that script
+  exists (see [`testing.md`](./testing.md#dual-mode-enforcement-and-the-standalone-checker)).
 - `coverage_mode`: `diff` (default) or `all`. `diff` requires coverage of the
   requirements a branch adds or modifies, `all` of every requirement. Both track
   only canonical spec files under `spec_glob`; unarchived planning deltas under

@@ -165,7 +165,7 @@ func configJSONWithTelemetryLayer(t *testing.T, layerTOML string) []byte {
 	return stdout.Bytes()
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#config reports the telemetry table without values
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#config reports the telemetry table without values
 func TestConfigTelemetryPrintsRoutingDisabledStateAndCredentialSourceKind(t *testing.T) {
 	out := configJSONWithTelemetryLayer(t, telemetryFullTOML)
 	var doc struct {
@@ -191,7 +191,7 @@ func TestConfigTelemetryPrintsRoutingDisabledStateAndCredentialSourceKind(t *tes
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#config never prints header or attribute values
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#config never prints header or attribute values
 func TestConfigTelemetryPrintsNoSecretValue(t *testing.T) {
 	out := string(configJSONWithTelemetryLayer(t, telemetryFullTOML))
 	for _, secret := range []string{"PREFIX-SECRET-MARKER", "HEADER-VALUE-ZETA", "HEADER-VALUE-ALPHA", "ATTRIBUTE-VALUE-ZONE", "ATTRIBUTE-VALUE-NAME"} {
@@ -206,7 +206,7 @@ func TestConfigTelemetryPrintsNoSecretValue(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#config reports the telemetry table without values
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#config reports the telemetry table without values
 func TestConfigTelemetryDefaultsAreEnabledWithNoCredentialSource(t *testing.T) {
 	out := configJSONWithTelemetryLayer(t, "")
 	var doc struct {
@@ -317,7 +317,7 @@ func TestConfigRendersSandboxIsolatedNetworkAndAllowHostPorts(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan config --json` projects `refresh.main_sync_timeout_seconds`
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#`lotan config --json` projects `refresh.main_sync_timeout_seconds`
 func TestConfigProjectsTheEffectiveMainSyncTimeout(t *testing.T) {
 	for _, tc := range []struct {
 		name, toml string

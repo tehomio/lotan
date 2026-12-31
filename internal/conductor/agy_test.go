@@ -167,7 +167,7 @@ func TestAgyObservationDrivesAntigravityGeminiProvider(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#Dual-family Agy subscription quota throttling and forced handoff
 func TestAgyObservationForFamilyIsIndependentPerFamily(t *testing.T) {
 	home, bin := t.TempDir(), t.TempDir()
 	if err := os.Chmod(home, 0o700); err != nil {
@@ -210,7 +210,7 @@ func TestAgyObservationForFamilyIsIndependentPerFamily(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#Dual-family Agy subscription quota throttling and forced handoff
 func TestAgyObservationLatchesFamilyAcrossPartialProbes(t *testing.T) {
 	home, bin := t.TempDir(), t.TempDir()
 	if err := os.Chmod(home, 0o700); err != nil {
@@ -249,7 +249,7 @@ func TestAgyObservationLatchesFamilyAcrossPartialProbes(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#Dual-family Agy subscription quota throttling and forced handoff
 func TestAgyHarnessPublishesBothFamiliesWithoutMixedCache(t *testing.T) {
 	root, home, bin := t.TempDir(), t.TempDir(), t.TempDir()
 	if err := os.Chmod(home, 0o700); err != nil {

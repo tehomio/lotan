@@ -38,7 +38,7 @@ func assertNoSecretInDir(t *testing.T, dir, secret string) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
+// @spec-ref: openspec/specs/lotan/worker/isolation/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
 func TestSandboxAgyNonAgyKeepsGeminiMasked(t *testing.T) {
 	home := fakeAgyHome(t)
 	gemini := filepath.Join(home, ".gemini")
@@ -82,7 +82,7 @@ func TestSandboxAgyNonAgyKeepsGeminiMasked(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
+// @spec-ref: openspec/specs/lotan/worker/isolation/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
 func TestSandboxAgyRequiresValidAppDataDir(t *testing.T) {
 	home := fakeAgyHome(t)
 	regFile := filepath.Join(t.TempDir(), "not-a-dir")
@@ -134,7 +134,7 @@ func TestSandboxAgyRequiresValidAppDataDir(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
+// @spec-ref: openspec/specs/lotan/worker/isolation/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
 func TestSandboxAgyBwrapConfinement(t *testing.T) {
 	home := fakeAgyHome(t)
 	runDir := filepath.Join(home, ".lotan/repos/k/state/runs/run-1")
@@ -226,7 +226,7 @@ func TestSandboxAgyBwrapConfinement(t *testing.T) {
 	assertNoSecretInDir(t, runDir, "super-secret-oauth-token")
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
+// @spec-ref: openspec/specs/lotan/worker/isolation/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
 func TestSandboxAgyBwrapAllowPiFailover(t *testing.T) {
 	home := fakeAgyHome(t)
 	appDataDir := t.TempDir()
@@ -256,7 +256,7 @@ func TestSandboxAgyBwrapAllowPiFailover(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
+// @spec-ref: openspec/specs/lotan/worker/isolation/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
 func TestSandboxAgyBwrapNetworks(t *testing.T) {
 	home := fakeAgyHome(t)
 	gemini := filepath.Join(home, ".gemini")
@@ -311,7 +311,7 @@ func TestSandboxAgyBwrapNetworks(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
+// @spec-ref: openspec/specs/lotan/worker/isolation/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
 func TestSandboxAgySeatbeltConfinement(t *testing.T) {
 	home := fakeAgyHome(t)
 	runDir := filepath.Join(home, ".lotan/repos/k/state/runs/run-1")
@@ -447,7 +447,7 @@ func TestSandboxAgySeatbeltConfinement(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
+// @spec-ref: openspec/specs/lotan/worker/isolation/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
 func TestSandboxAgySeatbeltCleanupDoesNotFollowSymlinkSwap(t *testing.T) {
 	home := fakeAgyHome(t)
 	runDir := filepath.Join(home, ".lotan/repos/k/state/runs/run-symlink-swap")
@@ -509,7 +509,7 @@ func TestSandboxAgySeatbeltCleanupDoesNotFollowSymlinkSwap(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
+// @spec-ref: openspec/specs/lotan/worker/isolation/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
 func TestSandboxAgySeatbeltNetworks(t *testing.T) {
 	home := fakeAgyHome(t)
 	fp := newFakeProxy(t, false)
@@ -534,7 +534,7 @@ func TestSandboxAgySeatbeltNetworks(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
+// @spec-ref: openspec/specs/lotan/worker/isolation/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
 func TestSandboxAgyRefusesEscapingSymlinks(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "outside-secret")
 	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {

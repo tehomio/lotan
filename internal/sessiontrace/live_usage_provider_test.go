@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Subscription gauges carry the provider (R5)
-// @spec-ref: openspec/specs/lotan/observability/spec.md#One pool series per provider (R5)
+// @spec-ref: openspec/specs/lotan/observability/metrics-and-logs/spec.md#Subscription gauges carry the provider (R5)
+// @spec-ref: openspec/specs/lotan/observability/metrics-and-logs/spec.md#One pool series per provider (R5)
 func TestLiveUsageProviderAttribute(t *testing.T) {
 	l, r := liveNewHarness(t)
 	l.SetUsageSeries([]UsageSeries{
@@ -53,7 +53,7 @@ func TestLiveUsageProviderSortOrder(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Subscription gauges carry the provider (R5)
+// @spec-ref: openspec/specs/lotan/observability/metrics-and-logs/spec.md#Subscription gauges carry the provider (R5)
 func TestLiveAccountStateProviderAttribute(t *testing.T) {
 	l, r := liveNewHarness(t)
 	l.SetAccountStates([]AccountState{

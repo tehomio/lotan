@@ -26,7 +26,7 @@ func sha256Hex(s string) string {
 // digest without its screen being read; a heartbeat of another spawn falls
 // back to the screen; a run without a pane, or lost, has an empty digest
 // even with a matching heartbeat.
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestPaneDigestPrefersTheACPHeartbeatOfTheRunsSpawn(t *testing.T) {
 	f := newFixture(t)
 	f.record("run-2", events.RunClaimed, map[string]any{"bead": "t-2", "title": "t-2", "domain": "alpha"}, events.ActorScheduler)

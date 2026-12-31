@@ -125,8 +125,8 @@ func localLogRule(t *testing.T, err error) string {
 	return le.Rule
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Local telemetry log location (R13)
-// @spec-ref: openspec/specs/lotan/observability/spec.md#XDG telemetry paths and `otlp.env` keys
+// @spec-ref: openspec/specs/lotan/observability/telemetry-config/spec.md#Local telemetry log location (R13)
+// @spec-ref: openspec/specs/lotan/observability/telemetry-config/spec.md#XDG telemetry paths and `otlp.env` keys
 func TestLocalLogDirResolvesStateHome(t *testing.T) {
 	home := t.TempDir()
 	resolvedHome, err := filepath.EvalSymlinks(home)
@@ -152,7 +152,7 @@ func TestLocalLogDirResolvesStateHome(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Local telemetry log rotation and cap (R13)
+// @spec-ref: openspec/specs/lotan/observability/telemetry-config/spec.md#Local telemetry log rotation and cap (R13)
 func TestLocalLogSegmentLimitIsAnEighthOfTheCapAtMostFourMiB(t *testing.T) {
 	cases := map[int64]int64{
 		LocalLogDefaultMaxBytes: 4194304,
@@ -214,7 +214,7 @@ func TestLocalLogCreatesPrivateDirectoryAndFiles(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Local telemetry log format (R13)
+// @spec-ref: openspec/specs/lotan/observability/telemetry-config/spec.md#Local telemetry log format (R13)
 func TestLocalLogAppendsEachLineWithOneOAppendWrite(t *testing.T) {
 	localLogStderr(t)
 	dir := filepath.Join(t.TempDir(), "telemetry")
@@ -489,7 +489,7 @@ func TestLocalLogDeletesOldestRotatedFilesByNameTimestampThenName(t *testing.T) 
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Local telemetry log failures are contained (R13)
+// @spec-ref: openspec/specs/lotan/observability/telemetry-config/spec.md#Local telemetry log failures are contained (R13)
 func TestLocalLogNeverDeletesAnActiveFileAndDropsWhatCannotFit(t *testing.T) {
 	localLogStderr(t)
 	dir := filepath.Join(t.TempDir(), "telemetry")

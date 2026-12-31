@@ -315,8 +315,8 @@ const lotanControl = `{"items":[{"pr":10,"epic":"lotan-x1","coupling":"companion
  "hostSettings":[{"repo":"tehomio/zaphon","key":"acceptance.mode","value":"off","minVersion":"0.16.0"}],
  "databaseRollback":"proven"}`
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 func TestReleaseControlRunsALotanReleaseFromApprovedPlanToReleased(t *testing.T) {
 	g := newRCRig(t, lotanControl)
 	run := g.attach(t)
@@ -348,7 +348,7 @@ func TestReleaseControlRunsALotanReleaseFromApprovedPlanToReleased(t *testing.T)
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Persisted release runs that survive restarts
 func TestReleaseControlAdoptsTheRolloutItsReplacedServerMerged(t *testing.T) {
 	g := newRCRig(t, lotanControl)
 	run := g.attach(t)
@@ -380,7 +380,7 @@ func TestReleaseControlAdoptsTheRolloutItsReplacedServerMerged(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Persisted release runs that survive restarts
 func TestReleaseControlFinishesTheStepInFlightButStartsNoneWhileAnAdminOwnsTheRelease(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -411,7 +411,7 @@ func TestReleaseControlFinishesTheStepInFlightButStartsNoneWhileAnAdminOwnsTheRe
 	g.until(t, run.RunID, hubstore.ReleaseRunRollingOut, 10)
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 // A rollout is a deploy: under a person's deploy_hold the run merges no
 // rollout and resumes once the hold is lifted.
 func TestReleaseControlStartsNoRolloutUnderADeployHold(t *testing.T) {
@@ -469,9 +469,9 @@ func queueOtherPlan(t *testing.T, g *rcRig) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A failed release retries at most twice before a human decides
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push
 func TestReleaseControlRollsBackAFailedSoakAndRetriesThroughItsOwnHold(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -564,7 +564,7 @@ func TestReleaseControlRollsBackAFailedSoakAndRetriesThroughItsOwnHold(t *testin
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 func TestReleaseControlAsksInsteadOfRollingBackAnUnprovenDatabase(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, strings.Replace(lotanControl, `"proven"`, `"unproven"`, 1))
@@ -593,7 +593,7 @@ func TestReleaseControlAsksInsteadOfRollingBackAnUnprovenDatabase(t *testing.T) 
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A failed release retries at most twice before a human decides
 func TestReleaseControlEscalatesAFixThatRaisesATestLimit(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -614,7 +614,7 @@ func TestReleaseControlEscalatesAFixThatRaisesATestLimit(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A failed release retries at most twice before a human decides
 func TestReleaseControlRerunsHeldMainCIOnceThenAsksForADiagnosis(t *testing.T) {
 	g := newRCRig(t, lotanControl)
 	run := g.attach(t)
@@ -633,7 +633,7 @@ func TestReleaseControlRerunsHeldMainCIOnceThenAsksForADiagnosis(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Operator steps run only in authorized CI jobs
 func TestReleaseControlDispatchesAnOperatorStepOnceAndNeverRetriesIt(t *testing.T) {
 	g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"tf/vault-prod","after":"rollout"}],"databaseRollback"`, 1))
 	run := g.attach(t)
@@ -664,7 +664,7 @@ func TestReleaseControlDispatchesAnOperatorStepOnceAndNeverRetriesIt(t *testing.
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Operator steps run only in authorized CI jobs
 func TestReleaseControlPausesAnOperatorStepWithoutAWorkflowForAConfirmation(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"prod/moloch","after":"merge"}],"databaseRollback"`, 1))
@@ -686,7 +686,7 @@ func TestReleaseControlPausesAnOperatorStepWithoutAWorkflowForAConfirmation(t *t
 	g.until(t, run.RunID, hubstore.ReleaseRunQualifying, 5)
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Operator steps run only in authorized CI jobs
 // An operator job applies infrastructure: under deploy_hold on the released
 // repository or on the job's own repository it is neither dispatched nor
 // handed to a person, and it goes ahead once when the hold is lifted.
@@ -750,7 +750,7 @@ func TestReleaseControlHoldsAnOperatorStepUnderADeployHold(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One approval covers the declared contents of a release plan
 func TestReleaseControlHoldsMergesWhenANewMigrationVoidsTheApproval(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -781,7 +781,7 @@ func TestReleaseControlHoldsMergesWhenANewMigrationVoidsTheApproval(t *testing.T
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Persisted release runs that survive restarts
 func TestReleaseControlRunsAGitOpsPlanQualifiedOnItsPullRequestBeforeTheMerge(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
@@ -817,8 +817,8 @@ func TestReleaseControlRunsAGitOpsPlanQualifiedOnItsPullRequestBeforeTheMerge(t 
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 func TestReleaseControlRollsAStagedMonorepoComponentOutThroughItsInstancePin(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
@@ -853,7 +853,7 @@ func TestReleaseControlRollsAStagedMonorepoComponentOutThroughItsInstancePin(t *
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub measures the soak and the supervisor can only be stricter
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#The hub measures the soak and the supervisor can only be stricter
 func TestReleaseControlSupervisorCanExtendButNotShortenASoak(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -887,7 +887,7 @@ func TestReleaseControlSupervisorCanExtendButNotShortenASoak(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Ringed post-release promotion and automatic train freeze on soak failure
 // @spec-drift-reviewed: lotan-cxpa7.14
 func TestReleasePipelineLeavesTheSoakAndTheCycleCapToReleaseControl(t *testing.T) {
 	ctx := context.Background()
@@ -946,7 +946,7 @@ func seedRing1(t *testing.T, st hubstore.Store, planID, promoID string) string {
 	return promoID
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Persisted release runs that survive restarts
 func TestReleaseControlHoldsAPlannedMergeWhoseMovedHeadNeedsACombinedReview(t *testing.T) {
 	g := newRCRig(t, lotanControl)
 	g.sides = &fakeSides{}
@@ -977,7 +977,7 @@ func TestReleaseControlHoldsAPlannedMergeWhoseMovedHeadNeedsACombinedReview(t *t
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One approval covers the declared contents of a release plan
 func TestReleaseControlKeepsTheApprovedRunsAuthorityWhenAnotherPlanGetsADraft(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -995,7 +995,7 @@ func TestReleaseControlKeepsTheApprovedRunsAuthorityWhenAnotherPlanGetsADraft(t 
 	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 40)
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Operator steps run only in authorized CI jobs
 func TestReleaseControlNeverOverwritesAClaimThatLandsWhileItLooksTheJobUp(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"tf/vault-prod","after":"merge"}],"databaseRollback"`, 1))
@@ -1028,8 +1028,8 @@ func TestReleaseControlNeverOverwritesAClaimThatLandsWhileItLooksTheJobUp(t *tes
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A failed release retries at most twice before a human decides
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 func TestReleaseControlRetriesAStagedMonorepoPinThroughItsOwnHold(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
@@ -1079,7 +1079,7 @@ func TestReleaseControlRetriesAStagedMonorepoPinThroughItsOwnHold(t *testing.T) 
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Persisted release runs that survive restarts
 func TestReleaseControlVerifiesAGitOpsRolloutOnItsOwnMergeNotItsCompanions(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"companion"}],"companions":[{"repo":"tehomio/tevel","pr":3598,"kind":"change"}],"databaseRollback":"proven"}`)
@@ -1102,7 +1102,7 @@ func TestReleaseControlVerifiesAGitOpsRolloutOnItsOwnMergeNotItsCompanions(t *te
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A failed release retries at most twice before a human decides
 func TestReleaseControlRetriesOnlyAfterAFixMergesAndKeepsEveryNewFix(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -1132,8 +1132,8 @@ func TestReleaseControlRetriesOnlyAfterAFixMergesAndKeepsEveryNewFix(t *testing.
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A failed release retries at most twice before a human decides
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestReleaseControlAsksAtOnceAfterTheLastAttemptRollsBack(t *testing.T) {
 	g := newRCRig(t, lotanControl)
 	g.pol.MaxAttempts = 1
@@ -1154,7 +1154,7 @@ func TestReleaseControlAsksAtOnceAfterTheLastAttemptRollsBack(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestReleaseControlReopensAnAnsweredFreezeWhenTheRetryFailsAgain(t *testing.T) {
 	g := newRCRig(t, lotanControl)
 	run := g.attach(t)
@@ -1228,7 +1228,7 @@ func isSev1(e supervisorflows.WakeException) bool {
 	return sev == supervisorflows.Sev1
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator claims and release pull request merges read the holds at that moment
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Operator claims and release pull request merges read the holds at that moment
 // P3-3: When a hold arrives after an operator step is dispatched (and the job's claim is refused),
 // the step does not fail after ReleaseOperatorClaimTimeout or freeze other plans; once the job finishes
 // and the hold lifts, the controller resets dispatched -> pending, voids the old nonce, re-dispatches

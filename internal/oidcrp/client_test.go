@@ -90,7 +90,7 @@ func TestForgedSignInResponsesAreRefused(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Optional OpenID Connect sign-in for people
 func TestSignInStateIsSingleUseAndBoundToTheBrowser(t *testing.T) {
 	h := newHarness(t, "")
 	ctx := context.Background()
@@ -139,7 +139,7 @@ func TestSignInStateIsSingleUseAndBoundToTheBrowser(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Optional OpenID Connect sign-in for people
 func TestRacingCallbacksForOneSignInSignInOnce(t *testing.T) {
 	h := newHarness(t, "")
 	ctx := context.Background()
@@ -169,7 +169,7 @@ func TestRacingCallbacksForOneSignInSignInOnce(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Optional OpenID Connect sign-in for people
 func TestSignInStartsThatNeverFinishDoNotBlockLaterSignIns(t *testing.T) {
 	h := newHarness(t, "")
 	// More than the 4096 unfinished sign-ins that once locked everyone out.
@@ -230,7 +230,7 @@ func (h *holdTokenRequest) RoundTrip(req *http.Request) (*http.Response, error) 
 	return http.DefaultTransport.RoundTrip(req)
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Optional OpenID Connect sign-in for people
 func TestARacingCallbackCannotSpendAStateOnceItsUsedEntryIsSwept(t *testing.T) {
 	h := newHarness(t, "")
 	ctx := context.Background()
@@ -294,7 +294,7 @@ func TestARacingCallbackCannotSpendAStateOnceItsUsedEntryIsSwept(t *testing.T) {
 // take the lock after another spend had swept the sign-in's used entry, and
 // accept a replayed code.
 //
-// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Optional OpenID Connect sign-in for people
 func TestASpendCannotAcceptAReplayWhileAnotherSpendSweepsItsUsedEntry(t *testing.T) {
 	h := newHarness(t, "")
 	ctx := context.Background()
@@ -416,7 +416,7 @@ func (c *countDiscovery) RoundTrip(req *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(req)
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Optional OpenID Connect sign-in for people
 func TestAnUnreachableProviderIsRetriedLazilyAfterABriefPause(t *testing.T) {
 	h := newHarness(t, "")
 	start0 := time.Now()
@@ -473,7 +473,7 @@ func TestACancelledRequestNeitherFailsNorPoisonsDiscovery(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Dangerous actions need a recent sign-in
 // @spec-drift-reviewed: supervisor-release-control
 func TestReauthenticationAsksTheProviderForAFreshLogin(t *testing.T) {
 	h := newHarness(t, "")
@@ -495,7 +495,7 @@ func TestReauthenticationAsksTheProviderForAFreshLogin(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Dangerous actions need a recent sign-in
 func TestASignInWithoutAuthTimeHasNoAuthenticationTime(t *testing.T) {
 	h := newHarness(t, "")
 	h.idp.SetOmitAuthTime(true)
@@ -525,7 +525,7 @@ func (h *holdAllTokenRequests) RoundTrip(req *http.Request) (*http.Response, err
 	return http.DefaultTransport.RoundTrip(req)
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Optional OpenID Connect sign-in for people
 func TestCodeExchangesBeyondTheCapFailFastWithoutSpendingTheSignIn(t *testing.T) {
 	h := newHarness(t, "")
 	ctx := context.Background()

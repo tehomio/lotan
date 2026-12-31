@@ -123,7 +123,7 @@ func TestStartPrunesAPaneClosedExternallyAndRelaunches(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Harness-aware interactive prompt panes and legacy start hint
+// @spec-ref: openspec/specs/lotan/cli/supervisor/spec.md#Harness-aware interactive prompt panes and legacy start hint
 func TestStartFailsClosedOnHeadlessAndOnEmptyCommand(t *testing.T) {
 	r := newRig(t, "headless")
 	if _, err := Start(context.Background(), r.Options, StartRequest{}); !errors.Is(err, errs.ErrConfig) || !strings.Contains(err.Error(), "headless") {

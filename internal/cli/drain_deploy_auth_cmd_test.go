@@ -63,7 +63,7 @@ func deployAuthEvents(t *testing.T, opts options) []events.Event {
 	return out
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#lotan drain deploy-auth manages repo-level blanket deploy authorization
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#lotan drain deploy-auth manages repo-level blanket deploy authorization
 func TestDeployAuthStandaloneGrantExtendRevokeInspect(t *testing.T) {
 	clock := deployAuthEnv(t, deployAuthT0)
 	opts := drainOptions(t, "")
@@ -145,7 +145,7 @@ func TestDeployAuthRefusalsExitTwoAndWriteNothing(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-pane lotan-deploy enforces live blanket deploy authorization and deploy_hold
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Worker-pane lotan-deploy enforces live blanket deploy authorization and deploy_hold
 func TestDeployAuthWorkerPaneMayInspectButNotMutate(t *testing.T) {
 	deployAuthEnv(t, deployAuthT0)
 	opts := drainOptions(t, "")
@@ -270,7 +270,7 @@ func TestDeployAuthHubMirrorFailsClosed(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#lotan drain deploy-auth manages repo-level blanket deploy authorization
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#lotan drain deploy-auth manages repo-level blanket deploy authorization
 func TestDeployAuthHonoursHubReportedNotEffective(t *testing.T) {
 	const reason = "lotan-server reports the grant not in effect"
 	t.Run("mirror", func(t *testing.T) {
@@ -403,7 +403,7 @@ func TestDeployAuthHubModeRefusalsReachNoHubAndDeniedMutationFails(t *testing.T)
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#status and drain status surface active deploy authorization
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#status and drain status surface active deploy authorization
 func TestStatusAndDrainStatusSurfaceAnActiveGrant(t *testing.T) {
 	deployAuthEnv(t, deployAuthT0)
 	opts := drainOptions(t, "")

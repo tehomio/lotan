@@ -49,8 +49,8 @@ func seedSoakingRun(t *testing.T, st hubstore.Store) (hubstore.ReleaseRun, []hub
 	return run, steps
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan release run` shows and steers release runs
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub measures the soak and the supervisor can only be stricter
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#`lotan release run` shows and steers release runs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#The hub measures the soak and the supervisor can only be stricter
 // @spec-drift-reviewed: lotan-cxpa7.16
 func TestReleaseRunRoutesLetSupervisorsReadReviewAndJudgeSoaksButKeepSteeringHuman(t *testing.T) {
 	st := openTestStore(t)
@@ -154,7 +154,7 @@ func TestReleaseRunRoutesLetSupervisorsReadReviewAndJudgeSoaksButKeepSteeringHum
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 func TestReleaseRunUnfreezeIsAPersonsAndOnlyForAFinishedRun(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -202,7 +202,7 @@ func TestReleaseRunUnfreezeIsAPersonsAndOnlyForAFinishedRun(t *testing.T) {
 // controller and the audit carry that name, also while the person owns the
 // release.
 //
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan release run` shows and steers release runs
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#`lotan release run` shows and steers release runs
 func TestOIDCAdminSteersAReleaseRunUnderTheirOwnName(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -256,7 +256,7 @@ func TestReleaseRunWriteAuditsAnUnknownRunIDBoundedAndPrintable(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A failed release retries at most twice before a human decides
 func TestRunHoldAdmitsOnlyItsRunsFixPRsUntilAPersonTouchesTheHold(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -303,7 +303,7 @@ func TestRunHoldAdmitsOnlyItsRunsFixPRsUntilAPersonTouchesTheHold(t *testing.T) 
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
 // With release control off the holds route behaves as before release
 // control: a stale run hold is the person's once they touch the holds, even
 // through deploy_hold alone (lotan-cxpa7.25).
@@ -336,7 +336,7 @@ func TestHoldsRouteTreatsAStaleRunHoldAsThePersonsWithReleaseControlOff(t *testi
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side Release Please PR lifecycle manager
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Server-side Release Please PR lifecycle manager
 // @spec-drift-reviewed: lotan-cxpa7.14
 func TestReleasePRApprovalPassesOnlyTheHoldOfTheRunThatOwnsIt(t *testing.T) {
 	ctx := context.Background()
@@ -386,7 +386,7 @@ func TestReleasePRApprovalPassesOnlyTheHoldOfTheRunThatOwnsIt(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Ringed post-release promotion and automatic train freeze on soak failure
 // @spec-drift-reviewed: lotan-cxpa7.20
 // Under release control the run measures and fails its own soak: a soak
 // result posted to the promotion neither passes it nor records a failure
@@ -436,7 +436,7 @@ func TestNobodyPostsASoakResultForAReleaseControlledRepository(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One approval covers the declared contents of a release plan
 func TestPlanApprovalUnderReleaseControlRefusesUndeclaredCouplingAndKeepsPatchOnly(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -494,7 +494,7 @@ func TestPlanApprovalUnderReleaseControlRefusesUndeclaredCouplingAndKeepsPatchOn
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One approval covers the declared contents of a release plan
 func TestApprovedPlanAdmitsOnlyItsGreenReviewedPRsInPatchOnly(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -562,8 +562,8 @@ func seedFrozenPlan(t *testing.T, st hubstore.Store, planID string) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#An admin unfreezes any frozen release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A person's hold, freeze or ownership stops every release action
 func TestReleasePlanUnfreezeIsAnAdminsAuditedActionUnderReleaseControl(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -633,9 +633,9 @@ func TestReleasePlanUnfreezeIsAnAdminsAuditedActionUnderReleaseControl(t *testin
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
-// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#An admin unfreezes any frozen release plan
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Human roles are denied by default
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Dangerous actions need a recent sign-in
 func TestOIDCReleasePlanUnfreezeIsAdminOnlyAndNeedsARecentSignIn(t *testing.T) {
 	runs := &fakeReleaseRuns{}
 	h := startOIDCHub(t, "", Options{ReleaseRuns: runs, ReleaseControlEnabled: func(hubstore.Repo) bool { return true }})
@@ -663,8 +663,8 @@ func TestOIDCReleasePlanUnfreezeIsAdminOnlyAndNeedsARecentSignIn(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#An admin unfreezes any frozen release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A person's hold, freeze or ownership stops every release action
 // A plan of another repository is not found through this repository's URL.
 func TestReleasePlanUnfreezeRefusesAPlanOfAnotherRepository(t *testing.T) {
 	ctx := context.Background()

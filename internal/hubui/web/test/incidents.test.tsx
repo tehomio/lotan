@@ -249,7 +249,7 @@ function renderIncidents(state: Partial<HubState> = {}, hubRepoId = "org/app") {
 const checkCard = (name: string) => screen.getByRole("heading", { name }).closest("li")!;
 
 describe("Incidents tab", () => {
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
   it("shows check health, the runner-offline alert and blast-radius groups, and refreshes them on incidents events", async () => {
     const { hub, fetchMock } = stubIncidentHub({ self: [runnerOffline()] });
     const view = renderIncidents({ incidentsVersion: { "org/app": 0 } });
@@ -295,7 +295,7 @@ describe("Incidents tab", () => {
     expect(fetchMock.mock.calls.length).toBe(calls);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
   it("keeps a grandchild of a multi-level blast radius under its top-most root and pills only a circuit still open", async () => {
     const hour = 3_600_000;
     stubIncidentHub({
@@ -319,7 +319,7 @@ describe("Incidents tab", () => {
     expect(pills[0].closest("li")!.textContent).toContain("Prowlarr indexers are failing");
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
   it("groups a parent cycle once, under the member listed first", () => {
     const a = incident({ incidentId: "a", parentIncidentId: "b" });
     const b = incident({ incidentId: "b", parentIncidentId: "a" });
@@ -353,7 +353,7 @@ describe("Incidents tab", () => {
     expect((screen.getByLabelText("Filter by status") as HTMLSelectElement).value).toBe("active");
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
   it("opens a timeline drawer with correlated recent changes, beads, the blast radius and the merged event and action timeline", async () => {
     stubIncidentHub();
     renderIncidents();
@@ -399,7 +399,7 @@ describe("Incidents tab", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
   it("resolves and suppresses with an audited note and runs a check now", async () => {
     const sent: Record<string, unknown[]> = {};
     const record = (path: string, reply: () => Response) => (body: unknown) => {
@@ -440,7 +440,7 @@ describe("Incidents tab", () => {
     expect(sent[`${REPO}/watcher/run-check`]).toEqual([{ check: "prowlarr_health" }]);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
   it("turns the operator controls off once the hub refuses the role, and shows other refusals inline", async () => {
     const { hub } = stubIncidentHub();
     hub.posts = {
@@ -581,7 +581,7 @@ const deployCard: ServerApproval = {
 };
 
 describe("incident-remediate approval cards", () => {
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub dashboard Incidents tab and incident-remediate approval cards
   it("lists the card beside the PR cards with its playbook details and decides it through the decide endpoint", async () => {
     let approvals: ServerApproval[] = [deployCard, remediateCard()];
     const decided: { url: string; body: unknown }[] = [];

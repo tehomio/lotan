@@ -9,8 +9,8 @@
 // approval cards and the release_* audit actions on /supervisors. Every hub
 // call is mocked (fixtures.ts). Runs in desktop/mobile x dark/light projects.
 //
-// @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Releases tab, RC qualification view, and `release-pipeline` SSE
-// @spec-ref: openspec/specs/lotan/web/spec.md#The Releases tab shows the running release
+// @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI Releases tab, RC qualification view, and `release-pipeline` SSE
+// @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#The Releases tab shows the running release
 import type { Page, TestInfo } from "@playwright/test";
 import path from "node:path";
 import {

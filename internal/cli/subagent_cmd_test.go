@@ -15,7 +15,7 @@ import (
 	"github.com/tehomio/lotan/internal/worker"
 )
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
 func TestSubagentCLIRunAndMCP(t *testing.T) {
 	isolateEnvironment(t)
 	home := t.TempDir()
@@ -168,7 +168,7 @@ func TestSubagentCLIRunAndMCP(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
 func TestSubagentCLIConfigAndCwdValidationExits2(t *testing.T) {
 	isolateEnvironment(t)
 	home := t.TempDir()
@@ -234,7 +234,7 @@ func TestSubagentCLIConfigAndCwdValidationExits2(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
 func TestSubagentCLISandboxedHiddenConfig(t *testing.T) {
 	isolateEnvironment(t)
 	home, err := filepath.EvalSymlinks(t.TempDir())

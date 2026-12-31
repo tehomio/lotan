@@ -53,7 +53,7 @@ func wantConfigError(t *testing.T, err error, wants ...string) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
 func TestWorkerHarnessesListLoads(t *testing.T) {
 	buf := captureRetiredKeyWarnings(t)
 	cfg, err := loadLocal(t, agyPiWorker)
@@ -80,7 +80,7 @@ func TestWorkerHarnessesListLoads(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
 func TestWorkerHarnessScalarIsOneElementAlias(t *testing.T) {
 	for name, tc := range map[string]struct {
 		local         string
@@ -107,7 +107,7 @@ func TestWorkerHarnessScalarIsOneElementAlias(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
 func TestWorkerHarnessesRefusals(t *testing.T) {
 	for name, tc := range map[string]struct {
 		local string
@@ -134,7 +134,7 @@ func TestWorkerHarnessesRefusals(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
 func TestWorkerHarnessKeysAreRefusedInTheCommittedLayer(t *testing.T) {
 	for name, tc := range map[string]struct{ body, key string }{
 		"harnesses":                      {"[worker]\nharnesses = ['pi']\n", "worker.harnesses"},
@@ -158,7 +158,7 @@ func TestWorkerHarnessKeysAreRefusedInTheCommittedLayer(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
 func TestAntigravityClaudeReviewOrder(t *testing.T) {
 	cfg, err := loadLocal(t, "")
 	if err != nil || !reflect.DeepEqual(cfg.Antigravity.ClaudeReviewOrder, []string{"agy", "pi"}) || !cfg.Antigravity.AllowsPiReviewFailover() {
@@ -198,7 +198,7 @@ func TestAntigravityClaudeReviewOrder(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
 func TestAPIBudgetFailsClosedWithAgyListed(t *testing.T) {
 	for name, tc := range map[string]struct {
 		worker, budget string
@@ -227,7 +227,7 @@ func TestAPIBudgetFailsClosedWithAgyListed(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Fleet providers are bound by the tier ladder
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Fleet providers are bound by the tier ladder
 // @spec-drift-reviewed: lotan-3ou1
 func TestAuthKeysDefaultAndCompatibleWithHarnesses(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -278,7 +278,7 @@ func agyLadderRepo(t *testing.T, local string) string {
 	return repo
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Fleet providers are bound by the tier ladder
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Fleet providers are bound by the tier ladder
 func TestAgyProvidersValidateAgainstTheAgyTierLadder(t *testing.T) {
 	t.Run("agy defaults validate both families", func(t *testing.T) {
 		isolateEnv(t)
@@ -315,7 +315,7 @@ func TestAgyProvidersValidateAgainstTheAgyTierLadder(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
 func TestWorkerProfilesMergeFieldByFieldAcrossLayers(t *testing.T) {
 	root, explicit := writeLayers(t, "", agyPiWorker, "[worker.profiles.pi]\nresearch_command = ['pi', '--research']\n")
 	cfg, err := Load(root, explicit)

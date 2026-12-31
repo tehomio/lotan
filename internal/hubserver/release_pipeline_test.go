@@ -39,7 +39,7 @@ var migrations = []migration{
 }
 `
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Deterministic release-plan risk scoring and migration collision gate
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Deterministic release-plan risk scoring and migration collision gate
 // @spec-drift-reviewed: lotan-q1xvd.13
 func TestReleasePlanCreateScoringCollisionsAndRBAC(t *testing.T) {
 	ctx := context.Background()
@@ -168,7 +168,7 @@ func TestReleasePlanCreateScoringCollisionsAndRBAC(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Pre-release RC qualification gate before stable Release Please merge
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Pre-release RC qualification gate before stable Release Please merge
 // @spec-drift-reviewed: lotan-cxpa7.14
 func TestReleaseQualificationCapsSupersedeAndAdminWaive(t *testing.T) {
 	ctx := context.Background()
@@ -286,7 +286,7 @@ func TestReleaseQualificationCapsSupersedeAndAdminWaive(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Risk-tiered release approval cards and human-only promotion or waiver
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Risk-tiered release approval cards and human-only promotion or waiver
 func TestReleaseApprovalDecidePreChecksFailClosed(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -507,7 +507,7 @@ func TestPRMergeReleasePlanAndReadinessGates(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Ringed post-release promotion and automatic train freeze on soak failure
 // @spec-drift-reviewed: lotan-cxpa7.14
 func TestReleasePromotionSoakResultAndSSE(t *testing.T) {
 	ctx := context.Background()
@@ -791,7 +791,7 @@ func TestReleasePlanCreateConflictLeavesNoOrphanApprovalCard(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Release actions respect the recorded owner
 func TestReleasePipelineGatedActionsEnforceReleaseOwner(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -1115,7 +1115,7 @@ func TestReleasePipelineGatedActionsEnforceReleaseOwner(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Release actions respect the recorded owner
 func TestReleasePlanFreezeAllowedForSupervisorWithOwnerAuditAndWake(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -1245,7 +1245,7 @@ func TestReleasePlanFreezeAllowedForSupervisorWithOwnerAuditAndWake(t *testing.T
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Release actions respect the recorded owner
 func TestReleaseQualificationRecordedUngatedButSuppressesAutoAdvanceWhileOwned(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -1341,7 +1341,7 @@ func TestReleaseQualificationRecordedUngatedButSuppressesAutoAdvanceWhileOwned(t
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Release actions respect the recorded owner
 func TestReleasePromotionFailedSoakNeverGatedByReleaseOwner(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -1933,7 +1933,7 @@ func TestReleasePlanFreezeAndSoakHealthySerialized(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Release actions respect the recorded owner
 func TestReleaseQualificationNeverTransitionsFrozenOrTerminalPlan(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -2041,7 +2041,7 @@ func (h *supersedeHookStore) SupersedeOldQualifications(ctx context.Context, hub
 	return h.Store.SupersedeOldQualifications(ctx, hubRepoID, component, activeHeadSHA, now)
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Release actions respect the recorded owner
 func TestReleaseQualificationConcurrentFreezeDoesNotOverwritePlan(t *testing.T) {
 	ctx := context.Background()
 	raw := NewNotifyStore(openTestStore(t))
@@ -3099,7 +3099,7 @@ func TestReleaseQualificationQualIDValidationAndConflict(t *testing.T) {
 // same repository and component cannot be marked healthy, whatever plan it
 // belongs to (or none), and nothing is written.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One transition table for release plans and promotions
 func TestReleaseSoakHealthyRefusesSupersededRing1Promotion(t *testing.T) {
 	for _, oldPlan := range []string{"plan-old", ""} {
 		t.Run("old plan "+oldPlan, func(t *testing.T) {
@@ -3177,7 +3177,7 @@ func (f failingReadStore) GetReleaseTrain(context.Context, string) (hubstore.Rel
 // Storage failures behind approval decisions and the release-train routes
 // answer 500 "internal error" without the database text.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One transition table for release plans and promotions
 func TestApprovalDecideAndReleaseTrainNeverEchoStorageErrors(t *testing.T) {
 	const secret = "sqlite: database disk image is malformed at /var/lib/hub.sqlite"
 	inner := NewNotifyStore(openTestStore(t))
@@ -3211,7 +3211,7 @@ func TestApprovalDecideAndReleaseTrainNeverEchoStorageErrors(t *testing.T) {
 // A release-promote card for a head the plan has moved past answers
 // head-mismatch, even though that head's qualification was superseded.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One transition table for release plans and promotions
 func TestStalePromoteCardForSupersededHeadAnswersHeadMismatch(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -3269,7 +3269,7 @@ func TestStalePromoteCardForSupersededHeadAnswersHeadMismatch(t *testing.T) {
 // promote card displace it: the Release Please PR still merges at the
 // approved card's head, and the newer, unapproved head stays refused.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One transition table for release plans and promotions
 func TestLaterQualificationKeepsApprovedPromotingHeadMergeable(t *testing.T) {
 	sha1, sha2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
 	cases := []struct {

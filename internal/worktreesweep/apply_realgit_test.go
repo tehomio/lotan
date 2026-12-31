@@ -86,7 +86,7 @@ func registered(t *testing.T, repo, path string) bool {
 	return strings.Contains(git(t, repo, "worktree", "list", "--porcelain")+"\n", "worktree "+path+"\n")
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Worktree sweep removes merged trees
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#Worktree sweep removes merged trees
 func TestApplyRemovesAMergedTreeAndItsBranch(t *testing.T) {
 	f := newSweepFixture(t)
 	tree := f.tree(t, "merged", "tevel-merged", "main", true)
@@ -144,7 +144,7 @@ func (f *sweepFixture) dirtyUnmerged(t *testing.T, slug, bead string) string {
 	return tree
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Worktree sweep saves unmerged or dirty work
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#Worktree sweep saves unmerged or dirty work
 func TestApplySavesCommentsThenRemovesADirtyUnmergedTree(t *testing.T) {
 	f := newSweepFixture(t)
 	tree := f.dirtyUnmerged(t, "dirty", "tevel-dirty")
@@ -169,7 +169,7 @@ func TestApplySavesCommentsThenRemovesADirtyUnmergedTree(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Worktree sweep plan and apply share one classification
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#Worktree sweep plan and apply share one classification
 func TestApplyConcurrentPassesSaveOnce(t *testing.T) {
 	f := newSweepFixture(t)
 	tree := f.dirtyUnmerged(t, "dirty", "tevel-dirty")
@@ -387,7 +387,7 @@ func TestApplyRetryKeepsTheRefItSavedAndCommentsOnce(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Worktree sweep ages hidden refs and scratch
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#Worktree sweep ages hidden refs and scratch
 func TestApplyKeepsACheckoutNestedInScratch(t *testing.T) {
 	f := newSweepFixture(t)
 	old := f.now.Add(-30 * day)
@@ -413,7 +413,7 @@ func TestApplyKeepsACheckoutNestedInScratch(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Worktree sweep ages hidden refs and scratch
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#Worktree sweep ages hidden refs and scratch
 func TestApplyDeletesAnExpiredHiddenRef(t *testing.T) {
 	f := newSweepFixture(t)
 	ref := hiddenRefPrefix + "sched/expired"

@@ -83,7 +83,7 @@ func TestCheckReadiness(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One approval covers the declared contents of a release plan
 func TestCheckPlanAuthorization(t *testing.T) {
 	const head, moved = "0123456789abcdef0123456789abcdef01234567", "fedcba9876543210fedcba9876543210fedcba98"
 	const rpRef = "release-please--branches--main"
@@ -149,7 +149,7 @@ func TestCheckPlanAuthorization(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
 func TestCombinedReviewRequired(t *testing.T) {
 	risky := func(f string) bool { return f == "internal/hubstore/migrations.go" }
 	tests := []struct {

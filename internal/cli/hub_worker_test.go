@@ -244,7 +244,7 @@ func TestWorkerIdentityDescribesTheRepositoryToTheHub(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Multi-harness [worker] harnesses list, first-class agy, and fail-closed API budget guard
 func TestWorkerIdentityAdvertisesEveryConfiguredHarness(t *testing.T) {
 	local := "[worker]\nharnesses = [\"agy\", \"pi\"]\n" +
 		"[worker.profiles.agy]\ncommand = [\"agy\", \"acp\"]\n[worker.profiles.pi]\ncommand = [\"pi\"]\n"

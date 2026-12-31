@@ -107,7 +107,7 @@ func streamEnds(t *testing.T, lines <-chan string, what string) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human sessions expire and can be revoked
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Human sessions expire and can be revoked
 func TestOIDCSessionEventStreamEndsOnRevocationAndExpiry(t *testing.T) {
 	h := sessionStreamHub(t, Options{})
 	admin := map[string]string{"Authorization": "Bearer " + testToken}
@@ -168,7 +168,7 @@ func TestOIDCSessionEventStreamEndsOnRevocationAndExpiry(t *testing.T) {
 	keepsStreaming(t, bearer, "the admin token's stream")
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human sessions expire and can be revoked
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Human sessions expire and can be revoked
 func TestOIDCSessionAttachedTerminalClosesOnRevocation(t *testing.T) {
 	h := sessionStreamHub(t, Options{})
 	hub, closeHub, err := dialAs(h.base, testToken)

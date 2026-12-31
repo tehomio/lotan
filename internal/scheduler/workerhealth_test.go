@@ -62,7 +62,7 @@ func watchdogRespawns(w *world) []events.Event {
 
 // -- unresponsive workers ----------------------------------------------------
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
 func TestWorkerWatchdogReplacesAnUnresponsiveWorker(t *testing.T) {
 	w, paneID := healthWorld(t)
 	oldToken := w.run(whRun).SpawnToken
@@ -95,7 +95,7 @@ func TestWorkerWatchdogReplacesAnUnresponsiveWorker(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
 func TestWorkerWatchdogLeavesAHealthyWorkerAlone(t *testing.T) {
 	cases := []struct {
 		name string
@@ -135,7 +135,7 @@ func TestWorkerWatchdogLeavesAHealthyWorkerAlone(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
 func TestWorkerWatchdogHoldsAWorkerWithAJournalSignOfLife(t *testing.T) {
 	w, paneID := healthWorld(t)
 	w.advanceBoth(20 * time.Minute)
@@ -152,7 +152,7 @@ func TestWorkerWatchdogHoldsAWorkerWithAJournalSignOfLife(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
 func TestWorkerWatchdogBoundsReplacementsThenParks(t *testing.T) {
 	w, _ := healthWorld(t)
 	for i := 1; i <= watchdog.DefaultMaxReplacements; i++ {
@@ -182,7 +182,7 @@ func TestWorkerWatchdogBoundsReplacementsThenParks(t *testing.T) {
 	assertActionContains(t, report, "exhausted", "already replaced")
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
 func TestWorkerWatchdogNeverReplacesAtAMergeStep(t *testing.T) {
 	w, _ := healthWorld(t)
 	w.record(whRun, events.WorkerPhase, map[string]any{"phase": "build.merge"}, events.ActorWorker)
@@ -199,7 +199,7 @@ func TestWorkerWatchdogNeverReplacesAtAMergeStep(t *testing.T) {
 
 // -- crashed workers ---------------------------------------------------------
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
 func TestWorkerWatchdogReplacesACrashedWrapper(t *testing.T) {
 	w, paneID := healthWorld(t)
 	// worker.started recorded pid 4242, but nothing holds it: SIGKILLed, so
@@ -223,7 +223,7 @@ func TestWorkerWatchdogReplacesACrashedWrapper(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
 func TestWorkerWatchdogKeepsALiveWrapperAndAFreshExit(t *testing.T) {
 	t.Run("live wrapper", func(t *testing.T) {
 		w, paneID := healthWorld(t)
@@ -267,7 +267,7 @@ func TestWorkerWatchdogKeepsALiveWrapperAndAFreshExit(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
 func TestWorkerWatchdogOffWithItsThresholds(t *testing.T) {
 	w, _ := healthWorld(t)
 	w.S.Config.Stall.Enabled = false
@@ -292,7 +292,7 @@ func TestWorkerWatchdogOffWithItsThresholds(t *testing.T) {
 // A replacement whose pane close is a silent no-op (zellij with no client
 // attached) must not park the run's fate forever: held off within the grace,
 // then exhausted for a person.
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
 func TestWorkerWatchdogExhaustsAReplacementWhosePaneNeverClosed(t *testing.T) {
 	w, paneID := healthWorld(t)
 	w.S.Mux = adaptFake(failingZellij{Client: w.Zellij, closeNoop: true})
@@ -324,7 +324,7 @@ func TestWorkerWatchdogExhaustsAReplacementWhosePaneNeverClosed(t *testing.T) {
 
 // A worker that journals its exit and leaves between the board snapshot and
 // the pid probe is phase 9's, not a crash.
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Worker-health watchdog replaces crashed or unresponsive workers within a per-episode budget
 func TestWorkerWatchdogLeavesAnExitJournalledDuringTheProbe(t *testing.T) {
 	w, _ := healthWorld(t)
 	token := w.run(whRun).SpawnToken

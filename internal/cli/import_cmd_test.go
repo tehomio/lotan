@@ -32,7 +32,7 @@ func importResults(t *testing.T, stdout string) importDocument {
 	return doc
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#External issue tracker import (`lotan import`) and `external_ref` propagation
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#External issue tracker import (`lotan import`) and `external_ref` propagation
 func TestImportGitHubIssueTwiceCreatesOneBead(t *testing.T) {
 	runner := importFixture(t)
 	opts := admissionOptions(t)
@@ -97,7 +97,7 @@ func TestImportExternalNeedsTheCommandAdapter(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#External issue tracker import (`lotan import`) and `external_ref` propagation
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#External issue tracker import (`lotan import`) and `external_ref` propagation
 func TestImportExternalRunsFetchCommandAndCreatesBead(t *testing.T) {
 	runner := importFixture(t)
 	opts := admissionOptions(t)

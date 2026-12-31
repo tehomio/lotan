@@ -86,7 +86,7 @@ func TestPromptTextNamesTheAnswerCommand(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Harness-aware interactive prompt panes and legacy start hint
+// @spec-ref: openspec/specs/lotan/cli/supervisor/spec.md#Harness-aware interactive prompt panes and legacy start hint
 func TestPromptLaunchIsAShortSafeLineThatStripsCredentials(t *testing.T) {
 	environ := []string{"PATH=/usr/bin", "HOME=/home/u", "LOTAN_HUB_TOKEN=s3cret", "ANTHROPIC_API_KEY=k", "VAULT_ADDR=https://v"}
 	pc := PromptConfig{Command: []string{"agent", "--flag"}, Cwd: "/home/u"}
@@ -139,7 +139,7 @@ func TestPromptTextShowsDeployContextAndKeepsTheBlastRadius(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Harness-aware interactive prompt panes and legacy start hint
+// @spec-ref: openspec/specs/lotan/cli/supervisor/spec.md#Harness-aware interactive prompt panes and legacy start hint
 func TestPromptTextUsesHarnessQuestionTool(t *testing.T) {
 	q := &PendingQuestion{RepoRoot: "/repo", RunID: "run-1", QuestionID: "q1", Question: "Proceed?"}
 	deployApproval := &ApprovalRecord{

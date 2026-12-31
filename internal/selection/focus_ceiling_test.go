@@ -56,7 +56,7 @@ func assertIDs(t *testing.T, what string, got, want []string) {
 
 // -- PlanCeiling ---------------------------------------------------------------
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#A drain may carry a priority ceiling
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#A drain may carry a priority ceiling
 func TestPlanCeilingWithinByOwnPriority(t *testing.T) {
 	plan := planFor(2, []beads.Record{
 		child("c1", withPriority(1)), child("c3", withPriority(3)),
@@ -75,7 +75,7 @@ func TestPlanCeilingWithinByOwnPriority(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#A drain may carry a priority ceiling
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#A drain may carry a priority ceiling
 func TestPlanCeilingSubEpicPriorityIgnored(t *testing.T) {
 	plan := planFor(2, []beads.Record{
 		child("S4", withPriority(4), withIssueType("epic")),
@@ -90,7 +90,7 @@ func TestPlanCeilingSubEpicPriorityIgnored(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#A drain may carry a priority ceiling
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#A drain may carry a priority ceiling
 func TestPlanCeilingNilPriorityIsAboveCeiling(t *testing.T) {
 	none := child("none")
 	none.Priority = nil
@@ -102,7 +102,7 @@ func TestPlanCeilingNilPriorityIsAboveCeiling(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#A ceiling drain pulls in the blockers of its work
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#A ceiling drain pulls in the blockers of its work
 func TestPlanCeilingTransitivePullIn(t *testing.T) {
 	plan := planFor(2, []beads.Record{
 		blockedBy(child("w", withPriority(1)), "a"),
@@ -121,7 +121,7 @@ func TestPlanCeilingTransitivePullIn(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#A ceiling drain pulls in the blockers of its work
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#A ceiling drain pulls in the blockers of its work
 func TestPlanCeilingPullsOutsideEpicBlocker(t *testing.T) {
 	plan := planFor(2, []beads.Record{
 		blockedBy(child("w", withPriority(1)), "zz-out", "aa-out"),
@@ -133,7 +133,7 @@ func TestPlanCeilingPullsOutsideEpicBlocker(t *testing.T) {
 	assertIDs(t, "Outside", plan.Outside, []string{"aa-out", "zz-out"})
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#Another drain's beads are never pulled in
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#Another drain's beads are never pulled in
 func TestPlanCeilingStopsAtOtherDrain(t *testing.T) {
 	plan := planFor(2, []beads.Record{
 		blockedBy(child("w", withPriority(1)), "o", "free"),
@@ -148,7 +148,7 @@ func TestPlanCeilingStopsAtOtherDrain(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#A ceiling drain pulls in the blockers of its work
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#A ceiling drain pulls in the blockers of its work
 func TestPlanCeilingMissingBlockerIsSatisfied(t *testing.T) {
 	unfinished := []beads.Record{blockedBy(child("w", withPriority(1)), "gone")}
 	subtree := beads.SubtreeOf(unfinished, ceilingEpic)
@@ -162,7 +162,7 @@ func TestPlanCeilingMissingBlockerIsSatisfied(t *testing.T) {
 	assertIDs(t, "Outside", plan.Outside, []string{})
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#A ceiling drain pulls in the blockers of its work
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#A ceiling drain pulls in the blockers of its work
 func TestPlanCeilingCycleSafe(t *testing.T) {
 	plan := planFor(2, []beads.Record{
 		blockedBy(child("w", withPriority(1)), "a"),
@@ -176,7 +176,7 @@ func TestPlanCeilingCycleSafe(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#A pulled-in blocker ranks by the work it unblocks
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#A pulled-in blocker ranks by the work it unblocks
 func TestPlanCeilingRankIsMinOfOwnAndInherited(t *testing.T) {
 	noPrio := bead("nil-out")
 	noPrio.Priority = nil
@@ -273,7 +273,7 @@ func TestCeilingScopeMembersRankAbove(t *testing.T) {
 
 // -- selectFocused and FocusVeto on a ceiling scope ------------------------------
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#A pulled-in blocker ranks by the work it unblocks
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#A pulled-in blocker ranks by the work it unblocks
 func TestSelectFocusedCeilingRankOverridesPriority(t *testing.T) {
 	scope := ceilingScopeFor(2, []beads.Record{
 		blockedBy(child("w1", withPriority(2)), "x"),
@@ -296,7 +296,7 @@ func TestSelectFocusedCeilingRankOverridesPriority(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#Every focus floor holds for a pulled-in bead
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#Every focus floor holds for a pulled-in bead
 func TestSelectFocusedCeilingPulledInNoAutoNeedsConsent(t *testing.T) {
 	x := bead("x", withPriority(4), withLabels("no-auto"))
 	scope := ceilingScopeFor(2, []beads.Record{blockedBy(child("w", withPriority(1)), "x"), x})
@@ -322,7 +322,7 @@ func TestSelectFocusedCeilingAllowedClearsPulledIn(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#Every focus floor holds for a pulled-in bead
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#Every focus floor holds for a pulled-in bead
 func TestSelectFocusedCeilingPulledInFloorsHold(t *testing.T) {
 	owned := bead("owned", withPriority(4), withLabels("deploy"))
 	owned.Metadata = json.RawMessage(`{"deploy_run":"tevel-run1"}`)
@@ -371,7 +371,7 @@ func TestSelectFocusedCeilingPulledInFloorsHold(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#A bead above the ceiling is refused by name
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#A bead above the ceiling is refused by name
 func TestFocusVetoAboveCeilingWording(t *testing.T) {
 	unfinished := []beads.Record{child("w", withPriority(1)), child("hi", withPriority(3))}
 	ceil := ceilingScopeFor(2, unfinished)
@@ -396,7 +396,7 @@ func TestFocusVetoAboveCeilingWording(t *testing.T) {
 
 // TestCeilinglessScopeIgnoresRankAndAbove proves a nil Ceiling keeps today's
 // behaviour even when Rank and Above happen to be populated.
-// @spec-ref: openspec/specs/lotan/admission/spec.md#A drain without a ceiling is unchanged
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#A drain without a ceiling is unchanged
 func TestCeilinglessScopeIgnoresRankAndAbove(t *testing.T) {
 	plain := scope([]string{"x"})
 	plain.Rank = map[string]int{"x": 0}

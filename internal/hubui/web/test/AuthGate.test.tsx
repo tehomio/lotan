@@ -68,8 +68,8 @@ afterEach(() => {
 
 describe("AuthGate", () => {
   // @spec-drift-reviewed: lotan-tkyh
-  // @spec-ref: openspec/specs/lotan/web/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Browser session cookie, auto-start, machine-ID salt, and dashboard UI branding
+  // @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
+  // @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Browser session cookie, auto-start, machine-ID salt, and dashboard UI branding
   it("shows on a 401 and signs in through POST /api/v1/auth/session", async () => {
     const fetchMock = stubHub();
     render(<App />);
@@ -90,7 +90,7 @@ describe("AuthGate", () => {
     expect(posts.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ token: "wrong-token" }, { token: TOKEN }]);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
+  // @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
   it("consumes a #token= fragment once and clears it from the address bar", async () => {
     const fetchMock = stubHub();
     window.history.replaceState(null, "", `/terminals?x=1#token=${TOKEN}`);
@@ -105,11 +105,17 @@ describe("AuthGate", () => {
 
   it("keeps the typed token when the hub cannot be reached, so a retry needs no re-paste", async () => {
     const fetchMock = stubHub();
+    const defaultFetch = fetchMock.getMockImplementation()!;
+    let failSessionPost = true;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (failSessionPost && url === "/api/v1/auth/session" && init?.method === "POST") {
+        failSessionPost = false;
+        throw new TypeError("Failed to fetch");
+      }
+      return defaultFetch(url, init);
+    });
     render(<App />);
     const input = (await screen.findByLabelText(/Hub token/)) as HTMLInputElement;
-    fetchMock.mockImplementationOnce(async () => {
-      throw new TypeError("Failed to fetch");
-    });
 
     fireEvent.change(input, { target: { value: TOKEN } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
@@ -122,7 +128,7 @@ describe("AuthGate", () => {
 });
 
 describe("SSO sign-in", () => {
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Clients can discover sign-in methods and version
+  // @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Clients can discover sign-in methods and version
   it.each<[string, string[] | "fail"]>([
     ["the hub offers only the token", ["token"]],
     ["the methods call fails", "fail"],
@@ -139,7 +145,7 @@ describe("SSO sign-in", () => {
     expect(screen.queryByRole("link", { name: "Sign in with SSO" })).toBeNull();
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#The admin token remains a fallback
+  // @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#The admin token remains a fallback
   it("keeps admin-token sign-in working when the hub also offers SSO", async () => {
     const fetchMock = stubHub({ methods: ["token", "oidc"] });
     render(<App />);
@@ -154,7 +160,7 @@ describe("SSO sign-in", () => {
 });
 
 describe("Sign out", () => {
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
   it("ends the session and returns to the sign-in screen", async () => {
     const fetchMock = stubHub({ signedIn: true });
     render(<App />);

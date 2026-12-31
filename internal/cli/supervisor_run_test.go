@@ -425,7 +425,7 @@ func TestSupervisorRunnerConfigWiresPromptPanes(t *testing.T) {
 // repository, no bd, gh or git on PATH, no Vault token, deterministic plugins
 // enabled in the config), `supervisor run` still starts, takes a SupervisorWake
 // from the hub as a structured prompt for the LLM, and runs no local flow.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Thin laptop supervisor cutover and server-backed CLI
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Thin laptop supervisor cutover and server-backed CLI
 func TestThinSupervisorWakes(t *testing.T) {
 	isolateSupervisorMux(t)
 	hub := hubserver.New(hubserver.Options{ServerVersion: "dev", AuthToken: supervisorTestToken})
@@ -527,7 +527,7 @@ func TestThinSupervisorWakes(t *testing.T) {
 // run` on its own context policy. Context telemetry far past the [compact]
 // threshold lands in the runner's state, yet no compactor is built, the token
 // probe never runs and no reset line reaches the session.
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[compact]` remains scoped to legacy single-repo scheduler panes
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#`[compact]` remains scoped to legacy single-repo scheduler panes
 func TestManagedSupervisorIgnoresCompact(t *testing.T) {
 	probed := filepath.Join(t.TempDir(), "probed")
 	probe := filepath.Join(t.TempDir(), "tokens.sh")
@@ -641,7 +641,7 @@ func TestSupervisorSkillAppendNamesTheResolvedSkill(t *testing.T) {
 
 // TestBuildSupervisorRunnerConfigThreadsHarnessToPrompts: the prompt panes
 // learn the runtime harness so they pick its question tool.
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Harness-aware interactive prompt panes and legacy start hint
+// @spec-ref: openspec/specs/lotan/cli/supervisor/spec.md#Harness-aware interactive prompt panes and legacy start hint
 func TestBuildSupervisorRunnerConfigThreadsHarnessToPrompts(t *testing.T) {
 	for _, h := range []string{config.SupervisorHarnessAgy, config.SupervisorHarnessPi} {
 		t.Run(h, func(t *testing.T) {

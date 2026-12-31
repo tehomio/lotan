@@ -52,7 +52,7 @@ func gaugeFor(t *testing.T, conds ...gaugeCond) RunGauge {
 	return RunGaugeFor(run, recs, j.base.Add(time.Hour), throttled)
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Live run state precedence (R5)
+// @spec-ref: openspec/specs/lotan/observability/metrics-and-logs/spec.md#Live run state precedence (R5)
 func TestRunGaugeStatePrecedence(t *testing.T) {
 	rows := []struct{ hi, lo gaugeCond }{
 		{gaugeExhausted, gaugeBlocked},

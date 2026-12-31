@@ -82,11 +82,11 @@ func mustLadder(t *testing.T, ladder string) *tiers.Ladder {
 	return l
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Top tier is checked against the tier ladder
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Fleet providers are bound by the tier ladder
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Top tier is checked against the tier ladder
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Fleet providers are bound by the tier ladder
 // @spec-drift-reviewed: lotan-3ou1
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Per-tier spawn budget
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Top tier pointer
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Per-tier spawn budget
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Top tier pointer
 func TestLoadTierKeys(t *testing.T) {
 	t.Run("defaults with a ladder", func(t *testing.T) {
 		cfg, err := Load(tierRepo(t, tierTestLadder, ""), "")
@@ -242,8 +242,8 @@ tier = "frontier"
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Top tier pointer
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Top tier is checked against the tier ladder
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Top tier pointer
+// @spec-ref: openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Top tier is checked against the tier ladder
 func TestResolveTopTier(t *testing.T) {
 	ladder := mustLadder(t, tierTestLadder)
 	noTiers := &tiers.Ladder{}

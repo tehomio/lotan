@@ -50,7 +50,7 @@ func runStallPass(t *testing.T, s *Scheduler, st *store.Store) *TickReport {
 	return report
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestStallsHeartbeatAdvancingEventSeqClearsWithoutDumpScreen(t *testing.T) {
 	s, st, zf, clock, _ := heartbeatStallWorld(t, "spawn-1", events.ProviderAgyGemini)
 	// Seed a prior stall so we prove an advancing heartbeat retracts it too.
@@ -94,7 +94,7 @@ func TestStallsHeartbeatAdvancingEventSeqClearsWithoutDumpScreen(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestStallsHeartbeatUnchangedDigestConfirmsStallWithoutDumpScreen(t *testing.T) {
 	s, st, zf, clock, _ := heartbeatStallWorld(t, "spawn-2", events.ProviderAgyGemini)
 	writeTestHeartbeat(t, s, hbRunID, worker.ACPHeartbeat{
@@ -120,7 +120,7 @@ func TestStallsHeartbeatUnchangedDigestConfirmsStallWithoutDumpScreen(t *testing
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestStallsHeartbeatRateLimitedDrivesProviderHoldWithoutDumpScreen(t *testing.T) {
 	s, st, zf, clock, paneID := heartbeatStallWorld(t, "spawn-3", events.ProviderAgyGemini)
 	// Put clean non-429 text on the screen so any hold MUST come from the
@@ -161,7 +161,7 @@ func TestStallsHeartbeatRateLimitedDrivesProviderHoldWithoutDumpScreen(t *testin
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestStallsFallsBackToDumpScreenWhenHeartbeatSpawnMismatches(t *testing.T) {
 	s, st, zf, clock, paneID := heartbeatStallWorld(t, "current-spawn", events.ProviderAnthropic)
 	zf.Screens[paneID] = []string{"frozen screen\nError: 429 Too Many Requests\n> "}
@@ -187,7 +187,7 @@ func TestStallsFallsBackToDumpScreenWhenHeartbeatSpawnMismatches(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestPaneActivityCountsMatchingWorkerHeartbeat(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", "")
 	w, _ := liveBudgetRun(t)

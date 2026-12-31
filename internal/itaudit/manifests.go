@@ -837,7 +837,7 @@ var repoManifest = Manifest{
 		"serve":      "it:IT-ISO-04",
 		"service":    "unit-only:OS service unit install; internal/cli service_cmd_test.go",
 		"skill":      coverOffline,
-		"spec":       "it:IT-COND-09",
+		"spec":       "it:IT-COND-11",
 		"standards":  coverOffline,
 		"status":     "it:IT-THR-02",
 		"subagent":   "it:IT-COND-12",

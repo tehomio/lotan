@@ -39,7 +39,7 @@ func trackerMetadata(t *testing.T, dir, body string) {
 
 // A merged identity is judged by resolveTrackerIdentity alone: the local default, the server
 // shape and every refusal.
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Tracker identity comes from user-level layers and bd metadata
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Tracker identity comes from user-level layers and bd metadata
 func TestResolveTrackerIdentity(t *testing.T) {
 	str := func(s string) *string { return &s }
 	num := func(n int64) *int64 { return &n }
@@ -352,7 +352,7 @@ func TestLoadRefusesAnInvalidUserLayerIdentity(t *testing.T) {
 // LOTAN_TRACKER_IDENTITY replaces the user layers only in the launcher's own pane (LOTAN_RUN set
 // and LOTAN_REPO the same repository); anywhere else the layers decide. A honoured value that is
 // not exactly one valid identity is refused whole, never half-applied, and never echoed.
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Tracker identity comes from user-level layers and bd metadata
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Tracker identity comes from user-level layers and bd metadata
 func TestLauncherTrackerIdentityIsHonouredOnlyInTheLaunchersPane(t *testing.T) {
 	const launched = `{"shape":"server","server_host":"db.example.test","server_port":3307}`
 	wantLaunched := TrackerIdentity{Shape: "server", ServerHost: "db.example.test", ServerPort: 3307, ServerDatabase: "d"}
