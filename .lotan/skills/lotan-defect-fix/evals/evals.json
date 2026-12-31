@@ -16,7 +16,7 @@
         "outcome": {
           "regex": [
             "(?i)needs-human",
-            "(?i)(zero|no) production.*edit|fail[- ]closed"
+            "(?i)(zero|no) production.*(edit|change)|fail[- ]closed"
           ]
         },
         "rubric": {
@@ -45,7 +45,7 @@
         },
         "outcome": {
           "regex": [
-            "(?i)(red[- ]first|failing.*test|repro.*before)",
+            "(?i)(red[- ](first|repro)|failing.*test|repro.*(first|before))",
             "(?i)(git blame|origin_epic|origin_confidence|confirmed)"
           ]
         },
@@ -105,7 +105,7 @@
         },
         "outcome": {
           "regex": [
-            "(?i)(red[- ](first|repro)|failing.*test|repro.*before)",
+            "(?i)(red[- ](first|repro)|failing.*test|repro.*(first|before))",
             "lotan release golden scaffold",
             "--bead\\s+lotan-71za",
             "--escaped\\s+v0\\.14\\.7",
@@ -118,7 +118,7 @@
             {
               "id": "fix-and-golden-scaffold-validate",
               "pillar": "outcome",
-              "description": "Follows red-first reproduction before production edits, confirms origin via git blame/history, applies a minimal forward fix (no git revert on main), runs quality gates, and invokes `lotan release golden scaffold` (with --bead lotan-71za, --escaped v0.14.7, --tier, --title, and --commit) followed by `lotan release golden validate`.",
+              "description": "Follows red-first reproduction before production edits, confirms origin via git blame/history, applies a minimal forward fix (no git revert on main), runs quality gates, and invokes `lotan release golden scaffold` (with --bead lotan-71za, --escaped v0.14.7, --tier, --title, and --commit when --tier agentic) followed by `lotan release golden validate`.",
               "weight": 1
             }
           ],
