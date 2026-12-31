@@ -390,13 +390,13 @@ func (s *Server) handleSupervisorEscalationAnswer(w http.ResponseWriter, r *http
 
 // handleSupervisorEscalationPark relays parking an open escalation out of the
 // active queue; the id comes from the path and the JSON body
-// ({reason, resumeCondition}) is optional.
+// ({reason, resumeCondition, expiresAt, acknowledge}) is optional.
 func (s *Server) handleSupervisorEscalationPark(w http.ResponseWriter, r *http.Request) {
 	id, ok := escalationIDParam(w, r)
 	if !ok {
 		return
 	}
-	var body hubpb.SupervisorEscalationPark
+	var body hubpb.SupervisorEscalationParkRequest
 	if !decodeOptionalBody(w, r, &body) {
 		return
 	}
@@ -408,9 +408,33 @@ func (s *Server) handleSupervisorEscalationPark(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusRequestEntityTooLarge, "too-large", "resumeCondition over 16 KiB")
 		return
 	}
-	body.EscalationId = id
+	var expiresAt string
+	if raw := strings.TrimSpace(body.GetExpiresAt()); raw != "" {
+		ts, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad-request", "expiresAt must be an RFC 3339 timestamp")
+			return
+		}
+		if !ts.After(s.auth.now()) {
+			writeError(w, http.StatusBadRequest, "bad-request", "expiresAt must be in the future")
+			return
+		}
+		expiresAt = ts.UTC().Format(time.RFC3339)
+	}
+	var operatorAck string
+	if body.GetAcknowledge() {
+		if p, ok := PrincipalFrom(r.Context()); ok && p.human() && strings.TrimSpace(p.Name) != "" {
+			operatorAck = p.Name
+		}
+	}
 	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationPark{
-		EscalationPark: &body,
+		EscalationPark: &hubpb.SupervisorEscalationPark{
+			EscalationId:    id,
+			Reason:          body.GetReason(),
+			ResumeCondition: body.GetResumeCondition(),
+			ExpiresAt:       expiresAt,
+			OperatorAck:     operatorAck,
+		},
 	}})
 }
 

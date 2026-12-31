@@ -524,6 +524,117 @@ func TestBridgeParksAndUnparksEscalationCommands(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestBridgeSev1ParkExpiryAndOperatorAck(t *testing.T) {
+	hub := startFakeHub(t, "", false)
+	store := NewStore(testHome(t))
+	clk := newFakeClock()
+	es := NewEscalationStore(store, clk)
+	sev1Rec, _, err := es.Record(context.Background(), EscalationFields{
+		Kind:    "disk-failing",
+		Target:  "pve01",
+		Summary: "ProxmoxSmartWarning on pve01",
+		AtRisk:  []string{supervisorflows.AtRiskRedundancy},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	feed := NewFeed()
+	sink := newFakeSink()
+	logs := &logBuf{}
+	b, err := NewHubBridge(HubBridgeConfig{
+		Address: hub.addr, Token: func() string { return "" }, SupervisorID: "sup-1", Host: "box-a",
+		Feed: feed, Dispatcher: &Dispatcher{Sink: sink, Feed: feed, Store: store, Clock: clk}, Logf: logs.logf,
+		Clock: clk, BackoffMin: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- b.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run = %v, want nil", err)
+		}
+	})
+	nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "hello")
+
+	send := func(id string, pk *hubpb.SupervisorEscalationPark) *hubpb.SupervisorReply {
+		hub.out <- &hubpb.SupervisorConnectResponse{Body: &hubpb.SupervisorConnectResponse_Command{Command: &hubpb.SupervisorCommand{
+			RequestId: id,
+			Kind:      &hubpb.SupervisorCommand_EscalationPark{EscalationPark: pk},
+		}}}
+		return nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetReply, "reply to "+id)
+	}
+
+	// Without expiry or ack: REFUSED.
+	if rep := send("p-none", &hubpb.SupervisorEscalationPark{EscalationId: sev1Rec.ID, Reason: "later"}); rep.GetError().GetCode() != hubpb.ErrorCode_ERROR_CODE_REFUSED {
+		t.Fatalf("sev1 park without options = %v, want REFUSED", rep)
+	}
+
+	// Malformed or past expires_at: INVALID (400).
+	for _, tc := range []struct {
+		id, exp string
+	}{
+		{"p-bad", "not-a-timestamp"},
+		{"p-past", clk.Now().Add(-time.Minute).Format(time.RFC3339)},
+	} {
+		if rep := send(tc.id, &hubpb.SupervisorEscalationPark{EscalationId: sev1Rec.ID, ExpiresAt: tc.exp}); rep.GetError().GetCode() != hubpb.ErrorCode_ERROR_CODE_INVALID {
+			t.Fatalf("sev1 park %s (%q) = %v, want INVALID", tc.id, tc.exp, rep)
+		}
+	}
+
+	// Over 72h without ack: REFUSED.
+	overCap := clk.Now().Add(MaxSev1UnackedParkDuration + time.Second).Format(time.RFC3339)
+	if rep := send("p-over", &hubpb.SupervisorEscalationPark{EscalationId: sev1Rec.ID, ExpiresAt: overCap}); rep.GetError().GetCode() != hubpb.ErrorCode_ERROR_CODE_REFUSED {
+		t.Fatalf("sev1 park >72h unacked = %v, want REFUSED", rep)
+	}
+
+	// Valid expires_at <= 72h: parks and persists ParkedUntil.
+	inCap := clk.Now().Add(24 * time.Hour).Format(time.RFC3339)
+	if rep := send("p-ok", &hubpb.SupervisorEscalationPark{EscalationId: sev1Rec.ID, Reason: "parts en route", ExpiresAt: inCap}); rep.GetAck() == nil {
+		t.Fatalf("sev1 park <=72h = %v, want ack", rep)
+	}
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pbSt := RuntimeStateProto(st, false)
+	if len(pbSt.GetEscalations()) != 1 || pbSt.GetEscalations()[0].GetParkedUntil() != inCap || pbSt.GetEscalations()[0].GetParkedAckBy() != "" {
+		t.Fatalf("runtime state after 24h park = %+v, want parked_until=%q parked_ack_by=\"\"", pbSt.GetEscalations(), inCap)
+	}
+
+	// operator_ack without expiry parks and clears ParkedUntil.
+	if rep := send("p-ack-noexp", &hubpb.SupervisorEscalationPark{EscalationId: sev1Rec.ID, Reason: "on-call owns it", OperatorAck: "oidc:ada"}); rep.GetAck() == nil {
+		t.Fatalf("sev1 park ack no expiry = %v, want ack", rep)
+	}
+	st, err = store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pbSt = RuntimeStateProto(st, false)
+	if len(pbSt.GetEscalations()) != 1 || pbSt.GetEscalations()[0].GetParkedUntil() != "" || pbSt.GetEscalations()[0].GetParkedAckBy() != "oidc:ada" {
+		t.Fatalf("runtime state after ack no-expiry park = %+v, want parked_until=\"\" parked_ack_by=\"oidc:ada\"", pbSt.GetEscalations())
+	}
+
+	// operator_ack with >72h expiry parks and exposes both parked_until and parked_ack_by.
+	longExp := clk.Now().Add(168 * time.Hour).Format(time.RFC3339)
+	if rep := send("p-ack-long", &hubpb.SupervisorEscalationPark{EscalationId: sev1Rec.ID, Reason: "RMA", ExpiresAt: longExp, OperatorAck: "oidc:ada"}); rep.GetAck() == nil {
+		t.Fatalf("sev1 park ack >72h = %v, want ack", rep)
+	}
+	st, err = store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pbSt = RuntimeStateProto(st, false)
+	if len(pbSt.GetEscalations()) != 1 || pbSt.GetEscalations()[0].GetParkedUntil() != longExp || pbSt.GetEscalations()[0].GetParkedAckBy() != "oidc:ada" {
+		t.Fatalf("runtime state after ack >72h park = %+v, want parked_until=%q parked_ack_by=\"oidc:ada\"", pbSt.GetEscalations(), longExp)
+	}
+}
+
 func TestBridgeDeliversServerWakesAsStructuredExceptions(t *testing.T) {
 	hub := startFakeHub(t, "", false)
 	r := startBridge(t, hub, "")

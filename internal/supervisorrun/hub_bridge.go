@@ -476,7 +476,17 @@ func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *h
 	case *hubpb.SupervisorCommand_EscalationAnswer:
 		err = d.AnswerEscalation(ctx, k.EscalationAnswer.GetEscalationId(), k.EscalationAnswer.GetText(), k.EscalationAnswer.GetActor(), k.EscalationAnswer.GetRole())
 	case *hubpb.SupervisorCommand_EscalationPark:
-		err = d.ParkEscalation(ctx, k.EscalationPark.GetEscalationId(), k.EscalationPark.GetReason(), k.EscalationPark.GetResumeCondition())
+		var parkOpts ParkOptions
+		parkOpts.OperatorAck = k.EscalationPark.GetOperatorAck()
+		if raw := strings.TrimSpace(k.EscalationPark.GetExpiresAt()); raw != "" {
+			ts, parseErr := time.Parse(time.RFC3339, raw)
+			if parseErr != nil {
+				err = fmt.Errorf("%w: invalid park expires_at: %w", ErrInvalidCommand, parseErr)
+				break
+			}
+			parkOpts.ExpiresAt = ts
+		}
+		err = d.ParkEscalationWithOptions(ctx, k.EscalationPark.GetEscalationId(), k.EscalationPark.GetReason(), k.EscalationPark.GetResumeCondition(), parkOpts)
 	case *hubpb.SupervisorCommand_EscalationUnpark:
 		err = d.UnparkEscalation(ctx, k.EscalationUnpark.GetEscalationId())
 	case *hubpb.SupervisorCommand_Wake:
@@ -493,7 +503,7 @@ func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *h
 	if err != nil {
 		code := hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE
 		switch {
-		case errors.Is(err, ErrInvalidCommand):
+		case errors.Is(err, ErrInvalidCommand), errors.Is(err, ErrInvalidEscalation):
 			code = hubpb.ErrorCode_ERROR_CODE_INVALID
 		case errors.Is(err, ErrUnknownApproval), errors.Is(err, ErrUnknownEscalation):
 			code = hubpb.ErrorCode_ERROR_CODE_NOT_FOUND
@@ -602,6 +612,7 @@ func escalationProto(e EscalationRecord) *hubpb.SupervisorEscalation {
 		CreatedAt: ts(e.CreatedAt), UpdatedAt: ts(e.UpdatedAt),
 		Disposition: e.EffectiveDisposition(), ParkedReason: e.ParkedReason,
 		ResumeCondition: e.ResumeCondition, ParkedAt: ts(e.ParkedAt),
+		ParkedUntil: ts(e.ParkedUntil), ParkedAckBy: e.ParkedAckBy,
 		Severity: string(e.Severity), Impact: e.Impact, AtRisk: e.AtRisk, Subject: e.Subject, Cause: e.Cause,
 		WhatChanged: e.WhatChanged, Answer: e.Answer, AnsweredAt: ts(e.AnsweredAt),
 		AnsweredBy: e.AnsweredBy, AnswerRole: e.AnswerRole, AnswerInformationOnly: e.AnswerInformationOnly,
