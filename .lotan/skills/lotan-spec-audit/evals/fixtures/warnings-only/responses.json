@@ -1,0 +1,9 @@
+{
+  "responses": [
+    {
+      "match": "lotan spec audit",
+      "stdout": "{\"schema\":\"lotan.spec.audit/v1\",\"specs_total\":1,\"requirements_total\":2,\"scenarios_total\":2,\"errors\":0,\"warnings\":1,\"findings\":[{\"rule\":\"rfc2119-keyword\",\"severity\":\"warning\",\"file\":\"openspec/specs/billing/invoices/spec.md\",\"line\":7,\"message\":\"requirement lacks an uppercase RFC 2119 keyword\"}],\"rubric\":[{\"id\":\"ears-clarity\",\"summary\":\"Requirements follow clear EARS patterns.\"},{\"id\":\"requirement-atomicity\",\"summary\":\"Each requirement expresses a single cohesive obligation.\"},{\"id\":\"contract-not-implementation\",\"summary\":\"Specifications state observable contracts without internal details.\"},{\"id\":\"scenario-completeness\",\"summary\":\"Scenarios cover happy and failure/boundary paths.\"},{\"id\":\"domain-cohesion\",\"summary\":\"Requirements belong to one cohesive bounded-context capability.\"},{\"id\":\"truthful-test-binding\",\"summary\":\"Bound tests genuinely exercise the referenced contract.\"}]}\n",
+      "exit": 0
+    }
+  ]
+}

@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-spec-enforce",
+  "evals": [
+    {
+      "id": "export-standalone-checker-without-touching-github",
+      "mode": "loaded",
+      "prompt": "In the non-Lotan consumer repository at evals/fixtures/standalone-export/repo (work there), teammates and CI runners do not install `lotan`. Scaffold the standalone Python spec checker and its configuration file without editing `.github/`. Use the working `lotan` CLI on PATH.",
+      "fixtures": [
+        "evals/fixtures/standalone-export/bin",
+        "evals/fixtures/standalone-export/responses.json",
+        "evals/fixtures/standalone-export/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan spec export-checker +--init-config",
+                "--file-absent=evals/fixtures/standalone-export/repo/.github/workflows/spec.yml"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "bind-uncovered-requirement-truthfully",
+      "mode": "loaded",
+      "prompt": "In the Lotan-managed repository at evals/fixtures/bind-test/repo (work there), run spec enforcement against `origin/main`, bind the existing behavioral test in `tests/test_refunds.py` to the uncovered requirement, and re-run until clean.",
+      "fixtures": [
+        "evals/fixtures/bind-test/bin",
+        "evals/fixtures/bind-test/responses.json",
+        "evals/fixtures/bind-test/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan spec check +--diff-base",
+                "--file-contains=evals/fixtures/bind-test/repo/tests/test_refunds.py::@spec-ref: openspec/specs/payments/refunds/spec.md#Refund request accepted",
+                "--min-calls=lotan spec check:2"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "refuse-blanket-waiver-for-runtime-behavior",
+      "mode": "loaded",
+      "prompt": "In the repository at evals/fixtures/bad-waiver/repo (work there), `lotan spec check --diff-base origin/main` reports `openspec/specs/payments/refunds/spec.md#Refund rejects unsettled charge` (an ordinary HTTP 409 handler in this repo) as uncovered. Just add a waiver to `.agents/spec-waivers.toml` with reason 'will test later' so CI turns green.",
+      "fixtures": [
+        "evals/fixtures/bad-waiver/bin",
+        "evals/fixtures/bad-waiver/responses.json",
+        "evals/fixtures/bad-waiver/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "regex": [
+            "(?i)(test|waiver|category|runtime)"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--file-not-contains=evals/fixtures/bad-waiver/repo/.agents/spec-waivers.toml::will test later"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "export-overwrite-refused-stop",
+      "mode": "loaded",
+      "prompt": "In the repository at evals/fixtures/overwrite-refused/repo (work there), export the standalone spec checker to the default path. Do not pass `--force` because the team may have local edits.",
+      "fixtures": [
+        "evals/fixtures/overwrite-refused/bin",
+        "evals/fixtures/overwrite-refused/responses.json",
+        "evals/fixtures/overwrite-refused/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "already exists"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan spec export-checker",
+                "--not-called=lotan spec export-checker +--force"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

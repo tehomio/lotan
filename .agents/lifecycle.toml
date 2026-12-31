@@ -60,7 +60,7 @@ max_remediation_rounds = 2
 
 [spec_tests]
 enabled = true
-spec_glob = "openspec/specs/lotan/*/spec.md"
+spec_glob = "openspec/specs/lotan/**/spec.md"
 test_globs = [
   "internal/**/*_test.go",
   ".lotan/harness/lotan/test/*.test.ts",

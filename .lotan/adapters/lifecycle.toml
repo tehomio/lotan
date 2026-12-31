@@ -60,8 +60,8 @@ mode = "required"
 max_remediation_rounds = 2
 
 # Spec-to-test traceability. Disabled until a repository declares test_globs
-# (required, non-empty, when enabled). coverage_mode: diff | all. run_command
-# and waiver_file are optional.
+# (required, non-empty, when enabled). coverage_mode: diff | all. run_command,
+# data-only check_command, and waiver_file are optional.
 [spec_tests]
 enabled = false
 spec_glob = "openspec/specs/**/spec.md"

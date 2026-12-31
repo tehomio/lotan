@@ -16,7 +16,8 @@ engineers can execute cleanly.
 - **Own the molecule in Build:** bond package arms and wire `depends_on` edges yourself.
   Never label run-owned steps `auto`.
 - **Single-domain Research & amendments.** Author the OpenSpec brief directly for
-  standard features, refactors, and amendments within existing patterns.
+  standard features, refactors, and amendments; follow `lotan spec standards` and run
+  `lotan spec lint`/`audit` on authored `specs/**/spec.md`.
 - **Epic merge boundary.** An epic's children run on `epic/<id>`, which reaches `main`
   only after every pre-merge child closes. Nothing is applied to a live system from a
   branch: label `post-merge` every child changing a live system (IaC/Terraform apply,
