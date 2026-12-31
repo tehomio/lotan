@@ -741,6 +741,7 @@ test.describe("supervisor workstation", () => {
     expect(sent["DELETE /api/v1/supervisors/sup-2"]).toHaveLength(1);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI guards sev1 escalation parking with expiry or operator acknowledgement
   test("keeps parked escalations out of Needs you, and parks and unparks from the sev1 card", async ({ page, hub }, testInfo) => {
     const sent = workstation(hub);
     const active = sev1Escalation();
@@ -758,6 +759,8 @@ test.describe("supervisor workstation", () => {
       parkedReason: "Security review is booked for next week",
       resumeCondition: "after the security review signs off",
       parkedAt: before(3_000),
+      parkedUntil: before(-14_400),
+      parkedAckBy: "oidc:ada",
     });
     hub.supervisors[0] = { ...hub.supervisors[0], openEscalations: 1, needsYouEscalations: 1, parkedEscalations: 1, digestEscalations: 1 };
     hub.stream(EVENTS, [{ event: "snapshot", data: runtime({ escalations: [active, parked] }) }]);
@@ -785,21 +788,24 @@ test.describe("supervisor workstation", () => {
     const parkedCard = parkedPanel.getByRole("article", { name: "Scope fork on session cookie rotation" });
     await expect(parkedCard.getByText("Security review is booked for next week")).toBeVisible();
     await expect(parkedCard.getByText("after the security review signs off")).toBeVisible();
-    await expect(parkedCard.locator("time")).toHaveAttribute("datetime", before(3_000));
+    await expect(parkedCard.locator(`time[datetime="${before(3_000)}"]`)).toBeVisible();
 
     await parkedPanel.scrollIntoViewIfNeeded();
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "supervisor-escalations");
     await snap(page, testInfo, "supervisor-escalations");
 
-    // Park asks for an optional reason and resume condition in an accessible dialog.
+    // Park on a sev1 shows the warning and optional reason/resume condition; Escape closes and returns focus.
     const park = needs.getByRole("button", { name: "Park" });
     await park.click();
     const dialog = page.getByRole("dialog", { name: "Park escalation" });
     await expect(dialog).toContainText("Disk scsi2 is failing in pool leviathan");
+    await expect(dialog.getByRole("note")).toBeVisible();
     await expect(dialog.getByLabel(/^Reason/)).toBeVisible();
+    await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "supervisor-park-dialog");
     await snapViewport(page, testInfo, "supervisor-park-dialog");
+
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await expect(park).toBeFocused();
@@ -811,7 +817,11 @@ test.describe("supervisor workstation", () => {
     await dialog.getByRole("button", { name: "Park" }).click();
     await expect(dialog).toBeHidden();
     expect(sent["POST /api/v1/supervisors/sup-1/escalations/esc-j7xx00000001/park"]).toEqual([
-      { reason: "Fixture owner is out today", resumeCondition: "when the fixture is restored" },
+      {
+        reason: "Fixture owner is out today",
+        resumeCondition: "when the fixture is restored",
+        expiresAt: "2026-05-02T12:00:00Z",
+      },
     ]);
 
     // The supervisor's next snapshot moves it to Parked: nothing is left needing a decision.
@@ -821,6 +831,7 @@ test.describe("supervisor workstation", () => {
       parkedReason: "Fixture owner is out today",
       resumeCondition: "when the fixture is restored",
       parkedAt: before(1),
+      parkedUntil: "2026-05-02T12:00:00Z",
     };
     await hub.emit(page, "snapshot", runtime({ escalations: [nowParked, parked] }), EVENTS);
     await expect(needs.getByText(/^Nothing needs you now\./)).toBeVisible();

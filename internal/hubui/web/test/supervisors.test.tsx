@@ -3,7 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { retryPolicy } from "../src/api";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { MarkdownMessage } from "../src/components/MarkdownMessage";
-import { SupervisorScreen, Supervisors, type SupervisorTab } from "../src/screens/Supervisors";
+import {
+  SupervisorScreen,
+  Supervisors,
+  type SupervisorTab,
+} from "../src/screens/Supervisors";
 import {
   client,
   drain,
@@ -1201,8 +1205,8 @@ describe("Needs you", () => {
 });
 
 describe("Parked escalations", () => {
-  const stubFetch = () => {
-    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
+  const stubFetch = (impl: (url: string, init?: RequestInit) => Response = () => new Response(null, { status: 204 })) => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => impl(url, init));
     vi.stubGlobal("fetch", fetchMock);
     return fetchMock;
   };
@@ -1248,21 +1252,22 @@ describe("Parked escalations", () => {
     expect(screen.queryByRole("heading", { name: /^Parked/ })).toBeNull();
   });
 
-  it("parks from a dialog, posting the trimmed reason and resume condition", async () => {
+  it("parks a non-sev1 escalation from a dialog, posting the trimmed reason and resume condition", async () => {
     const fetchMock = stubFetch();
     const { push } = renderScreen();
-    push("snapshot", runtime({ escalations: [sev1Escalation()] }));
+    push("snapshot", runtime({ escalations: [ownerDecisionEscalation()] }));
 
     fireEvent.click(within(section(/^Needs you/)).getByRole("button", { name: "Park" }));
     const dialog = screen.getByRole("dialog", { name: "Park escalation" });
-    expect(within(dialog).getByText("Disk scsi2 is failing in pool leviathan")).toBeTruthy();
+    expect(within(dialog).getByText("Approve $15 model run budget for skill eval?")).toBeTruthy();
+    expect(within(dialog).queryByRole("checkbox", { name: "Acknowledge SEV1 park" })).toBeNull();
     fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: " waiting on the fixture owner " } });
     fireEvent.change(within(dialog).getByLabelText(/^Resume condition/), { target: { value: "after the fixture lands" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Park" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-j7xx00000001/park");
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-q00000000001/park");
     expect(fetchMock.mock.calls[0][1]?.method).toBe("POST");
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
       reason: "waiting on the fixture owner",
@@ -1270,10 +1275,10 @@ describe("Parked escalations", () => {
     });
   });
 
-  it("parks with an empty body when both fields are left blank, and sends nothing on Cancel", async () => {
+  it("parks a non-sev1 escalation with an empty body when both fields are left blank, and sends nothing on Cancel", async () => {
     const fetchMock = stubFetch();
     const { push } = renderScreen();
-    push("snapshot", runtime({ escalations: [sev1Escalation()] }));
+    push("snapshot", runtime({ escalations: [ownerDecisionEscalation()] }));
     const park = () => within(section(/^Needs you/)).getByRole("button", { name: "Park" });
 
     fireEvent.click(park());
@@ -1285,6 +1290,174 @@ describe("Parked escalations", () => {
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Park" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({});
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI guards sev1 escalation parking with expiry or operator acknowledgement
+  it("guards sev1 park with a 24h default expiry and applies the 5m clock-skew margin to the 72h preset", async () => {
+    const CAP = 72 * 3600_000 - 5 * 60_000;
+    const fetchMock = stubFetch();
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [sev1Escalation()] }));
+    const park = () => within(section(/^Needs you/)).getByRole("button", { name: "Park" });
+
+    const before24h = Date.now();
+    fireEvent.click(park());
+    let dialog = screen.getByRole("dialog", { name: "Park escalation" });
+    expect(within(dialog).getByRole("note")).toBeTruthy();
+    expect((within(dialog).getByRole("radio", { name: "24h" }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: " disk ordered " } });
+    fireEvent.change(within(dialog).getByLabelText(/^Resume condition/), { target: { value: "when disk arrives" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Park" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const after24h = Date.now();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body24h = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as Record<string, unknown>;
+    expect(body24h.reason).toBe("disk ordered");
+    expect(body24h.resumeCondition).toBe("when disk arrives");
+    expect(body24h.acknowledge).toBeUndefined();
+    expect(body24h.operatorAck).toBeUndefined();
+    const ts24h = Date.parse(String(body24h.expiresAt));
+    expect(ts24h).toBeGreaterThan(before24h + 24 * 3600_000 - 2000);
+    expect(ts24h).toBeLessThanOrEqual(after24h + 24 * 3600_000);
+
+    // 72h preset stays within now + 72h - 5m margin.
+    const before72h = Date.now();
+    fireEvent.click(park());
+    dialog = screen.getByRole("dialog", { name: "Park escalation" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: "72h" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Park" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const after72h = Date.now();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const body72h = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as Record<string, unknown>;
+    expect(body72h.acknowledge).toBeUndefined();
+    expect(body72h.operatorAck).toBeUndefined();
+    const ts72h = Date.parse(String(body72h.expiresAt));
+    expect(ts72h).toBeGreaterThanOrEqual(before72h + CAP - 1000);
+    expect(ts72h).toBeLessThanOrEqual(after72h + CAP);
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI guards sev1 escalation parking with expiry or operator acknowledgement
+  it("requires ack for No expiry and Custom beyond 72h minus margin, and treats unknown severity as sev1", async () => {
+    const fetchMock = stubFetch();
+    const { push } = renderScreen();
+    // Empty/unknown severity must be guarded as sev1 (matching runtime IsSev1).
+    push("snapshot", runtime({ escalations: [sev1Escalation({ severity: "" })] }));
+    const park = () => within(section(/^Needs you/)).getByRole("button", { name: "Park" });
+
+    fireEvent.click(park());
+    let dialog = screen.getByRole("dialog", { name: "Park escalation" });
+    const submitBtn = () => within(dialog).getByRole("button", { name: "Park" }) as HTMLButtonElement;
+    const ackBox = () => within(dialog).getByRole("checkbox", { name: "Acknowledge SEV1 park" }) as HTMLInputElement;
+
+    // No expiry blocks until ack is checked, then posts acknowledge: true (no expiresAt or operatorAck).
+    fireEvent.click(within(dialog).getByRole("radio", { name: "No expiry" }));
+    expect(submitBtn().disabled).toBe(true);
+    const guardId = ackBox().getAttribute("aria-describedby");
+    expect(guardId).toBeTruthy();
+    expect(document.getElementById(guardId!)?.textContent?.trim()).toBeTruthy();
+    fireEvent.click(ackBox());
+    expect(submitBtn().disabled).toBe(false);
+    fireEvent.click(submitBtn());
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ acknowledge: true });
+
+    // Custom: past/invalid blocked; beyond 72h-5m (even if <72h) blocked until ack checked.
+    fireEvent.click(park());
+    dialog = screen.getByRole("dialog", { name: "Park escalation" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Custom" }));
+    const customInput = within(dialog).getByLabelText(/Custom expiry/);
+    expect(submitBtn().disabled).toBe(true);
+
+    const pastIso = new Date(Date.now() - 60_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    fireEvent.change(customInput, { target: { value: pastIso } });
+    expect(customInput.getAttribute("aria-invalid")).toBe("true");
+    expect(submitBtn().disabled).toBe(true);
+
+    const insideSkewIso = new Date(Date.now() + 72 * 3600_000 - 2 * 60_000)
+      .toISOString()
+      .replace(/\.\d{3}Z$/, "Z");
+    fireEvent.change(customInput, { target: { value: insideSkewIso } });
+    expect(customInput.getAttribute("aria-invalid")).toBe("true");
+    expect(submitBtn().disabled).toBe(true);
+
+    fireEvent.click(ackBox());
+    expect(submitBtn().disabled).toBe(false);
+    fireEvent.click(submitBtn());
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+      expiresAt: insideSkewIso,
+      acknowledge: true,
+    });
+
+    // Valid Custom within 72h-5m enables Park without ack and posts { expiresAt } only.
+    fireEvent.click(park());
+    dialog = screen.getByRole("dialog", { name: "Park escalation" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Custom" }));
+    const validCustomInput = within(dialog).getByLabelText(/Custom expiry/);
+    const validCustomIso = new Date(Date.now() + 12 * 3600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    fireEvent.change(validCustomInput, { target: { value: validCustomIso } });
+    expect(validCustomInput.getAttribute("aria-invalid")).toBeNull();
+    expect(submitBtn().disabled).toBe(false);
+    fireEvent.click(submitBtn());
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({
+      expiresAt: validCustomIso,
+    });
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI guards sev1 escalation parking with expiry or operator acknowledgement
+  it("shows server 409 refused inline without closing the Park dialog and resets state on close", async () => {
+    stubFetch(
+      () =>
+        new Response(JSON.stringify({ error: "refused", message: "cannot park sev1 beyond 72h without ack" }), {
+          status: 409,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [sev1Escalation()] }));
+    const park = () => within(section(/^Needs you/)).getByRole("button", { name: "Park" });
+
+    fireEvent.click(park());
+    let dialog = screen.getByRole("dialog", { name: "Park escalation" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: "72h" }));
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Acknowledge SEV1 park" }));
+    fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: "maintenance window" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Park" }));
+
+    await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toContain("refused: cannot park sev1 beyond 72h without ack"));
+    expect(screen.getByRole("dialog", { name: "Park escalation" })).toBeTruthy();
+
+    // Closing resets selection, inputs, checkbox, and error.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    fireEvent.click(park());
+    dialog = screen.getByRole("dialog", { name: "Park escalation" });
+    expect((within(dialog).getByRole("radio", { name: "24h" }) as HTMLInputElement).checked).toBe(true);
+    expect((within(dialog).getByRole("checkbox", { name: "Acknowledge SEV1 park" }) as HTMLInputElement).checked).toBe(false);
+    expect((within(dialog).getByLabelText(/^Reason/) as HTMLTextAreaElement).value).toBe("");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI guards sev1 escalation parking with expiry or operator acknowledgement
+  it("renders Expires and Acknowledged by on ParkedEscalationCard when present", () => {
+    const { push } = renderScreen();
+    const until = new Date(Date.now() + 6 * 3600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    push("snapshot", runtime({ escalations: [parkedEscalation({ parkedUntil: until, parkedAckBy: "oidc:ada" })] }));
+
+    const card = parkedCard();
+    expect(within(card).getByText("Expires")).toBeTruthy();
+    const times = Array.from(card.querySelectorAll("time"));
+    expect(times.some((t) => t.getAttribute("dateTime") === until)).toBe(true);
+    expect(within(card).getByText("Acknowledged by")).toBeTruthy();
+    expect(within(card).getByText("oidc:ada")).toBeTruthy();
   });
 
   it("refuses an over-long reason before sending", () => {

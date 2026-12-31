@@ -314,12 +314,22 @@ export const api = {
   deleteSupervisor: (id: string) => call<void>("DELETE", supervisor(id)),
   supervisorResolveEscalation: (id: string, escalationId: string) =>
     call<void>("POST", `${supervisor(id)}/escalations/${encodeURIComponent(escalationId)}/resolve`),
-  /** Parks an open escalation out of the active queue; blank fields are omitted. */
-  supervisorParkEscalation: (id: string, escalationId: string, reason = "", resumeCondition = "") =>
+  /** Parks an open escalation out of the active queue; blank/false fields are omitted. */
+  supervisorParkEscalation: (
+    id: string,
+    escalationId: string,
+    reason = "",
+    resumeCondition = "",
+    opts: { expiresAt?: string; acknowledge?: boolean } = {},
+  ) =>
     call<void>(
       "POST",
       `${supervisor(id)}/escalations/${encodeURIComponent(escalationId)}/park`,
-      withOptional({}, { reason, resumeCondition }),
+      withOptional(opts.acknowledge ? { acknowledge: true } : {}, {
+        reason,
+        resumeCondition,
+        expiresAt: opts.expiresAt ?? "",
+      }),
     ),
   /**
    * Records the operator's answer to an open escalation: the runtime marks it
