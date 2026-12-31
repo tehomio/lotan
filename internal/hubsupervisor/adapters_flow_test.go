@@ -1501,7 +1501,7 @@ func TestDeployRunnerBlanketAuthExecutesDangerousAndFailsClosed(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // A live blanket grant never stands in for a person on a needs-human deploy
 // bead in DeployRunner: neither a flow auto-approval nor a card the flow
 // settled under the grant runs it, while a person's approval still does. A
@@ -1622,7 +1622,7 @@ func (g grantOnlyReader) GetDeployAuth(ctx context.Context, hubRepoID string) (h
 	return g.st.GetDeployAuth(ctx, hubRepoID)
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // DeployRunner fails closed on an active grant it cannot fully vet: a grant
 // reader that cannot read release owners.
 func TestDeployRunnerBlanketGrantFailsClosedWithoutOwnerReader(t *testing.T) {
@@ -1834,7 +1834,7 @@ func (f *verifyRunnerFixture) refused(t *testing.T, want string) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // DeployRunner verifies the commit first and reads the hold, the grant and the
 // bead's labels only after it, right before the command: a hold, a revocation
 // or a guardrail label set while the server waits on git stops the deploy.
@@ -1880,7 +1880,7 @@ func TestDeployRunnerRereadsHoldGrantAndLabelsAfterVerifyingTheCommit(t *testing
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // A held deploy is refused with ErrDeployHold without waiting on git.
 func TestDeployRunnerHeldDeploySkipsCommitVerification(t *testing.T) {
 	f := newVerifyRunnerFixture(t)
@@ -1897,7 +1897,7 @@ func TestDeployRunnerHeldDeploySkipsCommitVerification(t *testing.T) {
 	f.refused(t, hubdeploy.ErrDeployHold.Error())
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // A hold seen on the first release-train read skips the commit check, so the
 // deploy stays refused with ErrDeployHold even when the hold is lifted before
 // the last read: an unverified commit never runs.
@@ -1933,7 +1933,7 @@ func testHoldLiftedAfterTheFirstRead(t *testing.T, f *verifyRunnerFixture) {
 	f.refused(t, hubdeploy.ErrDeployHold.Error())
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // A newer deploy card of the same bead, adapter and commit (one a refused
 // POST /deploy opened for a person) governs instead of the card the flow
 // settled under a live grant: a person's rejection is never overridden, and a
@@ -1976,7 +1976,7 @@ func TestDeployRunnerDefersASettledCardToANewerCard(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // A staging run whose commit is not on the default branch is refused and
 // audited as a denied release_plan.staging.exec without running the adapter.
 func TestRunStagingAuditsAVerifyCommitRefusal(t *testing.T) {
@@ -2058,7 +2058,7 @@ func TestServerCloseoutSourceStampsReleaseOwnerAndFailsClosedOnCorruptRecord(t *
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // The runner applies the deploy route's cross-bead check before it deploys a
 // card settled under a live grant: another bead's deploy card of the same
 // adapter (or none) and commit that a person rejected, or that is for a
@@ -2134,7 +2134,7 @@ func TestDeployRunnerRefusesTheGrantWhenAnotherBeadsCardHoldsTheCommit(t *testin
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // The deploy flow does not settle a clean deploy bead's card under a live
 // grant while another bead's deploy card of the same commit was rejected by
 // a person: under require_approval the card stays pending for a person, and
@@ -2227,7 +2227,7 @@ func TestDeployFlowKeepsTheCardPendingWhenAnotherBeadsRejectedCardHoldsTheCommit
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // The runner reads the hold and the grant last, after the tracker reads of
 // the blanket guardrail: a hold or a revocation set while the tracker is
 // slow still stops the command.

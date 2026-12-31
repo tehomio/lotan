@@ -12,13 +12,15 @@ import (
 )
 
 // AuthoringSkill is the skill lifecycle router, PersonaAuthoringSkill the
-// persona lifecycle router and ContextAuthoringSkill the context lifecycle
-// router: the three lifecycle skills that are passively advertised; the other
-// UserScopeSkills set disable-model-invocation: true.
+// persona lifecycle router, ContextAuthoringSkill the context lifecycle
+// router and SpecAuthoringSkill the OpenSpec lifecycle router: the four
+// lifecycle skills that are passively advertised; the other UserScopeSkills
+// set disable-model-invocation: true.
 const (
 	AuthoringSkill        = "lotan-skill-author"
 	PersonaAuthoringSkill = "lotan-persona-author"
 	ContextAuthoringSkill = "lotan-context-author"
+	SpecAuthoringSkill    = "lotan-spec-author"
 )
 
 // SessionHandoffSkill is the passively advertised session handoff skill. Like
@@ -45,6 +47,10 @@ var UserScopeSkills = []string{
 	"lotan-context-audit",
 	"lotan-context-test",
 	"lotan-context-eval",
+	SpecAuthoringSkill,
+	"lotan-spec-create",
+	"lotan-spec-audit",
+	"lotan-spec-enforce",
 	"lotan-frontier-research-update",
 }
 

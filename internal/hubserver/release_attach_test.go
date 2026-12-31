@@ -12,7 +12,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 )
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The release control document is attached to a plan through the hub
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#The release control document is attached to a plan through the hub
 // @spec-drift-reviewed: lotan-cxpa7.19
 func TestTheAttachRouteIsScopedOwnedStrictAndAuditsEveryOutcome(t *testing.T) {
 	ctx := context.Background()

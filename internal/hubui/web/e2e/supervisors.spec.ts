@@ -364,9 +364,9 @@ async function expectNoHorizontalScroll(page: Page) {
 const distanceFromEnd = (log: Locator) => log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
 
 test.describe("supervisors list", () => {
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Native Supervisor screen in `hubui`
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Native Supervisor screen in `hubui`
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
   test("shows each supervisor's state and deletes a stale one after confirmation", async ({ page, hub }, testInfo) => {
     const sent = workstation(hub);
     await page.goto("/supervisors");
@@ -593,10 +593,10 @@ test.describe("release pull requests", () => {
 });
 
 test.describe("supervisor workstation", () => {
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Native Supervisor screen in `hubui`
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub self-release control action and deploy blast-radius approval cards
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI surfaces wedged drains, post-merge beads, and `post-merge` closeout
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Native Supervisor screen in `hubui`
+  // @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Hub self-release control action and deploy blast-radius approval cards
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI surfaces wedged drains, post-merge beads, and `post-merge` closeout
   test("leads with active per-epic drains beside the rail, and opens Chat & wakes on demand", async ({ page, hub }, testInfo) => {
     workstation(hub);
     await page.goto("/supervisors/sup-1");
@@ -664,7 +664,7 @@ test.describe("supervisor workstation", () => {
     await snap(page, testInfo, "supervisor-workstation-chat");
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
   test("follows new chat at the end, offers Jump to latest when scrolled up, and sends with Cmd/Ctrl+Enter", async ({ page, hub }) => {
     const sent = workstation(hub);
     await page.goto("/supervisors/sup-1/chat");
@@ -697,8 +697,8 @@ test.describe("supervisor workstation", () => {
     expect(sent["POST /api/v1/supervisors/sup-1/messages"]).toEqual([{ text: "Hold the deploy until 17:00." }]);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Native Supervisor screen in `hubui`
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Native Supervisor screen in `hubui`
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
   test("Recycle asks in an accessible dialog before it is sent", async ({ page, hub }, testInfo) => {
     const sent = workstation(hub);
     await page.goto("/supervisors/sup-1");
@@ -721,7 +721,7 @@ test.describe("supervisor workstation", () => {
     expect(sent["POST /api/v1/supervisors/sup-1/control"]).toEqual([{ action: "recycle" }]);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
   test("a stale supervisor is read-only and can be deleted from its header", async ({ page, hub }, testInfo) => {
     const sent = workstation(hub);
     await page.goto("/supervisors/sup-2");
@@ -741,7 +741,7 @@ test.describe("supervisor workstation", () => {
     expect(sent["DELETE /api/v1/supervisors/sup-2"]).toHaveLength(1);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI guards sev1 escalation parking with expiry or operator acknowledgement
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub UI guards sev1 escalation parking with expiry or operator acknowledgement
   test("keeps parked escalations out of Needs you, and parks and unparks from the sev1 card", async ({ page, hub }, testInfo) => {
     const sent = workstation(hub);
     const active = sev1Escalation();
@@ -842,7 +842,7 @@ test.describe("supervisor workstation", () => {
     await expect.poll(() => sent["POST /api/v1/supervisors/sup-1/escalations/esc-parked000001/unpark"]?.length).toBe(1);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
   test("keeps triaging escalations out of every attention count, in a collapsed Triaging panel", async ({ page, hub }, testInfo) => {
     workstation(hub);
     const triaging = escalation({
@@ -913,7 +913,7 @@ test.describe("sev1 needs you and the digest", () => {
     return sent;
   }
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   test("the Overview counts and shows only the sev1, first, with what is at risk and what to do", async ({ page, hub }, testInfo) => {
     replay(hub);
     await page.goto("/");
@@ -941,7 +941,7 @@ test.describe("sev1 needs you and the digest", () => {
     await expect(page).toHaveURL(/\/supervisors\/sup-1$/);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   test("the workstation leads with the sev1, answers it on its route, and keeps the digest apart", async ({ page, hub }, testInfo) => {
     const sent = replay(hub);
     await page.goto("/supervisors/sup-1");
@@ -1006,7 +1006,7 @@ test.describe("sev1 needs you and the digest", () => {
     await snapViewport(page, testInfo, "supervisor-needs-you-worse");
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   test("shows a sev2 owner decision alongside a sev1 alert with Decision needed badge and no empty At risk", async ({ page, hub }, testInfo) => {
     workstation(hub);
     const decision = ownerDecisionEscalation();
@@ -1046,7 +1046,7 @@ test.describe("sev1 needs you and the digest", () => {
     await snapViewport(page, testInfo, "supervisor-needs-you-decision");
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   test("attributes escalation answers by actor and role, flags non-admin information-only replies, and marks admin-only questions", async ({
     page,
     hub,

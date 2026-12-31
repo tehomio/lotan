@@ -13,8 +13,8 @@ import (
 // Whose hold it is (lotan-cxpa7.25 N4): the hub never mistakes a person's
 // hold for its own, nor its run's hold for a person's.
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 func TestRunHoldIsNeverStoredWithoutItsRun(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
@@ -48,8 +48,8 @@ func personsHold(t *testing.T, st hubstore.Store) hubstore.ReleaseTrain {
 	return rt
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 func TestReleaseWatcherKeepsAPersonsHoldTheirs(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
@@ -73,8 +73,8 @@ func TestReleaseWatcherKeepsAPersonsHoldTheirs(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 func TestReleaseWatcherNeverErasesAHoldSetUnderTheReleaseStateLock(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
@@ -110,8 +110,8 @@ func TestReleaseWatcherNeverErasesAHoldSetUnderTheReleaseStateLock(t *testing.T)
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 func TestADeployHoldDuringARollbackLeavesTheRunsHoldItsOwn(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)

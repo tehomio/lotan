@@ -49,7 +49,7 @@ func assertBundleMatchesPayload(t *testing.T, dest string) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#Lotan resolves one install scope per invocation
 // @spec-drift-reviewed: lotan-3yyzy.19
 func TestInitInstallsHarnessBundleAndNamesDestination(t *testing.T) {
 	t.Run("json", func(t *testing.T) {
@@ -121,7 +121,7 @@ func repoPiDir(t *testing.T) string {
 	return pi
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#Lotan resolves one install scope per invocation
 func TestInitRepoScopeWritesNothingUnderPiDir(t *testing.T) {
 	t.Run("json", func(t *testing.T) {
 		repo, _ := initBare(t)

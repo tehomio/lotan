@@ -60,6 +60,23 @@ func Entries() ([]archive.Entry, error) {
 	return out, nil
 }
 
+// Entry returns a fresh copy of the embedded entry at the payload-relative
+// path rel (for example ".lotan/scripts/spec_check.py"). The second result is
+// false when no entry matches rel.
+func Entry(rel string) ([]byte, bool, error) {
+	entries, err := Entries()
+	if err != nil {
+		return nil, false, err
+	}
+	want := path.Clean(rel)
+	for _, e := range entries {
+		if e.Path == want {
+			return append([]byte(nil), e.Content...), true, nil
+		}
+	}
+	return nil, false, nil
+}
+
 // HarnessBundle returns copies of the embedded entries of a worker harness's
 // runtime bundle (archive.HarnessBundles), failing closed on an unknown
 // harness or a bundle missing or emptying a required file.

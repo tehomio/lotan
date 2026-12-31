@@ -16,7 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/usage"
 )
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
 func TestRunAuthoringOverlayAgentAndReadOnlyRoleEnforcement(t *testing.T) {
 	_, homeDir, lotanHome, loadOpts := setupBrokerFixture(t)
 	now := time.Date(2026, 12, 29, 4, 0, 0, 0, time.UTC)
@@ -150,7 +150,7 @@ func TestRunAuthoringOverlayAgentAndReadOnlyRoleEnforcement(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
 func TestRunCrossFamilyClaudeReviewOrderAndFailover(t *testing.T) {
 	now := time.Date(2026, 12, 29, 4, 0, 0, 0, time.UTC)
 	reset := now.Add(2 * time.Hour).UnixMilli()
@@ -386,7 +386,7 @@ func TestRunCrossFamilyClaudeReviewOrderAndFailover(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
 func TestExecRunnerTimeoutKillsProcessGroup(t *testing.T) {
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "grandchild.pid")
@@ -426,7 +426,7 @@ func TestExecRunnerTimeoutKillsProcessGroup(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
 func TestRunFlagShapedPromptCannotInjectFlags(t *testing.T) {
 	_, homeDir, lotanHome, loadOpts := setupBrokerFixture(t)
 	now := time.Date(2026, 12, 29, 4, 0, 0, 0, time.UTC)
@@ -480,7 +480,7 @@ func TestRunFlagShapedPromptCannotInjectFlags(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
 func TestExecRunnerNormalExitKillsBackgroundGrandchild(t *testing.T) {
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "grandchild.pid")

@@ -194,7 +194,7 @@ func TestServeHandsTheRegistrationsCutoffToTheTick(t *testing.T) {
 
 // TestRotationAppliesAnAttachWrittenCutoff drives the on-disk registration ->
 // registry scan -> serve thread: the cutoff attach wrote reaches the tick.
-// @spec-ref: openspec/specs/lotan/admission/spec.md#The conductor reads the cutoff from the registration
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#The conductor reads the cutoff from the registration
 func TestRotationAppliesAnAttachWrittenCutoff(t *testing.T) {
 	f := newServeFixture(t)
 	var seen []scheduler.FleetContext
@@ -876,7 +876,7 @@ func TestServeSurvivesACompactorThatRefusesToBuild(t *testing.T) {
 // is READ under one name and WRITTEN under another, and a single failure never
 // accumulates, so a read keyed on the ownership domain would hand every
 // service a fresh episode and stay invisible.
-// @spec-ref: openspec/specs/lotan/admission/spec.md#Drains mode has a single fleet
+// @spec-ref: openspec/specs/lotan/admission/drains-and-priority/spec.md#Drains mode has a single fleet
 func TestServeKeysTheFleetByItsRegistrationAndStampsNoOwnershipDomain(t *testing.T) {
 	cfg := newTestConfig(t, filepath.Join(t.TempDir(), "repo"))
 	f := newServeFixtureWith(t, cfg)

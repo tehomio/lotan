@@ -203,7 +203,7 @@ func TestHarnessParseUsage(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Multi-harness worker execution
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Multi-harness worker execution
 // @spec-drift-reviewed: lotan-3ou1
 func TestHarnessAgyBuildLaunch(t *testing.T) {
 	if got := adapter(t, "agy").Kind(); got != harness.KindAgy {
@@ -235,7 +235,7 @@ func TestHarnessAgyBuildLaunch(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Multi-harness worker execution
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Multi-harness worker execution
 func TestHarnessAgyLaunchEnvNeedsOnlyAKind(t *testing.T) {
 	if _, err := harness.LaunchEnv("agy", harness.LaunchContext{}); err != nil {
 		t.Errorf("LaunchEnv(agy) without a provider: %v", err)
@@ -246,7 +246,7 @@ func TestHarnessAgyLaunchEnvNeedsOnlyAKind(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Multi-harness worker execution
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Multi-harness worker execution
 func TestHarnessParseAgyACPWorkerArgv(t *testing.T) {
 	spec, err := harness.ParseAgyACPWorkerArgv([]string{
 		"agy", "acp", "--dangerously-skip-permissions", "--model", "gemini-x", "--agent", "a1", "--effort=high",

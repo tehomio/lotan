@@ -94,7 +94,7 @@ func schedulerEvents(t *testing.T, w *world, kind string) []events.Event {
 	return found
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
 func TestMainSyncSpawnsOnePaneAndAutoClosesItOnceMerged(t *testing.T) {
 	w, git, _ := mainSyncWorld(t, nil)
 
@@ -159,7 +159,7 @@ func TestMainSyncAMergeStillInProgressIsNotCompletion(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
 func TestMainSyncATimeoutKeepsThePaneOpenAndBacksOff(t *testing.T) {
 	w, _, _ := mainSyncWorld(t, nil)
 	w.tick()
@@ -286,7 +286,7 @@ func TestMainSyncDisabledByTimeoutOnlyAdvises(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
 func TestMainSyncCircuitBreakerCapsConsecutiveFailuresAcrossAdvancingBase(t *testing.T) {
 	w, git, pair := mainSyncWorld(t, nil)
 	failLatest := func() {
@@ -347,7 +347,7 @@ func TestMainSyncCircuitBreakerCapsConsecutiveFailuresAcrossAdvancingBase(t *tes
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
 func TestMainSyncCircuitBreakerRateLimitsSpawnsWithinWindow(t *testing.T) {
 	w, _, pair := mainSyncWorld(t, nil)
 	failLatest := func() {

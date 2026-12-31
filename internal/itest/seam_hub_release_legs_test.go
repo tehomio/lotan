@@ -125,8 +125,8 @@ func TestITHubFollowerWorkerMovesWithFleetTarget(t *testing.T) {
 		ID:       "IT-HUB-24",
 		Boundary: "hub",
 		SpecRefs: []string{
-			"openspec/specs/lotan/worker/spec.md#Hosts follow the hub-approved version safely",
-			"openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers",
+			"openspec/specs/lotan/worker/execution/spec.md#Hosts follow the hub-approved version safely",
+			"openspec/specs/lotan/worker/execution/spec.md#Asset updates wait for the repository's workers",
 			"openspec/specs/lotan/testing/spec.md#Release control integration journey",
 		},
 	})
@@ -179,7 +179,13 @@ func TestITHubFollowerWorkerMovesWithFleetTarget(t *testing.T) {
 
 	// The loop's own tick interval: a step reads the repository with three git
 	// processes, so a shorter one only burns CPU (the leg takes no less time).
+	// Shorten the hub reconnect backoff so hub restart does not stall on
+	// production exponential backoff, and skip the redundant 342-file
+	// user-asset reconciliation on each binary swap/rollback (this scenario
+	// verifies fleet-target upgrade, asset-PR gating, and rollback holds).
 	e.Setenv(seamEnvFollowInterval, "200ms")
+	e.Setenv(seamEnvHubBackoff, "50ms")
+	e.Setenv(seamEnvSkipAssetReconcile, "1")
 	e.Start("lotan loop (worker, follow = hub)", e.Repo, host, "loop", "--interval", "0.2")
 	workerAt(t, s, seamLotanVersion)
 

@@ -68,7 +68,7 @@ func assertNear(t *testing.T, label string, got, want float64) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
 func TestPreRunEstimateSkillHistoryAndRefusal(t *testing.T) {
 	root := corpusRoot(t)
 	store := t.TempDir()
@@ -139,7 +139,7 @@ func TestPreRunEstimateSkillHistoryAndRefusal(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
 func TestPreRunEstimateAllReusedCostsZeroAndSkipsBeforeSpend(t *testing.T) {
 	root := corpusRoot(t)
 	store := t.TempDir()
@@ -170,7 +170,7 @@ func TestPreRunEstimateAllReusedCostsZeroAndSkipsBeforeSpend(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
 func TestPreRunEstimateColdStartLadder(t *testing.T) {
 	root := corpusRoot(t)
 	store := t.TempDir()
@@ -253,7 +253,7 @@ func TestPreRunEstimateColdStartLadder(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
 func TestPreRunEstimateBeforeSpendOrderAndCapTightening(t *testing.T) {
 	root := corpusRoot(t)
 	store := t.TempDir()
@@ -333,7 +333,7 @@ func TestPreRunEstimateBeforeSpendOrderAndCapTightening(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
 func TestPreRunEstimateJudgeOnlyCountsZeroTrialsAndUsesJudgeModel(t *testing.T) {
 	root := corpusRoot(t)
 	write(t, filepath.Join(root, ".lotan", "skills", "solo", "evals", "evals.json"), `{

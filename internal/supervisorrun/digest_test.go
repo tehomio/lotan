@@ -10,7 +10,7 @@ import (
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Read-only diagnostic subagent alert triage and durable escalation recording
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Read-only diagnostic subagent alert triage and durable escalation recording
 func TestRunnerDigestBatchesNonUrgentMaintenanceAndFlushesDaily(t *testing.T) {
 	f := &supervisorflows.FakeFlow{
 		FlowName: supervisorflows.AlertsFlowName, Every: time.Minute, Ticked: make(chan struct{}, 8),

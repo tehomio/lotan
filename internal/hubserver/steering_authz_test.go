@@ -54,7 +54,7 @@ func TestEscalationAnswerCarriesTheAnswerersActorAndRole(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestEscalationParkRelayExpiryAndOperatorAck(t *testing.T) {
 	h := startOIDCHub(t, "", Options{StaleAfter: 72 * time.Hour})
 	hub, closeHub, err := dialAs(h.base, testToken)
@@ -297,7 +297,7 @@ func TestWorkerAnswerVersionGateForNonAdmins(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human actions are audited by person
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Human actions are audited by person
 func TestWorkerAnswerAuditSurvivesTabClose(t *testing.T) {
 	h := startOIDCHub(t, "", Options{StaleAfter: 72 * time.Hour})
 	hub, closeHub, err := dialAs(h.base, testToken)

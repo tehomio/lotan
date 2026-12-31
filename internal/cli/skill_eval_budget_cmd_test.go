@@ -181,7 +181,7 @@ func assertNearUSD(t *testing.T, label string, got, want float64) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` enforces an epic eval budget
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval run` enforces an epic eval budget
 func TestSkillEvalRunEpicBudgetOverBudget(t *testing.T) {
 	// 15_000 input ($1.50) + 5_000 output ($1.00) = $2.50/trial -> 2 trials = $5.00 estimate.
 	newTracker := func(t *testing.T) *beads.Fake {
@@ -474,7 +474,7 @@ func TestSkillEvalRunEpicBudgetOverBudget(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` enforces an epic eval budget
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval run` enforces an epic eval budget
 func TestSkillEvalRunEpicBudgetWithinAndCapTightening(t *testing.T) {
 	tracker := beads.NewFake()
 	tracker.Records["E"] = beads.Bead("E", "Epic", beads.WithField("issue_type", "epic"))
@@ -531,7 +531,7 @@ func TestSkillEvalRunEpicBudgetWithinAndCapTightening(t *testing.T) {
 	assertNearUSD(t, "E held after B2 stop", st.HeldUSD, 0)
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` enforces an epic eval budget
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval run` enforces an epic eval budget
 func TestSkillEvalRunEpicBudgetNoEpicNoBudgetAndZeroWork(t *testing.T) {
 	tracker := beads.NewFake()
 	tracker.Records["B-alone"] = beads.Bead("B-alone", "Standalone")
@@ -596,7 +596,7 @@ func TestSkillEvalRunEpicBudgetNoEpicNoBudgetAndZeroWork(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` enforces an epic eval budget
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval run` enforces an epic eval budget
 func TestSkillEvalBudgetCommandAndGuards(t *testing.T) {
 	tracker := beads.NewFake()
 	tracker.Records["E"] = beads.Bead("E", "Epic", beads.WithField("issue_type", "epic"))

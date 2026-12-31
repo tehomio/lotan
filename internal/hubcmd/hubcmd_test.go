@@ -87,7 +87,7 @@ func setServerEnv(t *testing.T, e serverEnv, v string) {
 // TestServeReadsLotanServerEnvOnly pins that LOTAN_SERVER_* sets the serve
 // default and that the legacy SHACHAR_SERVER_* spelling is ignored. The refusal
 // names the variable that supplied the value.
-// @spec-ref: openspec/specs/lotan/web/spec.md#`lotan.hub.v1` gRPC service
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#`lotan.hub.v1` gRPC service
 func TestServeReadsLotanServerEnvOnly(t *testing.T) {
 	t.Run("canonical is read", func(t *testing.T) {
 		t.Setenv(string(envStaleAfter), "nope")
@@ -187,7 +187,7 @@ func register(t *testing.T, addr string, opts ...grpc.DialOption) error {
 }
 
 // @spec-drift-reviewed: lotan-tkyh
-// @spec-ref: openspec/specs/lotan/web/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
 func TestHubServeAnswersHTTPAndGRPCOnOnePortWithTheCreatedToken(t *testing.T) {
 	addr := startServe(t, io.Discard)
 	token, err := hubserver.ReadToken(config.DefaultServerTokenFile())
@@ -209,7 +209,7 @@ func TestHubServeAnswersHTTPAndGRPCOnOnePortWithTheCreatedToken(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
 func TestHubServeInsecureNoAuthWarnsAndServesWithoutAToken(t *testing.T) {
 	var stderr lockedBuffer
 	addr := startServe(t, &stderr, "--insecure-no-auth")
@@ -508,7 +508,7 @@ const repoURLPath = "/api/v1/repos/org%2Fapp"
 // a loopback fake GitHub: the PR listing is served from REST alone (no mirror
 // clone, gh never run). The list, closeout and merge flow through the compiled
 // binary, and the supervisor-config [forge] table, are covered by IT-HUB-02.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Pure-Go GitHub REST client and explicit forge activation in `lotan-server`
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Pure-Go GitHub REST client and explicit forge activation in `lotan-server`
 func TestServeForgeFlagsTurnTheForgeOn(t *testing.T) {
 	clearForgeEnv(t)
 	ghRan := poisonedGH(t)
@@ -542,7 +542,7 @@ func TestServeForgeFlagsTurnTheForgeOn(t *testing.T) {
 // TestServeWithoutAServerForgeAnswers503OnTheForgeRoutes pins the explicit
 // opt-in: a --supervisor-config with only [deploy] does not enable the PR
 // routes, and nothing falls back to gh.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Pure-Go GitHub REST client and explicit forge activation in `lotan-server`
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Pure-Go GitHub REST client and explicit forge activation in `lotan-server`
 func TestServeWithoutAServerForgeAnswers503OnTheForgeRoutes(t *testing.T) {
 	clearForgeEnv(t)
 	ghRan := poisonedGH(t)
@@ -576,7 +576,7 @@ func TestServeWithoutAServerForgeAnswers503OnTheForgeRoutes(t *testing.T) {
 
 // TestServeRefusesAnInvalidOrConflictingServerForgeBeforeOpeningTheStore pins
 // exit 2 for a forge configured twice or badly, with the hub store untouched.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Pure-Go GitHub REST client and explicit forge activation in `lotan-server`
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Pure-Go GitHub REST client and explicit forge activation in `lotan-server`
 func TestServeRefusesAnInvalidOrConflictingServerForgeBeforeOpeningTheStore(t *testing.T) {
 	forgeTable := "[forge]\ntoken_env = \"GH_TOKEN\"\n"
 	for name, c := range map[string]struct {
@@ -1133,7 +1133,7 @@ func (s *holdDuringVerifyStore) GetRepo(ctx context.Context, hubRepoID string) (
 	return s.Store.GetRepo(ctx, hubRepoID)
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // The hosted deploy runner reads deploy_hold after the commit check's git
 // wait, not before it: a hold set while the server verifies the commit of a
 // blanket-settled deploy stops the adapter.

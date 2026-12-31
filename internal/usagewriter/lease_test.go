@@ -175,7 +175,7 @@ func TestUsageLeaseAcquiresAPrivateLockFile(t *testing.T) {
 	runtime.KeepAlive(l)
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#One designated writer samples subscriptions and publishes usage snapshot v1
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#One designated writer samples subscriptions and publishes usage snapshot v1
 func TestUsageLeaseContentionLeavesTheHolderUntouched(t *testing.T) {
 	root := privateHome(t)
 	holder := mustAcquire(t, root)
@@ -219,7 +219,7 @@ func TestUsageLeaseCloseIsIdempotentAndReacquiresTheSameInode(t *testing.T) {
 	runtime.KeepAlive(again)
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#One designated writer samples subscriptions and publishes usage snapshot v1
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#One designated writer samples subscriptions and publishes usage snapshot v1
 func TestUsageLeaseRefusesUnsafeLocations(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -502,7 +502,7 @@ func TestUsageLeaseRepeatedFailureLeavesNoDescriptor(t *testing.T) {
 // A follower polling a held lease takes it over, on the same inode, as soon
 // as the holder lets go.
 //
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#One designated writer samples subscriptions and publishes usage snapshot v1
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#One designated writer samples subscriptions and publishes usage snapshot v1
 func TestUsageLeaseFollowerTakesOverAfterRelease(t *testing.T) {
 	root := privateHome(t)
 	holder, err := Acquire(root)

@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.renovate]` schema, defaults, and trust boundary
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Local-only `[supervisor.renovate]` schema, defaults, and trust boundary
 func TestSupervisorRenovateDefaults(t *testing.T) {
 	got := mustLoad(t, "").Supervisor.Renovate
 	want := SupervisorRenovate{
@@ -19,7 +19,7 @@ func TestSupervisorRenovateDefaults(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.renovate]` schema, defaults, and trust boundary
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Local-only `[supervisor.renovate]` schema, defaults, and trust boundary
 func TestSupervisorRenovatePerRepoOverridePreservesGlobalFields(t *testing.T) {
 	repo := newRepo(t)
 	writeUserGlobal(t, "[supervisor.renovate]\nenabled = true\npoll_interval_minutes = 30\nauthors = [\"bot-a\"]\n")
@@ -41,7 +41,7 @@ func TestSupervisorRenovatePerRepoOverridePreservesGlobalFields(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.renovate]` schema, defaults, and trust boundary
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Local-only `[supervisor.renovate]` schema, defaults, and trust boundary
 func TestSupervisorRenovateInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
 	for _, tc := range []struct{ body, key string }{
 		{"poll_interval_minutes = 0", "supervisor.renovate.poll_interval_minutes"},
@@ -63,7 +63,7 @@ func TestSupervisorRenovateInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Standalone user-global Renovate loader
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Standalone user-global Renovate loader
 func TestLoadSupervisorRenovate(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, wantErr string
@@ -100,7 +100,7 @@ func TestLoadSupervisorRenovate(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Standalone user-global Renovate loader
+// @spec-ref: openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Standalone user-global Renovate loader
 func TestLoadSupervisorRenovateRefusesAnUnprivateFile(t *testing.T) {
 	home := writeServerConfig(t, "[supervisor.renovate]\nenabled = true\n")
 	if err := os.Chmod(ServerConfigPath(home), 0o644); err != nil {

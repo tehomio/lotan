@@ -236,7 +236,7 @@ func TestRegistryDisconnectedDegradedSupervisorNeverLive(t *testing.T) {
 // unanswered sev1 (or a legacy empty severity), and only once the hub checked
 // it or the check grace passed; everything else open and not triaging, plus
 // the recently closed, is digest. A new or worsened sev1 goes to the hook.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 // @spec-drift-reviewed: lotan-e0sn4
 func TestRegistryNeedsYouCountsOnlyCheckedSev1(t *testing.T) {
 	clock := &fakeClock{t: time.Date(2026, 12, 24, 5, 0, 0, 0, time.UTC)}
@@ -378,7 +378,7 @@ func TestRegistryPublishesNeedsYouWhenTheCheckGraceRunsOut(t *testing.T) {
 	published("late check after the grace", true)
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestRegistryNeedsYouIncludesOwnerDecisionsRegardlessOfSeverity(t *testing.T) {
 	clock := &fakeClock{t: time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)}
 	r := NewRegistry(time.Minute, 0, clock.now)

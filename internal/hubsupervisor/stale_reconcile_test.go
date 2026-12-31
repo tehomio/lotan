@@ -557,7 +557,7 @@ func TestPruneLevelAlertsClosesOnlyHubEscalations(t *testing.T) {
 // (or one with no severity, from an older supervisor) stays in front of the
 // operator, even while an open child of its epic waits for a person.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 // @spec-drift-reviewed: lotan-2lbf (closeout release-failed sev2/sev1 split leaves stale reconciler sev1/sev2 handling unchanged; new behavior pinned elsewhere)
 func TestStaleReconcilerNeverHidesASev1OnAMention(t *testing.T) {
 	ctx := context.Background()
@@ -613,7 +613,7 @@ func TestStaleReconcilerNeverHidesASev1OnAMention(t *testing.T) {
 // an unknown workflow id, or runs of two workflows sharing the name, close
 // nothing.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestStaleReconcilerClosesAWorkflowCauseOnlyOnALaterSuccessOfIt(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
@@ -660,7 +660,7 @@ func TestStaleReconcilerClosesAWorkflowCauseOnlyOnALaterSuccessOfIt(t *testing.T
 // TestPruneClearedNeverClosesASev1ForQuiet pins that an alert that went quiet
 // closes only the non-sev1 escalations of its cause; a resolve closes all.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestPruneClearedNeverClosesASev1ForQuiet(t *testing.T) {
 	ctx := context.Background()
 	const cause = "alert:grafana|disk"
@@ -687,7 +687,7 @@ func TestPruneClearedNeverClosesASev1ForQuiet(t *testing.T) {
 // a key merged from another flow (QA N1), while a card none of whose keys the
 // run emitted still closes.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestPruneLevelKeepsACardWhileAMergedKeyIsStillEmitted(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)

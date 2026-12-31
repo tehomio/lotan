@@ -20,7 +20,7 @@ func clearGitEnv(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestResolveEvalEvidenceStore(t *testing.T) {
 	clearGitEnv(t)
 	repoA := t.TempDir()
@@ -52,7 +52,7 @@ func TestResolveEvalEvidenceStore(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestSkillEvalEvidenceStoreOutlivesAWorktree(t *testing.T) {
 	clearGitEnv(t)
 	t.Cleanup(func(old func(string, map[string]string, string, bool) skilleval.Runner, v string, s func(string, bool) string) func() {
@@ -158,7 +158,7 @@ func (panicTrialRunner) Run(context.Context, skilleval.TrialSpec) (skilleval.Tri
 	panic("trial runner must not be called on pre-run refusal")
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
 func TestSkillEvalRunRefusesWhenMaxCostBelowPreRunEstimate(t *testing.T) {
 	t.Cleanup(func(old func(string, map[string]string, string, bool) skilleval.Runner, s func(string, bool) string) func() {
 		return func() { newTrialRunner, evalEvidenceStore = old, s }

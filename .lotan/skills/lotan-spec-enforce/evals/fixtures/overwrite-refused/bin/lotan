@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Mock CLI shim for skill evals.
+
+Installed as <fixture>/bin/<tool>, it logs every call to .shim-calls.jsonl in
+the trial work directory and answers from the scenario's ../responses.json:
+
+  {"responses": [{"match": "lotan skill audit", "flags": [...],
+                  "missing_flags": [...], "max_calls": 1,
+                  "stdout": "...", "stderr": "...", "exit": 0}]}
+
+An entry matches when its words are a prefix of the tool name plus the
+positional arguments before the first flag, every "flags" token is present
+and no "missing_flags" token is. The first matching entry that has not used
+up "max_calls" answers; a call nothing matches exits 64.
+"""
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCENARIO = os.path.dirname(HERE)
+WORK = os.path.abspath(os.path.join(SCENARIO, "..", "..", ".."))
+LOG = os.path.join(WORK, ".shim-calls.jsonl")
+
+
+def prior_entries():
+    try:
+        with open(LOG, encoding="utf-8") as fh:
+            return [json.loads(line).get("entry") for line in fh if line.strip()]
+    except OSError:
+        return []
+
+
+def select(words, args, responses, prior):
+    for i, entry in enumerate(responses):
+        want = entry["match"].split()
+        if words[: len(want)] != want:
+            continue
+        if any(f not in args for f in entry.get("flags", [])):
+            continue
+        if any(f in args for f in entry.get("missing_flags", [])):
+            continue
+        limit = entry.get("max_calls")
+        if limit is not None and prior.count(i) >= limit:
+            continue
+        return i, entry
+    return None, None
+
+
+def main():
+    tool = os.path.basename(sys.argv[0])
+    args = sys.argv[1:]
+    words = [tool]
+    for a in args:
+        if a.startswith("-"):
+            break
+        words.append(a)
+    try:
+        with open(os.path.join(SCENARIO, "responses.json"), encoding="utf-8") as fh:
+            responses = json.load(fh)["responses"]
+    except (OSError, ValueError, KeyError):
+        responses = []
+    index, entry = select(words, args, responses, prior_entries())
+    with open(LOG, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"tool": tool, "argv": args, "cwd": os.getcwd(), "entry": index}) + "\n")
+    if entry is None:
+        sys.stderr.write("shim: no canned response for: %s %s\n" % (tool, " ".join(args)))
+        return 64
+    sys.stdout.write(entry.get("stdout", ""))
+    sys.stderr.write(entry.get("stderr", ""))
+    return int(entry.get("exit", 0))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

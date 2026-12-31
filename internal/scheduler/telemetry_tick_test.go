@@ -82,7 +82,7 @@ func tickAssertNoDomain(t *testing.T, sp tracetest.SpanStub) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Tick traces only when a tick acted (R8)
+// @spec-ref: openspec/specs/lotan/observability/tracing/spec.md#Tick traces only when a tick acted (R8)
 func TestTickSpanGateIdleAndSpawn(t *testing.T) {
 	rec := telemetrytest.Install(t)
 	w := newWorld(t)
@@ -218,7 +218,7 @@ func (tickTelFailingZellij) Snapshot() (zellij.Snapshot, error) {
 	return zellij.Snapshot{}, errors.New("zellij dump: could not reach https://user:pw@example.invalid/x")
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Tick traces only when a tick acted (R8)
+// @spec-ref: openspec/specs/lotan/observability/tracing/spec.md#Tick traces only when a tick acted (R8)
 func TestTickSpanIsErrorWhenTheTickFails(t *testing.T) {
 	rec := telemetrytest.Install(t)
 	w := newWorld(t)
@@ -501,7 +501,7 @@ func TestFinishedThisTickIsResetBetweenTicks(t *testing.T) {
 // No real tick touches one run twice (a reaped run is archived before any spawn
 // can reuse its id), so the link dedupe is driven through traceTick directly:
 // two finishes and a spawn action all naming the same run span.
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Tick traces only when a tick acted (R8)
+// @spec-ref: openspec/specs/lotan/observability/tracing/spec.md#Tick traces only when a tick acted (R8)
 func TestTraceTickLinksEachRunSpanOnce(t *testing.T) {
 	rec := telemetrytest.Install(t)
 	w := newWorld(t)

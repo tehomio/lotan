@@ -136,6 +136,14 @@ type options struct {
 // WithFollowInterval sets it.
 var followInterval time.Duration
 
+// hubBackoffMin and hubBackoffMax cap the hub client's reconnect backoff;
+// zero uses hubclient's defaults. Only MainWith's WithHubBackoff sets them.
+var hubBackoffMin, hubBackoffMax time.Duration
+
+// skipAssetReconcile skips user-asset reconciliation during hub-follow binary
+// swaps and rollbacks. Only MainWith's WithSkipAssetReconcile sets it.
+var skipAssetReconcile bool
+
 // Option is a Go-only setting of MainWith for a test build of the CLI
 // (internal/itest/seamlotan). cmd/lotan passes none, and no flag,
 // environment variable or configuration key of the released binary reaches
@@ -146,6 +154,18 @@ type Option func()
 // every d instead of every update.FollowInterval.
 func WithFollowInterval(d time.Duration) Option {
 	return func() { followInterval = d }
+}
+
+// WithHubBackoff sets the hub client's reconnect backoff bounds instead of
+// hubclient's defaults.
+func WithHubBackoff(min, max time.Duration) Option {
+	return func() { hubBackoffMin, hubBackoffMax = min, max }
+}
+
+// WithSkipAssetReconcile skips user-asset reconciliation during hub-follow
+// binary swaps and rollbacks.
+func WithSkipAssetReconcile() Option {
+	return func() { skipAssetReconcile = true }
 }
 
 // MainWith is Main with the test build's options applied first.

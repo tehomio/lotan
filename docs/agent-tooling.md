@@ -52,6 +52,37 @@ overlay personas under `~/.lotan/overlay/repos/<key>/personas/` (for example, an
 infrastructure seat) and override tier bindings in `~/.lotan/overlay/tiers.toml`,
 `.agents/tiers.toml` or `~/.lotan/overlay/repos/<key>/tiers.toml`.
 
+## Lifecycle authoring skills
+
+Four skill families follow the same `*-author` router plus hidden siblings
+shape, each under `.lotan/skills/`: `lotan-skill-*`, `lotan-persona-*`,
+`lotan-context-*` and `lotan-spec-*`. Only the `*-author` router is passively
+advertised; the siblings carry `disable-model-invocation: true` and load
+through the router. Together with `lotan-frontier-research-update`, the payload ships 20 lifecycle
+skills: four routers and 16 hidden skills.
+
+The `lotan-spec-*` family covers OpenSpec behavioral specifications
+(`openspec/specs/**/spec.md`) and spec-to-test traceability:
+
+- `lotan-spec-author` (advertised router): placement gate (canonical spec vs
+  `design.md` vs `docs/` vs `AGENTS.md`), dispatch to one sibling, then close
+  the loop with `lotan spec audit <path>` and the active spec-to-test check.
+- `lotan-spec-create`: write, split or restructure canonical specs from
+  `lotan spec standards` (RFC 2119 obligations, EARS patterns, bold
+  GIVEN/WHEN/THEN scenarios).
+- `lotan-spec-audit`: judge specs against the versioned standards and grade the
+  six rubric criteria with `lotan spec audit --rubric`, or the standalone
+  `scripts/spec_check.py` when `lotan` is absent.
+- `lotan-spec-enforce`: configure and run bidirectional traceability in
+  Lotan-managed repositories (`[spec_tests]`, `lotan spec check`) or standalone
+  ones (`lotan spec export-checker --init-config`, `python3
+  scripts/spec_check.py`), binding tests or justifying waivers under the
+  allowed categories. See
+  [`testing.md`](./testing.md#spec-to-test-traceability-spec_tests-and-lotan-spec-check).
+
+The user core also carries `.lotan/scripts/spec_check.py`, the standalone
+checker that `lotan spec export-checker` writes into a repository.
+
 ## Skill test suite
 
 Every owned skill and workflow (`.lotan/skills/<name>.md`,

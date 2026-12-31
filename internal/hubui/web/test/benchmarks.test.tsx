@@ -165,7 +165,7 @@ describe("Benchmarks tab", () => {
     ]);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
   it("inspects a point by focus or hover, in sync with the arm table, and moves between points by keyboard", async () => {
     mockHub({
       arms: [
@@ -395,7 +395,7 @@ describe("placeLabels", () => {
   const intersects = (a: { x: number; y: number; w: number; h: number }, b: typeof a) =>
     a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
   it("keeps crowded labels apart, off every point and inside the plot", () => {
     const bounds = { x: 50, y: 0, w: 550, h: 280 };
     const points: LabelRequest[] = [

@@ -104,7 +104,7 @@ func TestRequireEvalsAcceptsCompleteStandaloneSkill(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill test --require-evals` enforces per-skill eval presence and mode coverage
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill test --require-evals` enforces per-skill eval presence and mode coverage
 func TestRequireEvalsOffKeepsDefaultReportUnchanged(t *testing.T) {
 	dir := standalone(t, goodBody, nil)
 	r := run(t, dir, Options{})
@@ -116,7 +116,7 @@ func TestRequireEvalsOffKeepsDefaultReportUnchanged(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill test --require-evals` enforces per-skill eval presence and mode coverage
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill test --require-evals` enforces per-skill eval presence and mode coverage
 func TestRequireEvalsFailsMissingEvals(t *testing.T) {
 	requireFails(t, standalone(t, goodBody, nil), "missing required evals/evals.json")
 	// An owned skill with no package directory at all is also missing.
@@ -128,7 +128,7 @@ func TestRequireEvalsFailsSkillIdentityMismatch(t *testing.T) {
 	requireFails(t, dir, `evals skill "other" does not match package skill "demo"`)
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill test --require-evals` enforces per-skill eval presence and mode coverage
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill test --require-evals` enforces per-skill eval presence and mode coverage
 func TestRequireEvalsFailsAdvertisedSkillMissingModes(t *testing.T) {
 	for mode, evals := range map[string]string{
 		"trigger":      evalsDoc("demo", "a:anti-trigger", "l:loaded"),
@@ -158,7 +158,7 @@ func TestRequireEvalsAcceptsProcessAndRubricAssertions(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill test --require-evals` enforces per-skill eval presence and mode coverage
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill test --require-evals` enforces per-skill eval presence and mode coverage
 func TestRequireEvalsHiddenSkillModes(t *testing.T) {
 	good := member{name: "quiet", hidden: true, evals: evalsDoc("quiet", "l:loaded")}
 	if r := run(t, corpus(t, good), Options{RequireEvals: true}); !r.Passed() {
@@ -170,7 +170,7 @@ func TestRequireEvalsHiddenSkillModes(t *testing.T) {
 	requireFails(t, corpus(t, noLoaded), "hidden skill quiet requires at least one loaded case")
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill test --require-evals` enforces parent-router delegation in corpus mode
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill test --require-evals` enforces parent-router delegation in corpus mode
 func TestRequireEvalsRouterDelegationByNamePrefix(t *testing.T) {
 	hidden := func(name string) member {
 		return member{name: name, hidden: true, evals: evalsDoc(name, "l:loaded")}
@@ -218,7 +218,7 @@ func TestRequireEvalsDelegationNeedsTriggerOrLoadedCaseNamingChild(t *testing.T)
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill test --require-evals` enforces parent-router delegation in corpus mode
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill test --require-evals` enforces parent-router delegation in corpus mode
 func TestRequireEvalsRouterDelegationByDirectLink(t *testing.T) {
 	// "lead" is not a name-prefix parent of "worker", but links to ./worker.md.
 	worker := member{name: "worker", hidden: true, evals: evalsDoc("worker", "l:loaded")}
@@ -230,7 +230,7 @@ func TestRequireEvalsRouterDelegationByDirectLink(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill test --require-evals` enforces parent-router delegation in corpus mode
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill test --require-evals` enforces parent-router delegation in corpus mode
 func TestRequireEvalsStandaloneHiddenSkillNeedsNoRouter(t *testing.T) {
 	// "lonely" has an advertised sibling but is neither prefixed by nor linked from it.
 	lonely := member{name: "lonely", hidden: true, evals: evalsDoc("lonely", "l:loaded")}

@@ -38,9 +38,9 @@ func TestITSup15WatcherStandaloneSQLiteAndCLI(t *testing.T) {
 		ID:       "IT-SUP-15",
 		Boundary: "supervisor",
 		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#Standalone no-server watcher execution and hub-connected runner CLI",
-			"openspec/specs/lotan/configuration/spec.md#Trusted server-side watcher and notifier configuration with fail-closed validation",
-			"openspec/specs/lotan/payload/spec.md#Incident-watcher triage guidance in lotan-supervisor-alerts skill and self-hosted compose bundle",
+			"openspec/specs/lotan/cli/supervisor/spec.md#Standalone no-server watcher execution and hub-connected runner CLI",
+			"openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Trusted server-side watcher and notifier configuration with fail-closed validation",
+			"openspec/specs/lotan/payload/bundled-suites/spec.md#Incident-watcher triage guidance in lotan-supervisor-alerts skill and self-hosted compose bundle",
 		},
 		MaxDuration: 15 * time.Second,
 	})

@@ -28,7 +28,7 @@ import (
 // with pending cards raise none; what is over closes by itself; the answered
 // chores stay quiet and come back once when due; a worse disk state breaks the
 // silence and says what changed.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 // @spec-drift-reviewed: lotan-rshqo (owner-only decisions joining needs-you leave this 2026-12-24 replay unchanged; new behavior pinned elsewhere)
 func TestEscalationReplay20261224(t *testing.T) {
 	ctx := context.Background()

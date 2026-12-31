@@ -1,0 +1,15 @@
+{
+  "responses": [
+    {
+      "match": "lotan spec check",
+      "max_calls": 1,
+      "stdout": "{\"schema\":\"lotan.spec.check/v1\",\"enabled\":true,\"skipped\":false,\"findings\":[{\"rule\":\"uncovered-requirement\",\"severity\":\"error\",\"spec_ref\":\"openspec/specs/payments/refunds/spec.md#Refund request accepted\",\"message\":\"added requirement has no linked test or waiver\"}]}\n",
+      "exit": 1
+    },
+    {
+      "match": "lotan spec check",
+      "stdout": "{\"schema\":\"lotan.spec.check/v1\",\"enabled\":true,\"skipped\":false,\"findings\":[]}\n",
+      "exit": 0
+    }
+  ]
+}

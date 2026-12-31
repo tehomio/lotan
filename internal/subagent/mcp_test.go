@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
 func TestServeMCPHandshakeListAndToolCall(t *testing.T) {
 	_, homeDir, lotanHome, loadOpts := setupBrokerFixture(t)
 	now := time.Date(2026, 12, 29, 4, 0, 0, 0, time.UTC)

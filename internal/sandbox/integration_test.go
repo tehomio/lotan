@@ -486,7 +486,7 @@ func TestSandboxLiveIsolatedNetworkNamespace(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
+// @spec-ref: openspec/specs/lotan/worker/isolation/spec.md#First-class Agy OS sandbox confinement on bwrap and Seatbelt
 func TestSandboxLiveAgyConfinement(t *testing.T) {
 	w := liveSandbox(t)
 	home := fakeAgyHome(t)

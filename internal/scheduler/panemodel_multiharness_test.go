@@ -66,7 +66,7 @@ func agentAfterDashDash(t *testing.T, argv []string) (wrapper, agent []string) {
 // agy profile behind `worker --harness agy` with its agy-tiers.toml model; an
 // anthropic route launches the claude profile behind `--harness claude`.
 //
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Multi-harness worker execution
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Multi-harness worker execution
 // @spec-drift-reviewed: lotan-3ou1
 func TestPaneHarnessFollowsTheRoutedProvider(t *testing.T) {
 	for _, tc := range []struct {
@@ -121,7 +121,7 @@ func TestPaneHarnessAgyKeepsTheOrchestratorFloor(t *testing.T) {
 // TestMainSyncOnAgyRunsThroughWorkerOneshot: main-sync on an agy-first fleet
 // wraps the agy agent in `worker --oneshot --harness agy`, with no --run.
 //
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 //
 // A flags-only command (`agy acp`) has no prompt slot, so the merge-only
 // prompt is appended rather than overwriting the acp subcommand.

@@ -10,7 +10,7 @@ import (
 	"github.com/tehomio/lotan/internal/harness"
 )
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Multi-harness worker execution
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Multi-harness worker execution
 // @spec-drift-reviewed: lotan-3ou1
 func TestSelect(t *testing.T) {
 	profiles := map[string]config.WorkerProfile{

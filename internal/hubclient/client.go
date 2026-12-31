@@ -72,8 +72,10 @@ type Options struct {
 	// ([server] lease_renew_interval); zero uses the hub's.
 	LeaseRenewInterval time.Duration
 
-	// backoffMin and backoffMax are test seams; zero means the defaults.
-	backoffMin, backoffMax time.Duration
+	// BackoffMin and BackoffMax are test seams; zero means the defaults. Only
+	// a test build of the CLI sets them (see cli.WithHubBackoff); no flag,
+	// environment variable or configuration key reaches them.
+	BackoffMin, BackoffMax time.Duration
 	// vaultProbeScanInterval and vaultProbeTimeout are test seams; zero means
 	// the defaults (100ms scan ticker, 15s probe timeout).
 	vaultProbeScanInterval, vaultProbeTimeout time.Duration
@@ -101,17 +103,18 @@ func Run(ctx context.Context, o Options) {
 	if c.o.RefreshInterval <= 0 {
 		c.o.RefreshInterval = DefaultRefreshInterval
 	}
-	if c.o.backoffMin <= 0 {
-		c.o.backoffMin = minBackoff
+	if c.o.BackoffMin <= 0 {
+		c.o.BackoffMin = minBackoff
 	}
-	if c.o.backoffMax <= 0 {
-		c.o.backoffMax = maxBackoff
+	if c.o.BackoffMax <= 0 {
+		c.o.BackoffMax = maxBackoff
 	}
+	dialMaxDelay := min(10*time.Second, c.o.BackoffMax)
 	dialOpts := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithPerRPCCredentials(bearerCreds{token: o.Token}),
 		grpc.WithConnectParams(grpc.ConnectParams{
-			Backoff:           backoff.Config{BaseDelay: c.o.backoffMin, Multiplier: 1.6, Jitter: 0.2, MaxDelay: 10 * time.Second},
+			Backoff:           backoff.Config{BaseDelay: c.o.BackoffMin, Multiplier: 1.6, Jitter: 0.2, MaxDelay: dialMaxDelay},
 			MinConnectTimeout: 5 * time.Second,
 		}),
 	}
@@ -172,7 +175,7 @@ func (c *client) markDeployAuthDisconnected() {
 
 func (c *client) loop(ctx context.Context) {
 	c.markDeployAuthDisconnected()
-	wait := c.o.backoffMin
+	wait := c.o.BackoffMin
 	reachable := true
 	for ctx.Err() == nil {
 		rctx, cancel := context.WithTimeout(ctx, registerTimeout)
@@ -198,16 +201,16 @@ func (c *client) loop(ctx context.Context) {
 				}
 			}
 			sleep(ctx, jitter(wait))
-			wait = min(2*wait, c.o.backoffMax)
+			wait = min(2*wait, c.o.BackoffMax)
 			continue
 		}
-		wait, reachable = c.o.backoffMin, true
+		wait, reachable = c.o.BackoffMin, true
 		c.checkHubVersion(reg)
 		c.fleetTarget(reg.GetFleetTarget())
 		if err := c.session(ctx, reg); err != nil && ctx.Err() == nil && status.Code(err) == codes.Unavailable {
 			c.warn(fmt.Sprintf("hub at %s dropped the connection; reconnecting", c.o.Address))
 		}
-		sleep(ctx, jitter(c.o.backoffMin))
+		sleep(ctx, jitter(c.o.BackoffMin))
 	}
 }
 

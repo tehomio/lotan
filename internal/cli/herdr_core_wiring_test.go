@@ -238,7 +238,7 @@ func (e testTick) directSchedulerOrFail(t *testing.T, env map[string]string) *sc
 	return built
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#The --multiplexer flag (R2)
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#The --multiplexer flag (R2)
 func TestHerdrCoreSessionIsAcceptedAndNeverReachesHC(t *testing.T) {
 	const zellijSession = "zellij-sess"
 	for _, tc := range []struct {

@@ -119,7 +119,7 @@ func TestOneSubjectIsOneEscalationAcrossHeadSHAs(t *testing.T) {
 // the unblock flow's level prune: only closeout's run can say its key is
 // gone, and its repeat key never wakes again.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 // @spec-drift-reviewed: lotan-rshqo (owner-only decisions joining needs-you leave this merged-key prune unchanged; new behavior pinned elsewhere)
 func TestAMergedKeyOfAnotherFlowKeepsTheCard(t *testing.T) {
 	now := newFakeClock().Now()
@@ -455,7 +455,7 @@ func TestAnsweredAlertReopensWhenTheSameAlertTurnsCritical(t *testing.T) {
 // update) is worse and shows the card again at once, saying what changed; the
 // same state stays parked.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestParkedEscalationReopensWhenItGetsWorse(t *testing.T) {
 	ctx := context.Background()
 	clock := newFakeClock()
@@ -539,7 +539,7 @@ func TestParkedEscalationReopensWhenItGetsWorse(t *testing.T) {
 // warning closes, and the answer to the sev1 is kept. A resolve of the
 // sev1's alert closes it and forgets the answer.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestQuietAlertNeverClosesASev1(t *testing.T) {
 	ctx := context.Background()
 	clock := newFakeClock()
@@ -622,7 +622,7 @@ func TestQuietAlertNeverClosesASev1(t *testing.T) {
 // fact, reopens from the answer memory still blocking: a later write that
 // re-derives its severity keeps it sev1.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestWorseAlertNeverLowersASev1(t *testing.T) {
 	for _, settle := range []string{"parked", "answered", "answered and dismissed"} {
 		t.Run(settle, func(t *testing.T) {
@@ -722,7 +722,7 @@ func TestWorseAlertNeverLowersASev1(t *testing.T) {
 // runner: a failing-disk alert labelled only "warning" is an actionable
 // new-alert wake, and still opens a sev1 card at once.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestWarningDiskAlertOpensASev1Card(t *testing.T) {
 	ctx := context.Background()
 	g := newTriageRig(t)
@@ -813,7 +813,7 @@ func TestUnattributedReanswerPreservesOperatorAttributionAndAdminOverrides(t *te
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestReleaseFailedInProgressTriagesSev2AndPromotesToSev1OnFailure(t *testing.T) {
 	ctx := context.Background()
 	g := newTriageRig(t)

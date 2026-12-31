@@ -14,7 +14,7 @@ func treeFiles(t *testing.T, upstream, ref string) []string {
 	return strings.Fields(git(t, upstream, "ls-tree", "-r", "--name-only", ref))
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Rollout and rollback move a version and its settings together
 // @spec-drift-reviewed: lotan-cxpa7.19
 func TestRevertCommitRevertsAPlainCommitOntoANewBranch(t *testing.T) {
 	upstream, work, repo := archiveUpstream(t)

@@ -70,10 +70,10 @@ func TestUpgradeLive(t *testing.T) {
 		Boundary: "live",
 		SpecRefs: []string{
 			"openspec/specs/lotan/testing/spec.md#Tier-2 live integration tests exercise real external dependencies",
-			"openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation",
-			"openspec/specs/lotan/cli/spec.md#`update` and the release watch reconcile the user core and every registered consumer render",
-			"openspec/specs/lotan/cli/spec.md#Host pre-upgrade XDG rollback snapshot and autonomous self-rollback CLI",
-			"openspec/specs/lotan/payload/spec.md#User-scope core, formula and rendered roots",
+			"openspec/specs/lotan/cli/core/spec.md#Lotan resolves one install scope per invocation",
+			"openspec/specs/lotan/cli/release/spec.md#`update` and the release watch reconcile the user core and every registered consumer render",
+			"openspec/specs/lotan/cli/release/spec.md#Host pre-upgrade XDG rollback snapshot and autonomous self-rollback CLI",
+			"openspec/specs/lotan/payload/install-and-rendering/spec.md#User-scope core, formula and rendered roots",
 		},
 		MaxDuration: 5 * time.Minute,
 	})

@@ -1,6 +1,8 @@
 package spectrace_test
 
 import (
+	"bufio"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 const (
 	authSpec    = "openspec/specs/app/auth/spec.md"
 	billingSpec = "openspec/specs/app/billing/spec.md"
+	nestedSpec  = "openspec/specs/app/a/b/c/spec.md"
 	pyTest      = "tests/test_auth.py"
 	tsTest      = "web/auth.test.ts"
 	rsTest      = "src/auth_test.rs"
@@ -66,6 +69,14 @@ const billingSrc = `# billing Specification
 Totals add up.
 `
 
+const nestedSrc = `# c Specification
+
+## Requirements
+
+### Requirement: Deep nested
+Nested four levels.
+`
+
 const goSrc = `package itest_test
 
 import (
@@ -91,13 +102,14 @@ func baseRepo() map[string]string {
 	return map[string]string{
 		authSpec:    authSrc,
 		billingSpec: billingSrc,
+		nestedSpec:  nestedSrc,
 		pyTest:      "import pytest\n\n# @spec-ref: openspec/specs/app/auth/spec.md#Token rotation\ndef test_rotation():\n    assert \"# @spec-ref: openspec/specs/app/auth/spec.md#Ghost\"\n",
 		tsTest: "// @spec-waiver: openspec/specs/app/auth/spec.md#External IdP | verified in IdP repo\n" +
 			"/*\n * @spec-ref: openspec/specs/app/auth/spec.md#Password reset\n */\ntest('reset', () => {});\n",
 		rsTest:   "#[test]\n/// @spec-ref: openspec/specs/app/auth/spec.md#Session   expiry\nfn expires() {}\n",
 		sqlTest:  "-- @spec-ref: openspec/specs/app/billing/spec.md#Invoice totals\nSELECT 1;\n",
 		goTest:   goSrc,
-		htmlTest: "<!-- @spec-ref: openspec/specs/app/auth/spec.md#Login banner -->\n<p>banner</p>\n",
+		htmlTest: "<!-- @spec-ref: openspec/specs/app/auth/spec.md#Login banner -->\n<!-- @spec-ref: openspec/specs/app/a/b/c/spec.md#Deep nested -->\n<p>banner</p>\n",
 	}
 }
 
@@ -182,11 +194,12 @@ func TestCheckResolvesBindingsInEveryLanguage(t *testing.T) {
 	writeRepo(t, dir, baseRepo())
 	r := check(t, dir, spectrace.Options{CoverageMode: spectrace.CoverageAll, RequireEverySpec: true})
 	wantFindings(t, r, nil)
-	// Seven requirements (the fenced heading is not one): six linked from
-	// Python, TypeScript block comment, Rust, SQL, Go Register and HTML, one
-	// waived from TypeScript; the string-literal annotations bind nothing.
-	if r.RequirementsTotal != 7 || r.RequirementsCovered != 6 || r.RequirementsWaived != 1 ||
-		r.SpecsTotal != 2 || r.SpecsCovered != 2 || r.SpecsWaived != 0 {
+	// Eight requirements across two 2-level specs and one 4-level nested spec
+	// (the fenced heading is not one): seven linked from Python, TypeScript
+	// block comment, Rust, SQL, Go Register and HTML, one waived from
+	// TypeScript; the string-literal annotations bind nothing.
+	if r.RequirementsTotal != 8 || r.RequirementsCovered != 7 || r.RequirementsWaived != 1 ||
+		r.SpecsTotal != 3 || r.SpecsCovered != 3 || r.SpecsWaived != 0 {
 		t.Fatalf("counters = %+v", r)
 	}
 }
@@ -253,7 +266,7 @@ func TestCheckCountsAFullyWaivedSpecFile(t *testing.T) {
 	}))
 	r := check(t, dir, spectrace.Options{CoverageMode: spectrace.CoverageAll, RequireEverySpec: true, WaiverFile: waivers})
 	wantFindings(t, r, nil)
-	if r.SpecsTotal != 3 || r.SpecsCovered != 2 || r.SpecsWaived != 1 || r.RequirementsWaived != 2 {
+	if r.SpecsTotal != 4 || r.SpecsCovered != 3 || r.SpecsWaived != 1 || r.RequirementsWaived != 2 {
 		t.Fatalf("counters = %+v", r)
 	}
 }
@@ -326,6 +339,9 @@ func TestCheckAgainstADiffBase(t *testing.T) {
 			[]string{"uncovered-requirement " + authSpec + "#Refresh tokens"}},
 		{"archived delta is ignored", nil,
 			map[string]string{"openspec/changes/archive/2026-01-01-old/specs/app/auth/spec.md": "## ADDED Requirements\n\n### Requirement: Old thing\nx\n"}, nil},
+		{"nested 4-level spec drift and uncovered addition", nil,
+			map[string]string{nestedSpec: strings.Replace(nestedSrc, "Nested four levels.", "Nested revised.", 1) + "\n### Requirement: Deep nested extra\nExtra.\n"},
+			[]string{"spec-drift " + nestedSpec + "#Deep nested", "uncovered-requirement " + nestedSpec + "#Deep nested extra"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, git := gitRepo(t, with(baseRepo(), tc.base))
@@ -367,8 +383,8 @@ func TestCheckCoverageIgnoresUnarchivedPlanningDeltas(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := check(t, dir, o)
 			wantFindings(t, r, nil)
-			if r.RequirementsTotal != 8 || r.RequirementsCovered != 6 || r.RequirementsWaived != 2 ||
-				r.SpecsTotal != 3 || r.SpecsCovered != 2 || r.SpecsWaived != 1 {
+			if r.RequirementsTotal != 9 || r.RequirementsCovered != 7 || r.RequirementsWaived != 2 ||
+				r.SpecsTotal != 4 || r.SpecsCovered != 3 || r.SpecsWaived != 1 {
 				t.Fatalf("counters = %+v", r)
 			}
 		})
@@ -424,4 +440,129 @@ func TestCheckReportIsDeterministic(t *testing.T) {
 			t.Fatalf("findings:\n%s\nwant, in order:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
+}
+
+// @spec-drift-reviewed: spec-standard-suite
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability
+func TestCheckReportsDuplicateRequirements(t *testing.T) {
+	const dupSpec = "openspec/specs/app/dup/spec.md"
+	const dupTest = "tests/test_dup.py"
+
+	t.Run("exact duplicate heading", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRepo(t, dir, map[string]string{
+			dupSpec: "# dup\n\n## Requirements\n\n### Requirement: Token rotation\nFirst.\n\n### Requirement: Token rotation\nSecond.\n",
+			dupTest: "# @spec-ref: " + dupSpec + "#Token rotation\n",
+		})
+		r := check(t, dir, spectrace.Options{CoverageMode: spectrace.CoverageAll})
+		if r.ExitCode != spectrace.ExitFindings || len(r.Findings) != 1 {
+			t.Fatalf("exit=%d findings=%+v, want 1 duplicate-requirement finding", r.ExitCode, r.Findings)
+		}
+		f := r.Findings[0]
+		if f.Severity != spectrace.SeverityError || f.Rule != spectrace.RuleDuplicateRequirement ||
+			f.File != dupSpec || f.Line != 8 || f.SpecRef != dupSpec+"#Token rotation" {
+			t.Fatalf("finding = %+v, want error duplicate-requirement at %s:8 for %s#Token rotation", f, dupSpec, dupSpec)
+		}
+	})
+
+	t.Run("whitespace-normalized duplicate heading", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRepo(t, dir, map[string]string{
+			dupSpec: "# dup\n\n## Requirements\n\n### Requirement: Token rotation\nFirst.\n\n### Requirement:   Token\t  rotation  \nSecond.\n",
+			dupTest: "# @spec-ref: " + dupSpec + "#Token rotation\n",
+		})
+		r := check(t, dir, spectrace.Options{CoverageMode: spectrace.CoverageAll})
+		if r.ExitCode != spectrace.ExitFindings || len(r.Findings) != 1 {
+			t.Fatalf("exit=%d findings=%+v, want 1 duplicate-requirement finding", r.ExitCode, r.Findings)
+		}
+		f := r.Findings[0]
+		if f.Severity != spectrace.SeverityError || f.Rule != spectrace.RuleDuplicateRequirement ||
+			f.File != dupSpec || f.Line != 8 || f.SpecRef != dupSpec+"#Token rotation" {
+			t.Fatalf("finding = %+v, want error duplicate-requirement at %s:8 for %s#Token rotation", f, dupSpec, dupSpec)
+		}
+	})
+
+	t.Run("duplicate heading inside fenced code block is ignored", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRepo(t, dir, map[string]string{
+			dupSpec: "# dup\n\n## Requirements\n\n### Requirement: Token rotation\nFirst.\n\n```md\n### Requirement: Token rotation\n```\n\n~~~md\n### Requirement: Token   rotation\n~~~\n",
+			dupTest: "# @spec-ref: " + dupSpec + "#Token rotation\n",
+		})
+		r := check(t, dir, spectrace.Options{CoverageMode: spectrace.CoverageAll})
+		wantFindings(t, r, nil)
+	})
+}
+
+func TestCheckSurfacesScannerErrors(t *testing.T) {
+	const specPath = "openspec/specs/app/big/spec.md"
+	const testPath = "tests/test_big.py"
+	const validSpec = "# big\n\n## Requirements\n\n### Requirement: Small\nSmall.\n"
+	const over4MiB = 4*1024*1024 + 16
+	const over16MiB = 16*1024*1024 + 16
+
+	t.Run("test file line exceeding 4 MiB scanner cap", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRepo(t, dir, map[string]string{
+			specPath: validSpec,
+			testPath: "# " + strings.Repeat("x", over4MiB) + "\n",
+		})
+		r, err := spectrace.Check(spectrace.Options{
+			FS:           os.DirFS(dir),
+			TestGlobs:    []string{"tests/**/test_*.py"},
+			CoverageMode: spectrace.CoverageAll,
+		})
+		if !errors.Is(err, bufio.ErrTooLong) || r.ExitCode != spectrace.ExitError {
+			t.Fatalf("got (exit=%d, err=%v), want (exit=%d, ErrTooLong)", r.ExitCode, err, spectrace.ExitError)
+		}
+	})
+
+	t.Run("spec file line exceeding 4 MiB scanner cap", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRepo(t, dir, map[string]string{
+			specPath: validSpec + strings.Repeat("a", over4MiB) + "\n",
+			testPath: "# @spec-ref: " + specPath + "#Small\n",
+		})
+		r, err := spectrace.Check(spectrace.Options{
+			FS:           os.DirFS(dir),
+			TestGlobs:    []string{"tests/**/test_*.py"},
+			CoverageMode: spectrace.CoverageAll,
+		})
+		if !errors.Is(err, bufio.ErrTooLong) || r.ExitCode != spectrace.ExitError {
+			t.Fatalf("got (exit=%d, err=%v), want (exit=%d, ErrTooLong)", r.ExitCode, err, spectrace.ExitError)
+		}
+	})
+
+	t.Run("git diff line exceeding 16 MiB scanner cap", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRepo(t, dir, map[string]string{
+			specPath: validSpec,
+			testPath: "# @spec-ref: " + specPath + "#Small\n",
+		})
+		hugeDiff := []byte("diff --git a/" + specPath + " b/" + specPath + "\n" +
+			"--- a/" + specPath + "\n" +
+			"+++ b/" + specPath + "\n" +
+			"@@ -1,1 +1,1 @@\n+" + strings.Repeat("z", over16MiB) + "\n")
+		fakeGit := func(args ...string) ([]byte, error) {
+			if len(args) > 0 && args[0] == "merge-base" {
+				return []byte("deadbeef\n"), nil
+			}
+			if len(args) > 1 && args[0] == "diff" && args[1] == "--name-only" {
+				return []byte(specPath + "\n"), nil
+			}
+			if len(args) > 1 && args[0] == "diff" && args[1] == "-U0" {
+				return hugeDiff, nil
+			}
+			return nil, nil
+		}
+		r, err := spectrace.Check(spectrace.Options{
+			FS:           os.DirFS(dir),
+			Git:          fakeGit,
+			TestGlobs:    []string{"tests/**/test_*.py"},
+			DiffBase:     "origin/main",
+			CoverageMode: spectrace.CoverageDiff,
+		})
+		if !errors.Is(err, bufio.ErrTooLong) || r.ExitCode != spectrace.ExitError {
+			t.Fatalf("got (exit=%d, err=%v), want (exit=%d, ErrTooLong)", r.ExitCode, err, spectrace.ExitError)
+		}
+	})
 }

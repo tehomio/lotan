@@ -170,7 +170,7 @@ func (sg *singleGateRig) addReleasePR(n int, title, headSHA, baseSHA string) {
 	}, "CHANGELOG.md")
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One approval covers the declared contents of a release plan
 func TestSingleGateHappyPathBothBindBranches(t *testing.T) {
 	const ctrlDoc = `{"items":[{"pr":10,"coupling":"none"}],"soakMinutes":15}`
 
@@ -311,7 +311,7 @@ func TestSingleGateHappyPathBothBindBranches(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One approval covers the declared contents of a release plan
 func TestSingleGateHeadChangeAfterBindRevokesGrantBeforePromotion(t *testing.T) {
 	ctx := context.Background()
 	const ctrlDoc = `{"items":[{"epic":"lotan-ep1","coupling":"none"}],"soakMinutes":15}`
@@ -385,7 +385,7 @@ func TestSingleGateHeadChangeAfterBindRevokesGrantBeforePromotion(t *testing.T) 
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One approval covers the declared contents of a release plan
 func TestSingleGateMajorReleasePRStillRequiresHumanCard(t *testing.T) {
 	ctx := context.Background()
 	const ctrlDoc = `{"items":[{"pr":10,"coupling":"none"}],"soakMinutes":15}`
@@ -442,7 +442,7 @@ func TestSingleGateMajorReleasePRStillRequiresHumanCard(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One approval covers the declared contents of a release plan
 func TestSingleGateFailClosedOnSHADrift(t *testing.T) {
 	const ctrlDoc = `{"items":[{"pr":10,"coupling":"none"}],"soakMinutes":15}`
 
@@ -715,7 +715,7 @@ func TestSingleGateFailClosedOnSHADrift(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One approval covers the declared contents of a release plan
 func TestSingleGateFailClosedOnRCFailureAndSoakBreach(t *testing.T) {
 	const ctrlDoc = `{"items":[{"pr":10,"coupling":"none"}],"soakMinutes":15}`
 
@@ -965,7 +965,7 @@ func TestSingleGateFailClosedOnRCFailureAndSoakBreach(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One approval covers the declared contents of a release plan
 func TestSingleGateCASAndReadOnlyPlanAuthorizationAndPerStepDefault(t *testing.T) {
 	const ctrlDoc = `{"items":[{"pr":10,"coupling":"none"}],"soakMinutes":15}`
 
@@ -1142,7 +1142,7 @@ func TestSingleGateCASAndReadOnlyPlanAuthorizationAndPerStepDefault(t *testing.T
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One approval covers the declared contents of a release plan
 func TestSingleGateNeverBindsOnASecondRunOfAPlan(t *testing.T) {
 	t.Run("admin cancel with intact grant forces per_step on second run", func(t *testing.T) {
 		// A new single_gate grant may bind only on the first controlled run of a plan:
@@ -1300,7 +1300,7 @@ func TestSingleGateNeverBindsOnASecondRunOfAPlan(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One approval covers the declared contents of a release plan
 func TestSingleGateUnpinnedPlanRejectsUnseenAndGuardedContents(t *testing.T) {
 	ctx := context.Background()
 	const ctrlDoc = `{"items":[{"pr":10,"coupling":"none"}],"operatorSteps":[{"target":"tf/vault-prod","after":"merge"}],"soakMinutes":15}`
@@ -1386,7 +1386,7 @@ func TestSingleGateUnpinnedPlanRejectsUnseenAndGuardedContents(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The release control document is attached to a plan through the hub
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#The release control document is attached to a plan through the hub
 func TestPerStepUnpinnedPersonApprovedPatchPlanStillBindsWithoutCards(t *testing.T) {
 	ctx := context.Background()
 	const ctrlDoc = `{"items":[{"pr":10,"coupling":"none"}],"earlyHostGroup":"early","databaseRollback":"proven"}`
@@ -1440,7 +1440,7 @@ func TestPerStepUnpinnedPersonApprovedPatchPlanStillBindsWithoutCards(t *testing
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One approval covers the declared contents of a release plan
 func TestSingleGateRejectedReleasePRMergeCardRevokesGrant(t *testing.T) {
 	ctx := context.Background()
 	const ctrlDoc = `{"items":[{"pr":10,"coupling":"none"}],"soakMinutes":15}`

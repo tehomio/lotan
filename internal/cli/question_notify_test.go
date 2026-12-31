@@ -24,7 +24,7 @@ func notifyConfig(t *testing.T, repo, webhookURL string) options {
 	return opts
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Non-fatal async notification hooks
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#Non-fatal async notification hooks
 func TestQuestionAskDispatchesNotification(t *testing.T) {
 	isolateEnvironment(t)
 	t.Setenv("LOTAN_RUN", "bead-9")
@@ -52,7 +52,7 @@ func TestQuestionAskDispatchesNotification(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Non-fatal async notification hooks
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#Non-fatal async notification hooks
 func TestQuestionAskSurvivesNotificationFailure(t *testing.T) {
 	isolateEnvironment(t)
 	t.Setenv("LOTAN_RUN", "bead-9")

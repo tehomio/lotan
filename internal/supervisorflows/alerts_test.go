@@ -1421,7 +1421,7 @@ func TestAlertsQuietWebhookAlertClearsNonCriticalOnly(t *testing.T) {
 // words come with it, on AlertsFlow and on the defects path (AlertSev1Wake),
 // while a slow scrub or a capacity warning is not.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 // @spec-drift-reviewed: lotan-rshqo (owner-only decisions joining needs-you leave this storage/backup sev1 classification unchanged; new behavior pinned elsewhere)
 func TestStorageAndBackupFaultsAreSev1WhateverTheirSeverityWord(t *testing.T) {
 	flow := &AlertsFlow{StateStore: &FakeAlertsStateStore{}}

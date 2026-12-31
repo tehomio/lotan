@@ -137,7 +137,7 @@ func coAssertHeld(t *testing.T, out epicCloseOutcome, w *world, epic string) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Epic close holds until its integration branch merges to `main`
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Epic close holds until its integration branch merges to `main`
 func TestIntegrationPRIsJournaledOnlyWhenItChanges(t *testing.T) {
 	w := coWorld(t, "", "2\n", []string{"tevel-e"})
 	for range 3 {
@@ -162,7 +162,7 @@ func TestIntegrationPRIsJournaledOnlyWhenItChanges(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Epic close holds until its integration branch merges to `main`
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Epic close holds until its integration branch merges to `main`
 func TestMergedIntegrationBranchStillOnTheRemote(t *testing.T) {
 	for name, tc := range map[string]struct {
 		headSHA   string
@@ -213,7 +213,7 @@ func TestClosedUnmergedIntegrationPRFailsWithoutADuplicate(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#Epic integration PR title derives its Conventional Commit type
+// @spec-ref: openspec/specs/lotan/admission/closeout-and-acceptance/spec.md#Epic integration PR title derives its Conventional Commit type
 func TestEpicPRTitleDerivesItsConventionalCommitType(t *testing.T) {
 	const sep, end = "\x1f", "\x1e"
 	for name, tc := range map[string]struct{ title, log, want string }{
@@ -481,7 +481,7 @@ func TestCommandReleaseModeFollowsTheProbeExit(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker environment scrubbing
+// @spec-ref: openspec/specs/lotan/worker/isolation/spec.md#Worker environment scrubbing
 func TestCommandReleaseProbeRunsWithAScrubbedEnvironment(t *testing.T) {
 	w := coWorld(t, "", "0\n", []string{"tevel-e"})
 	w.S.AmbientEnv = func() []string {

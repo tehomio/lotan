@@ -24,7 +24,7 @@ func clearProxyEnv(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Universal HTTP proxy and custom CA adherence
+// @spec-ref: openspec/specs/lotan/observability/telemetry-config/spec.md#Universal HTTP proxy and custom CA adherence
 func TestProxyIsTakenFromTheEnvironmentAndNoProxyBypassesIt(t *testing.T) {
 	clearProxyEnv(t)
 	hits := make(chan string, 4)
@@ -69,7 +69,7 @@ func TestProxyIsTakenFromTheEnvironmentAndNoProxyBypassesIt(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Universal HTTP proxy and custom CA adherence
+// @spec-ref: openspec/specs/lotan/observability/telemetry-config/spec.md#Universal HTTP proxy and custom CA adherence
 func TestCustomCABundleIsMergedWithoutDisablingVerification(t *testing.T) {
 	clearProxyEnv(t)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

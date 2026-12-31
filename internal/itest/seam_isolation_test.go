@@ -235,8 +235,8 @@ func TestITIsoFleetsNeverCrossAdopt(t *testing.T) {
 		ID:       "IT-ISO-01",
 		Boundary: "isolation",
 		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#Repository registry (`~/.lotan/repos.json`) and target resolution",
-			"openspec/specs/lotan/worker/spec.md#Worker pane title and adoption (R6)",
+			"openspec/specs/lotan/cli/core/spec.md#Repository registry (`~/.lotan/repos.json`) and target resolution",
+			"openspec/specs/lotan/worker/multiplexer/spec.md#Worker pane title and adoption (R6)",
 		},
 		Invariant:      "isolation:multi-repo-fleet",
 		RegressionBead: "lotan-may",
@@ -342,8 +342,8 @@ func TestITIsoHerdrSpace(t *testing.T) {
 		ID:       "IT-ISO-02",
 		Boundary: "isolation",
 		SpecRefs: []string{
-			"openspec/specs/lotan/worker/spec.md#Home anchor and domain hint (R5)",
-			"openspec/specs/lotan/cli/spec.md#Managed interactive supervisor lifecycle (`lotan supervisor start|stop|status|attach`)",
+			"openspec/specs/lotan/worker/multiplexer/spec.md#Home anchor and domain hint (R5)",
+			"openspec/specs/lotan/cli/supervisor/spec.md#Managed interactive supervisor lifecycle (`lotan supervisor start|stop|status|attach`)",
 		},
 		RegressionBead: "lotan-mmas",
 	})
@@ -553,8 +553,8 @@ func TestITIsoDrainDaemonAndUpDownLifecycle(t *testing.T) {
 		ID:       "IT-ISO-03",
 		Boundary: "isolation",
 		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#Detached drain daemon control (`lotan drain start|stop|restart|logs`)",
-			"openspec/specs/lotan/cli/spec.md#Combined startup and shutdown (`lotan up` / `lotan down`)",
+			"openspec/specs/lotan/cli/drains/spec.md#Detached drain daemon control (`lotan drain start|stop|restart|logs`)",
+			"openspec/specs/lotan/cli/drains/spec.md#Combined startup and shutdown (`lotan up` / `lotan down`)",
 		},
 		RegressionBead: "lotan-hk8y",
 	})
@@ -725,10 +725,10 @@ func TestITIso04ConfigAndScope(t *testing.T) {
 		ID:       "IT-ISO-04",
 		Boundary: "isolation",
 		SpecRefs: []string{
-			"openspec/specs/lotan/configuration/spec.md#Deprecated `[supervisor.runtime]` Vault and `/tmp` keys warn and fall back",
-			"openspec/specs/lotan/configuration/spec.md#`[supervisor.vault]` and `[supervisor.host_hygiene]` are the single sources of truth",
-			"openspec/specs/lotan/configuration/spec.md#Per-repository `[supervisor.runtime]` layering",
-			"openspec/specs/lotan/cli/spec.md#Auto-scoped multi-repo `lotan supervisor run` and `self-release` conductor rollout",
+			"openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Deprecated `[supervisor.runtime]` Vault and `/tmp` keys warn and fall back",
+			"openspec/specs/lotan/configuration/supervisor-and-server/spec.md#`[supervisor.vault]` and `[supervisor.host_hygiene]` are the single sources of truth",
+			"openspec/specs/lotan/configuration/supervisor-and-server/spec.md#Per-repository `[supervisor.runtime]` layering",
+			"openspec/specs/lotan/cli/release/spec.md#Auto-scoped multi-repo `lotan supervisor run` and `self-release` conductor rollout",
 		},
 		RegressionBead: "lotan-9fmf",
 	})
@@ -1021,21 +1021,23 @@ type isoPayloadReport struct {
 // reaches the rendered adapter alone, never the bundled core workflow.
 func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=lotan-3yyzy.19
+	// itaudit:drift-reviewed=spec-standard-suite
+	// @spec-drift-reviewed: spec-standard-suite
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-ISO-06",
 		Boundary: "isolation",
 		SpecRefs: []string{
-			"openspec/specs/lotan/payload/spec.md#Payload bundles `lotan-epic-acceptance` workflow, formula, and per-bead scope-integrity rules",
-			"openspec/specs/lotan/payload/spec.md#Skill `evals/` and `tests/` directories are excluded from the bundled payload and install verification",
-			"openspec/specs/lotan/payload/spec.md#Workflow adapter rendering forwards source frontmatter",
-			"openspec/specs/lotan/payload/spec.md#Canonical `.lotan/` asset root and `lotan-*` skills, workflows, and formulas",
-			"openspec/specs/lotan/cli/spec.md#`update` and the release watch reconcile the user core and every registered consumer render",
-			"openspec/specs/lotan/cli/spec.md#`lotan config --paths` reports the resolved asset roots",
-			"openspec/specs/lotan/payload/spec.md#User-scope core, formula and rendered roots",
-			"openspec/specs/lotan/payload/spec.md#Installed core references are absolute outside the source repository",
-			"openspec/specs/lotan/payload/spec.md#User-level overlays with opt-in `append` and `override` modes",
-			"openspec/specs/lotan/payload/spec.md#The payload and user renders carry the `context-*` suite and `frontier-research-update`",
+			"openspec/specs/lotan/payload/bundled-suites/spec.md#Payload bundles `lotan-epic-acceptance` workflow, formula, and per-bead scope-integrity rules",
+			"openspec/specs/lotan/payload/install-and-rendering/spec.md#Skill `evals/` and `tests/` directories are excluded from the bundled payload and install verification",
+			"openspec/specs/lotan/payload/install-and-rendering/spec.md#Workflow adapter rendering forwards source frontmatter",
+			"openspec/specs/lotan/payload/install-and-rendering/spec.md#Canonical `.lotan/` asset root and `lotan-*` skills, workflows, and formulas",
+			"openspec/specs/lotan/cli/release/spec.md#`update` and the release watch reconcile the user core and every registered consumer render",
+			"openspec/specs/lotan/cli/core/spec.md#`lotan config --paths` reports the resolved asset roots",
+			"openspec/specs/lotan/payload/install-and-rendering/spec.md#User-scope core, formula and rendered roots",
+			"openspec/specs/lotan/payload/install-and-rendering/spec.md#Installed core references are absolute outside the source repository",
+			"openspec/specs/lotan/payload/install-and-rendering/spec.md#User-level overlays with opt-in `append` and `override` modes",
+			"openspec/specs/lotan/payload/bundled-suites/spec.md#The payload and user renders carry the `context-*` suite and `frontier-research-update`",
+			"openspec/specs/lotan/payload/bundled-suites/spec.md#The payload and renders carry the `lotan-spec-*` suite and standalone `spec_check.py`",
 		},
 	})
 	e := NewEnv(t)
@@ -1116,13 +1118,14 @@ func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
 	if skill := readFile(renderedPath(adapter)); !strings.Contains(skill, "disable-model-invocation: true") {
 		t.Errorf("rendered %s lacks the forwarded disable-model-invocation frontmatter:\n%.400s", adapter, skill)
 	}
-	// The payload and user render carry all 16 lifecycle skills: only the three
-	// *-author routers are passively advertised; the rest (including
-	// lotan-context-{create,audit,test,eval} and lotan-frontier-research-update)
-	// carry disable-model-invocation: true.
+	// The payload and user render carry all 20 lifecycle skills: only the four
+	// *-author routers are passively advertised; the other 16 (including
+	// lotan-context-{create,audit,test,eval}, lotan-spec-{create,audit,enforce}
+	// and lotan-frontier-research-update) carry disable-model-invocation: true.
 	for _, name := range []string{
 		"lotan-context-author", "lotan-context-create", "lotan-context-audit",
 		"lotan-context-test", "lotan-context-eval", "lotan-frontier-research-update",
+		"lotan-spec-author", "lotan-spec-create", "lotan-spec-audit", "lotan-spec-enforce",
 	} {
 		if _, err := os.Stat(corePath(".lotan/skills/" + name + ".md")); err != nil {
 			t.Errorf("user core lacks %s: %v", name, err)
@@ -1132,11 +1135,13 @@ func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
 		"lotan-skill-author":   true,
 		"lotan-persona-author": true,
 		"lotan-context-author": true,
+		"lotan-spec-author":    true,
 	}
 	for _, name := range []string{
 		"lotan-skill-author", "lotan-skill-create", "lotan-skill-audit", "lotan-skill-test", "lotan-skill-eval",
 		"lotan-persona-author", "lotan-persona-create", "lotan-persona-audit", "lotan-persona-test", "lotan-persona-eval",
 		"lotan-context-author", "lotan-context-create", "lotan-context-audit", "lotan-context-test", "lotan-context-eval",
+		"lotan-spec-author", "lotan-spec-create", "lotan-spec-audit", "lotan-spec-enforce",
 		"lotan-frontier-research-update",
 	} {
 		wrapperPath := filepath.Join(paths.CoreRoot, "rendered", ".agents", "skills", name, "SKILL.md")
@@ -1148,6 +1153,9 @@ func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
 		if !passiveLifecycle[name] && !hasDisable {
 			t.Errorf("user render %s lacks disable-model-invocation: true:\n%.400s", wrapperPath, body)
 		}
+	}
+	if _, err := os.Stat(corePath(".lotan/scripts/spec_check.py")); err != nil {
+		t.Errorf("user core lacks the standalone spec checker: %v", err)
 	}
 	if res := lotan("verify"); res.Code != 0 || !strings.Contains(res.Stdout, clean) {
 		t.Fatalf("lotan verify after init = %d, want a clean install (%s)\n%s%s", res.Code, clean, res.Stdout, res.Stderr)
@@ -1283,10 +1291,10 @@ func TestITIsoQABreakerHarnessIsolationAndQAPolicy(t *testing.T) {
 		ID:       "IT-ISO-07",
 		Boundary: "isolation",
 		SpecRefs: []string{
-			"openspec/specs/lotan/payload/spec.md#Bundled qa-breaker review persona with audited shell-review isolation",
-			"openspec/specs/lotan/payload/spec.md#Bundled QA verification, defect-fix, retro, and supervisor-defects skills and Build qa-verify gate",
+			"openspec/specs/lotan/payload/bundled-suites/spec.md#Bundled qa-breaker review persona with audited shell-review isolation",
+			"openspec/specs/lotan/payload/bundled-suites/spec.md#Bundled QA verification, defect-fix, retro, and supervisor-defects skills and Build qa-verify gate",
 			"openspec/specs/lotan/tiers/spec.md#qa-breaker capable tier binding and minimum tier floor",
-			"openspec/specs/lotan/configuration/spec.md#Committable data-only lifecycle [qa] verification contract",
+			"openspec/specs/lotan/configuration/lifecycle/spec.md#Committable data-only lifecycle [qa] verification contract",
 		},
 		Invariant: "isolation:qa-breaker-review-shell",
 	})

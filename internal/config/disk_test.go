@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[disk]` hygiene, thresholds, and retention configuration
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Local-only `[disk]` hygiene, thresholds, and retention configuration
 func TestDiskDecodesInLocalLayer(t *testing.T) {
 	body := `
 [disk]
@@ -64,7 +64,7 @@ tmp_min_age_minutes = 60
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[disk]` hygiene, thresholds, and retention configuration
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Local-only `[disk]` hygiene, thresholds, and retention configuration
 func TestDiskValidationRefusals(t *testing.T) {
 	cases := []struct {
 		name string
@@ -100,7 +100,7 @@ func TestDiskValidationRefusals(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[disk] handoff_archive_max_days` retention key
+// @spec-ref: openspec/specs/lotan/configuration/core-and-layers/spec.md#Local-only `[disk] handoff_archive_max_days` retention key
 func TestCommittedLayerRefusesHandoffArchiveMaxDays(t *testing.T) {
 	body := "[disk]\nhandoff_archive_max_days = 9137\n"
 	_, path, err := loadLayer(t, NeutralConfigRelPath, body)

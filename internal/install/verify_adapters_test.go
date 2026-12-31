@@ -107,7 +107,7 @@ func TestVerifyReportsObsoleteMarkedAdaptersOnly(t *testing.T) {
 // unlinked once its tracked replacement matches; the consumer's own files and
 // symlinks there stay, and the emptied directory goes.
 // @spec-drift-reviewed: lotan-7xqnj
-// @spec-ref: openspec/specs/lotan/payload/spec.md#Tracked repo-scope `.agents/agy-agents/` and legacy `.lotan/agy-agents/` retirement
+// @spec-ref: openspec/specs/lotan/payload/install-and-rendering/spec.md#Tracked repo-scope `.agents/agy-agents/` and legacy `.lotan/agy-agents/` retirement
 func TestReconcileRetiresLegacyAgyAgents(t *testing.T) {
 	tg, entries := adapterInstall(t)
 	const legacy = ".lotan/agy-agents/agy-mid-engineer.md"
@@ -251,7 +251,7 @@ func TestVerifyReportsObsoleteUserPrivateWrappersOnly(t *testing.T) {
 // payload dropped is retired by a user reconcile; an unmarked file is not.
 // The reconcile publishes and verify accepts the wrappers of the current core
 // skills and workflows.
-// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope Gemini plugin publishes all core skills and workflows
+// @spec-ref: openspec/specs/lotan/payload/install-and-rendering/spec.md#User-scope Gemini plugin publishes all core skills and workflows
 func TestReconcileRetiresDroppedGeminiSkillWrapper(t *testing.T) {
 	user := Target{Scope: ScopeUser, Root: t.TempDir(), Harness: testHarnessDirs(t)}
 	entries, err := ExpectedEntries(user)

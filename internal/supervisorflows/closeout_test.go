@@ -231,7 +231,7 @@ func TestArchiveOnlyPROnNonEpicHeadChecksPRHeadAndMerges(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Build `merged-pr` and epic closeout squash-merge directly when mergeable and use merge-only sync when required
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Build `merged-pr` and epic closeout squash-merge directly when mergeable and use merge-only sync when required
 // @spec-drift-reviewed: lotan-x98c4
 func TestBranchSyncMergesIsCappedAndConflictAbortsIntoAWake(t *testing.T) {
 	status := func(mergeable, state string) func(*supervisorforge.PRSummary) {
@@ -799,7 +799,7 @@ func TestCloseoutSkipsOwnedPRMergeAndContinuesSyncAndTracking(t *testing.T) {
 // CI wait: the new head's pending CI is no stuck release until it has waited
 // the full release_please_wait_minutes itself.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestReleasePRWaitCountsFromTheFirstSightOfItsHead(t *testing.T) {
 	h := newCoHarness(releaseEpic("human"))
 	openReleasePR(h)
@@ -819,7 +819,7 @@ func TestReleasePRWaitCountsFromTheFirstSightOfItsHead(t *testing.T) {
 // failed release run or a Release Please PR whose CI failed, blocks
 // everything behind it and so classifies sev1 with an impact.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestStuckReleaseWakesAreSev1(t *testing.T) {
 	pr := newCoHarness(releaseEpic("auto"))
 	openReleasePR(pr)
@@ -840,7 +840,7 @@ func TestStuckReleaseWakesAreSev1(t *testing.T) {
 // failure or a hang past the 30-minute ceiling escalates to sev1 (blocking)
 // with a distinct dedup key on the same PR subject, and green CI clears it.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestReleasePRInProgressWaitIsSev2UntilHangCeilingOrFailure(t *testing.T) {
 	t.Run("pending past wait is sev2 then escalates to sev1 past hang ceiling", func(t *testing.T) {
 		h := newCoHarness(releaseEpic("auto"))

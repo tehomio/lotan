@@ -34,6 +34,7 @@ mise run go:skills:lint       # audit and test owned skill/workflow corpus
 mise run go:bench:validate    # validate the golden agentic benchmark dataset offline (lotan bench validate)
 mise run go:context:lint      # audit and test the repository context surface (AGENTS.md, .agents/docs, budgets, pointers)
 mise run go:standards:check   # check the embedded research catalog and skill/persona/context standards manifests
+mise run go:specs:lint        # audit OpenSpec specs against the spec standards (lotan spec audit)
 mise run go:personas:lint     # audit and test owned persona roster
 mise run repo:lint            # pinned static lints: actionlint, shellcheck, yamllint, taplo, buf lint
 mise run repo:hooks:install  # one-time: install the pre-commit hook (fast static checks on staged files)

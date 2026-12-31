@@ -140,8 +140,8 @@ func TestITLiveMuxPaneContractOnRealMultiplexers(t *testing.T) {
 		Boundary: "live",
 		SpecRefs: []string{
 			"openspec/specs/lotan/testing/spec.md#Tier-2 live integration tests exercise real external dependencies",
-			"openspec/specs/lotan/worker/spec.md#Backend-neutral pane contract (R1)",
-			"openspec/specs/lotan/worker/spec.md#Worker pane title and adoption (R6)",
+			"openspec/specs/lotan/worker/multiplexer/spec.md#Backend-neutral pane contract (R1)",
+			"openspec/specs/lotan/worker/multiplexer/spec.md#Worker pane title and adoption (R6)",
 		},
 		MaxDuration: 2 * time.Minute,
 	})

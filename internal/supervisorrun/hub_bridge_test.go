@@ -524,7 +524,7 @@ func TestBridgeParksAndUnparksEscalationCommands(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestBridgeSev1ParkExpiryAndOperatorAck(t *testing.T) {
 	hub := startFakeHub(t, "", false)
 	store := NewStore(testHome(t))

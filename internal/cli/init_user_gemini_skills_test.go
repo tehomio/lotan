@@ -8,7 +8,7 @@ import (
 )
 
 // @spec-drift-reviewed: lotan-3yyzy.18
-// @spec-ref: openspec/specs/lotan/cli/spec.md#User-scope `lotan install` publishes supervisor skills for `agy`
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#User-scope `lotan install` publishes supervisor skills for `agy`
 func TestUserScopeInitPublishesSupervisorSkillWrappersForAgy(t *testing.T) {
 	repo, home := initBare(t)
 	initSeams(t, false, initFailReader{t})
