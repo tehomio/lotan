@@ -1215,7 +1215,7 @@ func (r *rcRun) execQualification(steps []rcStep, s *rcStep) {
 		s.detail.QualID, s.detail.HeadSHA = q.QualID, q.HeadSHA
 		if r.pol.SingleGate() && r.run.Attempt == 1 && r.archetype() == releasecontrol.ArchetypeContinuousGitOps && strings.TrimSpace(q.HeadSHA) != "" {
 			qHead := strings.ToLower(strings.TrimSpace(q.HeadSHA))
-			_, _ = r.updateSingleGateGrant(func(g *rcSingleGateGrant) bool {
+			if _, gerr := r.updateSingleGateGrant(func(g *rcSingleGateGrant) bool {
 				if g.ApprovedHeadSHA != "" {
 					return false
 				}
@@ -1226,7 +1226,10 @@ func (r *rcRun) execQualification(steps []rcStep, s *rcStep) {
 					}
 				}
 				return false
-			})
+			}); gerr != nil {
+				r.c.o.Log.Warn("updating single-gate grant approved head failed",
+					"repo", r.repo.HubRepoID, "run_id", r.run.RunID, "plan_id", r.plan.PlanID, "head_sha", qHead, "err", gerr)
+			}
 		}
 		r.succeed(s)
 	case r.plan.State == hubstore.ReleasePlanCancelled || r.plan.State == hubstore.ReleasePlanFrozen:

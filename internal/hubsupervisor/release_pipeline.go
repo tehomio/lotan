@@ -1854,7 +1854,10 @@ var _ AttestationGate = (*ReleasePipelineManager)(nil)
 // (with Ring 0b staging when its plan requires it) or holds an admin waiver,
 // its plan is not frozen or cancelled, and, for a solo plan or a major
 // release, its release-promote card for effectiveSHA is approved (or an admin
-// promoted the promote-approval plan at effectiveSHA directly).
+// promoted the promote-approval plan at effectiveSHA directly). When consulting
+// Control.PromoteCarried under single_gate, it may persist a grant revocation
+// via evaluateSingleGate if live drift or an invalidating condition is
+// observed.
 func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubstore.Repo, pr ReleasePRCheck, class releasetrain.Classification, observedAt time.Time) (AttestationVerdict, error) {
 	pol := m.policy(repo)
 	if !pol.Enabled || !pol.RequireAttestationForReleasePR {

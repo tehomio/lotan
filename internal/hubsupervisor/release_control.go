@@ -1943,45 +1943,82 @@ func (r *rcRun) planAuthorizationOf(rollback bool) (*releasetrain.PlanAuthorizat
 	}
 	// Strictly read-only single-gate grant inspection: zero forge calls, zero
 	// store writes, and never returns an error for grant/soak parsing.
-	if r.pol.SingleGate() && grantStep != nil && grantStep.detail.Grant != nil {
-		g := grantStep.detail.Grant
-		soakBreached := false
-		if strings.TrimSpace(run.SoakJSON) != "" {
-			if st, err := releasesoak.UnmarshalState(run.SoakJSON); err == nil &&
-				(st.Outcome == releasesoak.OutcomeFailed || st.Outcome == releasesoak.OutcomeEscalate) {
-				soakBreached = true
+	if r.pol.SingleGate() {
+		if grantStep != nil && grantStep.detail.Grant != nil {
+			g := grantStep.detail.Grant
+			soakBreached := false
+			if strings.TrimSpace(run.SoakJSON) != "" {
+				if st, err := releasesoak.UnmarshalState(run.SoakJSON); err == nil &&
+					(st.Outcome == releasesoak.OutcomeFailed || st.Outcome == releasesoak.OutcomeEscalate) {
+					soakBreached = true
+				}
 			}
-		}
-		switch {
-		case grantStep.row.Status != hubstore.ReleaseStepSucceeded || strings.TrimSpace(g.RevokedReason) != "":
-			a.SingleGateRevokedReason = cmp.Or(strings.TrimSpace(g.RevokedReason), "single-gate grant revoked")
-		case run.Attempt > 1:
-			a.SingleGateRevokedReason = fmt.Sprintf("release run is on attempt %d", run.Attempt)
-		case run.ControlDigest != g.ControlDigest || a.ApprovedDigest != a.CurrentDigest:
-			a.SingleGateRevokedReason = "release control digest changed after approval"
-		case plan.RCCyclesUsed > 0 || qualFailed:
-			a.SingleGateRevokedReason = "RC qualification failed"
-		case soakFailed || hasRollback || soakBreached:
-			a.SingleGateRevokedReason = "soak failure or rollback occurred"
-		default:
-			rejectedPR, err := r.hasRejectedReleasePRMergeCard(g.ApprovedAt)
-			if err != nil {
-				r.c.o.Log.Warn("single-gate rejected release-pr-merge card check unavailable; failing closed without revoking",
-					"repo", r.repo.HubRepoID, "run_id", r.run.RunID, "plan_id", r.plan.PlanID, "err", err)
+			switch {
+			case grantStep.row.Status != hubstore.ReleaseStepSucceeded || strings.TrimSpace(g.RevokedReason) != "":
+				a.SingleGateRevokedReason = cmp.Or(strings.TrimSpace(g.RevokedReason), "single-gate grant revoked")
+			case run.Attempt > 1:
+				a.SingleGateRevokedReason = fmt.Sprintf("release run is on attempt %d", run.Attempt)
+			case run.ControlDigest != g.ControlDigest || a.ApprovedDigest != a.CurrentDigest:
+				a.SingleGateRevokedReason = "release control digest changed after approval"
+			case plan.RCCyclesUsed > 0 || qualFailed:
+				a.SingleGateRevokedReason = "RC qualification failed"
+			case soakFailed || hasRollback || soakBreached:
+				a.SingleGateRevokedReason = "soak failure or rollback occurred"
+			default:
+				rejectedPR, err := r.hasRejectedReleasePRMergeCard(g.ApprovedAt)
+				if err != nil {
+					r.c.o.Log.Warn("single-gate rejected release-pr-merge card check unavailable; failing closed without revoking",
+						"repo", r.repo.HubRepoID, "run_id", r.run.RunID, "plan_id", r.plan.PlanID, "err", err)
+					a.SingleGate = true
+					break
+				}
+				if rejectedPR {
+					a.SingleGateRevokedReason = "release-pr-merge card was rejected"
+					break
+				}
 				a.SingleGate = true
-				break
+				a.SingleGateMainSHA = strings.ToLower(strings.TrimSpace(g.ApprovedMainSHA))
+				a.SingleGatePlanApprovalID = g.PlanApprovalID
+				a.SingleGateApprovedBy = g.ApprovedBy
 			}
-			if rejectedPR {
-				a.SingleGateRevokedReason = "release-pr-merge card was rejected"
-				break
-			}
+		} else if reason, err := r.planSingleGateRevokedReason(); err != nil {
+			r.c.o.Log.Warn("single-gate plan revocation check unavailable; failing closed without revoking",
+				"repo", r.repo.HubRepoID, "run_id", r.run.RunID, "plan_id", r.plan.PlanID, "err", err)
 			a.SingleGate = true
-			a.SingleGateMainSHA = strings.ToLower(strings.TrimSpace(g.ApprovedMainSHA))
-			a.SingleGatePlanApprovalID = g.PlanApprovalID
-			a.SingleGateApprovedBy = g.ApprovedBy
+		} else if reason != "" {
+			a.SingleGateRevokedReason = reason
 		}
 	}
 	return a, nil
+}
+
+// planSingleGateRevokedReason inspects every release run of r.plan for a
+// cancelled or revoked approval_grant step. Read-only: store reads only, no
+// forge calls and no writes.
+func (r *rcRun) planSingleGateRevokedReason() (string, error) {
+	planRuns, err := r.c.o.Store.ListReleaseRuns(r.ctx, hubstore.ReleaseRunFilter{
+		HubRepoID: r.repo.HubRepoID, PlanID: r.plan.PlanID,
+	})
+	if err != nil {
+		return "", fmt.Errorf("listing release runs for plan %s: %w", r.plan.PlanID, err)
+	}
+	for _, pr := range planRuns {
+		step, err := r.c.o.Store.GetReleaseStep(r.ctx, approvalGrantStepID(pr.RunID))
+		if errors.Is(err, hubstore.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("reading single-gate grant for run %s: %w", pr.RunID, err)
+		}
+		var reason string
+		if g := newRCStep(step).detail.Grant; g != nil {
+			reason = strings.TrimSpace(g.RevokedReason)
+		}
+		if step.Status == hubstore.ReleaseStepCancelled || reason != "" {
+			return cmp.Or(reason, "single-gate grant revoked"), nil
+		}
+	}
+	return "", nil
 }
 
 // combinedReviews are the review states a prepare step recorded.
@@ -2004,7 +2041,9 @@ func (d rcDetail) combinedReviews() []releasetrain.CombinedReview {
 // plan planID authorizes promotion to headSHA without a new human card — either
 // on attempt 1 via an intact single_gate plan-approval grant, or on a retry
 // attempt whose earlier attempt had its promotion approved by a person (never
-// carrying an attempt-1 single-gate auto-promote onto attempt 2+).
+// carrying an attempt-1 single-gate auto-promote onto attempt 2+). On attempt 1
+// under single_gate, it may persist a grant revocation via evaluateSingleGate
+// if live drift or an invalidating condition is observed.
 func (c *ReleaseController) PromoteCarried(ctx context.Context, repo hubstore.Repo, planID, headSHA string) (PromoteAuthority, error) {
 	if c == nil || !c.Controls(repo) || strings.TrimSpace(headSHA) == "" {
 		return PromoteAuthority{}, nil

@@ -125,7 +125,9 @@ A release run carries the plan's `lotan.release.control/v1` document:
   revoking), a planned PR gains a guarded label (`needs-human` or
   `claim-replication-halted`) after bind before merging, the
   control digest mutates, or a human
-  rejects a `relctl-*`, `relprom-*`, or `release-pr-merge` card; after
+  rejects a `relctl-*`, `relprom-*`, or `release-pr-merge` card (for
+  `release-pr-merge`, any rejection for the same component since the grant was
+  approved revokes conservatively); after
   invalidation, all subsequent gates — including every Release Please PR for the
   plan, even when `release_pr_merge = "auto"` — open explicit human approval
   cards, and no later run of that plan ever binds a `single_gate` grant.
