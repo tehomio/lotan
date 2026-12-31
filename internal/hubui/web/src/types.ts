@@ -525,6 +525,10 @@ export interface SupervisorEscalation {
   resumeCondition?: string;
   /** When it was parked, RFC 3339 UTC; empty when not parked. */
   parkedAt?: string;
+  /** When a parked escalation lapses and reopens to needs_decision, RFC 3339 UTC; empty when not parked or no expiry. */
+  parkedUntil?: string;
+  /** Authenticated operator who acknowledged parking it; empty when not acknowledged. */
+  parkedAckBy?: string;
   /** When the triage question reached the supervisor, RFC 3339 UTC; empty while queued or not triaging. */
   triageDeliveredAt?: string;
   /** When the triage fails open to needs_decision, RFC 3339 UTC; empty when not triaging. */

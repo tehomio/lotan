@@ -2097,7 +2097,8 @@ supervisor is needed:
 - `park [--reason TEXT] [--resume-condition TEXT] [--expires-at RFC3339] [--operator-ack TEXT] [--json] ESCALATION_ID` parks an
   open record without resolving it. Silently parking a `sev1` escalation is
   refused unless either a future `--expires-at` timestamp (which auto-reopens
-  the escalation when it elapses) or `--operator-ack` is supplied.
+  the escalation when it elapses, capped at 72 hours unless `--operator-ack` is
+  also supplied) or `--operator-ack` is supplied.
 - `unpark [--json] ESCALATION_ID` returns a parked record to `needs_decision`.
 
 Every text field the store writes (record, update, park) is passed through

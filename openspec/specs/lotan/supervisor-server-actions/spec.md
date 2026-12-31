@@ -1353,11 +1353,15 @@ carries, a missing or unknown one included, so its actionable `new-alert` wake
 opens a card; only alert wakes are promoted by storage/backup fault rules, and
 that sev1 verdict and `at_risk` `redundancy`/`data` persist across
 reclassification and updates. Parking a sev1 escalation SHALL require either a
-future expiry (reopening as `needs_decision` with `what_changed` `"park expired"`
-once elapsed) or an explicit operator acknowledgement; without either, parking
-SHALL be refused leaving the escalation untouched, and the Hub park route SHALL
-answer `409` refused (`ERROR_CODE_REFUSED`) for a sev1 because its park message
-carries neither expiry nor operator acknowledgement. With the defects flow hosted, a webhook alert
+future expiry within 72 hours (reopening as `needs_decision` with `what_changed`
+`"park expired"` once elapsed) or an explicit operator acknowledgement (which
+also permits parking without an expiry or beyond 72 hours); without either,
+parking SHALL be refused (`ERROR_CODE_REFUSED` / HTTP `409`) leaving the
+escalation untouched. `SupervisorEscalationPark` SHALL carry optional
+`expires_at` and hub-derived `operator_ack` (set only by the hub from the
+authenticated human principal's name when the HTTP park request sets
+`acknowledge: true`; unknown fields such as a client-sent `operatorAck` and
+malformed or non-future `expiresAt` values SHALL be rejected with `400`). With the defects flow hosted, a webhook alert
 that is a sev1 SHALL still wake the supervisor with a sev1 alert wake, and its
 resolve SHALL close that card.
 
@@ -1393,9 +1397,9 @@ resolve SHALL close that card.
 
 #### Scenario: Parking a sev1 requires a future expiry or operator acknowledgement
 
-- **WHEN** a caller attempts to park an open sev1 escalation without a future expiry or an operator acknowledgement, including through the Hub park route (`SupervisorEscalationPark`)
+- **WHEN** a caller attempts to park an open sev1 escalation without a future expiry (at most 72 hours when unacknowledged) or an operator acknowledgement, including through the Hub park route (`SupervisorEscalationPark`)
 - **THEN** the park is refused (`ERROR_CODE_REFUSED` / HTTP `409`) and the escalation stays open as `needs_decision`
-- **AND** parking a sev1 with a future expiry succeeds and reopens as `needs_decision` with `what_changed` `"park expired"` once the expiry passes, while parking with an explicit operator acknowledgement succeeds until unparked
+- **AND** parking a sev1 with a future expiry within 72 hours succeeds and reopens as `needs_decision` with `what_changed` `"park expired"` once the expiry passes, while parking with an explicit operator acknowledgement (or `acknowledge: true` on the Hub park route, which derives `operator_ack` from the authenticated human principal) succeeds without an expiry or beyond 72 hours until unparked
 
 ### Requirement: Server-mediated Vault diagnostics and ephemeral policy tokens
 

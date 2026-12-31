@@ -110,7 +110,7 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 	case "park":
 		fset.StringVar(&parkReason, "reason", "", "reason for parking")
 		fset.StringVar(&resumeCondition, "resume-condition", "", "condition to resume")
-		fset.StringVar(&parkExpiresAt, "expires-at", "", "explicit RFC3339 expiry timestamp (required, or --operator-ack, to park a sev1)")
+		fset.StringVar(&parkExpiresAt, "expires-at", "", "explicit RFC3339 expiry timestamp (required, or --operator-ack, to park a sev1; capped at 72h without --operator-ack)")
 		fset.StringVar(&parkOperatorAck, "operator-ack", "", "operator acknowledgement authorizing parking a sev1 escalation")
 	case "record":
 		fset.StringVar(&f.Kind, "kind", "", "kind of exception (required)")

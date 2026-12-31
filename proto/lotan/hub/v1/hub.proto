@@ -1735,6 +1735,12 @@ message SupervisorEscalationPark {
   string reason = 2;
   // Optional condition under which the escalation should be resumed.
   string resume_condition = 3;
+  // Optional RFC 3339 UTC future timestamp after which the park lapses and the
+  // escalation reopens as needs_decision with what_changed "park expired".
+  string expires_at = 4;
+  // Authenticated human actor name acknowledging a sev1 park; set only by the
+  // hub from the caller's principal.
+  string operator_ack = 5;
 }
 
 // SupervisorEscalationUnpark returns one parked escalation to needs_decision.
@@ -1959,6 +1965,12 @@ message SupervisorEscalation {
   // Whether the recorded answer is information-only (recorded by a non-admin
   // role and does not authorize privileged actions).
   bool answer_information_only = 38;
+  // When the park lapses and the escalation reopens as needs_decision,
+  // RFC 3339 UTC; empty when not parked or parked without an expiry.
+  string parked_until = 39;
+  // Operator acknowledgement recorded when parking a sev1 escalation; empty
+  // when not parked or not acknowledged.
+  string parked_ack_by = 40;
 }
 
 // SupervisorStatusSnapshot is the latest periodic status snapshot.
