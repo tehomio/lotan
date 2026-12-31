@@ -299,6 +299,12 @@ func TestEscalationParkUnparkAndPreservation(t *testing.T) {
 	if active := st.ActiveEscalations(); len(active) != 1 || active[0].ID != rec.ID {
 		t.Fatalf("ActiveEscalations after unpark = %+v", active)
 	}
+
+	// Non-sev1 unacked park with expiry > 72h is uncapped and succeeds.
+	longExp := clock.Now().Add(MaxSev1UnackedParkDuration + 24*time.Hour)
+	if p, err := es.ParkWithOptions(ctx, rec.ID, "long wait", "", ParkOptions{ExpiresAt: longExp}); err != nil || !p.IsParked() || !p.ParkedUntil.Equal(longExp.UTC()) || p.ParkedAckBy != "" {
+		t.Fatalf("non-sev1 unacked park >72h = %+v, err=%v", p, err)
+	}
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
@@ -377,6 +383,39 @@ func TestParkRefusesSilentlyParkingSev1WithoutExpiryOrOperatorAck(t *testing.T) 
 	}
 	if !unparked.NeedsDecision() || unparked.ParkedAckBy != "" || !unparked.ParkedUntil.IsZero() {
 		t.Fatalf("unparked = %+v, want cleared park metadata", unparked)
+	}
+
+	// Unacked sev1 park beyond MaxSev1UnackedParkDuration (72h) is refused without mutating the record.
+	overCap := g.clock.Now().Add(MaxSev1UnackedParkDuration + time.Second)
+	if _, err := es.ParkWithOptions(ctx, rec.ID, "too long", "later", ParkOptions{ExpiresAt: overCap}); !errors.Is(err, ErrEscalationRefused) {
+		t.Fatalf("ParkWithOptions(now+72h+1s unacked) err = %v, want ErrEscalationRefused", err)
+	}
+	st, err = es.Store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active := st.ActiveEscalations(); len(active) != 1 || !active[0].NeedsDecision() || active[0].IsParked() || !active[0].ParkedUntil.IsZero() {
+		t.Fatalf("sev1 state after over-cap park = %+v, want untouched needs_decision", active)
+	}
+
+	// Unacked sev1 park at exactly MaxSev1UnackedParkDuration (72h) succeeds.
+	atCap := g.clock.Now().Add(MaxSev1UnackedParkDuration)
+	parkedCap, err := es.ParkWithOptions(ctx, rec.ID, "waiting 72h", "disk replaced", ParkOptions{ExpiresAt: atCap})
+	if err != nil {
+		t.Fatalf("ParkWithOptions(now+72h unacked) err = %v", err)
+	}
+	if !parkedCap.IsParked() || !parkedCap.ParkedUntil.Equal(atCap.UTC()) || parkedCap.ParkedAckBy != "" {
+		t.Fatalf("parked at 72h cap = %+v, want ParkedUntil=%v and empty ParkedAckBy", parkedCap, atCap.UTC())
+	}
+
+	// Acked sev1 park beyond 72h (168h) succeeds and stores both ParkedUntil and ParkedAckBy.
+	longExp := g.clock.Now().Add(168 * time.Hour)
+	parkedLong, err := es.ParkWithOptions(ctx, rec.ID, "vendor RMA next week", "disk replaced", ParkOptions{ExpiresAt: longExp, OperatorAck: "oidc:aaron"})
+	if err != nil {
+		t.Fatalf("ParkWithOptions(now+168h acked) err = %v", err)
+	}
+	if !parkedLong.IsParked() || !parkedLong.ParkedUntil.Equal(longExp.UTC()) || parkedLong.ParkedAckBy != "oidc:aaron" {
+		t.Fatalf("parked 168h acked = %+v, want ParkedUntil=%v ParkedAckBy=oidc:aaron", parkedLong, longExp.UTC())
 	}
 }
 
