@@ -787,7 +787,9 @@ function EscalationCard({ supervisorId, escalation: e, enabled, variant = "needs
         <ParkEscalationDialog
           escalation={e}
           onBusyChange={setParking}
-          onPark={(reason, resumeCondition) => api.supervisorParkEscalation(supervisorId, e.id, reason, resumeCondition)}
+          onPark={(reason, resumeCondition, opts) =>
+            api.supervisorParkEscalation(supervisorId, e.id, reason, resumeCondition, opts)
+          }
           trigger={
             <Button type="button" variant="secondary" size="sm" disabled={!enabled || busy}>
               <Pause aria-hidden="true" className="size-3.5" />
@@ -1168,29 +1170,112 @@ function TriagingEscalationCard({ escalation: e }: { escalation: SupervisorEscal
 /** The runner scrubs a parked escalation's reason and resume condition to this many bytes. */
 const MAX_PARK_FIELD_BYTES = 512;
 
+/**
+ * Unacknowledged sev1 park upper bound in the browser: the runtime's 72h cap
+ * minus a fixed 5-minute clock-skew margin. Shared by both the 72h preset and
+ * Custom expiry validation.
+ */
+export const SEV1_PARK_CLOCK_SKEW_MARGIN_MS = 5 * 60 * 1000;
+export const SEV1_UNACKED_PARK_MAX_MS = 72 * 60 * 60 * 1000 - SEV1_PARK_CLOCK_SKEW_MARGIN_MS;
+
+type ParkExpiryMode = "4h" | "24h" | "72h" | "custom" | "no-expiry";
+
+const PARK_EXPIRY_OPTIONS: readonly { value: ParkExpiryMode; label: string }[] = [
+  { value: "4h", label: "4h" },
+  { value: "24h", label: "24h" },
+  { value: "72h", label: "72h" },
+  { value: "custom", label: "Custom" },
+  { value: "no-expiry", label: "No expiry" },
+];
+
+const PARK_EXPIRY_PRESET_MS: Record<"4h" | "24h" | "72h", number> = {
+  "4h": 4 * 60 * 60 * 1000,
+  "24h": 24 * 60 * 60 * 1000,
+  "72h": SEV1_UNACKED_PARK_MAX_MS,
+};
+
+const RFC3339_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** Whether the Park dialog applies sev1 guardrails (runtime treats unknown/empty severity as sev1). */
+const isParkSev1 = (e: Pick<SupervisorEscalation, "severity">) => e.severity !== "sev2" && e.severity !== "sev3";
+
+const formatRFC3339UTC = (ms: number) => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(".000Z", "Z");
+
+function validateSev1Park(
+  mode: ParkExpiryMode,
+  custom: string,
+  ack: boolean,
+  now: number,
+): { ok: true; expiresAt?: string } | { ok: false; error: string; customInvalid?: boolean } {
+  if (mode === "no-expiry") {
+    return ack
+      ? { ok: true }
+      : { ok: false, error: "Parking a SEV1 without an expiry requires acknowledging the SEV1 park." };
+  }
+  if (mode === "custom") {
+    const v = custom.trim();
+    if (!v) return { ok: false, error: "Enter a future RFC 3339 timestamp, e.g. 2026-12-31T12:00:00Z." };
+    if (!RFC3339_RE.test(v)) {
+      return { ok: false, error: "Use a valid RFC 3339 timestamp, e.g. 2026-12-31T12:00:00Z.", customInvalid: true };
+    }
+    const ts = Date.parse(v);
+    if (Number.isNaN(ts)) {
+      return { ok: false, error: "Use a valid RFC 3339 timestamp, e.g. 2026-12-31T12:00:00Z.", customInvalid: true };
+    }
+    if (ts <= now) {
+      return { ok: false, error: "Expiry must be in the future.", customInvalid: true };
+    }
+    if (!ack && ts > now + SEV1_UNACKED_PARK_MAX_MS) {
+      return {
+        ok: false,
+        error: "Parking a SEV1 beyond 72h requires acknowledging the SEV1 park.",
+        customInvalid: true,
+      };
+    }
+    return { ok: true, expiresAt: v };
+  }
+  return { ok: true, expiresAt: formatRFC3339UTC(now + PARK_EXPIRY_PRESET_MS[mode]) };
+}
+
 const utf8Length = (v: string) => new TextEncoder().encode(v).length;
 
 /**
- * Parks an escalation from an accessible modal dialog: two optional labeled
- * fields (reason, resume condition), an explicit Park verb, and busy/error
- * states. Escape, Cancel and the backdrop close it; focus returns to the trigger.
+ * Parks an escalation from an accessible modal dialog: optional labeled reason
+ * and resume condition, plus for sev1 (or unknown severity) an expiry radio
+ * group (default 24h; 72h preset and Custom cap share the 72h minus 5m skew
+ * margin) and explicit acknowledgement checkbox. Escape, Cancel and the
+ * backdrop close it and reset form state; focus returns to the trigger.
  */
 function ParkEscalationDialog({ escalation: e, trigger, onPark, onBusyChange }: {
   escalation: SupervisorEscalation;
   trigger: ReactNode;
-  onPark: (reason: string, resumeCondition: string) => Promise<unknown>;
+  onPark: (
+    reason: string,
+    resumeCondition: string,
+    opts?: { expiresAt?: string; acknowledge?: boolean },
+  ) => Promise<unknown>;
   onBusyChange?: (busy: boolean) => void;
 }) {
+  useNow();
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [resume, setResume] = useState("");
+  const [expiryMode, setExpiryMode] = useState<ParkExpiryMode>("24h");
+  const [customExpiry, setCustomExpiry] = useState("");
+  const [ack, setAck] = useState(false);
   const { busy, error, run, clearError } = useAction();
   const reasonId = useId();
   const resumeId = useId();
   const reasonHintId = useId();
   const resumeHintId = useId();
+  const expiryName = useId();
+  const customId = useId();
+  const customHintId = useId();
+  const guardMessageId = useId();
+  const sev1 = isParkSev1(e);
   const reasonTooLong = utf8Length(reason.trim()) > MAX_PARK_FIELD_BYTES;
   const resumeTooLong = utf8Length(resume.trim()) > MAX_PARK_FIELD_BYTES;
+  const sev1Check = sev1 ? validateSev1Park(expiryMode, customExpiry, ack, Date.now()) : { ok: true as const };
 
   useEffect(() => {
     onBusyChange?.(busy);
@@ -1201,6 +1286,9 @@ function ParkEscalationDialog({ escalation: e, trigger, onPark, onBusyChange }: 
     if (!next) {
       setReason("");
       setResume("");
+      setExpiryMode("24h");
+      setCustomExpiry("");
+      setAck(false);
       clearError();
     }
     setOpen(next);
@@ -1211,7 +1299,16 @@ function ParkEscalationDialog({ escalation: e, trigger, onPark, onBusyChange }: 
     // never let this submit reach the decision form the trigger sits in.
     ev.stopPropagation();
     if (reasonTooLong || resumeTooLong) return;
-    if (await run(() => onPark(reason.trim(), resume.trim()))) change(false);
+    if (!sev1) {
+      if (await run(() => onPark(reason.trim(), resume.trim()))) change(false);
+      return;
+    }
+    const fresh = validateSev1Park(expiryMode, customExpiry, ack, Date.now());
+    if (!fresh.ok) return;
+    const opts: { expiresAt?: string; acknowledge?: boolean } = {};
+    if (fresh.expiresAt) opts.expiresAt = fresh.expiresAt;
+    if (ack) opts.acknowledge = true;
+    if (await run(() => onPark(reason.trim(), resume.trim(), opts))) change(false);
   };
   const hint = (tooLong: boolean, id: string, text: string) => (
     <p id={id} className={cx("m-0 mt-1 text-xs", tooLong ? "text-danger" : "text-muted")}>
@@ -1220,6 +1317,8 @@ function ParkEscalationDialog({ escalation: e, trigger, onPark, onBusyChange }: 
   );
   const FIELD =
     "block w-full rounded-md border border-line-strong bg-inset px-2.5 py-1.5 text-sm text-fg placeholder:text-subtle disabled:opacity-60";
+  const customBlocked = !sev1Check.ok && expiryMode === "custom";
+  const noExpiryBlocked = !sev1Check.ok && expiryMode === "no-expiry";
   return (
     <Dialog.Root open={open} onOpenChange={change}>
       <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
@@ -1232,11 +1331,103 @@ function ParkEscalationDialog({ escalation: e, trigger, onPark, onBusyChange }: 
               <div className="mt-1 text-sm text-muted">
                 <p className="m-0 font-medium whitespace-pre-wrap text-fg">{e.summary}</p>
                 <p className="m-0 mt-1">
-                  It leaves Needs decision and stops counting as waiting on you. It stays open under Parked until you
-                  unpark or dismiss it.
+                  {sev1
+                    ? "It leaves Needs you and stops counting as waiting on you. When an expiry is set, it reopens automatically once the park lapses."
+                    : "It leaves Needs decision and stops counting as waiting on you. It stays open under Parked until you unpark or dismiss it."}
                 </p>
               </div>
             </Dialog.Description>
+            {sev1 && (
+              <>
+                <div
+                  role="note"
+                  className="mt-3 flex items-start gap-2 rounded-md border border-danger/45 bg-danger-tint px-3 py-2 text-[0.8125rem] text-fg"
+                >
+                  <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-danger" />
+                  <p className="m-0 min-w-0 break-words">
+                    <strong className="font-semibold text-danger">SEV1 escalation.</strong> Parking hides an active
+                    urgent alert, so choose an expiry up to 72h or acknowledge the SEV1 park.
+                  </p>
+                </div>
+                <fieldset className="m-0 mt-4 min-w-0 border-0 p-0">
+                  <legend className="mb-1.5 p-0 text-[0.8125rem] font-medium">Park expiry</legend>
+                  <div className="flex flex-wrap gap-1.5">
+                    {PARK_EXPIRY_OPTIONS.map((opt) => (
+                      <label
+                        key={opt.value}
+                        className={cx(
+                          "relative inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-[0.8125rem] font-medium select-none",
+                          "has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-focus",
+                          "has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50",
+                          expiryMode === opt.value
+                            ? "border-accent bg-accent-tint text-fg"
+                            : "border-line-strong bg-elevated text-fg hover:bg-hover",
+                        )}
+                      >
+                        <input
+                          type="radio"
+                          name={expiryName}
+                          value={opt.value}
+                          checked={expiryMode === opt.value}
+                          disabled={busy}
+                          onChange={() => setExpiryMode(opt.value)}
+                          className="sr-only"
+                        />
+                        {expiryMode === opt.value && <span aria-hidden="true" className="size-1.5 rounded-full bg-accent" />}
+                        {opt.label}
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+                {expiryMode === "custom" && (
+                  <div className="mt-3">
+                    <label htmlFor={customId} className="mb-1 block text-[0.8125rem] font-medium">
+                      Custom expiry (RFC 3339)
+                    </label>
+                    <input
+                      id={customId}
+                      value={customExpiry}
+                      onChange={(ev) => setCustomExpiry(ev.target.value)}
+                      placeholder="2026-12-31T12:00:00Z"
+                      disabled={busy}
+                      aria-invalid={(!sev1Check.ok && sev1Check.customInvalid) || undefined}
+                      aria-describedby={customHintId}
+                      autoComplete="off"
+                      spellCheck={false}
+                      className={cx(FIELD, "h-8 py-0 font-mono aria-invalid:border-danger")}
+                    />
+                    <p id={customHintId} className={cx("m-0 mt-1 text-xs", customBlocked ? "text-danger" : "text-muted")}>
+                      {customBlocked
+                        ? sev1Check.error
+                        : "Future RFC 3339 timestamp; over 72h requires acknowledging the SEV1 park."}
+                    </p>
+                  </div>
+                )}
+                {expiryMode === "no-expiry" && (
+                  <p id={guardMessageId} className={cx("m-0 mt-2 text-xs", noExpiryBlocked ? "text-danger" : "text-muted")}>
+                    {noExpiryBlocked
+                      ? sev1Check.error
+                      : "Stays parked until unparked or dismissed; does not reopen automatically."}
+                  </p>
+                )}
+                <div className="mt-3">
+                  <label className="inline-flex min-h-6 cursor-pointer items-center gap-2 text-sm text-fg">
+                    <input
+                      type="checkbox"
+                      className="size-4 shrink-0 cursor-pointer accent-[var(--accent)]"
+                      checked={ack}
+                      disabled={busy}
+                      aria-describedby={noExpiryBlocked ? guardMessageId : undefined}
+                      onChange={(ev) => setAck(ev.target.checked)}
+                    />
+                    <span>Acknowledge SEV1 park</span>
+                  </label>
+                  <p className="m-0 mt-0.5 text-xs text-muted">
+                    Records your signed-in operator name on the parked record. Required for No expiry or over 72h.
+                  </p>
+                </div>
+              </>
+            )}
             <div className="mt-4">
               <label htmlFor={reasonId} className="mb-1 block text-[0.8125rem] font-medium">
                 Reason <span className="font-normal text-muted">(optional)</span>
@@ -1280,7 +1471,7 @@ function ParkEscalationDialog({ escalation: e, trigger, onPark, onBusyChange }: 
               <Button
                 type="submit"
                 variant="primary"
-                disabled={busy || reasonTooLong || resumeTooLong}
+                disabled={busy || reasonTooLong || resumeTooLong || !sev1Check.ok}
                 aria-busy={busy || undefined}
               >
                 {busy && <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />}
@@ -1338,6 +1529,20 @@ function ParkedEscalationCard({ supervisorId, escalation: e, enabled }: {
             <dd className="m-0 text-fg">
               <Ago iso={e.parkedAt} />
             </dd>
+          </>
+        )}
+        {e.parkedUntil && (
+          <>
+            <dt className="text-muted">Expires</dt>
+            <dd className="m-0 text-fg">
+              <DueIn iso={e.parkedUntil} />
+            </dd>
+          </>
+        )}
+        {e.parkedAckBy && (
+          <>
+            <dt className="text-muted">Acknowledged by</dt>
+            <dd className="m-0 min-w-0 font-mono break-all text-fg">{e.parkedAckBy}</dd>
           </>
         )}
       </dl>

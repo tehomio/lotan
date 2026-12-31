@@ -741,6 +741,7 @@ test.describe("supervisor workstation", () => {
     expect(sent["DELETE /api/v1/supervisors/sup-2"]).toHaveLength(1);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI guards sev1 escalation parking with expiry or operator acknowledgement
   test("keeps parked escalations out of Needs you, and parks and unparks from the sev1 card", async ({ page, hub }, testInfo) => {
     const sent = workstation(hub);
     const active = sev1Escalation();
@@ -758,6 +759,8 @@ test.describe("supervisor workstation", () => {
       parkedReason: "Security review is booked for next week",
       resumeCondition: "after the security review signs off",
       parkedAt: before(3_000),
+      parkedUntil: before(-14_400),
+      parkedAckBy: "oidc:ada",
     });
     hub.supervisors[0] = { ...hub.supervisors[0], openEscalations: 1, needsYouEscalations: 1, parkedEscalations: 1, digestEscalations: 1 };
     hub.stream(EVENTS, [{ event: "snapshot", data: runtime({ escalations: [active, parked] }) }]);
@@ -785,34 +788,60 @@ test.describe("supervisor workstation", () => {
     const parkedCard = parkedPanel.getByRole("article", { name: "Scope fork on session cookie rotation" });
     await expect(parkedCard.getByText("Security review is booked for next week")).toBeVisible();
     await expect(parkedCard.getByText("after the security review signs off")).toBeVisible();
-    await expect(parkedCard.locator("time")).toHaveAttribute("datetime", before(3_000));
+    await expect(parkedCard.getByText("Expires")).toBeVisible();
+    await expect(parkedCard.getByText("Acknowledged by")).toBeVisible();
+    await expect(parkedCard.getByText("oidc:ada")).toBeVisible();
+    await expect(parkedCard.locator(`time[datetime="${before(3_000)}"]`)).toBeVisible();
+    await expect(parkedCard.locator(`time[datetime="${before(-14_400)}"]`)).toBeVisible();
 
     await parkedPanel.scrollIntoViewIfNeeded();
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "supervisor-escalations");
     await snap(page, testInfo, "supervisor-escalations");
 
-    // Park asks for an optional reason and resume condition in an accessible dialog.
+    // Park on a sev1 shows the warning, 24h default expiry, No expiry ack guard, and optional reason/resume condition.
     const park = needs.getByRole("button", { name: "Park" });
     await park.click();
     const dialog = page.getByRole("dialog", { name: "Park escalation" });
     await expect(dialog).toContainText("Disk scsi2 is failing in pool leviathan");
+    await expect(dialog).toContainText("SEV1 escalation.");
+    await expect(dialog.getByRole("radio", { name: "24h" })).toBeChecked();
+    await expect(dialog.getByRole("checkbox", { name: "Acknowledge SEV1 park" })).toBeVisible();
     await expect(dialog.getByLabel(/^Reason/)).toBeVisible();
+    await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "supervisor-park-dialog");
     await snapViewport(page, testInfo, "supervisor-park-dialog");
+
+    // No expiry disables submit until Acknowledge SEV1 park is checked; Escape closes and resets.
+    await dialog.getByText("No expiry", { exact: true }).click();
+    await expect(dialog.getByRole("radio", { name: "No expiry" })).toBeChecked();
+    await expect(dialog.getByRole("button", { name: "Park" })).toBeDisabled();
+    await dialog.getByRole("checkbox", { name: "Acknowledge SEV1 park" }).check();
+    await expect(dialog.getByRole("button", { name: "Park" })).toBeEnabled();
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await expect(park).toBeFocused();
     expect(sent["POST /api/v1/supervisors/sup-1/escalations/esc-j7xx00000001/park"]).toBeUndefined();
 
     await park.click();
+    await expect(dialog.getByRole("radio", { name: "24h" })).toBeChecked();
+    await expect(dialog.getByRole("checkbox", { name: "Acknowledge SEV1 park" })).not.toBeChecked();
     await dialog.getByLabel(/^Reason/).fill("Fixture owner is out today");
     await dialog.getByLabel(/^Resume condition/).fill("when the fixture is restored");
     await dialog.getByRole("button", { name: "Park" }).click();
     await expect(dialog).toBeHidden();
-    expect(sent["POST /api/v1/supervisors/sup-1/escalations/esc-j7xx00000001/park"]).toEqual([
-      { reason: "Fixture owner is out today", resumeCondition: "when the fixture is restored" },
-    ]);
+    const posted = sent["POST /api/v1/supervisors/sup-1/escalations/esc-j7xx00000001/park"] as Record<string, unknown>[];
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({
+      reason: "Fixture owner is out today",
+      resumeCondition: "when the fixture is restored",
+    });
+    expect(posted[0].acknowledge).toBeUndefined();
+    expect(posted[0].operatorAck).toBeUndefined();
+    const postedExpiry = String(posted[0].expiresAt ?? "");
+    expect(postedExpiry).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    expect(Date.parse(postedExpiry)).toBeGreaterThanOrEqual(Date.parse(before(-86_400)));
+    expect(Date.parse(postedExpiry)).toBeLessThanOrEqual(Date.parse(before(-86_460)));
 
     // The supervisor's next snapshot moves it to Parked: nothing is left needing a decision.
     const nowParked = {
@@ -821,6 +850,7 @@ test.describe("supervisor workstation", () => {
       parkedReason: "Fixture owner is out today",
       resumeCondition: "when the fixture is restored",
       parkedAt: before(1),
+      parkedUntil: postedExpiry,
     };
     await hub.emit(page, "snapshot", runtime({ escalations: [nowParked, parked] }), EVENTS);
     await expect(needs.getByText(/^Nothing needs you now\./)).toBeVisible();

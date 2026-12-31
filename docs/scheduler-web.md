@@ -2369,11 +2369,19 @@ action disabled.
   *Clear exhaustion*, offered only for an exhausted run the hub state lists for
   a live client, confirms via `ConfirmDialog`, posts to
   `POST /api/v1/clients/{id}/clear-exhausted` and then closes the card; *Park*
-  posts optional `{"reason","resumeCondition"}` to
-  `POST .../escalations/{escalationId}/park`; *Dismiss* posts to
+  posts optional `{"reason","resumeCondition","expiresAt","acknowledge"}` to
+  `POST .../escalations/{escalationId}/park` — `sev2`/`sev3` escalations park
+  with optional reason and resume condition alone, while `sev1` (or
+  unknown-severity) escalations show a warning and require either a future
+  expiry within the 72-hour unacknowledged cap (presets `4h`, `24h` default,
+  `72h` minus a 5-minute clock-skew margin, or a custom RFC 3339 timestamp) or
+  checking **Acknowledge SEV1 park** (sending `acknowledge: true`, required for
+  `No expiry` or custom expiries beyond the cap), displaying any `409 refused`
+  error inline without closing; *Dismiss* posts to
   `POST .../escalations/{escalationId}/resolve`. **Parked** lists deferred
   escalations quietly below the actionable panels with their parked reason,
-  resume condition and parked age, offering *Unpark*
+  resume condition, parked age, expiry countdown (`parkedUntil`, when set) and
+  who acknowledged the park (`parkedAckBy`, when set), offering *Unpark*
   (`POST .../escalations/{escalationId}/unpark`) and *Dismiss*
   (`POST .../escalations/{escalationId}/resolve`).
 - **Terminals** (`/terminals`): per client, the hc machines' terminals with
