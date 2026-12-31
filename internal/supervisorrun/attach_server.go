@@ -316,6 +316,9 @@ type Dispatcher struct {
 	Store *Store
 	// Feed, when set, records operator messages in the transcript.
 	Feed *Feed
+	// Clock, when set, supplies the current time for escalation park expiry
+	// validation.
+	Clock Clock
 }
 
 func (d *Dispatcher) send(ctx context.Context, in Input) error {
@@ -478,7 +481,7 @@ func (d *Dispatcher) ParkEscalationWithOptions(ctx context.Context, id, reason, 
 	if d.Store == nil {
 		return errors.New("supervisorrun: no runtime store to park escalations in")
 	}
-	_, err := NewEscalationStore(d.Store, nil).ParkWithOptions(ctx, id, reason, resumeCondition, opts)
+	_, err := NewEscalationStore(d.Store, d.Clock).ParkWithOptions(ctx, id, reason, resumeCondition, opts)
 	return err
 }
 

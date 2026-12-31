@@ -298,9 +298,14 @@ func (e *EscalationStore) Update(ctx context.Context, id string, f EscalationFie
 	return rec, nil
 }
 
+// MaxSev1UnackedParkDuration caps how far in the future a sev1 escalation may
+// be parked without an explicit OperatorAck.
+const MaxSev1UnackedParkDuration = 72 * time.Hour
+
 // ParkOptions supplies optional policy metadata for parking an escalation.
-// Parking a sev1 escalation requires either an explicit future ExpiresAt or a
-// non-empty OperatorAck; otherwise Park / ParkWithOptions refuses it with
+// Parking a sev1 escalation requires either an explicit future ExpiresAt (at
+// most MaxSev1UnackedParkDuration without an acknowledgement) or a non-empty
+// OperatorAck; otherwise Park / ParkWithOptions refuses it with
 // ErrEscalationRefused.
 type ParkOptions struct {
 	// ExpiresAt is an explicit future timestamp after which the park lapses
@@ -322,10 +327,11 @@ func (e *EscalationStore) Park(ctx context.Context, id, reason, resumeCondition 
 
 // ParkWithOptions moves open escalation id to the parked disposition with
 // scrubbed, bounded reason, resumeCondition and policy options. Parking a sev1
-// escalation requires either a future opts.ExpiresAt or a non-empty
-// opts.OperatorAck; otherwise it is refused with ErrEscalationRefused without
-// mutating the record. A non-zero opts.ExpiresAt that is not in the future is
-// ErrInvalidEscalation. An id that is not open is ErrUnknownEscalation.
+// escalation requires either a future opts.ExpiresAt within
+// MaxSev1UnackedParkDuration or a non-empty opts.OperatorAck; otherwise it is
+// refused with ErrEscalationRefused without mutating the record. A non-zero
+// opts.ExpiresAt that is not in the future is ErrInvalidEscalation. An id that
+// is not open is ErrUnknownEscalation.
 func (e *EscalationStore) ParkWithOptions(ctx context.Context, id, reason, resumeCondition string, opts ParkOptions) (EscalationRecord, error) {
 	if err := ctx.Err(); err != nil {
 		return EscalationRecord{}, err
@@ -339,7 +345,7 @@ func (e *EscalationStore) ParkWithOptions(ctx context.Context, id, reason, resum
 	}
 	var rec EscalationRecord
 	found := false
-	refused := false
+	refusalReason := ""
 	if _, err := e.update(func(s *RuntimeState) {
 		i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return x.ID == id })
 		if i < 0 {
@@ -347,9 +353,15 @@ func (e *EscalationStore) ParkWithOptions(ctx context.Context, id, reason, resum
 		}
 		found = true
 		r := &s.Escalations[i]
-		if r.IsSev1() && opts.ExpiresAt.IsZero() && ack == "" {
-			refused = true
-			return
+		if r.IsSev1() && ack == "" {
+			if opts.ExpiresAt.IsZero() {
+				refusalReason = fmt.Sprintf("cannot silently park sev1 escalation %s without an explicit expiry or operator acknowledgement", id)
+				return
+			}
+			if opts.ExpiresAt.After(now.Add(MaxSev1UnackedParkDuration)) {
+				refusalReason = fmt.Sprintf("cannot park sev1 escalation %s beyond %s without an operator acknowledgement", id, MaxSev1UnackedParkDuration)
+				return
+			}
 		}
 		r.Disposition = EscalationDispositionParked
 		r.ParkedReason = reason
@@ -371,8 +383,8 @@ func (e *EscalationStore) ParkWithOptions(ctx context.Context, id, reason, resum
 	if !found {
 		return EscalationRecord{}, fmt.Errorf("%w: %s", ErrUnknownEscalation, id)
 	}
-	if refused {
-		return EscalationRecord{}, fmt.Errorf("%w: cannot silently park sev1 escalation %s without an explicit expiry or operator acknowledgement", ErrEscalationRefused, id)
+	if refusalReason != "" {
+		return EscalationRecord{}, fmt.Errorf("%w: %s", ErrEscalationRefused, refusalReason)
 	}
 	return rec, nil
 }
