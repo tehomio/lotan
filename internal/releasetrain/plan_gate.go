@@ -169,6 +169,8 @@ const (
 	ReasonCombinedReviewRequired = "combined-change-review-required"
 	ReasonCombinedReviewFailed   = "combined-change-review-failed"
 	ReasonMajorReleaseNeedsHuman = "major_release_requires_human"
+	ReasonSingleGateRevoked      = "single-gate-revoked"
+	ReasonSingleGateHeadMismatch = "single-gate-head-mismatch"
 	checksGreen                  = "SUCCESS"
 )
 
@@ -258,6 +260,14 @@ type PlanAuthorization struct {
 	ReleaseStep bool
 	// Reviews are the combined-change reviews of the planned pull requests.
 	Reviews []CombinedReview
+	// SingleGate reports an intact single_gate plan-approval grant for this run.
+	SingleGate               bool
+	SingleGateMainSHA        string
+	SingleGatePlanApprovalID string
+	SingleGateApprovedBy     string
+	// SingleGateRevokedReason is non-empty when the run's single_gate grant was
+	// invalidated (RC failure, soak breach, SHA drift, digest change, or rejection).
+	SingleGateRevokedReason string
 }
 
 // PlanPR is the pull request a plan authorization is checked for.
@@ -266,6 +276,7 @@ type PlanPR struct {
 	HeadRef string
 	Labels  []string
 	HeadSHA string
+	BaseSHA string
 	Class   Classification
 	// ChecksState is the CI state at HeadSHA ("SUCCESS" when green).
 	ChecksState string
@@ -371,6 +382,10 @@ func CheckPlanAuthorization(a *PlanAuthorization, pr PlanPR) (role PlanRole, ok 
 		return role, false, ReasonPlanNotApproved
 	case strings.TrimSpace(a.ApprovedDigest) == "" || strings.TrimSpace(a.ApprovedDigest) != strings.TrimSpace(a.CurrentDigest):
 		return role, false, ReasonPlanDigestChanged
+	case role == PlanRoleRelease && strings.TrimSpace(a.SingleGateRevokedReason) != "":
+		return role, false, ReasonSingleGateRevoked
+	case role == PlanRoleRelease && a.SingleGate && (strings.TrimSpace(a.SingleGateMainSHA) == "" || !strings.EqualFold(strings.TrimSpace(pr.BaseSHA), strings.TrimSpace(a.SingleGateMainSHA))):
+		return role, false, ReasonSingleGateHeadMismatch
 	case !strings.EqualFold(strings.TrimSpace(pr.ChecksState), checksGreen) || head == "":
 		return role, false, ReasonPlanChecksNotGreen
 	case role == PlanRoleFix && (strings.TrimSpace(a.FixPRHeads[pr.Number]) == "" || !strings.EqualFold(strings.TrimSpace(a.FixPRHeads[pr.Number]), head)):

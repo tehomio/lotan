@@ -17,6 +17,7 @@ trusted `--supervisor-config`. Repository files cannot set any of it.
 ```toml
 [repos."tehomio/lotan".release_control]
 enabled = true                 # needs [release_pipeline] for this repository and a server forge
+approval_mode = "per_step"     # "per_step" (default) | "single_gate"
 max_attempts = 3               # 1..3
 soak_minutes = 60              # 15..1440
 soak_minutes_high_risk = 120   # not below soak_minutes
@@ -89,6 +90,51 @@ A release run carries the plan's `lotan.release.control/v1` document:
 - `databaseRollback` is `proven` only on evidence: the RC sandbox's
   `pg_downgrade` stage (below). Anything else is `unproven`, and an unproven
   database rollback is never automatic.
+- **Single-gate approval mode (`approval_mode = "single_gate"`):** By default
+  (`approval_mode = "per_step"`, including an empty `approval_mode = ""`), a
+  controlled run asks separately for
+  `relplan-*`, `relctl-*` (when not pinned on the plan card), `relprom-*`, and
+  any human-gated `release-pr-merge`. With `approval_mode = "single_gate"`, a
+  human's approval of `relplan-*` creates a persisted attempt-1 `approval_grant`
+  on the **first** controlled run of the plan, bound to the control digest and
+  the planned-PR and main head SHAs pinned when the grant binds (when the run
+  attaches after plan approval, not at card-click time; if the default-branch
+  tip cannot be read at bind, no grant is created and the run falls back to
+  `per_step`). That grant automatically
+  authorizes `relctl-*`, `relprom-*`, and non-major `release-pr-merge` end to
+  end (each auto-approval is audited with the grant's `plan_approval_id` and
+  `approved_by`). If any earlier controlled run of the same plan already exists
+  (cancelled, failed, or completed, with or without a grant), later runs take
+  the `per_step` path with no grant. When `relplan-*` was approved before control contents were
+  attached (unpinned), `single_gate` auto-binds only contents limited to the
+  plan's listed items with no companions, operator steps, host settings, early
+  host group, or `needs-human` / `claim-replication-halted` labels; anything
+  beyond what the person saw falls back to `per_step` binding (auto-binding an
+  eligible patch plan without creating a grant, or opening an explicit `relctl-*`
+  card). Major
+  Release Please PRs still require an explicit human `release-pr-merge` card.
+  The grant fails closed (atomically transitioning `succeeded -> cancelled`,
+  audited as `release_run.grant_revoked`) and never self-heals if RC
+  qualification fails, soak breaches, any new commit on a planned PR after the
+  grant binds (including run-made fix commits) or on the default branch
+  invalidates an approved head SHA (checked against the bind tip before each of
+  the run's own merges, advancing only to the run's own merge result, checked
+  against live default-branch tip during main CI, and checked against the
+  default-branch tip and Release PR base before promotion and release PR merge;
+  a transient forge error reading the tip holds or opens the card without
+  revoking), a planned PR gains a guarded label (`needs-human` or
+  `claim-replication-halted`) after bind before merging, the
+  control digest mutates, or a human
+  rejects a `relctl-*`, `relprom-*`, or `release-pr-merge` card (for
+  `release-pr-merge`, any rejection for the same component since the grant was
+  approved revokes conservatively); after
+  invalidation, all subsequent gates — including every Release Please PR for the
+  plan, even when `release_pr_merge = "auto"` — open explicit human approval
+  cards, and no later run of that plan ever binds a `single_gate` grant.
+  Auto-admitted patch plans without a human `relplan-*` card do not receive a
+  single-gate grant. An epic item that has no open PR when the grant binds has
+  no pinned head: later commits there are not checked as planned-PR drift, and
+  are covered by the default-branch tip check once they merge.
 
 **Attaching the document.** An approved plan without a run wakes the
 supervisor `release-plan-needed`. The supervisor proposes the contents and

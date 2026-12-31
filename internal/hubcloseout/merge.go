@@ -124,7 +124,7 @@ func CheckMerge(req MergeRequest) error {
 		BeadType: req.BeadType, BeadLabels: req.BeadLabels,
 	})
 	role, planOK, planReason := releasetrain.CheckPlanAuthorization(req.Plan, releasetrain.PlanPR{
-		Number: req.Number, HeadRef: req.HeadRef, Labels: req.PRLabels, HeadSHA: req.HeadSHA,
+		Number: req.Number, HeadRef: req.HeadRef, Labels: req.PRLabels, HeadSHA: req.HeadSHA, BaseSHA: req.BaseSHA,
 		Class: class, ChecksState: req.ChecksState,
 	})
 	hold := releasetrain.Hold{Active: req.ReleaseHold, RunID: req.HoldRunID, SetByHub: req.HoldSetByHub}

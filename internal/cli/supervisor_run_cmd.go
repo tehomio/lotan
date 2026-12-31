@@ -173,6 +173,7 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 		Prompts: supervisorrun.PromptConfig{
 			Launcher:  promptLauncher,
 			Questions: &prodPendingQuestions{targets: targets, hub: hub, logf: in.Logf},
+			Answerer:  &prodQuestionAnswerer{targets: targets, hub: hub, actor: "supervisor/" + in.ID},
 			Command:   sup.Runtime.PromptCommand(),
 			Program:   config.Program,
 			Cwd:       in.Home,
