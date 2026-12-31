@@ -108,7 +108,7 @@ func (ft *fenceTracker) update(line string) bool {
 // requirementSpans splits a spec into its `### Requirement:` sections. A
 // section ends at its last non-blank line before the next requirement, any
 // level-1/2 heading, or EOF; fenced code is never a heading.
-func requirementSpans(src []byte) []span {
+func requirementSpans(src []byte) ([]span, error) {
 	var spans []span
 	lastNonBlank := 0
 	closeOpen := func() {
@@ -152,8 +152,11 @@ func requirementSpans(src []byte) []span {
 			lastNonBlank = line
 		}
 	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
 	closeOpen()
-	return spans
+	return spans, nil
 }
 
 // Requirement is one indexed `### Requirement:` section.
@@ -219,7 +222,11 @@ func buildIndex(fsys fs.FS, specGlob string) (*index, error) {
 		}
 		idx.specFiles[f] = []string{}
 		idx.canonical[f] = true
-		for _, s := range requirementSpans(src) {
+		spans, err := requirementSpans(src)
+		if err != nil {
+			return nil, fmt.Errorf("scan %s: %w", f, err)
+		}
+		for _, s := range spans {
 			key := refKey(f, s.Title)
 			if prev, dup := idx.reqs[key]; dup {
 				idx.problems = append(idx.problems, problem{
@@ -251,7 +258,11 @@ func buildIndex(fsys fs.FS, specGlob string) (*index, error) {
 		if err != nil {
 			return nil, err
 		}
-		for _, s := range requirementSpans(src) {
+		spans, err := requirementSpans(src)
+		if err != nil {
+			return nil, fmt.Errorf("scan %s: %w", d, err)
+		}
+		for _, s := range spans {
 			// A REMOVED section stays unindexed: until the delta syncs, the
 			// canonical requirement it names is still in force.
 			if s.Op != opAdded && s.Op != opModified {

@@ -909,4 +909,92 @@ func TestPythonStructuralLintAndConfigDiscovery(t *testing.T) {
 			t.Fatalf("Python exit=%d (stderr=%q), want %d on chmod 000 dir", pyExit2, pyErr2, spectrace.ExitError)
 		}
 	})
+
+	t.Run("Go test file with invalid UTF-8 or NUL byte emits parse finding (parity)", func(t *testing.T) {
+		specPath := "openspec/specs/app/goenc/spec.md"
+		testPath := "internal/goenc_test.go"
+		specSrc := "# Go Encoding\n\n## Requirements\n\n### Requirement: Alpha\nAlpha SHALL work.\n"
+
+		for _, tc := range []struct {
+			name    string
+			content string
+		}{
+			{
+				name:    "invalid UTF-8",
+				content: "package goenc_test\n\n// @spec-ref: " + specPath + "#Alpha\n// bad \xff\xfe bytes\nfunc TestAlpha() {}\n",
+			},
+			{
+				name:    "NUL byte",
+				content: "package goenc_test\n\n// @spec-ref: " + specPath + "#Alpha\n// nul \x00 byte\nfunc TestAlpha() {}\n",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				parityGitInit(t, dir, map[string]string{
+					specPath: specSrc,
+					testPath: tc.content,
+				})
+				goRep, pyRep := assertGoPythonParity(t, py, script, dir, spectrace.Options{
+					TestGlobs:    []string{"internal/**/*_test.go"},
+					CoverageMode: spectrace.CoverageAll,
+				})
+				if goRep.ExitCode != spectrace.ExitFindings {
+					t.Fatalf("expected exit %d, got %d", spectrace.ExitFindings, goRep.ExitCode)
+				}
+				hasParse := false
+				for _, f := range pyRep.Findings {
+					if f.Rule == spectrace.RuleParse && f.File == testPath && f.Line == 0 && f.Message != "" {
+						hasParse = true
+					}
+				}
+				if !hasParse {
+					t.Fatalf("expected parse finding for %s, got %+v", testPath, pyRep.Findings)
+				}
+			})
+		}
+	})
+
+	t.Run("diff mode without diff_base falls back to origin/main", func(t *testing.T) {
+		specPath := "openspec/specs/app/diffdefault/spec.md"
+		testPath := "tests/test_diffdefault.py"
+		baseSpec := "# Diff Default\n\n## Purpose\nDefault diff base.\n\n## Requirements\n\n### Requirement: Alpha\nAlpha SHALL work.\n\n#### Scenario: ok\n- **WHEN** x\n- **THEN** y\n"
+		configTOML := "spec_glob = \"openspec/specs/**/spec.md\"\n" +
+			"test_globs = [\"tests/**/test_*.py\"]\n" +
+			"coverage_mode = \"diff\"\n" +
+			"require_every_spec = false\n" +
+			"lint = false\n"
+
+		dir := t.TempDir()
+		parityGitInit(t, dir, map[string]string{
+			specPath:                   baseSpec,
+			testPath:                   "# @spec-ref: " + specPath + "#Alpha\n",
+			"openspec/spec-check.toml": configTOML,
+		})
+
+		// Without origin/main ref, diff mode must fail closed (exit 2) instead of failing open.
+		_, pyExit, stderr := runPythonChecker(t, py, script, dir, "--no-lint", "--json")
+		if pyExit != spectrace.ExitError || !strings.Contains(stderr, "origin/main") {
+			t.Fatalf("expected exit %d mentioning origin/main when ref missing, got exit=%d stderr=%q",
+				spectrace.ExitError, pyExit, stderr)
+		}
+
+		// Create refs/remotes/origin/main at base commit, then add an uncovered requirement on HEAD.
+		g := spectrace.RepoGit(dir)
+		if _, err := g("update-ref", "refs/remotes/origin/main", "HEAD"); err != nil {
+			t.Fatalf("git update-ref origin/main: %v", err)
+		}
+		addedSpec := baseSpec + "\n### Requirement: Beta\nBeta SHALL work.\n\n#### Scenario: beta\n- **WHEN** b\n- **THEN** c\n"
+		parityGitCommit(t, dir, map[string]string{
+			specPath: addedSpec,
+		}, "add uncovered Beta requirement")
+
+		rep, pyExit2, stderr2 := runPythonChecker(t, py, script, dir, "--no-lint", "--json")
+		if pyExit2 != spectrace.ExitFindings || rep.DiffBase != "origin/main" {
+			t.Fatalf("expected exit %d with diff_base=origin/main, got exit=%d diff_base=%q stderr=%q rep=%+v",
+				spectrace.ExitFindings, pyExit2, rep.DiffBase, stderr2, rep)
+		}
+		if len(rep.Findings) != 1 || rep.Findings[0].Rule != spectrace.RuleUncoveredRequirement || rep.Findings[0].SpecRef != specPath+"#Beta" {
+			t.Fatalf("expected 1 uncovered-requirement finding for Beta, got %+v", rep.Findings)
+		}
+	})
 }

@@ -27,6 +27,7 @@ from urllib.parse import unquote
 
 SCHEMA = "lotan.spec.check/v1"
 DEFAULT_SPEC_GLOB = "openspec/specs/**/spec.md"
+DEFAULT_DIFF_BASE = "origin/main"
 COVERAGE_DIFF = "diff"
 COVERAGE_ALL = "all"
 
@@ -45,6 +46,7 @@ RULE_UNCOVERED_SPEC_FILE = "uncovered-spec-file"
 RULE_INVALID_WAIVER = "invalid-waiver"
 RULE_INVALID_ANNOTATION = "invalid-annotation"
 RULE_DUPLICATE_REQUIREMENT = "duplicate-requirement"
+RULE_PARSE = "parse"
 
 # Structural lint rules (aligned with internal/specstd & internal/speclint).
 RULE_SECTIONS_REQUIRED = "sections-required"
@@ -542,11 +544,15 @@ def delta_target(path_str: str) -> tuple[str, bool]:
     return f"{CANONICAL_DIR}/{rest}", True
 
 
-def read_text(root: Path, rel: str) -> str:
+def read_bytes(root: Path, rel: str) -> bytes:
     try:
-        return (root / rel).read_bytes().decode("utf-8", errors="replace")
-    except (OSError, UnicodeDecodeError) as exc:
+        return (root / rel).read_bytes()
+    except OSError as exc:
         raise CheckerError(f"read {rel}: {exc}") from exc
+
+
+def read_text(root: Path, rel: str) -> str:
+    return read_bytes(root, rel).decode("utf-8", errors="replace")
 
 
 def build_index(root: Path, spec_glob: str) -> Index:
@@ -798,9 +804,55 @@ def _extract_go_comments(text: str) -> list[tuple[int, str]]:
     return comments
 
 
+def _go_line_col(raw: bytes, offset: int) -> tuple[int, int]:
+    prefix = raw[:offset]
+    line = prefix.count(b"\n") + 1
+    last_nl = prefix.rfind(b"\n")
+    col = offset - last_nl
+    return line, col
+
+
 def _scan_go(
-    rel: str, text: str
+    rel: str, src: bytes | str
 ) -> tuple[list[Binding], bool, list[Problem]]:
+    if isinstance(src, bytes):
+        try:
+            text = src.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            nul_idx = src.find(b"\x00", 0, exc.start)
+            if nul_idx >= 0:
+                line, col = _go_line_col(src, nul_idx)
+                msg = f"{rel}:{line}:{col}: illegal character NUL"
+            else:
+                line, col = _go_line_col(src, exc.start)
+                msg = f"{rel}:{line}:{col}: illegal UTF-8 encoding"
+            return (
+                [],
+                False,
+                [Problem(rule=RULE_PARSE, file=rel, line=0, ref="", message=msg)],
+            )
+        nul_idx = src.find(b"\x00")
+        if nul_idx >= 0:
+            line, col = _go_line_col(src, nul_idx)
+            msg = f"{rel}:{line}:{col}: illegal character NUL"
+            return (
+                [],
+                False,
+                [Problem(rule=RULE_PARSE, file=rel, line=0, ref="", message=msg)],
+            )
+    else:
+        text = src
+        nul_char = text.find("\x00")
+        if nul_char >= 0:
+            raw_prefix = text[:nul_char].encode("utf-8")
+            line, col = _go_line_col(raw_prefix, len(raw_prefix))
+            msg = f"{rel}:{line}:{col}: illegal character NUL"
+            return (
+                [],
+                False,
+                [Problem(rule=RULE_PARSE, file=rel, line=0, ref="", message=msg)],
+            )
+
     bindings: list[Binding] = []
     drift_reviewed = False
     problems: list[Problem] = []
@@ -825,10 +877,11 @@ def _scan_go(
 
 
 def scan_test_file(
-    rel: str, text: str
+    rel: str, src: bytes | str
 ) -> tuple[list[Binding], bool, list[Problem]]:
     if rel.endswith(".go"):
-        return _scan_go(rel, text)
+        return _scan_go(rel, src)
+    text = src.decode("utf-8", errors="replace") if isinstance(src, bytes) else src
     bindings: list[Binding] = []
     problems: list[Problem] = []
     drift_reviewed = _scan_lines(rel, 1, text, bindings, problems)
@@ -1088,8 +1141,8 @@ def run_traceability(
     bindings: list[Binding] = []
     review: dict[str, bool] = {}
     for tf in sorted(test_files):
-        src = read_text(root, tf)
-        t_bindings, t_reviewed, t_problems = scan_test_file(tf, src)
+        raw = read_bytes(root, tf)
+        t_bindings, t_reviewed, t_problems = scan_test_file(tf, raw)
         for p in t_problems:
             findings.append(
                 Finding(
@@ -2651,7 +2704,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Repeatable repo-relative glob for test files.",
     )
     p.add_argument("--waiver-file", default=None, help="Repo-relative TOML waiver file.")
-    p.add_argument("--diff-base", default=None, help="Git ref to diff HEAD against.")
+    p.add_argument(
+        "--diff-base",
+        default=None,
+        help="Git ref to diff HEAD against (default: origin/main in diff mode).",
+    )
     p.add_argument(
         "--all",
         action="store_true",
@@ -2791,6 +2848,13 @@ def resolve_config(root: Path, ns: argparse.Namespace) -> Config:
         cfg.lint_only = True
     if ns.strict_warnings:
         cfg.strict_warnings = True
+    if (
+        cfg.enabled
+        and not cfg.lint_only
+        and not _go_trim_space(cfg.diff_base)
+        and cfg.coverage_mode == COVERAGE_DIFF
+    ):
+        cfg.diff_base = DEFAULT_DIFF_BASE
     cfg.json_output = bool(ns.json)
     return cfg
 

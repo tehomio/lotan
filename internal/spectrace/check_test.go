@@ -1,6 +1,8 @@
 package spectrace_test
 
 import (
+	"bufio"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -488,5 +490,79 @@ func TestCheckReportsDuplicateRequirements(t *testing.T) {
 		})
 		r := check(t, dir, spectrace.Options{CoverageMode: spectrace.CoverageAll})
 		wantFindings(t, r, nil)
+	})
+}
+
+func TestCheckSurfacesScannerErrors(t *testing.T) {
+	const specPath = "openspec/specs/app/big/spec.md"
+	const testPath = "tests/test_big.py"
+	const validSpec = "# big\n\n## Requirements\n\n### Requirement: Small\nSmall.\n"
+	const over4MiB = 4*1024*1024 + 16
+	const over16MiB = 16*1024*1024 + 16
+
+	t.Run("test file line exceeding 4 MiB scanner cap", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRepo(t, dir, map[string]string{
+			specPath: validSpec,
+			testPath: "# " + strings.Repeat("x", over4MiB) + "\n",
+		})
+		r, err := spectrace.Check(spectrace.Options{
+			FS:           os.DirFS(dir),
+			TestGlobs:    []string{"tests/**/test_*.py"},
+			CoverageMode: spectrace.CoverageAll,
+		})
+		if !errors.Is(err, bufio.ErrTooLong) || r.ExitCode != spectrace.ExitError {
+			t.Fatalf("got (exit=%d, err=%v), want (exit=%d, ErrTooLong)", r.ExitCode, err, spectrace.ExitError)
+		}
+	})
+
+	t.Run("spec file line exceeding 4 MiB scanner cap", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRepo(t, dir, map[string]string{
+			specPath: validSpec + strings.Repeat("a", over4MiB) + "\n",
+			testPath: "# @spec-ref: " + specPath + "#Small\n",
+		})
+		r, err := spectrace.Check(spectrace.Options{
+			FS:           os.DirFS(dir),
+			TestGlobs:    []string{"tests/**/test_*.py"},
+			CoverageMode: spectrace.CoverageAll,
+		})
+		if !errors.Is(err, bufio.ErrTooLong) || r.ExitCode != spectrace.ExitError {
+			t.Fatalf("got (exit=%d, err=%v), want (exit=%d, ErrTooLong)", r.ExitCode, err, spectrace.ExitError)
+		}
+	})
+
+	t.Run("git diff line exceeding 16 MiB scanner cap", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRepo(t, dir, map[string]string{
+			specPath: validSpec,
+			testPath: "# @spec-ref: " + specPath + "#Small\n",
+		})
+		hugeDiff := []byte("diff --git a/" + specPath + " b/" + specPath + "\n" +
+			"--- a/" + specPath + "\n" +
+			"+++ b/" + specPath + "\n" +
+			"@@ -1,1 +1,1 @@\n+" + strings.Repeat("z", over16MiB) + "\n")
+		fakeGit := func(args ...string) ([]byte, error) {
+			if len(args) > 0 && args[0] == "merge-base" {
+				return []byte("deadbeef\n"), nil
+			}
+			if len(args) > 1 && args[0] == "diff" && args[1] == "--name-only" {
+				return []byte(specPath + "\n"), nil
+			}
+			if len(args) > 1 && args[0] == "diff" && args[1] == "-U0" {
+				return hugeDiff, nil
+			}
+			return nil, nil
+		}
+		r, err := spectrace.Check(spectrace.Options{
+			FS:           os.DirFS(dir),
+			Git:          fakeGit,
+			TestGlobs:    []string{"tests/**/test_*.py"},
+			DiffBase:     "origin/main",
+			CoverageMode: spectrace.CoverageDiff,
+		})
+		if !errors.Is(err, bufio.ErrTooLong) || r.ExitCode != spectrace.ExitError {
+			t.Fatalf("got (exit=%d, err=%v), want (exit=%d, ErrTooLong)", r.ExitCode, err, spectrace.ExitError)
+		}
 	})
 }
