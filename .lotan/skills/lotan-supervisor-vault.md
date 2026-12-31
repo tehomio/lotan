@@ -96,10 +96,13 @@ is false.
      (`lotan supervisor bead create --hub-repo R --type bug --title T
      --description D --dedup-key "fix-for:<bead>:<slug>" --fixes-bead <bead>
      --drain --json`), and wire `lotan supervisor bead update --hub-repo R
-     --dep <prereq>:blocks --release "<why>" <bead>` (and `escalation park <id>`
-     if triaging a seeded escalation). Escalate **only** if a human apply (e.g.
-     Vault policy/Terraform apply), external secret, or broken hub probe policy
-     (`deniedActor: "probe-token"`) requires operator intervention.
+     --dep <prereq>:blocks --release "<why>" <bead>` (and `escalation park
+     [--expires-at <RFC3339>] <id>` if triaging a seeded escalation — on a
+     `sev1`, pass a future `--expires-at <RFC3339>`, as bare `park` exits 1;
+     use `--operator-ack` only when quoting an operator's actual answer, never
+     invented). Escalate **only** if a human apply (e.g. Vault policy/Terraform
+     apply), external secret, or broken hub probe policy (`deniedActor:
+     "probe-token"`) requires operator intervention.
 3. **Server token / interactive auth wakes:** Read `lotan supervisor vault
    --json` for `escalate_interactive_auth`. When `true`, record an escalation
    with `lotan supervisor escalation record --kind vault-auth --summary "<one

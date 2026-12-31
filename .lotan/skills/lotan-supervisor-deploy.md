@@ -98,8 +98,10 @@ before any other step:
   link a deduped prerequisite infra/policy bead (`bead create --hub-repo R
   --type bug ... --dedup-key "fix-for:<deploy-bead>:<slug>" --fixes-bead
   <deploy-bead> --drain --json` + `bead update --hub-repo R --dep <fix>:blocks
-  --note T --release T <deploy-bead>`), `escalation park <id>`, and escalate
-  only if a human apply or external secret is required.
+  --note T --release T <deploy-bead>`), `escalation park [--expires-at
+  <RFC3339>] <id>` (required future `--expires-at` on a `sev1`; pass
+  `--operator-ack` only when quoting an operator's actual answer, never
+  invented), and escalate only if a human apply or external secret is required.
 - `missing` + `human`: `escalation update --diagnosis ... --recommendation ...
   --escalate <id>` (never seed a human secret).
 - `missing` + `mechanical`: seed via `lotan supervisor vault seed` + re-probe
@@ -116,7 +118,9 @@ output, probe and rollout state (`kubectl get|describe|logs`, telemetry MCPs,
   --title T --description D --dedup-key "fix-for:<deploy-bead>:<slug>"
   --fixes-bead <deploy-bead> --drain --json`, then `bead update --hub-repo R
   --dep <fix>:blocks --note T --release T <deploy-bead>` and `escalation park
-  <id>`. `409 duplicate-fix-bead` means reuse `existingBeadId`.
+  [--expires-at <RFC3339>] <id>` (required future `--expires-at` on a `sev1`;
+  `--operator-ack` only when quoting an operator's actual answer, never
+  invented). `409 duplicate-fix-bead` means reuse `existingBeadId`.
 - **Verified human-only gate** (physical host or network fault, unapproved
   destructive step, credentials, a held plan): `lotan supervisor escalation
   update --diagnosis "<root cause>" --recommendation "<next step>" --escalate <id>`.

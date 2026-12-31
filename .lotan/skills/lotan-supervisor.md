@@ -85,9 +85,12 @@ repo bugs caused the outage.
    reuse its `existingBeadId`; never file a second. Then `lotan supervisor bead
    update --hub-repo R --dep <fix>:blocks --note "<why>" --release "<why>" <blocked-bead>`,
    answer any waiting question naming the fix, and `escalation park --reason T
-   --resume-condition T <id>` or `resolve <id>`. `--drain` is refused (`409
-   guardrail-blocked`) for `needs-spec`, `needs-human` or `never_unattended`;
-   then leave the bead undrained and escalate.
+   --resume-condition T [--expires-at <RFC3339>] <id>` (on a `sev1`, pass a
+   future `--expires-at <RFC3339>` — bare `park` exits 1; pass `--operator-ack`
+   only when quoting an operator's actual answer, never invented) or `resolve
+   <id>`. `--drain` is refused (`409 guardrail-blocked`) for `needs-spec`,
+   `needs-human` or `never_unattended`; then leave the bead undrained and
+   escalate.
 4. **Other governed verbs**, only on evidence and one try each:
    - `lotan supervisor clear-exhausted --client C --reason T RUN`: a recovered
      transient exhaustion (1 per run per 24h, shared with the hub's flow).
@@ -196,10 +199,12 @@ approved is finished by [`lotan-supervisor-closeout`](./lotan-supervisor-closeou
   PR, bead or alert.
 - **Close it when it is over:** `escalation resolve --reason "<why>" [--cause-gone]
   <id>` (use `--cause-gone` when the alert, check, PR or bead behind it is
-  gone); blocked on a fix bead: `escalation park`. Read with `escalation list
-  --disposition triaging|needs_decision|parked|answered|all [--severity
-  sev1|sev2|sev3|all] --json`. Never leave an escalation only in the Chat &
-  wakes summary.
+  gone); blocked on a fix bead: `escalation park [--expires-at <RFC3339>] <id>`
+  (on a `sev1`, pass a future `--expires-at <RFC3339>` — bare `park` exits 1;
+  use `--operator-ack` only when quoting an operator's actual answer, never
+  invented). Read with `escalation list --disposition
+  triaging|needs_decision|parked|answered|all [--severity sev1|sev2|sev3|all]
+  --json`. Never leave an escalation only in the Chat & wakes summary.
 
 ## A person's answer, and chores only a person can do
 

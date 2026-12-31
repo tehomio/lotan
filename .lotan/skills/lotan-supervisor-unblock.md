@@ -90,8 +90,11 @@ run commands not listed below.
       ```
       On `409 duplicate-fix-bead` use its `existingBeadId` and file nothing. On
       `409 guardrail-blocked` file without `--drain` and escalate. Then
-      `escalation park --reason "<fix>" --resume-condition "<fix merged>" <id>`
-      and answer a waiting question naming `<fix>`.
+      `escalation park --reason "<fix>" --resume-condition "<fix merged>"
+      [--expires-at <RFC3339>] <id>` (on a `sev1`, pass a future `--expires-at
+      <RFC3339>` — bare `park` exits 1; use `--operator-ack` only when quoting
+      an operator's actual answer, never invented) and answer a waiting question
+      naming `<fix>`.
    4. **Verified human-only gate** (physical step, OAuth or browser login,
       external account or billing, security/secrets, live deploy, unapproved
       destructive or force-push action, ambiguous product fork — fail closed on
