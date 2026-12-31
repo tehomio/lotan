@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.30.0](https://github.com/tehomio/lotan/compare/v0.29.0...v0.30.0) (2026-12-31)
+
+
+### Features
+
+* **6e8w6:** [epic] Full agy worker orchestration & dynamic multi-harness fleet (agy-full-orchestration) ([#954](https://github.com/tehomio/lotan/issues/954)) ([9ac8641](https://github.com/tehomio/lotan/commit/9ac86414dc88be8976ef973c973aef8e22d1e376))
+* **8hcu0:** Incident Response Watcher: unified alerts patrol, pluggable providers, approval-gated Tier 1 remediation, SRE correlation & self-hosted DevEx ([#944](https://github.com/tehomio/lotan/issues/944)) ([f27e7f2](https://github.com/tehomio/lotan/commit/f27e7f2b5f2a6a09409b5374d5d1e8d470878463))
+* **antx:** [epic] Monitor Signal-to-Noise, sev1 Calibration & Operator Approval Fatigue Reduction ([#1009](https://github.com/tehomio/lotan/issues/1009)) ([f53c667](https://github.com/tehomio/lotan/commit/f53c667b9e730dfe02916a67a5ebe985be1c0308))
+* **hub:** report queued state on pending release-pr-merge approvals ([#990](https://github.com/tehomio/lotan/issues/990)) ([c009e48](https://github.com/tehomio/lotan/commit/c009e48768794a7b257521a94896cc0434020e4b))
+* **skilleval:** durable eval evidence, cost estimate, epic budgets ([#902](https://github.com/tehomio/lotan/issues/902)) ([0170b34](https://github.com/tehomio/lotan/commit/0170b349d576e3c17653d5fef5ba4e3e518da633))
+* **skills:** add lotan-agent-army-performance-review skill ([#991](https://github.com/tehomio/lotan/issues/991)) ([2fe6321](https://github.com/tehomio/lotan/commit/2fe63210468291a518b89294629c70afdeaced4d))
+* **tx8e4:** [epic] OpenSpec standard suite, dual-mode spec enforcement & Lotan spec migration (spec-standard-suite) ([#956](https://github.com/tehomio/lotan/issues/956)) ([a3a0c54](https://github.com/tehomio/lotan/commit/a3a0c543fca42e7a19a68811079211272bbdff95))
+
+
+### Bug Fixes
+
+* **hub:** refresh per-lease Vault tokens and show repo name in prompts ([#982](https://github.com/tehomio/lotan/issues/982)) ([7a16a15](https://github.com/tehomio/lotan/commit/7a16a1556abc04f4f45d907e77f591542d118bd0))
+* **skilleval:** count provider-refused eval trials and allow recorded human waivers (lotan-q81xw.10) ([#960](https://github.com/tehomio/lotan/issues/960)) ([3b22cb1](https://github.com/tehomio/lotan/commit/3b22cb1bedb5448eb4e22572fe672b4c748fc1ae))
+* **skills:** repair lotan-defect-fix and lotan-defect-retro evals ([#1005](https://github.com/tehomio/lotan/issues/1005)) ([4ded6aa](https://github.com/tehomio/lotan/commit/4ded6aa636546e3e5841e899de625c152ee62ac3))
+* **spectrace:** surface scanner errors and fix spec checker edge cases ([#1006](https://github.com/tehomio/lotan/issues/1006)) ([eb05fb9](https://github.com/tehomio/lotan/commit/eb05fb9cb6bec50f23b8fb4e3939f62e6fc5eff4))
+
 ## [0.29.0](https://github.com/tehomio/lotan/compare/v0.28.1...v0.29.0) (2026-12-28)
 
 
