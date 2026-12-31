@@ -242,6 +242,7 @@ max_lease_abort_per_24h = 1  # 0..20
 #                                   require_attestation_for_release_pr, max_rc_cycles (1..2)
 # [repos."owner/repo".release_control]   # lotan-server >= 0.26.0 only; add after 0.26.0 is settled, remove before rollback < 0.26.0 (exit 2 on unknown keys)
 #                                   enabled (off by default; needs [release_pipeline] for the repo and a server forge),
+#                                   approval_mode ("per_step" default | "single_gate"),
 #                                   max_attempts (1..3, default 3), soak_minutes (15..1440, default 60),
 #                                   soak_minutes_high_risk (default 120, not below soak_minutes), gate_paths (globs),
 #                                   rollout_repo / rollout_file / rollout_marker (set together), rollout_branch,

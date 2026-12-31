@@ -113,3 +113,46 @@ func (s *fakeQuestions) PendingQuestions(context.Context) ([]PendingQuestion, er
 	s.calls++
 	return slices.Clone(s.qs), s.err
 }
+
+// fakeAnswer is one recorded deterministic answer call.
+type fakeAnswer struct {
+	Question PendingQuestion
+	Answer   string
+}
+
+// fakeAnswerer is an in-memory QuestionAnswerer that records calls and
+// optionally removes answered questions from src (matching real backend
+// behavior) or returns a configured error.
+type fakeAnswerer struct {
+	mu      sync.Mutex
+	answers []fakeAnswer
+	err     error
+	src     *fakeQuestions
+	keep    bool // keep answered questions in src to simulate stale/unapplied answers
+}
+
+func (a *fakeAnswerer) AnswerQuestion(_ context.Context, q PendingQuestion, answer string) error {
+	a.mu.Lock()
+	a.answers = append(a.answers, fakeAnswer{Question: q, Answer: answer})
+	err := a.err
+	src := a.src
+	keep := a.keep
+	a.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if src != nil && !keep {
+		src.mu.Lock()
+		src.qs = slices.DeleteFunc(src.qs, func(x PendingQuestion) bool {
+			return x.RepoID == q.RepoID && x.RunID == q.RunID && x.QuestionID == q.QuestionID
+		})
+		src.mu.Unlock()
+	}
+	return nil
+}
+
+func (a *fakeAnswerer) snapshot() []fakeAnswer {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.answers)
+}

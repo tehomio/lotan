@@ -317,9 +317,15 @@ func (c *ReleaseController) ExtendSoak(ctx context.Context, runID string, by tim
 
 // FailSoak fails the run's soak with a reason; the next tick rolls back.
 func (c *ReleaseController) FailSoak(ctx context.Context, runID, reason string, a ReleaseActor) (releasesoak.Decision, error) {
-	return c.soakAction(ctx, runID, a, func(s releasesoak.State, now time.Time) (releasesoak.State, releasesoak.Decision, error) {
+	dec, err := c.soakAction(ctx, runID, a, func(s releasesoak.State, now time.Time) (releasesoak.State, releasesoak.Decision, error) {
 		return releasesoak.ApplyFail(s, reason, a.Name, now)
 	})
+	if err == nil {
+		if run, rerr := c.o.Store.GetReleaseRun(ctx, runID); rerr == nil {
+			c.revokeRunSingleGate(ctx, run.HubRepoID, run.RunID, run.PlanID, "soak failed: "+reason)
+		}
+	}
+	return dec, err
 }
 
 // RerunFailedJobs reruns the failed jobs of workflowRunID once per attempt for
