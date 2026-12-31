@@ -67,7 +67,7 @@ merging PRs.
    edit repository files during this read-only retro; when no golden entry
    exists yet, include the exact follow-up commands in the retro report so the
    fix or follow-up PR invokes them:
-   - `lotan release golden scaffold --bead <bead> --commit <sha40> --escaped <ver> --tier deterministic|agentic --title "<summary>" [--components a,b] [--risk N]`
+   - `lotan release golden scaffold --bead <bead> [--commit <sha40>] --escaped <ver> --tier deterministic|agentic --title "<summary>" [--components a,b] [--risk N]`
      (default `--tier deterministic`; use `--tier agentic` with the 40-hex
      pre-fix `--commit` only when agentic repo-worktree replay is required),
    - `lotan release golden validate --json` (must report `valid: true`).

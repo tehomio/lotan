@@ -61,7 +61,7 @@ or non-repro-gated tasks.
    when the defect escaped a shipped release (known `escaped_version`, or a
    post-release `soak-regression` / `rc-regression` defect), add a bounded entry
    to `.agents/benchmarks/release-regression/`:
-   - Invoke `lotan release golden scaffold --bead <id> --commit <sha40> --escaped <ver> --tier deterministic|agentic --title "<summary>" [--components a,b] [--risk N]`
+   - Invoke `lotan release golden scaffold --bead <id> [--commit <sha40>] --escaped <ver> --tier deterministic|agentic --title "<summary>" [--components a,b] [--risk N]`
      (default `--tier deterministic` for zero-LLM binary/CLI/server replays;
      use `--tier agentic` with the 40-hex pre-fix `--commit <sha40>` only when
      agentic repo-worktree replay is required).
