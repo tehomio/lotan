@@ -537,6 +537,7 @@ func TestITHubReleaseControlRun(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=lotan-cxpa7.19
 	// itaudit:drift-reviewed=lotan-cxpa7.20
+	// itaudit:drift-reviewed=lotan-zrlc
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-21",
 		Boundary: "hub",

@@ -43,6 +43,9 @@ const (
 	// StepCIRerun records a bounded failed-jobs rerun for an attempt; it is not
 	// part of the forward table.
 	StepCIRerun StepKind = "ci_rerun"
+	// StepApprovalGrant records a single-gate plan-approval grant on attempt 1
+	// (seq -2); it is not part of the forward table.
+	StepApprovalGrant StepKind = "approval_grant"
 )
 
 // Variants say how a step runs for a repository type.
