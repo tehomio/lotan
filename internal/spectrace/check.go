@@ -61,6 +61,9 @@ const (
 	// RuleInvalidAnnotation: an empty drift-review id or a SpecRefs value
 	// that is not a string literal.
 	RuleInvalidAnnotation = "invalid-annotation"
+	// RuleDuplicateRequirement: a canonical spec file defines more than one
+	// `### Requirement:` heading with the same normalized title.
+	RuleDuplicateRequirement = "duplicate-requirement"
 	// RuleParse: a Go test file that does not parse.
 	RuleParse = "parse"
 )
@@ -173,6 +176,7 @@ func run(o Options, r *Report) error {
 	}
 	c := &checker{o: o, idx: idx, linked: map[string][]binding{}, waived: map[string]bool{}, review: map[string]bool{},
 		report: r, drifted: map[string]bool{}}
+	c.problems(idx.problems)
 
 	bindings, err := c.scanTests()
 	if err != nil {

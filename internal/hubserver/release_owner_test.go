@@ -42,7 +42,7 @@ func apiJSONWithHeaders(t *testing.T, method, rawURL, body string, hdr map[strin
 	return resp.StatusCode, out
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Every audited action names its actor
 func TestActorNamesReservedAndDeclaredActor(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -189,7 +189,7 @@ func TestSupervisorInfoCredentialRole(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One recorded release owner per repository
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#One recorded release owner per repository
 func TestReleaseOwnerRoutesAuthGenerationsAndWake(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -290,7 +290,7 @@ func TestReleaseOwnerRoutesAuthGenerationsAndWake(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Release actions respect the recorded owner
 // @spec-drift-reviewed: lotan-xc5p6.20
 func TestReleaseOwnerEnforcementSupervisorRefusalsAndAdminWarnings(t *testing.T) {
 	ctx := context.Background()
@@ -537,7 +537,7 @@ func TestReleaseOwnerUnreadableRecordFailureMode(t *testing.T) {
 // a supervisor is refused and a non-owner admin is warned; with the supervisor
 // as owner nothing changes, and the hub's own rollback of a failed soak runs
 // whoever owns the release.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Release actions respect the recorded owner
 func TestManualRollbackRespectsTheReleaseOwnerButSoakRollbackDoesNot(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -640,7 +640,7 @@ func TestManualRollbackRespectsTheReleaseOwnerButSoakRollbackDoesNot(t *testing.
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
 // P2-3(a): When a person already holds release_hold, PostDeploy.Rollback's
 // setHolds sets deploy_hold while keeping updated_by as the person (and no
 // hold_run_id), so a subsequent release run never mistakes the hold for the
@@ -691,7 +691,7 @@ func TestPostDeployRollbackKeepsPersonsHoldTheirs(t *testing.T) {
 // TestReleaseCardApprovalsRespectReleaseOwner covers release-owner warnings,
 // audit conflict details, and owner LastActiveAt refresh on POST
 // /api/v1/approvals/{id}/decide for release-pr-merge and deploy cards.
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Release actions respect the recorded owner
 func TestReleaseCardApprovalsRespectReleaseOwner(t *testing.T) {
 	ctx := context.Background()
 	var clockMu sync.Mutex
@@ -893,7 +893,7 @@ func hasWarning(body map[string]any, want string) bool {
 	return slices.Contains(strs, want)
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Every audited action names its actor
 func TestHubAuditActorNeverEmptyAndUsesReservedHubName(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -961,7 +961,7 @@ func TestHubAuditActorNeverEmptyAndUsesReservedHubName(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Release actions respect the recorded owner
 func TestReleaseOwnerScopeLookupFailureAdminWarnsSupervisorRefused(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -994,7 +994,7 @@ type failingDrainStore struct{ hubstore.Store }
 
 func (failingDrainStore) PutDrain(context.Context, hubstore.Drain) error { return os.ErrInvalid }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Release actions respect the recorded owner
 func TestNonOwnerAdminFailedDrainRowRecordsOwnerConflict(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -1027,7 +1027,7 @@ func TestNonOwnerAdminFailedDrainRowRecordsOwnerConflict(t *testing.T) {
 	t.Fatalf("no failed %s row by bob with ownerConflict and ownerName=aaron", actionBeadCreateDrain)
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Release actions respect the recorded owner
 func TestNonOwnerAdminForgeFailedMergeRowKeepsDetailAndOwnerConflict(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -1061,7 +1061,7 @@ func TestNonOwnerAdminForgeFailedMergeRowKeepsDetailAndOwnerConflict(t *testing.
 	t.Fatalf("no failed %s row by bob", actionPRMerge)
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Release actions respect the recorded owner
 func TestNonOwnerAdminAcceptanceBlockedMergeRowKeepsOwnerConflict(t *testing.T) {
 	const head = "1111111111111111111111111111111111111111"
 	st := openTestStore(t)

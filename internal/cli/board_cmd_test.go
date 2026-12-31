@@ -451,7 +451,7 @@ func TestBoardDrainLinesPerEntry(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`status` shows every pause
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#`status` shows every pause
 func TestBoardPausedLines(t *testing.T) {
 	holding := func(run, domain string) model.RunState {
 		return model.RunState{RunID: run, BeadID: run, Lifecycle: model.LifecycleRunning, PaneID: stringPtr("pane-" + run), Domain: domain}

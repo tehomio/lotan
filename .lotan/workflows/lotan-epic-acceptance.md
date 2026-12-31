@@ -51,8 +51,11 @@ remediation beads, close the epic, or write `acceptance_json` metadata.
    - Read lifecycle config (`lotan --json status | jq .lifecycle`) and run
      hermetic verification checks on exact `HEAD`:
      - lifecycle `quality_gates` (`test`, `lint`, `format` check);
-     - when `[spec_tests] enabled` is `true`: `lotan spec check --diff-base <base>`
-       and `[spec_tests] run_command` (when set);
+     - dual-mode spec check: when `lotan` is on `PATH` and `[spec_tests]
+       enabled` is `true`, run `[spec_tests].check_command` if set else
+       `lotan spec check --diff-base <base>`, plus `[spec_tests] run_command`
+       (when set); when `lotan` is absent and `scripts/spec_check.py` exists,
+       run `python3 scripts/spec_check.py --diff-base <base>`;
      - when `internal/itest` and `internal/itaudit` exist and the diff touches
        seams or `openspec/specs/lotan/`: `mise run go:test:it` and
        `mise run go:it:audit`;

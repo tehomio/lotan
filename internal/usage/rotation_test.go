@@ -96,7 +96,7 @@ func toStrings(v any) []string {
 	return out
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#Subscription accounts come from effective stock rotations
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#Subscription accounts come from effective stock rotations
 func TestResolveRotationsAgainstStockBehavior(t *testing.T) {
 	for _, c := range loadRotationCases(t) {
 		t.Run(c.Name, func(t *testing.T) {
@@ -233,7 +233,7 @@ func TestResolveRotationsNeverTouchesAnAuthStoreBesideThePolicy(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#Subscription accounts come from effective stock rotations
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#Subscription accounts come from effective stock rotations
 func TestResolveRotationsFamilyWithNoEnabledPoolIsItsBaseLogin(t *testing.T) {
 	const (
 		anthropicPool = `{"name":"c","baseProvider":"anthropic","enabled":true,"members":["anthropic","anthropic-2"]}`
@@ -345,7 +345,7 @@ func TestResolveRotationsValidatesWhateverASourceReturns(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#Subscription accounts come from effective stock rotations
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#Subscription accounts come from effective stock rotations
 func TestResolveRotationsKeepsEqualLabelsOfDifferentFamiliesApart(t *testing.T) {
 	src := staticSource{by: map[Provider][]MemberID{
 		Anthropic: {{"primary", "anthropic"}, {"spare", "anthropic-2"}},

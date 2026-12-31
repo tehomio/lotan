@@ -38,7 +38,7 @@ func TestWorkerFollowsFleetTargetAndDrains(t *testing.T) {
 				targets = append(targets, ft)
 				mu.Unlock()
 			},
-			backoffMin: 20 * time.Millisecond, backoffMax: 50 * time.Millisecond,
+			BackoffMin: 20 * time.Millisecond, BackoffMax: 50 * time.Millisecond,
 		})
 		close(done)
 	}()

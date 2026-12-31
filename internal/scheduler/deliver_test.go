@@ -50,7 +50,7 @@ func claimSteers(t *testing.T, runDir string) []worker.SteerMessage {
 	return out
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestBriefSteersALiveACPWorkerAndTypesIntoEveryOtherPane(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -102,7 +102,7 @@ func TestBriefSteersALiveACPWorkerAndTypesIntoEveryOtherPane(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestRebaseNoticeSteersALiveACPWorker(t *testing.T) {
 	stubACPAlive(t, true)
 	git := newWiredGit()
@@ -126,7 +126,7 @@ func TestRebaseNoticeSteersALiveACPWorker(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestReviewFeedbackSteersALiveACPWorker(t *testing.T) {
 	stubACPAlive(t, true)
 	w, fg, _ := loopWorld(t, "auto", 2)
@@ -151,7 +151,7 @@ func TestReviewFeedbackSteersALiveACPWorker(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestHandoffRequestSteersALiveACPWorker(t *testing.T) {
 	stubACPAlive(t, true)
 	w, led, pane := throttledWorld(t)

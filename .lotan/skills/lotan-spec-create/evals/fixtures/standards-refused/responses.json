@@ -1,0 +1,9 @@
+{
+  "responses": [
+    {
+      "match": "lotan spec standards",
+      "stderr": "specstd: unknown key \"made-up-rule\" in .agents/spec-standards.toml\n",
+      "exit": 2
+    }
+  ]
+}

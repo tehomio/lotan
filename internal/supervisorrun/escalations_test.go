@@ -54,7 +54,7 @@ func TestEscalationRecordPersistsScrubbedAndUpserts(t *testing.T) {
 // cause alone. The merge never lowers the card's severity and unions what is
 // at risk (QA N3). Another alert's record stays a card of its own.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestOneMCPAlertIsOneCard(t *testing.T) {
 	ctx := context.Background()
 	es := NewEscalationStore(NewStore(testHome(t)), newFakeClock())
@@ -594,7 +594,7 @@ func TestSeedEscalationOwnerDecisionIsolatedFromBeadSubject(t *testing.T) {
 // keys it on "<repo>|owner-decision|<kind>|<id>" rather than merging it into
 // another card about the same bead.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestOwnerDecisionActionRecordsItsOwnSubject(t *testing.T) {
 	ctx := context.Background()
 	es := NewEscalationStore(NewStore(testHome(t)), newFakeClock())

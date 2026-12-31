@@ -583,6 +583,79 @@ func TestTier1IntegrationBuildTagIsolation(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Every integration scenario declares a verified spec or invariant binding
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Arbitrary-depth nested spec support in `internal/itaudit` and `tehomio/lotan`
+func TestAuditResolvesNestedSpecRefsAndRejectsInvalidPaths(t *testing.T) {
+	scenarioFile := func(ref string) map[string]string {
+		return map[string]string{
+			"internal/itest/seam_nested_test.go": "package itest_test\n\nimport (\n\t\"testing\"\n\n\tit \"example.com/m/internal/itest\"\n)\n\nfunc TestNested(t *testing.T) {\n\tit.Register(t, it.Scenario{ID: \"IT-HUB-01\", Boundary: \"hub\", SpecRefs: []string{\"" + ref + "\"}})\n}\n",
+		}
+	}
+	nestedSpecs := map[string]string{
+		"openspec/specs/lotan/a/b/spec.md":     "# a/b\n\n### Requirement: Nested req\nWorks.\n",
+		"openspec/specs/lotan/a/b/c/spec.md":   "# a/b/c\n\n### Requirement: Deep req\nWorks.\n",
+		"openspec/specs/lotan/a/b/c/d/spec.md": "# a/b/c/d\n\n### Requirement: Very deep req\nWorks.\n",
+		"openspec/specs/lotan/a/b/notes.md":    "# notes\n\n### Requirement: Ignored\nIgnored.\n",
+	}
+
+	for _, tc := range []struct {
+		name    string
+		ref     string
+		wantErr string
+	}{
+		{"2-level nested spec", "openspec/specs/lotan/a/b/spec.md#Nested req", ""},
+		{"3-level nested spec", "openspec/specs/lotan/a/b/c/spec.md#Deep req", ""},
+		{"4-level nested spec", "openspec/specs/lotan/a/b/c/d/spec.md#Very deep req", ""},
+		{"parent traversal rejected", "openspec/specs/lotan/a/../b/spec.md#Nested req", "<path>/spec.md#<Requirement Title>"},
+		{"uppercase segment rejected", "openspec/specs/lotan/A/b/spec.md#Nested req", "<path>/spec.md#<Requirement Title>"},
+		{"non-spec.md file rejected", "openspec/specs/lotan/a/b/notes.md#Ignored", "<path>/spec.md#<Requirement Title>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := with(baseRepo(), nestedSpecs)
+			files = with(files, scenarioFile(tc.ref))
+			r := audit(t, files, baseManifest())
+			if tc.wantErr == "" {
+				if r.ExitCode != exitClean {
+					t.Fatalf("exit %d, want clean:\n%s", r.ExitCode, findingsOf(r, SeverityError))
+				}
+				return
+			}
+			wantError(t, r, RuleSpecRef, tc.wantErr)
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Spec deltas surface bound integration scenarios for update or retirement
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Arbitrary-depth nested spec support in `internal/itaudit` and `tehomio/lotan`
+func TestAuditDetectsSpecDriftOnNestedSpecs(t *testing.T) {
+	const nestedSpecPath = "openspec/specs/lotan/a/b/c/spec.md"
+	const nestedSpec = "# a/b/c\n\n### Requirement: Deep req\nOriginal behavior.\n"
+	const seamPath = "internal/itest/seam_nested_test.go"
+	const seamBody = "package itest_test\n\nimport (\n\t\"testing\"\n\n\tit \"example.com/m/internal/itest\"\n)\n\nfunc TestNested(t *testing.T) {\n\tit.Register(t, it.Scenario{ID: \"IT-HUB-01\", Boundary: \"hub\", SpecRefs: []string{\"openspec/specs/lotan/a/b/c/spec.md#Deep req\"}})\n}\n"
+
+	repo := baseRepo()
+	repo[nestedSpecPath] = &fstest.MapFile{Data: []byte(nestedSpec)}
+	repo[seamPath] = &fstest.MapFile{Data: []byte(seamBody)}
+
+	dir, git := gitRepo(t, repo)
+	write(t, dir, fstest.MapFS{
+		nestedSpecPath: &fstest.MapFile{Data: []byte(strings.Replace(nestedSpec, "Original behavior.", "Updated behavior.", 1))},
+	})
+	git("add", "-A")
+	git("commit", "-q", "-m", "update nested spec")
+
+	r, err := Audit(Options{FS: os.DirFS(dir), Git: repoGit(dir), DiffBase: "main", Now: now, Manifest: baseManifest()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ExitCode != exitFindings {
+		t.Fatalf("expected exitFindings on nested spec drift, got %d", r.ExitCode)
+	}
+	if got := findingsOf(r, SeverityError); !strings.Contains(got, "Deep req is MODIFIED") {
+		t.Fatalf("expected drift finding for Deep req, got:\n%s", got)
+	}
+}
+
 func TestAuditActiveDeltaIndexing(t *testing.T) {
 	deltaSpec := `## ADDED Requirements
 

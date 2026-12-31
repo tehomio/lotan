@@ -928,7 +928,7 @@ func TestReportOfADeletedBeadIsDroppedAndTheLeaseReleased(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Asset updates wait for the repository's workers
 func TestMinimumClientVersionHoldsARepositorysBeadsBackFromOlderWorkers(t *testing.T) {
 	h := newHarness(t, DefaultReposConfig())
 	h.versions["w-old"], h.versions["w-dev"], h.versions["w-new"] = "0.20.3", "dev", "0.21.0"
@@ -963,7 +963,7 @@ func TestMinimumClientVersionHoldsARepositorysBeadsBackFromOlderWorkers(t *testi
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Asset updates wait for the repository's workers
 func TestMinimumClientVersionExemptsReleaseFixConflictAndReviewBeads(t *testing.T) {
 	h := newHarness(t, DefaultReposConfig())
 	h.versions["w-old"] = "0.20.3"

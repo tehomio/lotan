@@ -20,7 +20,7 @@ func runSession(t *testing.T, dsn string, args ...string) (code int, stdout, std
 	return code, out.String(), errOut.String()
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human sessions expire and can be revoked
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Human sessions expire and can be revoked
 func TestSessionRevokeEndsOneSessionOrEveryOneOfAPerson(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "hub.sqlite")
 	ctx := context.Background()

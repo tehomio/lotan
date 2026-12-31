@@ -141,7 +141,7 @@ func isUnknownAuthority(err error) bool {
 	return errors.As(err, &cv) || errors.As(err, &ua)
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Universal HTTP proxy and custom CA adherence
+// @spec-ref: openspec/specs/lotan/observability/telemetry-config/spec.md#Universal HTTP proxy and custom CA adherence
 func TestOTLPHTTPClientUsesEnvCA(t *testing.T) {
 	t.Run("none then env", func(t *testing.T) {
 		isolate(t)

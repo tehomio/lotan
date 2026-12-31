@@ -139,7 +139,7 @@ func TestReleaseRunStatusPicksTheCurrentRunAndPrintsWhatANewSessionNeeds(t *test
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan release run unfreeze` undoes a finished run's freeze
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#`lotan release run unfreeze` undoes a finished run's freeze
 func TestReleaseRunVerbsPostWhatTheHubRoutesExpect(t *testing.T) {
 	hub := startReleaseRunHub(t, false)
 	hub.list = `{"controlEnabled":true,"runs":[{"runId":"run-2","state":"needs_human"}]}`
@@ -282,7 +282,7 @@ func TestSelfReleaseRunRefusesWhenTheHubControlsTheRepositoryReleases(t *testing
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan release run` shows and steers release runs
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#`lotan release run` shows and steers release runs
 // @spec-drift-reviewed: lotan-cxpa7.19
 func TestReleaseRunAttachSendsThePlansControlDocumentWithTheSupervisorToken(t *testing.T) {
 	hub := startReleaseRunHub(t, true)

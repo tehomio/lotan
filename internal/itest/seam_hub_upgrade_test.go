@@ -73,9 +73,9 @@ func TestITHubUpgradedWorkerSeedsTrackerBeforeWorkerCheck(t *testing.T) {
 		ID:       "IT-HUB-23",
 		Boundary: "hub",
 		SpecRefs: []string{
-			"openspec/specs/lotan/configuration/spec.md#One-time user-layout migration",
-			"openspec/specs/lotan/configuration/spec.md#Tracker identity comes from user-level layers and bd metadata",
-			"openspec/specs/lotan/admission/spec.md#Explicit hub-worker mode without split-brain fallback",
+			"openspec/specs/lotan/configuration/core-and-layers/spec.md#One-time user-layout migration",
+			"openspec/specs/lotan/configuration/core-and-layers/spec.md#Tracker identity comes from user-level layers and bd metadata",
+			"openspec/specs/lotan/admission/research-and-hub/spec.md#Explicit hub-worker mode without split-brain fallback",
 		},
 		RegressionBead: "lotan-c1r5e",
 	})

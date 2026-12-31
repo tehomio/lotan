@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"net/url"
 	"os"
@@ -855,21 +856,22 @@ func collectAffectedSpecs(repoRoot string, changedFiles, explicit []string) ([]s
 		paths = append(paths, explicit...)
 	} else {
 		domainMap := map[string]string{
-			"internal/cli/":             "openspec/specs/lotan/cli/spec.md",
-			"internal/config/":          "openspec/specs/lotan/configuration/spec.md",
-			"internal/lifecycleconfig/": "openspec/specs/lotan/configuration/spec.md",
-			"internal/bench/":           "openspec/specs/lotan/bench/spec.md",
-			"internal/releasegolden/":   "openspec/specs/lotan/bench/spec.md",
-			"internal/releaseplan/":     "openspec/specs/lotan/supervisor-server-actions/spec.md",
-			"internal/releasetrain/":    "openspec/specs/lotan/supervisor-server-actions/spec.md",
-			"internal/releaseqa/":       "openspec/specs/lotan/supervisor-server-actions/spec.md",
-			"internal/hubserver/":       "openspec/specs/lotan/supervisor-server-actions/spec.md",
-			"internal/hubsupervisor/":   "openspec/specs/lotan/supervisor-server-actions/spec.md",
-			"internal/hubstore/":        "openspec/specs/lotan/supervisor-server-actions/spec.md",
-			"internal/hubui/":           "openspec/specs/lotan/web/spec.md",
-			".lotan/":                   "openspec/specs/lotan/payload/spec.md",
+			"internal/cli/":             "openspec/specs/lotan/cli",
+			"internal/config/":          "openspec/specs/lotan/configuration",
+			"internal/lifecycleconfig/": "openspec/specs/lotan/configuration",
+			"internal/bench/":           "openspec/specs/lotan/bench",
+			"internal/releasegolden/":   "openspec/specs/lotan/bench",
+			"internal/releaseplan/":     "openspec/specs/lotan/supervisor-server-actions",
+			"internal/releasetrain/":    "openspec/specs/lotan/supervisor-server-actions",
+			"internal/releaseqa/":       "openspec/specs/lotan/supervisor-server-actions",
+			"internal/hubserver/":       "openspec/specs/lotan/supervisor-server-actions",
+			"internal/hubsupervisor/":   "openspec/specs/lotan/supervisor-server-actions",
+			"internal/hubstore/":        "openspec/specs/lotan/supervisor-server-actions",
+			"internal/hubui/":           "openspec/specs/lotan/web",
+			".lotan/":                   "openspec/specs/lotan/payload",
 		}
 		seen := make(map[string]bool)
+		seenDomain := make(map[string]bool)
 		add := func(rel string) {
 			if seen[rel] {
 				return
@@ -880,13 +882,34 @@ func collectAffectedSpecs(repoRoot string, changedFiles, explicit []string) ([]s
 				paths = append(paths, rel)
 			}
 		}
+		addDomain := func(domainRel string) {
+			if seenDomain[domainRel] {
+				return
+			}
+			seenDomain[domainRel] = true
+			domainFull := filepath.Join(repoRoot, filepath.FromSlash(domainRel))
+			_ = filepath.WalkDir(domainFull, func(p string, d fs.DirEntry, err error) error {
+				if err != nil {
+					return nil
+				}
+				if d.IsDir() || d.Name() != "spec.md" {
+					return nil
+				}
+				rel, err := filepath.Rel(repoRoot, p)
+				if err != nil {
+					return nil
+				}
+				add(filepath.ToSlash(rel))
+				return nil
+			})
+		}
 		for _, f := range changedFiles {
 			if strings.HasPrefix(f, "openspec/specs/") && strings.HasSuffix(f, ".md") {
 				add(f)
 			}
-			for prefix, spec := range domainMap {
+			for prefix, domain := range domainMap {
 				if strings.HasPrefix(f, prefix) {
-					add(spec)
+					addDomain(domain)
 				}
 			}
 		}

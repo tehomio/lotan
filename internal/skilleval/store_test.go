@@ -54,7 +54,7 @@ func storeEntryDirs(t *testing.T, store, name string) []string {
 	return dirs
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestEvidenceStoreOutlivesTheSourceSuite(t *testing.T) {
 	t.Chdir(t.TempDir()) // no default .lotan/eval-runs sources
 	store := filepath.Join(t.TempDir(), "store")
@@ -85,7 +85,7 @@ func TestEvidenceStoreOutlivesTheSourceSuite(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestEvidenceStoreSkipsTamperedEntries(t *testing.T) {
 	t.Chdir(t.TempDir())
 	root := corpusRoot(t)
@@ -107,7 +107,7 @@ func TestEvidenceStoreSkipsTamperedEntries(t *testing.T) {
 
 // A failing skill is published as history but never staged, and a later
 // failure never displaces a passing entry.
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestEvidenceStoreNeverStagesAFailure(t *testing.T) {
 	t.Chdir(t.TempDir())
 	root := corpusRoot(t)
@@ -143,7 +143,7 @@ func TestEvidenceStoreNeverStagesAFailure(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestEvidenceStoreNoReuseStagesNothing(t *testing.T) {
 	t.Chdir(t.TempDir())
 	root := corpusRoot(t)
@@ -160,7 +160,7 @@ func TestEvidenceStoreNoReuseStagesNothing(t *testing.T) {
 
 // --reuse-from adds to the store: prepare backfills it, concurrently too,
 // so the evidence survives the source suite.
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestEvidenceStoreBackfillsFromReuseSources(t *testing.T) {
 	t.Chdir(t.TempDir())
 	root := corpusRoot(t)

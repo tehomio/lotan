@@ -340,7 +340,7 @@ func TestBriefDoesNotTypeWhenSessionGuardRefuses(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestBriefDeliversViaSteerIPCForActiveACPWorker(t *testing.T) {
 	opts, state := lifecycleOptions(t)
 	const runID = "lotan-acp-1"
@@ -393,7 +393,7 @@ func TestBriefDeliversViaSteerIPCForActiveACPWorker(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestBriefFallsBackWhenACPMarkerStaleOrUnspawned(t *testing.T) {
 	t.Run("never-spawned run with stray marker is refused without creating journal", func(t *testing.T) {
 		opts, state := lifecycleOptions(t)

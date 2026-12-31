@@ -20,6 +20,13 @@ import (
 
 func initTestRepo(t *testing.T) (repo string, headSHA string) {
 	t.Helper()
+	return initTestRepoWithSpecs(t, map[string]string{
+		"openspec/specs/lotan/cli/spec.md": "# CLI Spec\nRequirement: release qualify\n",
+	})
+}
+
+func initTestRepoWithSpecs(t *testing.T, specs map[string]string) (repo string, headSHA string) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	personaPath := filepath.Join(config.UserLayout(home).UserCoreRoot, ".lotan", "personas", "qa-breaker.md")
@@ -57,7 +64,9 @@ func initTestRepo(t *testing.T) (repo string, headSHA string) {
 	}
 
 	git("init", "-b", "main")
-	write("openspec/specs/lotan/cli/spec.md", "# CLI Spec\nRequirement: release qualify\n")
+	for rel, body := range specs {
+		write(rel, body)
+	}
 	write("internal/cli/sample.go", "package cli\n// v1\n")
 	git("add", ".")
 	git("commit", "-m", "chore: initial")
@@ -153,6 +162,37 @@ func TestRunRefusesInvalidAdmissionAndEnforcesIsolationAndReadOnly(t *testing.T)
 		}
 		if !strings.Contains(spec.Prompt, "http://127.0.0.1:18080") || !strings.Contains(spec.Prompt, "ephemeral-tok") {
 			t.Fatalf("prompt missing RC endpoint or probe token:\n%s", spec.Prompt)
+		}
+	})
+
+	t.Run("collects nested leaf specs for split domain in sorted order", func(t *testing.T) {
+		splitRepo, _ := initTestRepoWithSpecs(t, map[string]string{
+			"openspec/specs/lotan/cli/release/spec.md": "# Release CLI Spec\n",
+			"openspec/specs/lotan/cli/core/spec.md":    "# Core CLI Spec\n",
+			"openspec/specs/lotan/cli/README.md":       "# Ignored README\n",
+		})
+		r := &fakeRunner{finalText: "No findings."}
+		rep, err := releaseqa.Run(context.Background(), releaseqa.Options{
+			ApproveModelRun: true,
+			Runner:          r,
+			RepoRoot:        splitRepo,
+			RCEndpointURL:   "http://127.0.0.1:18080",
+			RCProbeToken:    "ephemeral-tok",
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if rep.Status != releaseqa.StatusPassed || r.count() != 1 {
+			t.Fatalf("unexpected report=%+v calls=%d", rep, r.count())
+		}
+		body := r.fixtureBody["affected-specs.md"]
+		coreIdx := strings.Index(body, "## openspec/specs/lotan/cli/core/spec.md")
+		releaseIdx := strings.Index(body, "## openspec/specs/lotan/cli/release/spec.md")
+		if coreIdx < 0 || releaseIdx < 0 || coreIdx >= releaseIdx {
+			t.Fatalf("affected-specs.md missing sorted nested CLI specs (core=%d, release=%d):\n%s", coreIdx, releaseIdx, body)
+		}
+		if strings.Contains(body, "README.md") {
+			t.Fatalf("affected-specs.md should not include non-spec README.md:\n%s", body)
 		}
 	})
 

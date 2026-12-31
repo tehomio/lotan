@@ -8,6 +8,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -26,7 +27,7 @@ const (
 var (
 	idPattern       = regexp.MustCompile(`^IT-[A-Z][A-Z0-9]*-[0-9]{2,}$`)
 	beadPattern     = regexp.MustCompile(`^lotan-[a-z0-9.]+$`)
-	specFilePattern = regexp.MustCompile(`^openspec/specs/lotan/[a-z0-9-]+/spec\.md$`)
+	specFilePattern = regexp.MustCompile(`^openspec/specs/lotan/[a-z0-9-]+(?:/[a-z0-9-]+)*/spec\.md$`)
 	reqHeading      = regexp.MustCompile(`^###\s+Requirement:\s*(.*?)\s*$`)
 	hunkHeader      = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
@@ -104,15 +105,28 @@ func isSectionBoundary(text string, fenced bool) bool {
 // specIndex maps each canonical spec file to its requirement titles.
 type specIndex map[string]map[string]bool
 
-// indexSpecs reads every openspec/specs/lotan/<cap>/spec.md and active change
-// deltas under openspec/changes/<change>/specs/lotan/<cap>/spec.md (excluding
+// indexSpecs reads every openspec/specs/lotan/<path>/spec.md and active change
+// deltas under openspec/changes/<change>/specs/lotan/<path>/spec.md (excluding
 // archive/ and ## REMOVED Requirements sections) so SpecRefs to in-flight
 // change requirements resolve before archive, matching internal/spectrace.
 func indexSpecs(fsys fs.FS) (specIndex, error) {
-	files, err := fs.Glob(fsys, specsDir+"/*/spec.md")
+	var files []string
+	err := fs.WalkDir(fsys, specsDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) && path == specsDir {
+				return fs.SkipAll
+			}
+			return err
+		}
+		if d.Type().IsRegular() && specFilePattern.MatchString(path) {
+			files = append(files, path)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
+	slices.Sort(files)
 	index := specIndex{}
 	for _, f := range files {
 		src, err := fs.ReadFile(fsys, f)
@@ -125,17 +139,49 @@ func indexSpecs(fsys fs.FS) (specIndex, error) {
 		}
 		index[f] = titles
 	}
-	deltas, err := fs.Glob(fsys, "openspec/changes/*/specs/lotan/*/spec.md")
+	const changesDir = "openspec/changes"
+	var deltas []string
+	err = fs.WalkDir(fsys, changesDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) && path == changesDir {
+				return fs.SkipAll
+			}
+			return err
+		}
+		if d.IsDir() && path == changesDir+"/archive" {
+			return fs.SkipDir
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rest, ok := strings.CutPrefix(path, changesDir+"/")
+		if !ok {
+			return nil
+		}
+		change, tail, ok := strings.Cut(rest, "/")
+		if !ok || change == "" || change == "archive" {
+			return nil
+		}
+		capSpec, ok := strings.CutPrefix(tail, "specs/")
+		if !ok {
+			return nil
+		}
+		if specFilePattern.MatchString("openspec/specs/" + capSpec) {
+			deltas = append(deltas, path)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
+	slices.Sort(deltas)
 	for _, d := range deltas {
-		rest, ok := strings.CutPrefix(d, "openspec/changes/")
+		rest, ok := strings.CutPrefix(d, changesDir+"/")
 		if !ok {
 			continue
 		}
 		change, tail, ok := strings.Cut(rest, "/")
-		if !ok || change == "archive" {
+		if !ok || change == "" || change == "archive" {
 			continue
 		}
 		capSpec, ok := strings.CutPrefix(tail, "specs/")
@@ -241,7 +287,7 @@ func checkScenarios(scenarios []scenario, index specIndex) []Finding {
 			file, title, ok := parseRef(ref)
 			switch {
 			case !ok:
-				bad(RuleSpecRef, "SpecRef %q must be %s/<cap>/spec.md#<Requirement Title>", ref, specsDir)
+				bad(RuleSpecRef, "SpecRef %q must be %s/<path>/spec.md#<Requirement Title>", ref, specsDir)
 			case index[file] == nil:
 				bad(RuleSpecRef, "SpecRef %q: no spec file %s", ref, file)
 			case !index[file][title]:

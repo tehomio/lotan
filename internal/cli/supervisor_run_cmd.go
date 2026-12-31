@@ -301,8 +301,9 @@ func supervisorFollower(home string, up config.Update, logf func(string, ...any)
 		Request: update.Request{
 			Current: version, Targets: []install.Target{user}, KeepSnapshots: up.RollbackKeepSnapshots,
 		},
-		Notify:   func(m string) { logf("%s", m) },
-		Interval: followInterval,
+		Notify:     func(m string) { logf("%s", m) },
+		Interval:   followInterval,
+		SkipAssets: skipAssetReconcile,
 	})
 }
 

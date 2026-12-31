@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Formula steps report workflow position (R9)
+// @spec-ref: openspec/specs/lotan/observability/tracing/spec.md#Formula steps report workflow position (R9)
 func TestReportPositionHelperBranches(t *testing.T) {
 	script, err := filepath.Abs(filepath.Join("..", "..", ".lotan", "scripts", "report_position.py"))
 	if err != nil {

@@ -50,7 +50,7 @@ func layeredFixture(t *testing.T, global, repo, homeLocal string) ResolveOptions
 	return opts
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
+// @spec-ref: openspec/specs/lotan/configuration/lifecycle/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
 func TestLifecycleLayeredHooksAppendAndReviewMerges(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "ran")
 	opts := layeredFixture(t,
@@ -113,7 +113,7 @@ prompt = "check it"
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
+// @spec-ref: openspec/specs/lotan/configuration/lifecycle/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
 func TestLifecycleLayerPrecedenceForExistingPoints(t *testing.T) {
 	opts := layeredFixture(t,
 		"prepare = \"global-prep\"\n[quality_gates]\nlint = \"global lint\"\n[terminal_gate]\ndefault = \"draft-pr\"\n",
@@ -144,7 +144,7 @@ func TestLifecycleLayerPrecedenceForExistingPoints(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
+// @spec-ref: openspec/specs/lotan/configuration/lifecycle/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
 func TestLifecycleLayeredRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name, global, repo, home, refusal string
@@ -182,7 +182,7 @@ func TestLifecycleResolveIgnoresHomeLayers(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle release confirmation table
+// @spec-ref: openspec/specs/lotan/configuration/lifecycle/spec.md#Lifecycle release confirmation table
 func TestLifecycleLocalReleaseCommand(t *testing.T) {
 	for _, tc := range []struct {
 		name, global, home string
@@ -212,7 +212,7 @@ func TestLifecycleLocalReleaseCommand(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle release confirmation table
+// @spec-ref: openspec/specs/lotan/configuration/lifecycle/spec.md#Lifecycle release confirmation table
 func TestLifecycleReleaseCommandIsRefusedOutsideTheHomeLayers(t *testing.T) {
 	const home = "[release]\nmode = 'command'\ncommand = 'probe'\n"
 	for _, tc := range []struct {
@@ -265,7 +265,7 @@ func TestLifecycleCoreOutsideTheCheckoutIsNotATrustedCommandSource(t *testing.T)
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
+// @spec-ref: openspec/specs/lotan/configuration/lifecycle/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
 func TestLifecycleHomeLayersMustBePrivate(t *testing.T) {
 	const body = "[review]\nrounds = 2\n"
 	// The refusal names the layer by its overlay display path, never the old private-root spelling.
@@ -332,7 +332,7 @@ func relink(link func(target, name string) error) func(t *testing.T, file string
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/configuration/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
+// @spec-ref: openspec/specs/lotan/configuration/lifecycle/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
 func TestLifecycleRepoCannotWeakenTheUsersGlobalPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name, global, repo, home string

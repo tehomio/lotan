@@ -150,7 +150,7 @@ func TestParseSidecarAcceptsTextAndBinaryMode(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Canonical `lotan` binary and `vX.Y.Z` self-updater
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#Canonical `lotan` binary and `vX.Y.Z` self-updater
 func TestNewest(t *testing.T) {
 	rels := []Release{
 		{Tag: "v1.9.0"}, {Tag: "v1.10.0"}, {Tag: "v99.0.0", Draft: true},

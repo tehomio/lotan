@@ -6,18 +6,19 @@ import (
 	"time"
 )
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan standards` cross-suite integrity and staleness subcommand family
+// @spec-drift-reviewed: spec-standard-suite
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan standards` cross-suite integrity and staleness subcommand family
 func TestStandardsCheckCleanOnBuiltinManifests(t *testing.T) {
 	if code, out, errs := runCapture(t, "standards", "check"); code != exitOK || errs != "" || !strings.Contains(out, "0 errors") {
 		t.Fatalf("text: code=%d out=%q err=%q", code, out, errs)
 	}
 	code, doc := bothJSON(t, 2, "standards", "check")
-	if code != exitOK || doc["schema"] != standardsCheckSchema || doc["valid"] != true || len(doc["domains"].([]any)) != 3 {
+	if code != exitOK || doc["schema"] != standardsCheckSchema || doc["valid"] != true || len(doc["domains"].([]any)) != 4 {
 		t.Fatalf("json: code=%d doc=%v", code, doc)
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan standards` cross-suite integrity and staleness subcommand family
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan standards` cross-suite integrity and staleness subcommand family
 func TestStandardsStatusReportsStaleness(t *testing.T) {
 	t.Cleanup(func(old func() time.Time) func() { return func() { standardsNow = old } }(standardsNow))
 	standardsNow = func() time.Time { return time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC) }
@@ -38,13 +39,13 @@ func TestStandardsStatusReportsStaleness(t *testing.T) {
 		}
 	}
 	counts := first["citing_rules"].(map[string]any)
-	for _, k := range []string{"skill", "persona", "context"} {
+	for _, k := range []string{"skill", "persona", "context", "spec"} {
 		if _, ok := counts[k]; !ok || first["id"] == "" || first["reviewed_at"] == "" || first["status"] == "" || first["stale"] != true {
 			t.Fatalf("source row incomplete: %v", first)
 		}
 	}
 	// Staleness is advisory: it never changes the exit code.
-	if code, out, _ := runCapture(t, "standards", "status"); code != exitOK || !strings.Contains(out, "STALE") {
+	if code, out, _ := runCapture(t, "standards", "status"); code != exitOK || !strings.Contains(out, "STALE") || !strings.Contains(out, "spec=") {
 		t.Fatalf("text: code=%d out=%q", code, out)
 	}
 	if code, out, _ := runCapture(t, "standards", "check"); code != exitOK || !strings.Contains(out, "stale-source") {

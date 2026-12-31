@@ -132,7 +132,7 @@ func TestSkillTestExitCodesAndRunScripts(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill test --require-evals` enforces per-skill eval presence and mode coverage
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill test --require-evals` enforces per-skill eval presence and mode coverage
 func TestSkillTestRequireEvals(t *testing.T) {
 	dir := demoSkill(t, skillBody, nil)
 	// Off (the default) a package without evals passes and the JSON carries no flag.
@@ -303,7 +303,7 @@ func TestSkillEvalLifecycleExitCodes(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
 func TestSkillEvalCorpusMode(t *testing.T) {
 	t.Cleanup(func(old func(string, map[string]string, string, bool) skilleval.Runner) func() {
 		return func() { newTrialRunner = old }
@@ -390,10 +390,10 @@ func TestSkillEvalCorpusMode(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval prepare` supports corpus selection and blast-radius expansion
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval score` aggregates suite verdicts and enforces tamper checks
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval prepare` supports corpus selection and blast-radius expansion
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval score` aggregates suite verdicts and enforces tamper checks
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestSkillEvalCorpusReuseAndEmptyAffected(t *testing.T) {
 	t.Cleanup(func(old func(string, map[string]string, string, bool) skilleval.Runner, v string) func() {
 		return func() { newTrialRunner, version = old, v }
@@ -664,8 +664,8 @@ func TestSkillEvalRunUnsafeNoSandboxPassThrough(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` records provider safety refusals and accepts tamper-checked human waivers
-// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval score` aggregates suite verdicts and enforces tamper checks
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval` records provider safety refusals and accepts tamper-checked human waivers
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#`lotan skill eval score` aggregates suite verdicts and enforces tamper checks
 func TestSkillEvalProviderRefusalAndWaive(t *testing.T) {
 	t.Cleanup(func(old func(string, map[string]string, string, bool) skilleval.Runner) func() {
 		return func() { newTrialRunner = old }

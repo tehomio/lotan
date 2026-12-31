@@ -86,7 +86,7 @@ func hasAudit(rows []map[string]any, action, outcome, role, target string) bool 
 	return false
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Host-targeted dispatch and atomic create-target-drain
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Host-targeted dispatch and atomic create-target-drain
 func TestBeadCreateTargetsAHostAndDrainsForDispatch(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -241,7 +241,7 @@ func TestPRMergeIsHeldInPatchOnlyUntilAnAdminOpensTheWindow(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Configurable pending dependency-update pull request view
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Configurable pending dependency-update pull request view
 func TestReleaseTrainDefaultsToPatchOnlyHydratesHeldAndDepsAndBoundsTheLookup(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -345,7 +345,7 @@ func TestReleaseTrainDefaultsToPatchOnlyHydratesHeldAndDepsAndBoundsTheLookup(t 
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Server-side async PR closeout worker over detached mirror worktrees
 func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -472,7 +472,7 @@ func TestPRMergeOverrideBlockedNamesWhatGitHubReports(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Server-side continuous branch sync for held pull requests
 // @spec-drift-reviewed: lotan-x98c4
 func TestPRUpdateBranchPersistsSyncStateAndMapsForgeErrors(t *testing.T) {
 	ctx := context.Background()
@@ -673,8 +673,8 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#A failed release retries at most twice before a human decides
 // (scenario "A blanket deploy grant does not deploy around the freeze": the
 // release_hold block below.)
 func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *testing.T) {
@@ -838,7 +838,7 @@ func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *te
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // A card the deploy flow settled under a blanket grant is no person's
 // approval: the deploy route re-checks the live grant and the bead's label
 // guardrail before running it.
@@ -903,7 +903,7 @@ func TestDeployOfABlanketSettledCardRechecksTheGrantAndLabelGuardrail(t *testing
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // A blanket deploy grant authorizes deploys only: citing a release pipeline,
 // release-pr-merge, CVE fast-track or credential rotation card on the deploy
 // route is refused, runs nothing, and leaves those cards pending for the
@@ -1048,7 +1048,7 @@ func deployBead(id string, opts ...beads.BeadOption) beads.Record {
 	return beads.Bead(id, "Deploy "+id, append([]beads.BeadOption{beads.WithLabels([]string{"deploy"})}, opts...)...)
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // An admin taking release ownership while the route waits on git stops the
 // supervisor's deploy: the grant never runs a deploy the release owner holds.
 func TestBlanketDeployRouteRefusesReleaseOwnershipTakenDuringCommitCheck(t *testing.T) {
@@ -1104,7 +1104,7 @@ func TestBlanketDeployRouteRefusesReleaseOwnershipTakenDuringCommitCheck(t *test
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // The route's blanket grant binds to the bead the request names: it must be
 // an open, deploy-labelled bead with no open blocker, or the deploy is
 // decided as with no grant.
@@ -1131,7 +1131,7 @@ func TestBlanketDeployRouteRequiresAnOpenUnblockedDeployBead(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // A supervisor refused for one bead cannot ship the same adapter and commit
 // under the grant by naming another clean bead: a guarded bead's card or a
 // person's rejection at that commit refuses the grant, while a person's
@@ -1179,7 +1179,7 @@ func TestBlanketDeployRouteRefusesTheGrantWhileAnotherBeadsCardHoldsTheCommit(t 
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // The route reads the hold and the grant last, after the blanket grant's
 // tracker reads: a hold or a revocation set while the tracker is slow still
 // stops the deploy.
@@ -1247,7 +1247,7 @@ func (s *holdLiftStore) GetReleaseTrain(ctx context.Context, hubRepoID string) (
 	return rt, err
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // A hold on the route's first release-train read skips the commit check, so
 // the deploy stays refused with deploy-hold even when the hold is lifted
 // before the last read: a commit nobody verified never runs.
@@ -1276,7 +1276,7 @@ func TestDeployRouteHoldLiftedAfterTheFirstReadStaysRefused(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // A deploy a person approved needs no blanket grant, so the route does none
 // of the grant's tracker reads before it runs.
 func TestPersonApprovedDeploySkipsTheBlanketTrackerReads(t *testing.T) {
@@ -1313,7 +1313,7 @@ func (s *listFailStore) ListApprovals(ctx context.Context, f hubstore.ApprovalFi
 	return s.Store.ListApprovals(ctx, f)
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // The grant's card check fails closed: an approval store that cannot be
 // listed answers 500 and runs nothing.
 func TestBlanketDeployRouteFailsClosedWhenTheCardsCannotBeListed(t *testing.T) {
@@ -1325,7 +1325,7 @@ func TestBlanketDeployRouteFailsClosedWhenTheCardsCannotBeListed(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // A card settled under a grant that has since ended is no dead end: the
 // refusal opens one fresh card for a person, retries citing the settled card
 // reuse it, and its approval lets the deploy run.
@@ -1507,7 +1507,7 @@ func TestDeployAndApprovalRefuseCommitNotOnDefaultBranch(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Remote `ResetBranch` relay with server-side reset counters
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Remote `ResetBranch` relay with server-side reset counters
 func TestResetBranchRelaysToTheClientWithinItsCap(t *testing.T) {
 	st := openTestStore(t)
 	srv, base := startServer(t, Options{AuthToken: testToken, Store: st})
@@ -1955,7 +1955,7 @@ func governedClient(t *testing.T, srv *Server, base string) string {
 	return fc.id()
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rolling 24h supervisor budgets and audited remediation verbs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Rolling 24h supervisor budgets and audited remediation verbs
 func TestClearExhaustedAndKillPaneSpendRollingBudgets(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -2003,8 +2003,8 @@ func TestClearExhaustedAndKillPaneSpendRollingBudgets(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rolling 24h supervisor budgets and audited remediation verbs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Rolling 24h supervisor budgets and audited remediation verbs
 func TestBeadCreateDedupFixBudgetAndAutoDrainGuardrails(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -2074,7 +2074,7 @@ func TestBeadCreateDedupFixBudgetAndAutoDrainGuardrails(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Scoped `RoleSupervisor` discovery and read-only bead inspection
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Scoped `RoleSupervisor` discovery and read-only bead inspection
 func TestBeadListAndShowReturnScrubbedRecordsAndOrderedComments(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -2118,7 +2118,7 @@ func TestBeadListAndShowReturnScrubbedRecordsAndOrderedComments(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Open fix-bead deduplication and server-side drain guardrails
 // A supervisor cannot strip a guardrail label with a plain bead update:
 // needs-human, needs-spec and every never_unattended token (server,
 // repository and per-repo NeverUnattended config, in their prefixed and
@@ -2177,7 +2177,7 @@ func TestBeadUpdateRefusesASupervisorRemovingAGuardrailLabel(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Open fix-bead deduplication and server-side drain guardrails
 // A supervisor cannot drop the deploy gate with a plain bead update: removing
 // the deploy label in any form the deploy-bead matcher recognises (bare,
 // any case, either half of a dimension:value label) is refused 409
@@ -2392,7 +2392,7 @@ func TestBeadUnblockOfAGatedBeadNeedsAnApprovedDecision(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Open fix-bead deduplication and server-side drain guardrails
 // Only a person's approval unblocks a gated bead: a card the deploy flow
 // settled under a blanket grant is refused 409 approval-required, named or
 // found by the bead, and the bead keeps needs-human.
@@ -2418,7 +2418,7 @@ func TestBeadUnblockRefusesACardSettledUnderTheBlanketGrant(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Open fix-bead deduplication and server-side drain guardrails
 // A supervisor cannot unpark a leaked-credential bead, which would drop
 // needs-human and resolve its sev1 card: without a card a person approved for
 // it (one settled under a blanket grant does not count) the unblock is refused
@@ -2719,7 +2719,7 @@ func (f *failingReleasePRStore) ListReleasePRs(ctx context.Context, filter hubst
 	return f.Store.ListReleasePRs(ctx, filter)
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Pending release-pr-merge approval views report queued state
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Pending release-pr-merge approval views report queued state
 func TestApprovalListReportsQueuedStateForPendingReleasePRMerge(t *testing.T) {
 	ctx := context.Background()
 	baseStore := openTestStore(t)
@@ -2959,7 +2959,7 @@ func TestApprovalRoutesFollowAdminTokenRepoScope(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Renovate merge approvals and server-side execution
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Renovate merge approvals and server-side execution
 func TestRenovateMergeRefusedDuringRolloutSoakDeployHoldAndForFixOrMajorBypass(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -3184,7 +3184,7 @@ func (f *fakePullRequestsWithFiles) PRFiles(_ context.Context, _ hubstore.Repo, 
 	return f.files[number], nil
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Renovate merge approvals and server-side execution
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/release-control/spec.md#Renovate merge approvals and server-side execution
 func TestSupervisorDirectMergeMajorRenovateFailsClosed(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)

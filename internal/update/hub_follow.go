@@ -177,6 +177,11 @@ type FollowOptions struct {
 	// cli.WithFollowInterval); no flag, environment variable or
 	// configuration key reaches it.
 	Interval time.Duration
+	// SkipAssets skips user-asset reconciliation during binary swaps and
+	// rollbacks. Only a test build of the CLI sets it (see
+	// cli.WithSkipAssetReconcile); no flag, environment variable or
+	// configuration key reaches it.
+	SkipAssets bool
 }
 
 // Follower runs a process's part of following the hub's target.
@@ -495,6 +500,9 @@ func (f *Follower) update(gen uint32) {
 func (f *Follower) up(t FleetTarget) string {
 	req := f.o.Request
 	req.Version = t.Version
+	if f.o.SkipAssets {
+		req.Targets = nil
+	}
 	res, err := f.apply(req)
 	if err != nil {
 		return err.Error()
@@ -545,6 +553,7 @@ func (f *Follower) down(t FleetTarget) (failure string, escalate bool) {
 		RepoRoot:       req.RepoRoot,
 		Runner:         req.Runner,
 		SkipVerifyUser: true,
+		SkipAssets:     f.o.SkipAssets,
 	})
 	if err != nil {
 		return err.Error(), res.FailedRollback

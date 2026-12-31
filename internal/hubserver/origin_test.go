@@ -45,7 +45,7 @@ func sessionCookieHeader(t *testing.T, base string) string {
 	return r.Cookies()[0].Name + "=" + r.Cookies()[0].Value
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Cookie-authenticated changes are bound to an allowed origin
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Cookie-authenticated changes are bound to an allowed origin
 func TestHubCookieChangesNeedAnAllowedOrigin(t *testing.T) {
 	_, base := startServer(t, Options{AuthToken: testToken, AllowedOrigins: []string{"https://app.example", "HTTP://Other.Example:8080"}})
 	cookie := sessionCookieHeader(t, base)
@@ -113,7 +113,7 @@ func TestHubCookieChangesNeedAnAllowedOrigin(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Cookie-authenticated changes are bound to an allowed origin
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Cookie-authenticated changes are bound to an allowed origin
 func TestHubAnswersPreflightBeforeAuthentication(t *testing.T) {
 	_, base := startServer(t, Options{AuthToken: testToken, AllowedOrigins: []string{"https://app.example"}})
 	preflight := func(origin string) *http.Response {
@@ -140,7 +140,7 @@ func TestHubAnswersPreflightBeforeAuthentication(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Cookie-authenticated changes are bound to an allowed origin
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Cookie-authenticated changes are bound to an allowed origin
 func TestHubGivesAllowedOriginsCredentialedCORSOnTheEventStream(t *testing.T) {
 	_, base := startServer(t, Options{AuthToken: testToken, AllowedOrigins: []string{"https://app.example"}})
 	cookie := sessionCookieHeader(t, base)
@@ -158,7 +158,7 @@ func TestHubGivesAllowedOriginsCredentialedCORSOnTheEventStream(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Cookie-authenticated changes are bound to an allowed origin
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Cookie-authenticated changes are bound to an allowed origin
 func TestHubWithoutAuthIgnoresOriginOnChanges(t *testing.T) {
 	_, base := startServer(t, Options{AllowUnauthenticated: true})
 	if r := doReq(t, http.DefaultClient, http.MethodPost, base+"/api/v1/supervisors/heartbeat", `{"supervisorId":"s1"}`, map[string]string{"Origin": "http://evil.example"}); r.StatusCode != http.StatusOK {
@@ -166,7 +166,7 @@ func TestHubWithoutAuthIgnoresOriginOnChanges(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/web/spec.md#Cookie-authenticated changes are bound to an allowed origin
+// @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Cookie-authenticated changes are bound to an allowed origin
 func TestHubCookieWebhookPostsNeedAnAllowedOrigin(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)

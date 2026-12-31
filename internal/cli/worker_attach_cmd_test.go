@@ -49,7 +49,7 @@ func appendStreamRecord(t *testing.T, runDir string, rec worker.ACPStreamRecord)
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#Operator worker inspection and interactive steering via lotan attach --run
 func TestAttachRunSteerWritesAtomicPrivateSteerFile(t *testing.T) {
 	const runID = "lotan-abc"
 	opts, runDir := setupWorkerAttachRun(t, runID)
@@ -103,7 +103,7 @@ func TestAttachRunSteerWritesAtomicPrivateSteerFile(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#Operator worker inspection and interactive steering via lotan attach --run
 func TestAttachRunRefusesConductorOnlyFlags(t *testing.T) {
 	opts, runDir := setupWorkerAttachRun(t, "lotan-abc")
 	var stdout, stderr bytes.Buffer
@@ -124,7 +124,7 @@ func TestAttachRunRefusesConductorOnlyFlags(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#Operator worker inspection and interactive steering via lotan attach --run
 func TestAttachRunValidationAndMissingRunErrors(t *testing.T) {
 	t.Run("missing run directory exits nonzero", func(t *testing.T) {
 		isolateEnvironment(t)
@@ -167,7 +167,7 @@ func TestAttachRunValidationAndMissingRunErrors(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#Operator worker inspection and interactive steering via lotan attach --run
 func TestAttachRunPrintsStreamAndPendingQuestions(t *testing.T) {
 	const runID = "lotan-xyz"
 	opts, runDir := setupWorkerAttachRun(t, runID)
@@ -208,7 +208,7 @@ func TestAttachRunPrintsStreamAndPendingQuestions(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#Operator worker inspection and interactive steering via lotan attach --run
 func TestAttachRunFollowTailsStreamAndInteractiveSteerAndAnswer(t *testing.T) {
 	const runID = "lotan-live"
 	opts, runDir := setupWorkerAttachRun(t, runID)
@@ -291,7 +291,7 @@ func TestAttachRunFollowTailsStreamAndInteractiveSteerAndAnswer(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#Operator worker inspection and interactive steering via lotan attach --run
 func TestAttachRunFollowAnswerEnforcesSupervisorAdminGateAndRole(t *testing.T) {
 	const runID = "lotan-sup"
 	opts, runDir := setupWorkerAttachRun(t, runID)
@@ -372,7 +372,7 @@ func TestAttachRunFollowAnswerEnforcesSupervisorAdminGateAndRole(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#Operator worker inspection and interactive steering via lotan attach --run
 func TestAttachRunFollowAnswerRequiresIDWhenMultiplePending(t *testing.T) {
 	const runID = "lotan-multi"
 	opts, _ := setupWorkerAttachRun(t, runID)

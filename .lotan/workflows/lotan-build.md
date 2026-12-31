@@ -108,13 +108,17 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
 - **Testing discipline:** follow [`docs/testing.md`](../../docs/testing.md).
   Write minimal behavioral tests when observable behavior changes; zero new
   tests is valid for refactors, config, docs, or covered behavior.
-  `test-verifier` gates added/modified tests; on a seam/spec diff or whenever
-  lifecycle `[spec_tests] enabled` is `true`, `sdet` verifies integration and
-  spec-to-test coverage (`go:test:it` + `go:it:audit` when both `internal/itest`
-  and `internal/itaudit` exist and seams are touched; `lotan spec check
-  --diff-base "origin/${LOTAN_PR_BASE_BRANCH:-main}"` plus `[spec_tests]
-  run_command` when `[spec_tests] enabled` is `true`; skip cleanly when neither
-  applies); `review-senior-engineer` blocks on real bugs, regressions, broken
+  `test-verifier` gates added/modified tests; on a seam/spec diff, whenever
+  lifecycle `[spec_tests] enabled` is `true`, or when `lotan` is absent and
+  `scripts/spec_check.py` exists, `sdet` verifies integration and spec-to-test
+  coverage (`go:test:it` + `go:it:audit` when both `internal/itest` and
+  `internal/itaudit` exist and seams are touched; dual-mode spec check: if
+  `lotan` is on `PATH` and `[spec_tests] enabled` is `true`, run
+  `[spec_tests].check_command` if set else `lotan spec check --diff-base
+  "origin/${LOTAN_PR_BASE_BRANCH:-main}"`, plus `[spec_tests] run_command` when
+  set; if `lotan` is absent and `scripts/spec_check.py` exists, run `python3
+  scripts/spec_check.py --diff-base "origin/${LOTAN_PR_BASE_BRANCH:-main}"`;
+  skip cleanly when none apply); `review-senior-engineer` blocks on real bugs, regressions, broken
   contracts, and scope omissions ONLY (advisory notes go in the PR body, never
   block, never auto-file beads). Stance and extra reviewers: lifecycle
   `review.stance`, `review.extra_personas` (spawn each extra persona too).

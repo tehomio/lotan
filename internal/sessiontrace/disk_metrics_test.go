@@ -40,7 +40,7 @@ func collectAllMetrics(t *testing.T, r *sdkmetric.ManualReader) map[string][]liv
 	return out
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Host disk gauges and reclaim counters (R5)
+// @spec-ref: openspec/specs/lotan/observability/metrics-and-logs/spec.md#Host disk gauges and reclaim counters (R5)
 func TestLiveDiskGaugesAndZeroInodeOmission(t *testing.T) {
 	l, r := liveNewHarness(t)
 
@@ -155,7 +155,7 @@ func TestLiveDiskGaugesClampUint64Overflow(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Host disk gauges and reclaim counters (R5)
+// @spec-ref: openspec/specs/lotan/observability/metrics-and-logs/spec.md#Host disk gauges and reclaim counters (R5)
 func TestRecordDiskReclaimCounters(t *testing.T) {
 	r := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(r))

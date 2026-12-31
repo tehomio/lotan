@@ -6,7 +6,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 )
 
-// @spec-ref: openspec/specs/lotan/admission/spec.md#Research eligibility needs only a registered fleet
+// @spec-ref: openspec/specs/lotan/admission/research-and-hub/spec.md#Research eligibility needs only a registered fleet
 func TestResearchSingleFleet(t *testing.T) {
 	cfg := config.DefaultSelection()
 	good := Candidate{BeadID: "task", Status: "open", Labels: []string{"needs-spec"}}

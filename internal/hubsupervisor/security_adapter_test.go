@@ -413,7 +413,7 @@ func (s *leakListFailStore) ListSecurityFindings(ctx context.Context, f hubstore
 // security-secret-leak escalation of a repository whose tick failed or whose
 // security is disabled; a run that checked it and found no active leak does.
 //
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Zero-echo secret-leak containment
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/security-and-vault/spec.md#Zero-echo secret-leak containment
 func TestSecurityRunKeepsTheLeakCardOfARepoItCouldNotCheck(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)

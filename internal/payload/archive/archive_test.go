@@ -52,7 +52,7 @@ func assertSingleFileEntry(t *testing.T, entries []Entry, file, content string) 
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/payload/spec.md#The payload carries the default tier ladder
+// @spec-ref: openspec/specs/lotan/payload/install-and-rendering/spec.md#The payload carries the default tier ladder
 func TestCollectCopiesSyntheticFileRootBytes(t *testing.T) {
 	oldRoots := Roots
 	t.Cleanup(func() { Roots = oldRoots })
@@ -104,7 +104,7 @@ func TestCollectSortsAcrossRootsAndSkipsToolCaches(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/payload/spec.md#Skill `evals/` and `tests/` directories are excluded from the bundled payload and install verification
+// @spec-ref: openspec/specs/lotan/payload/install-and-rendering/spec.md#Skill `evals/` and `tests/` directories are excluded from the bundled payload and install verification
 func TestCollectExcludesSkillEvalsAndTestsButBundlesReferences(t *testing.T) {
 	root := miniTree(t)
 	for _, rel := range []string{
@@ -199,7 +199,7 @@ func TestCollectRefusesASymlink(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/payload/spec.md#The harness adapter bundle is generated at build time
+// @spec-ref: openspec/specs/lotan/payload/install-and-rendering/spec.md#The harness adapter bundle is generated at build time
 func TestCollectRefusesAMissingRoot(t *testing.T) {
 	for _, missing := range []string{".lotan/schemas", ".lotan/harness/pi/extensions/lotan"} {
 		t.Run(missing, func(t *testing.T) {
@@ -634,7 +634,7 @@ func bundleFixture() []Entry {
 	return es
 }
 
-// @spec-ref: openspec/specs/lotan/payload/spec.md#Payload runtime-bundle completeness check and `lotan verify` harness-bundle finding
+// @spec-ref: openspec/specs/lotan/payload/install-and-rendering/spec.md#Payload runtime-bundle completeness check and `lotan verify` harness-bundle finding
 func TestHarnessBundleFailsClosed(t *testing.T) {
 	const (
 		piIndex  = ".lotan/harness/pi/extensions/lotan/index.js"
@@ -709,7 +709,7 @@ func TestHarnessBundleFailsClosed(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/payload/spec.md#Payload runtime-bundle completeness check and `lotan verify` harness-bundle finding
+// @spec-ref: openspec/specs/lotan/payload/install-and-rendering/spec.md#Payload runtime-bundle completeness check and `lotan verify` harness-bundle finding
 func TestVerifyHarnessBundlesChecksEveryHarness(t *testing.T) {
 	if err := VerifyHarnessBundles(bundleFixture()); err != nil {
 		t.Fatal(err)

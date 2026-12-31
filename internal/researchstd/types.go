@@ -1,5 +1,5 @@
 // Package researchstd is the single compiled registry of research sources the
-// Shachar skill, persona and context standards cite, with provenance
+// Shachar skill, persona, context and spec standards cite, with provenance
 // (reviewed_at, status, domains, key findings). The catalog (sources.toml) is
 // embedded in the binary. Check validates domain standards against it: every
 // cited ID resolves, no rule cites a superseded source, no active source is
@@ -21,6 +21,7 @@ const (
 	DomainSkill   = "skill"
 	DomainPersona = "persona"
 	DomainContext = "context"
+	DomainSpec    = "spec"
 
 	// DefaultStaleDays is the review age, in days, past which an active
 	// source is reported stale.
@@ -31,7 +32,7 @@ const (
 )
 
 // Domains lists every domain a source may declare, in report order.
-var Domains = []string{DomainSkill, DomainPersona, DomainContext}
+var Domains = []string{DomainSkill, DomainPersona, DomainContext, DomainSpec}
 
 // Catalog is the research registry.
 type Catalog struct {
@@ -99,7 +100,7 @@ func (s Source) Stale(now time.Time, staleDays int) bool {
 // packages build it from their own manifest so this package never imports
 // them.
 type DomainSuite struct {
-	// Domain is DomainSkill, DomainPersona or DomainContext.
+	// Domain is DomainSkill, DomainPersona, DomainContext or DomainSpec.
 	Domain           string
 	SchemaVersion    int
 	StandardsVersion string

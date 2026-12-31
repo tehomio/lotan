@@ -55,7 +55,7 @@ type Scenario struct {
 	ID string
 	// Boundary is one of Boundaries; it is required.
 	Boundary string
-	// SpecRefs are "openspec/specs/lotan/<cap>/spec.md#<Requirement Title>".
+	// SpecRefs are "openspec/specs/lotan/<path>/spec.md#<Requirement Title>".
 	SpecRefs []string
 	// Invariant is required when SpecRefs is empty: "<class>:<name>" with
 	// class one of InvariantClasses.
@@ -71,7 +71,7 @@ type Scenario struct {
 var (
 	idPattern   = regexp.MustCompile(`^IT-[A-Z][A-Z0-9]*-[0-9]{2,}$`)
 	beadPattern = regexp.MustCompile(`^lotan-[a-z0-9.]+$`)
-	specPattern = regexp.MustCompile(`^` + regexp.QuoteMeta(SpecRefPrefix) + `[a-z0-9-]+/spec\.md#\S.*$`)
+	specPattern = regexp.MustCompile(`^` + regexp.QuoteMeta(SpecRefPrefix) + `[a-z0-9-]+(?:/[a-z0-9-]+)*/spec\.md#\S.*$`)
 
 	registryMu sync.Mutex
 	// registered maps a scenario ID to the test that first registered it.
@@ -160,7 +160,7 @@ func validate(s Scenario) error {
 	}
 	for _, ref := range s.SpecRefs {
 		if !specPattern.MatchString(ref) {
-			return fmt.Errorf("SpecRef %q must be %s<cap>/spec.md#<Requirement Title>", ref, SpecRefPrefix)
+			return fmt.Errorf("SpecRef %q must be %s<path>/spec.md#<Requirement Title>", ref, SpecRefPrefix)
 		}
 	}
 	if s.Invariant != "" && !validInvariant(s.Invariant) {

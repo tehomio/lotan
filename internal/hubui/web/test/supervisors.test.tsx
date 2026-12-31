@@ -126,7 +126,7 @@ afterEach(() => {
 });
 
 describe("SupervisorScreen", () => {
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Native Supervisor screen in `hubui`
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Native Supervisor screen in `hubui`
   it("renders the snapshot and folds live events into chat, approvals and the meter", () => {
     const { es, push } = renderScreen();
     expect(es.url).toBe("/api/v1/supervisors/sup-1/events");
@@ -177,7 +177,7 @@ describe("SupervisorScreen", () => {
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Native Supervisor screen in `hubui`
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Native Supervisor screen in `hubui`
   it("posts an approval decision with its note", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
@@ -196,7 +196,7 @@ describe("SupervisorScreen", () => {
     });
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Native Supervisor screen in `hubui`
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Native Supervisor screen in `hubui`
   it("sends a message and a control action", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
@@ -215,9 +215,9 @@ describe("SupervisorScreen", () => {
     expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({ action: "trim" });
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Native Supervisor screen in `hubui`
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub self-release control action and deploy blast-radius approval cards
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Native Supervisor screen in `hubui`
+  // @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Hub self-release control action and deploy blast-radius approval cards
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
   it.each([
     ["Recycle session", "Recycle session", "recycle"],
     ["Self-release", "Trigger self-release", "self_release"],
@@ -243,8 +243,8 @@ describe("SupervisorScreen", () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub self-release control action and deploy blast-radius approval cards
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
+  // @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Hub self-release control action and deploy blast-radius approval cards
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
   it("shows the deploy callout and matches from JSON details, and raw text otherwise", () => {
     const { push } = renderScreen();
     push(
@@ -288,7 +288,7 @@ describe("SupervisorScreen", () => {
     expect(screen.getByText("plain notes here")).toBeTruthy();
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub self-release control action and deploy blast-radius approval cards
+  // @spec-ref: openspec/specs/lotan/web/hub-api-and-auth/spec.md#Hub self-release control action and deploy blast-radius approval cards
   it("shows a deploy card's bead, epic, labels, files and description before the decision buttons", () => {
     const { push } = renderScreen();
     push(
@@ -341,7 +341,7 @@ describe("SupervisorScreen", () => {
     expect((screen.getByLabelText("Message to supervisor") as HTMLTextAreaElement).disabled).toBe(true);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
   it("lists pending worker questions across managed repos and answers via the client endpoint", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
@@ -376,7 +376,7 @@ describe("SupervisorScreen", () => {
     expect(JSON.parse(String(init?.body))).toEqual({ run: "r1", questionId: "q1", text: "yes" });
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
   it("renders chat replies as Markdown without injecting HTML or unsafe links", () => {
     const { push } = renderScreen(hubWith(), "chat");
     push("snapshot", runtime());
@@ -398,7 +398,7 @@ describe("SupervisorScreen", () => {
     expect(within(chat).queryByRole("link", { name: "run" })).toBeNull();
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
   it("deletes a stale supervisor after confirmation and returns to the list", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
@@ -679,7 +679,7 @@ describe("SupervisorScreen", () => {
     expect(es.closed).toBe(false);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI surfaces wedged drains, post-merge beads, and `post-merge` closeout
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI surfaces wedged drains, post-merge beads, and `post-merge` closeout
   it("flags wedged drains with a readable reason and counts post-merge beads across worker, standalone and snapshot drains", async () => {
     const hubEntry = (beadId: string, progress: DrainView) => ({
       hubRepoId: "tehomio/lotan", beadId, kind: "epic", rank: 0, note: "", setBy: "", setAt: "", allowed: [],
@@ -887,7 +887,7 @@ describe("Needs you", () => {
   // The sev1 on an exhausted run r1 of client c1, so Clear exhaustion can apply.
   const EXHAUSTED = { clientId: "c1", runId: "r1" };
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   it("leads the workstation with the sev1: what happened, what is at risk and the one thing to do", () => {
     const { push } = renderScreen();
     const { escalations, recentlyClosed } = replayEscalations();
@@ -918,7 +918,7 @@ describe("Needs you", () => {
     expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs you");
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   it("shows a sev2 owner-decision in Needs you with Decision needed badge alongside a sev1 alert", () => {
     const { push } = renderScreen();
     const questionEsc = ownerDecisionEscalation();
@@ -944,7 +944,7 @@ describe("Needs you", () => {
     expect(within(legacyCard).getByText("Not stated yet.")).toBeTruthy();
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   it("shows the At risk row on a non-sev1 owner decision when impact or atRisk is stated", () => {
     const { push } = renderScreen();
     const esc = ownerDecisionEscalation({
@@ -967,7 +967,7 @@ describe("Needs you", () => {
     ).toEqual(["release"]);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   it("says what changed on a sev1 that got worse after an answer, and lists it first", () => {
     const { push } = renderScreen();
     push(
@@ -986,7 +986,7 @@ describe("Needs you", () => {
     expect(cards[1].textContent).toContain("Prod ingress is down");
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   it("attributes a reopened sev1 answer to its actor and role and marks non-admin answers information only", () => {
     const { push } = renderScreen();
     push(
@@ -1062,7 +1062,7 @@ describe("Needs you", () => {
     expect(screen.getByText("The supervisor has not named an action yet.")).toBeTruthy();
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   it("posts the answer to the answer route and keeps the card until the supervisor marks it answered", async () => {
     const fetchMock = stubFetch();
     const { push } = renderScreen();
@@ -1333,7 +1333,7 @@ describe("Parked escalations", () => {
 describe("Triaging escalations", () => {
   const region = (name: RegExp) => screen.getByRole("region", { name });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
   it("never counts toward Needs you or the h1 pill, and sits collapsed in a Triaging panel below Parked", () => {
     const deadline = new Date(Date.now() + 3 * 60_000 + 30_000).toISOString();
     const { push } = renderScreen();
@@ -1361,7 +1361,7 @@ describe("Triaging escalations", () => {
     expect(within(card).queryByRole("button")).toBeNull();
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
   it("shows a queued, unextended triage, and omits the panel when nothing is triaging", () => {
     const { push } = renderScreen();
     push("snapshot", runtime({ escalations: [triagingEscalation({ triageDeliveredAt: "", triageExtended: false })] }));
@@ -1386,7 +1386,7 @@ describe("Digest", () => {
     return region(/^Digest/);
   };
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   it("lists the other nine 2026-12-24 escalations, grouped and collapsed, adding nothing to any count", () => {
     const { push } = renderScreen();
     const { escalations, recentlyClosed } = replayEscalations();
@@ -1465,7 +1465,7 @@ describe("Digest", () => {
     expect(screen.getByRole("heading", { name: /^Needs you/ }).textContent).toContain("0");
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   it("attributes answered digest cards to the actual actor and role, with an information-only cue only for non-admins", () => {
     const { push } = renderScreen();
     push(
@@ -1534,7 +1534,7 @@ describe("Digest", () => {
 });
 
 describe("Supervisors", () => {
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub shows only sev1 as needs-you, digest separately
   it("flags only a supervisor with a needs-you escalation; the digest, parked and triaging counts stay quiet", () => {
     render(
       <HubContext.Provider
@@ -1561,7 +1561,7 @@ describe("Supervisors", () => {
     expect(within(busy).queryByText(/parked/)).toBeNull();
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
   it("shows no digest count when the hub omits it", () => {
     render(
       <HubContext.Provider
@@ -1576,7 +1576,7 @@ describe("Supervisors", () => {
     expect(within(card).queryByText(/in digest|needs you/)).toBeNull();
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Native Supervisor screen in `hubui`
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Native Supervisor screen in `hubui`
   it("lists each supervisor with a link to its screen and managed-runtime counts", () => {
     render(
       <HubContext.Provider
@@ -1604,8 +1604,8 @@ describe("Supervisors", () => {
     expect(screen.getByText("1 active question")).toBeTruthy();
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
   it("offers Delete only on stale supervisors and sends it once confirmed", async () => {
     const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
       if (url.startsWith("/api/v1/approvals")) return new Response(JSON.stringify({ approvals: [] }), { status: 200 });
@@ -1763,7 +1763,7 @@ describe("Supervisors", () => {
 describe("MarkdownMessage", () => {
   const md = (text: string) => render(<MarkdownMessage text={text} />).container;
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
+  // @spec-ref: openspec/specs/lotan/web/dashboard-ui/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
   it("renders raw HTML as literal text, never as elements", () => {
     const el = md('<script>alert(1)</script>\n\n<iframe src="https://evil.test"></iframe> <b onclick="x()">hi</b>');
     expect(el.querySelector("script, iframe, b, [onclick]")).toBeNull();

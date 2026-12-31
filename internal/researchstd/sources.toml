@@ -1,9 +1,10 @@
-# Canonical research sources cited by the Shachar skill, persona and context
-# standards, compiled into the binary. Every domain manifest cites these IDs;
-# see load.go for the schema invariants and check.go for cross-suite checks.
+# Canonical research sources cited by the Shachar skill, persona, context and
+# spec standards, compiled into the binary. Every domain manifest cites these
+# IDs; see load.go for the schema invariants and check.go for cross-suite
+# checks.
 
 schema_version = 1
-catalog_version = "2026.12"
+catalog_version = "2026.12.2"
 
 # ---- cross-domain frontier sources ----
 
@@ -295,7 +296,7 @@ year = 2025
 ref = "https://research.trychroma.com/context-rot"
 reviewed_at = "2026-12-09"
 status = "active"
-domains = ["context"]
+domains = ["context", "spec"]
 key_findings = [
   "Model performance degrades as input length grows, even on simple tasks and well below the nominal context window.",
   "Distractors and low-similarity filler amplify the degradation.",
@@ -313,4 +314,104 @@ domains = ["context"]
 key_findings = [
   "Models use information at the beginning and end of the context best and degrade markedly for information in the middle.",
   "Place critical invariants at the top or bottom of a document rather than burying them mid-document.",
+]
+
+# ---- specification-standard sources ----
+
+[[sources]]
+id = "iso:29148"
+org = "ISO / IEC / IEEE"
+title = "Systems and software engineering — Life cycle processes — Requirements engineering (ISO/IEC/IEEE 29148:2018)"
+year = 2018
+ref = "https://www.iso.org/standard/72089.html"
+reviewed_at = "2026-12-28"
+status = "active"
+domains = ["spec"]
+key_findings = [
+  "Well-formed requirements are singular, unambiguous, implementation-free, verifiable, and traceable.",
+  "Requirement sets must be consistent and free of duplicate or conflicting statements.",
+]
+
+[[sources]]
+id = "ietf:rfc8174"
+org = "IETF"
+title = "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words (RFC 8174 / BCP 14)"
+year = 2017
+ref = "https://datatracker.ietf.org/doc/html/rfc8174"
+reviewed_at = "2026-12-28"
+status = "active"
+domains = ["spec"]
+key_findings = [
+  "Only uppercase normative keywords (SHALL, MUST, SHOULD, MAY) carry binding requirement force.",
+  "Lowercase occurrences are informative prose and do not impose normative obligations.",
+]
+
+[[sources]]
+id = "mavin:ears"
+org = "Alistair Mavin et al. (IEEE RE)"
+title = "Easy Approach to Requirements Syntax (EARS)"
+year = 2009
+ref = "https://doi.org/10.1109/RE.2009.9"
+reviewed_at = "2026-12-28"
+status = "active"
+domains = ["spec"]
+key_findings = [
+  "Five constrained sentence patterns (Ubiquitous, WHEN, WHILE, IF...THEN, WHERE) eliminate ambiguity and compound clauses.",
+  "Each requirement states one testable trigger-response or invariant contract.",
+]
+
+[[sources]]
+id = "adzic:sbe"
+org = "Gojko Adzic"
+title = "Specification by Example: How Successful Teams Deliver the Right Software"
+year = 2011
+ref = "https://gojko.net/books/specification-by-example/"
+reviewed_at = "2026-12-28"
+status = "active"
+domains = ["spec"]
+key_findings = [
+  "Concrete GIVEN/WHEN/THEN behavioral scenarios serve as living, executable test oracles.",
+  "Specifications should illustrate both happy paths and failure or boundary conditions.",
+]
+
+[[sources]]
+id = "evans:ddd"
+org = "Eric Evans"
+title = "Domain-Driven Design: Tackling Complexity in the Heart of Software"
+year = 2003
+ref = "https://www.domainlanguage.com/ddd/"
+reviewed_at = "2026-12-28"
+status = "active"
+domains = ["spec"]
+key_findings = [
+  "Organize capability specifications by bounded context (domain/subdomain/capability) rather than technical layers or monoliths.",
+  "Each bounded context maintains a cohesive ubiquitous language and clear ownership boundary.",
+]
+
+[[sources]]
+id = "fowler:sdd"
+org = "Birgitta Böckeler / Martin Fowler"
+title = "Understanding Spec-Driven-Development: Kiro, spec-kit, and Tessl"
+year = 2025
+ref = "https://martinfowler.com/articles/exploring-gen-ai/sdd-3-tools.html"
+reviewed_at = "2026-12-28"
+status = "active"
+domains = ["spec"]
+key_findings = [
+  "Spec-anchored development keeps living specifications co-evolving with code rather than discarding them after generation.",
+  "Continuous CI traceability between specifications and automated tests prevents silent specification drift.",
+]
+
+[[sources]]
+id = "openspec:spec"
+org = "Fission AI (OpenSpec)"
+title = "OpenSpec Specification Format"
+year = 2025
+ref = "https://github.com/Fission-AI/OpenSpec"
+reviewed_at = "2026-12-28"
+status = "active"
+domains = ["spec"]
+key_findings = [
+  "Canonical specifications live at openspec/specs/<path>/spec.md with ## Purpose, ## Requirements, ### Requirement:, and #### Scenario: sections.",
+  "Changes express deltas with ADDED, MODIFIED, REMOVED, and RENAMED requirement blocks.",
 ]

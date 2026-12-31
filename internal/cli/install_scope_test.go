@@ -98,7 +98,7 @@ func deprecationLines(stderr string) int {
 // $LOTAN_REPO, it is the plain user scope, prints one deprecation line, and never reads the
 // repository: not its pending legacy state, not its committed or local config.
 // @spec-drift-reviewed: lotan-7xqnj
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#Lotan resolves one install scope per invocation
 func TestDeprecatedUserFlagSelectsUserScopeAnywhere(t *testing.T) {
 	repo, home, _ := migrationFixture(t) // a repo with pending legacy state, in a private HOME
 	t.Setenv(repoEnv, "")
@@ -180,7 +180,7 @@ func TestDeprecatedUserFlagSelectsUserScopeAnywhere(t *testing.T) {
 
 // TestDeprecatedUserFlagReadsTelemetryFromTheUserLayerOnly pins that init --user reports
 // telemetry from ~/.lotan/config.toml, never from the repository --repo names.
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation
+// @spec-ref: openspec/specs/lotan/cli/core/spec.md#Lotan resolves one install scope per invocation
 func TestDeprecatedUserFlagReadsTelemetryFromTheUserLayerOnly(t *testing.T) {
 	repo, otlp, _ := telEnv(t)
 	home := os.Getenv("HOME")

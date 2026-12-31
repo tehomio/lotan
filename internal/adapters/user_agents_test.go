@@ -134,7 +134,7 @@ func TestRenderUserAgentsSyntheticFixturesReturnNil(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope Gemini plugin carries inlined canonical `agy` persona agents
+// @spec-ref: openspec/specs/lotan/payload/install-and-rendering/spec.md#User-scope Gemini plugin carries inlined canonical `agy` persona agents
 func TestRenderUserGeminiAgentsInlinesBodiesAndPreservesFrontmatter(t *testing.T) {
 	got, err := RenderUserGeminiAgents(userAgentsFixture(t))
 	if err != nil {
@@ -204,7 +204,7 @@ func TestRenderUserGeminiAgentsInlinesBodiesAndPreservesFrontmatter(t *testing.T
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope Pi persona agents under `$PI_CODING_AGENT_DIR/agents/lotan/`
+// @spec-ref: openspec/specs/lotan/payload/install-and-rendering/spec.md#User-scope Pi persona agents under `$PI_CODING_AGENT_DIR/agents/lotan/`
 func TestRenderUserPiAgentsInlinesBodiesAndPreservesFrontmatter(t *testing.T) {
 	got, err := RenderUserPiAgents(userAgentsFixture(t))
 	if err != nil {

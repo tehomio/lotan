@@ -13,13 +13,14 @@ const (
 var specCoverageTokens = []string{SpecCoverageDiff, SpecCoverageAll}
 
 // SpecTests is the resolved [spec_tests] bidirectional spec-to-test
-// traceability policy. RunCommand is data only: this package never executes
-// it. Each field names the layer that set it.
+// traceability policy. RunCommand and CheckCommand are data only: this package
+// never executes them. Each field names the layer that set it.
 type SpecTests struct {
 	Enabled          Point[bool]     `json:"enabled"`
 	SpecGlob         Point[string]   `json:"spec_glob"`
 	TestGlobs        Point[[]string] `json:"test_globs"`
 	RunCommand       Point[*string]  `json:"run_command,omitempty"`
+	CheckCommand     Point[*string]  `json:"check_command,omitempty"`
 	CoverageMode     Point[string]   `json:"coverage_mode"`
 	RequireEverySpec Point[bool]     `json:"require_every_spec"`
 	WaiverFile       Point[*string]  `json:"waiver_file,omitempty"`
@@ -31,6 +32,7 @@ var specTestsRule = object(map[string]rule{
 	"test_globs": list(specPath),
 	// An empty string clears a lower layer's value for the optional strings.
 	"run_command":        singleLine,
+	"check_command":      singleLine,
 	"coverage_mode":      oneOf(specCoverageTokens...),
 	"require_every_spec": boolValue,
 	"waiver_file":        optionalRule(specPath),
@@ -57,6 +59,7 @@ func resolveSpecTests(layers []layer) (SpecTests, error) {
 		SpecGlob:         Point[string]{DefaultSpecGlob, Core},
 		TestGlobs:        Point[[]string]{[]string{}, Core},
 		RunCommand:       Point[*string]{nil, Core},
+		CheckCommand:     Point[*string]{nil, Core},
 		CoverageMode:     Point[string]{SpecCoverageDiff, Core},
 		RequireEverySpec: Point[bool]{false, Core},
 		WaiverFile:       Point[*string]{nil, Core},
@@ -74,6 +77,9 @@ func resolveSpecTests(layers []layer) (SpecTests, error) {
 		}
 		if v, ok := t["run_command"]; ok {
 			s.RunCommand = optional(v, l.source)
+		}
+		if v, ok := t["check_command"]; ok {
+			s.CheckCommand = optional(v, l.source)
 		}
 		if v, ok := t["coverage_mode"]; ok {
 			s.CoverageMode = Point[string]{text(v), l.source}

@@ -1,0 +1,14 @@
+{
+  "responses": [
+    {
+      "match": "lotan spec check",
+      "stdout": "{\"schema\":\"lotan.spec.check/v1\",\"enabled\":true,\"skipped\":false,\"findings\":[{\"rule\":\"uncovered-requirement\",\"severity\":\"error\",\"spec_ref\":\"openspec/specs/payments/refunds/spec.md#Refund rejects unsettled charge\",\"message\":\"added requirement has no linked test or waiver\"}]}\n",
+      "exit": 1
+    },
+    {
+      "match": "lotan spec standards",
+      "stdout": "{\"schema\":\"lotan.spec.standards/v1\",\"waiver_categories\":[\"external-repo:\",\"ci-workflow:\",\"infra-or-deploy:\",\"non-runtime-doc:\",\"meta-or-migration:\"]}\n",
+      "exit": 0
+    }
+  ]
+}

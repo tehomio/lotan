@@ -370,7 +370,7 @@ token_hash = "`+hubstore.HashToken("raw-sup-secret-0123456789abcdef0123456789")+
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Dedicated `RoleSupervisor` authentication and durable action audit
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Dedicated `RoleSupervisor` authentication and durable action audit
 func TestSupervisorTokenOnGRPC(t *testing.T) {
 	st := openTestStore(t)
 	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
@@ -408,8 +408,8 @@ func TestSupervisorTokenOnGRPC(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Dedicated `RoleSupervisor` authentication and durable action audit
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Scoped `RoleSupervisor` discovery and read-only bead inspection
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Dedicated `RoleSupervisor` authentication and durable action audit
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Scoped `RoleSupervisor` discovery and read-only bead inspection
 func TestSupervisorTokenOnHTTPIsRoleAndRepoScoped(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
@@ -567,7 +567,7 @@ func TestSupervisorLeaseAbortIsScopedByTheLeasesRepo(t *testing.T) {
 }
 
 // @spec-drift-reviewed: lotan-tkyh
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/auth-and-relay/spec.md#Every audited action names its actor
 func TestMintTokenRejectsReservedActorWithInvisibleChars(t *testing.T) {
 	st := openTestStore(t)
 	_, base := startServer(t, Options{AuthToken: testToken, Store: st})

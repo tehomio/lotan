@@ -712,8 +712,8 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#verify and status print the tier binding table
-// @spec-ref: openspec/specs/lotan/cli/spec.md#verify consults the harness catalog only for providers in use
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#verify and status print the tier binding table
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#verify consults the harness catalog only for providers in use
 func TestVerifyChecksTheTierBindingsAgainstTheHarnessCatalog(t *testing.T) {
 	// assetExit is the exit status the asset report alone yields: tiers never move it.
 	assetExit := func(p verifyPayload) int {

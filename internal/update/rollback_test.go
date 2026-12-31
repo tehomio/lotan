@@ -366,7 +366,7 @@ func TestApplyContextCancelDuringSoakRollsBackCleanly(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Host pre-upgrade XDG rollback snapshot and autonomous self-rollback CLI
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#Host pre-upgrade XDG rollback snapshot and autonomous self-rollback CLI
 func TestProbeHealthScrubsRepoSelectingEnv(t *testing.T) {
 	exe := newExe(t)
 	home := t.TempDir()
@@ -415,7 +415,7 @@ func TestProbeHealthScrubsRepoSelectingEnv(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Host pre-upgrade XDG rollback snapshot and autonomous self-rollback CLI
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#Host pre-upgrade XDG rollback snapshot and autonomous self-rollback CLI
 func TestRollbackToLegacyBinaryUsesUserFlagAndIsolatedEnv(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("LOTAN_REPO", "/tmp/consumer-repo")
@@ -496,7 +496,7 @@ func TestRollbackToLegacyBinaryUsesUserFlagAndIsolatedEnv(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Host pre-upgrade XDG rollback snapshot and autonomous self-rollback CLI
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#Host pre-upgrade XDG rollback snapshot and autonomous self-rollback CLI
 func TestRollbackAssetsResetFalseWhenNothingResetOrWrongScope(t *testing.T) {
 	t.Run("not_installed_writes_nothing", func(t *testing.T) {
 		t.Setenv("XDG_STATE_HOME", t.TempDir())

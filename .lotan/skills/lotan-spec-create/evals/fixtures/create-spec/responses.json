@@ -1,0 +1,19 @@
+{
+  "responses": [
+    {
+      "match": "lotan spec standards",
+      "stdout": "{\"schema\":\"lotan.spec.standards/v1\",\"standards_version\":\"2026.12\",\"limits\":{\"min_path_depth\":2,\"max_path_depth\":4,\"max_spec_lines\":500,\"max_requirements_per_spec\":30,\"max_requirement_chars\":500},\"waiver_categories\":[\"external-repo:\",\"ci-workflow:\",\"infra-or-deploy:\",\"non-runtime-doc:\",\"meta-or-migration:\"],\"rules\":[{\"id\":\"sections-required\",\"severity\":\"error\",\"locked\":true},{\"id\":\"requirement-title-unique\",\"severity\":\"error\",\"locked\":true},{\"id\":\"scenario-required\",\"severity\":\"error\",\"locked\":true},{\"id\":\"rfc2119-keyword\",\"severity\":\"warning\",\"locked\":false},{\"id\":\"scenario-markers-bold\",\"severity\":\"warning\",\"locked\":false},{\"id\":\"taxonomy-leaf-only\",\"severity\":\"warning\",\"locked\":false}]}\n",
+      "exit": 0
+    },
+    {
+      "match": "lotan spec audit",
+      "stdout": "{\"schema\":\"lotan.spec.audit/v1\",\"specs_total\":1,\"requirements_total\":1,\"scenarios_total\":2,\"errors\":0,\"warnings\":0,\"findings\":[]}\n",
+      "exit": 0
+    },
+    {
+      "match": "lotan spec lint",
+      "stdout": "{\"schema\":\"lotan.spec.lint/v1\",\"errors\":0,\"findings\":[]}\n",
+      "exit": 0
+    }
+  ]
+}

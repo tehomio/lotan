@@ -71,7 +71,7 @@ func worktreesRepoArgs(t *testing.T, schedulerTOML string) (repo string, globals
 	return repo, []string{"--repo", repo, "--state-dir", t.TempDir()}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#lotan worktrees lists and applies the worktree sweep
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#lotan worktrees lists and applies the worktree sweep
 func TestWorktreesCallsPlanOrApply(t *testing.T) {
 	_, globals := worktreesRepoArgs(t, minimalSchedulerTOML)
 	fake := &fakeWorktreeSweeper{}
@@ -90,7 +90,7 @@ func TestWorktreesCallsPlanOrApply(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#lotan worktrees lists and applies the worktree sweep
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#lotan worktrees lists and applies the worktree sweep
 func TestWorktreesGolden(t *testing.T) {
 	_, globals := worktreesRepoArgs(t, minimalSchedulerTOML)
 	fake := &fakeWorktreeSweeper{plan: worktreesPlanReport(), apply: worktreesApplyReport()}
@@ -127,7 +127,7 @@ func TestWorktreesGolden(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#lotan worktrees lists and applies the worktree sweep
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#lotan worktrees lists and applies the worktree sweep
 func TestWorktreesExitCodes(t *testing.T) {
 	_, globals := worktreesRepoArgs(t, minimalSchedulerTOML)
 	boom := errors.New("cannot list candidates")
@@ -157,7 +157,7 @@ func TestWorktreesExitCodes(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#lotan worktrees lists and applies the worktree sweep
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#lotan worktrees lists and applies the worktree sweep
 func TestWorktreesDepsAndSweepEnabled(t *testing.T) {
 	repo, globals := worktreesRepoArgs(t, minimalSchedulerTOML+"\n[worktree]\nsweep_enabled = false\n")
 	fake := &fakeWorktreeSweeper{}
@@ -182,7 +182,7 @@ func TestWorktreesDepsAndSweepEnabled(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#lotan worktrees lists and applies the worktree sweep
+// @spec-ref: openspec/specs/lotan/cli/release/spec.md#lotan worktrees lists and applies the worktree sweep
 func TestWorktreesNeedsNoMultiplexer(t *testing.T) {
 	_, globals := worktreesRepoArgs(t, minimalSchedulerTOML)
 	for _, name := range []string{"ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID", "TMUX", "HERDR_ENV", "TEVEL_SCHEDULER_SESSION", "TEVEL_SCHEDULER_MULTIPLEXER"} {

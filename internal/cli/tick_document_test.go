@@ -60,9 +60,9 @@ func (w *apiModeWorld) tickJSON(t *testing.T) []byte {
 	return bytes.Clone(w.emitted.Bytes())
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Tick report carries the supervisor skill fingerprint
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Status, verify and tick state the billing mode
-// @spec-ref: openspec/specs/lotan/cli/spec.md#The tick report carries the fleet's pauses
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#Tick report carries the supervisor skill fingerprint
+// @spec-ref: openspec/specs/lotan/cli/suites/spec.md#Status, verify and tick state the billing mode
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#The tick report carries the fleet's pauses
 func TestTickJSONCarriesTheSkillFingerprintBillingModeAndPauses(t *testing.T) {
 	hex64 := regexp.MustCompile(`^[0-9a-f]{64}$`)
 

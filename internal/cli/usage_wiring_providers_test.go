@@ -514,7 +514,7 @@ func writeAgyUsageCLI(t *testing.T, geminiUsed, claudeUsed float64, geminiReset,
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#Dual-family Agy subscription quota throttling and forced handoff
 func TestWiringAgyFamiliesThrottleIndependently(t *testing.T) {
 	gemReset, claudeReset := time.Now().Add(3*time.Hour).Truncate(time.Second), time.Now().Add(time.Hour).Truncate(time.Second)
 	for _, tc := range []struct {
@@ -567,7 +567,7 @@ func TestWiringAgyFamiliesThrottleIndependently(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/throttling/spec.md#Dual-family Agy subscription quota throttling and forced handoff
+// @spec-ref: openspec/specs/lotan/throttling/usage-and-fallback/spec.md#Dual-family Agy subscription quota throttling and forced handoff
 func TestProbeAgyOnceObservesWhenAgyHarnessListedOrCacheEnabled(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

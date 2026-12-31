@@ -1,6 +1,6 @@
 ---
 name: "lotan-frontier-research-update"
-description: "Refresh the research catalog behind the skill, persona and context standards from new frontier-lab and peer-reviewed findings, mapping each accepted finding to sources and rules with a two-stage promotion policy. Not for auditing a single skill, persona, or context file."
+description: "Refresh the research catalog behind the skill, persona, context and spec standards from new frontier-lab and peer-reviewed findings, mapping each accepted finding to sources and rules with a two-stage promotion policy. Not for auditing a single skill, persona, context or spec file."
 disable-model-invocation: true
 ---
 

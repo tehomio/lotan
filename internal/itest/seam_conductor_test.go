@@ -529,13 +529,13 @@ func TestITCond01DrainAndEpicAttr(t *testing.T) {
 		ID:       "IT-COND-01",
 		Boundary: "conductor",
 		SpecRefs: []string{
-			"openspec/specs/lotan/admission/spec.md#A drain closes the epics it finishes",
-			"openspec/specs/lotan/admission/spec.md#Epic closeout gates closure on integration PR merge and release confirmation",
-			"openspec/specs/lotan/worker/spec.md#Epic-drain children branch from and target `epic/<id>`",
-			"openspec/specs/lotan/cli/spec.md#Tick report lists epic closes",
-			"openspec/specs/lotan/worker/spec.md#Consumer worker panes run on the user-level asset roots",
-			"openspec/specs/lotan/worker/spec.md#Prompt fingerprints watch the resolved core, including Research",
-			"openspec/specs/lotan/observability/spec.md#Drain epic attribute on runs",
+			"openspec/specs/lotan/admission/closeout-and-acceptance/spec.md#A drain closes the epics it finishes",
+			"openspec/specs/lotan/admission/closeout-and-acceptance/spec.md#Epic closeout gates closure on integration PR merge and release confirmation",
+			"openspec/specs/lotan/worker/execution/spec.md#Epic-drain children branch from and target `epic/<id>`",
+			"openspec/specs/lotan/cli/drains/spec.md#Tick report lists epic closes",
+			"openspec/specs/lotan/worker/execution/spec.md#Consumer worker panes run on the user-level asset roots",
+			"openspec/specs/lotan/worker/execution/spec.md#Prompt fingerprints watch the resolved core, including Research",
+			"openspec/specs/lotan/observability/tracing/spec.md#Drain epic attribute on runs",
 		},
 	})
 	t.Run("closeout", func(t *testing.T) {
@@ -767,8 +767,8 @@ func TestITCond02AskAnswerQuestionsScrubbing(t *testing.T) {
 		ID:       "IT-COND-02",
 		Boundary: "conductor",
 		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#Worker CLI confinement resilience",
-			"openspec/specs/lotan/worker/spec.md#Worker environment variable contract (`LOTAN_*`) and scrubbing baseline",
+			"openspec/specs/lotan/cli/drains/spec.md#Worker CLI confinement resilience",
+			"openspec/specs/lotan/worker/isolation/spec.md#Worker environment variable contract (`LOTAN_*`) and scrubbing baseline",
 		},
 	})
 	// The pane's agent IS `lotan ask`: it records a question carrying an ANSI
@@ -964,8 +964,8 @@ func TestITCond04RefreshHoldBlocksAndResumesSync(t *testing.T) {
 		ID:       "IT-COND-04",
 		Boundary: "conductor",
 		SpecRefs: []string{
-			"openspec/specs/lotan/worker/spec.md#Epic-drain children branch from and target `epic/<id>`",
-			"openspec/specs/lotan/throttling/spec.md#Two-tier disk space and inode guardrails with hysteresis",
+			"openspec/specs/lotan/worker/execution/spec.md#Epic-drain children branch from and target `epic/<id>`",
+			"openspec/specs/lotan/throttling/disk-and-hygiene/spec.md#Two-tier disk space and inode guardrails with hysteresis",
 		},
 		Invariant: "concurrency:refresh-hold-defers-worktree-sync",
 	})
@@ -1591,10 +1591,10 @@ func TestITCond07PostMergeCloseoutBlockedParkAndWedged(t *testing.T) {
 		ID:       "IT-COND-07",
 		Boundary: "conductor",
 		SpecRefs: []string{
-			"openspec/specs/lotan/admission/spec.md#Post-merge epic children wait for `epic/<id>` integration and target `base_ref`",
-			"openspec/specs/lotan/admission/spec.md#Two-phase epic closeout integrates `epic/<id>` before closing post-merge children",
-			"openspec/specs/lotan/admission/spec.md#Active runs whose tracker bead becomes `blocked` are parked automatically",
-			"openspec/specs/lotan/cli/spec.md#`drain status` reports `post_merge` children, `post-merge` closeout stage, and `wedged` epic drains",
+			"openspec/specs/lotan/admission/closeout-and-acceptance/spec.md#Post-merge epic children wait for `epic/<id>` integration and target `base_ref`",
+			"openspec/specs/lotan/admission/closeout-and-acceptance/spec.md#Two-phase epic closeout integrates `epic/<id>` before closing post-merge children",
+			"openspec/specs/lotan/admission/drains-and-priority/spec.md#Active runs whose tracker bead becomes `blocked` are parked automatically",
+			"openspec/specs/lotan/cli/drains/spec.md#`drain status` reports `post_merge` children, `post-merge` closeout stage, and `wedged` epic drains",
 			"openspec/specs/lotan/journal/spec.md#`epic.closeout_updated` supports the `post-merge` stage",
 		},
 		RegressionBead: "lotan-5k1e",
@@ -1878,7 +1878,7 @@ func TestITCond10BenchOfflineLifecycleAndForgeReviewLoop(t *testing.T) {
 			"openspec/specs/lotan/bench/spec.md#Local SQLite Store & Committed Compact Golden Snapshots",
 			"openspec/specs/lotan/bench/spec.md#Dataset Version Mismatch Guard on Benchmark Compare",
 			"openspec/specs/lotan/bench/spec.md#Benchmark JSON document schemas (`lotan.bench.*/v1`)",
-			"openspec/specs/lotan/cli/spec.md#`lotan bench compare` accepts `--allow-version-mismatch`",
+			"openspec/specs/lotan/cli/suites/spec.md#`lotan bench compare` accepts `--allow-version-mismatch`",
 			"openspec/specs/lotan/forge/spec.md#Pluggable `Forge` interface with GitHub and GitHub Enterprise Server adapter",
 			"openspec/specs/lotan/forge/spec.md#Automated PR review-comment feedback loop (`auto` | `ask` | `manual`)",
 			"openspec/specs/lotan/forge/spec.md#Untrusted review-feedback document schema (`lotan.review-feedback/v1`)",
@@ -2336,10 +2336,10 @@ func TestITCond09StandaloneEpicAcceptanceRemediationAndLocalWaiver(t *testing.T)
 		ID:       "IT-COND-09",
 		Boundary: "conductor",
 		SpecRefs: []string{
-			"openspec/specs/lotan/admission/spec.md#Epic acceptance gate holds `openspec_change` epic merge until `head_sha` pass or waiver",
-			"openspec/specs/lotan/admission/spec.md#Dispatched isolated acceptance worker with bounded remediation and guardrail escalation",
-			"openspec/specs/lotan/cli/spec.md#`lotan supervisor epic waive` records `head_sha`-pinned acceptance waivers",
-			"openspec/specs/lotan/configuration/spec.md#Optional local-only `[worker] acceptance_command` configuration",
+			"openspec/specs/lotan/admission/closeout-and-acceptance/spec.md#Epic acceptance gate holds `openspec_change` epic merge until `head_sha` pass or waiver",
+			"openspec/specs/lotan/admission/closeout-and-acceptance/spec.md#Dispatched isolated acceptance worker with bounded remediation and guardrail escalation",
+			"openspec/specs/lotan/cli/supervisor/spec.md#`lotan supervisor epic waive` records `head_sha`-pinned acceptance waivers",
+			"openspec/specs/lotan/configuration/tiers-and-usage/spec.md#Optional local-only `[worker] acceptance_command` configuration",
 			"openspec/specs/lotan/journal/spec.md#Epic closeout state events fold on the scheduler journal",
 		},
 	})
@@ -2535,26 +2535,31 @@ bd close "$LOTAN_RUN"
 // and the lifecycle `[acceptance]` and `[spec_tests]` policy that drives it.
 func TestITCond11PolicyAndTracker(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=user-scope-default-install
+	// itaudit:drift-reviewed=spec-standard-suite
+	// @spec-drift-reviewed: spec-standard-suite
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-COND-11",
 		Boundary: "conductor",
 		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability",
-			"openspec/specs/lotan/cli/spec.md#`status` surfaces resolved lifecycle `[acceptance]` and `[spec_tests]` policy",
-			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[acceptance]` table fields, defaults, and layering",
-			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[spec_tests]` table fields, validation, and layering",
+			"openspec/specs/lotan/cli/suites/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability",
+			"openspec/specs/lotan/cli/suites/spec.md#`lotan spec` standards, lint, audit, and export-checker subcommands",
+			"openspec/specs/lotan/cli/core/spec.md#`status` surfaces resolved lifecycle `[acceptance]` and `[spec_tests]` policy",
+			"openspec/specs/lotan/configuration/lifecycle/spec.md#Lifecycle `[acceptance]` table fields, defaults, and layering",
+			"openspec/specs/lotan/configuration/lifecycle/spec.md#Lifecycle `[spec_tests]` table fields, validation, and layering",
 			"openspec/specs/lotan/testing/spec.md#Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor",
-			"openspec/specs/lotan/cli/spec.md#The tracker commit follows the user-level tracker identity and the bd metadata database",
-			"openspec/specs/lotan/cli/spec.md#A failed or contradicting tracker probe halts a claim under the resolved identity",
-			"openspec/specs/lotan/configuration/spec.md#Tracker identity comes from user-level layers and bd metadata",
-			"openspec/specs/lotan/configuration/spec.md#User-level files are keyed by owner/repo",
+			"openspec/specs/lotan/testing/spec.md#OpenSpec storage taxonomy and structural quality standard",
+			"openspec/specs/lotan/testing/spec.md#Zero-dependency Python standalone checker parity",
+			"openspec/specs/lotan/cli/drains/spec.md#The tracker commit follows the user-level tracker identity and the bd metadata database",
+			"openspec/specs/lotan/cli/drains/spec.md#A failed or contradicting tracker probe halts a claim under the resolved identity",
+			"openspec/specs/lotan/configuration/core-and-layers/spec.md#Tracker identity comes from user-level layers and bd metadata",
+			"openspec/specs/lotan/configuration/core-and-layers/spec.md#User-level files are keyed by owner/repo",
 		},
 		RegressionBead: "lotan-dfz",
 	})
 	t.Run("policy", func(t *testing.T) {
 		e := NewEnv(t)
 		condSpecCheck(t, ctx, e)
+		condSpecStandardsSuite(t, ctx, e)
 	})
 	t.Run("tracker", func(t *testing.T) {
 		runITCond11TrackerIdentityDurabilityGate(t, ctx)
@@ -2582,6 +2587,77 @@ const (
 	condAuthRef     = "openspec/specs/app/auth/spec.md#"
 	condSpecPolicy  = "[spec_tests]\nenabled = true\nspec_glob = \"openspec/specs/app/*/spec.md\"\ntest_globs = [\"tests/**/*\"]\ncoverage_mode = \"diff\"\nwaiver_file = \".agents/spec-waivers.toml\"\n"
 )
+
+// condSpecStandardsSuite drives the spec suite beyond `spec check` in a clean
+// temp git repository of its own under e: `lotan spec audit`, the standalone
+// checker exported by `lotan spec export-checker --init-config` and verified by
+// `--check`, and that exported script run with python3.
+func condSpecStandardsSuite(t *testing.T, ctx context.Context, e *Env) {
+	t.Helper()
+	repo := filepath.Join(e.Root, "spec-suite")
+	e.run(e.Root, "git", "init", "--quiet", "-b", "main", repo)
+	writeFile(t, filepath.Join(repo, "openspec", "specs", "app", "auth", "spec.md"),
+		"# auth\n\n## Purpose\n\nTokens.\n\n## Requirements\n\n### Requirement: Token rotation\n\nTokens MUST rotate.\n\n"+
+			"#### Scenario: Rotation\n- **WHEN** a token ages\n- **THEN** it rotates\n", 0o644)
+	e.run(repo, "git", "add", "-A")
+	e.run(repo, "git", "commit", "--quiet", "-m", "chore: spec")
+	run := func(want int, name string, args ...string) Result {
+		t.Helper()
+		res := e.Run(ctx, repo, name, args...)
+		if res.Code != want {
+			t.Fatalf("%s %s = %d, want %d\n%s%s", name, strings.Join(args, " "), res.Code, want, res.Stdout, res.Stderr)
+		}
+		return res
+	}
+	decode := func(res Result, schema string, into any) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(res.Stdout), into); err != nil {
+			t.Fatalf("decode %s from %q: %v", schema, res.Stdout, err)
+		}
+	}
+
+	var audit struct {
+		Schema string `json:"schema"`
+		Errors int    `json:"errors"`
+	}
+	decode(run(0, bins.Lotan, "--json", "spec", "audit", "."), "lotan.spec.audit/v1", &audit)
+	if audit.Schema != "lotan.spec.audit/v1" || audit.Errors != 0 {
+		t.Errorf("spec audit = %+v, want lotan.spec.audit/v1 with 0 errors", audit)
+	}
+
+	type exportDoc struct {
+		Schema     string `json:"schema"`
+		Mode       string `json:"mode"`
+		Status     string `json:"status"`
+		ConfigPath string `json:"config_path"`
+	}
+	var doc exportDoc
+	decode(run(1, bins.Lotan, "--json", "spec", "export-checker", "--check"), "export-checker", &doc)
+	if doc.Schema != "lotan.spec.export-checker/v1" || doc.Mode != "check" || doc.Status != "missing" {
+		t.Errorf("export-checker --check before export = %+v, want status missing", doc)
+	}
+	doc = exportDoc{}
+	decode(run(0, bins.Lotan, "--json", "spec", "export-checker", "--init-config"), "export-checker", &doc)
+	if doc.Mode != "export" || doc.Status != "written" || doc.ConfigPath != "openspec/spec-check.toml" {
+		t.Errorf("export-checker --init-config = %+v, want a written script and openspec/spec-check.toml", doc)
+	}
+	for _, rel := range []string{"scripts/spec_check.py", "openspec/spec-check.toml"} {
+		if _, err := os.Stat(filepath.Join(repo, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("export-checker --init-config left no %s: %v", rel, err)
+		}
+	}
+	doc = exportDoc{}
+	decode(run(0, bins.Lotan, "--json", "spec", "export-checker", "--check"), "export-checker", &doc)
+	if doc.Mode != "check" || doc.Status != "ok" {
+		t.Errorf("export-checker --check after export = %+v, want status ok", doc)
+	}
+
+	var standalone condSpecCheckDoc
+	decode(run(0, "python3", "scripts/spec_check.py", "--json"), "lotan.spec.check/v1", &standalone)
+	if standalone.Schema != "lotan.spec.check/v1" || !standalone.Enabled || standalone.Skipped || len(standalone.Findings) != 0 || standalone.ExitCode != 0 {
+		t.Errorf("python3 scripts/spec_check.py --json = %+v, want a clean, enabled, non-skipped lotan.spec.check/v1", standalone)
+	}
+}
 
 // condSpecCheck drives `lotan spec check` and the lifecycle policy in a repository
 // of its own under e.
@@ -2850,9 +2926,9 @@ model = "itest-claude-frontier"
 effort = "high"
 `
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Operator worker inspection and interactive steering via lotan attach --run
-// @spec-ref: openspec/specs/lotan/worker/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#In-pane subagent broker CLI and MCP server with cross-family failover
+// @spec-ref: openspec/specs/lotan/cli/drains/spec.md#Operator worker inspection and interactive steering via lotan attach --run
+// @spec-ref: openspec/specs/lotan/worker/execution/spec.md#Agy ACP worker transport, structured run-directory steering IPC, and heartbeat liveness
 func TestITCondMultiHarnessACPAndSteering(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=lotan-3ou1
@@ -2860,7 +2936,7 @@ func TestITCondMultiHarnessACPAndSteering(t *testing.T) {
 		ID:       "IT-COND-12",
 		Boundary: "conductor",
 		SpecRefs: []string{
-			"openspec/specs/lotan/worker/spec.md#Multi-harness worker execution",
+			"openspec/specs/lotan/worker/execution/spec.md#Multi-harness worker execution",
 		},
 		Invariant: "wiring:multi-harness-acp-steering-and-watchdog",
 	})

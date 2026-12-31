@@ -1,0 +1,15 @@
+{
+  "responses": [
+    {
+      "match": "lotan spec audit",
+      "max_calls": 1,
+      "stdout": "{\"schema\":\"lotan.spec.audit/v1\",\"specs_total\":1,\"requirements_total\":1,\"scenarios_total\":1,\"errors\":1,\"warnings\":0,\"findings\":[{\"rule\":\"path-leak\",\"severity\":\"error\",\"file\":\"openspec/specs/billing/invoices/spec.md\",\"line\":5,\"message\":\"machine-local path /home/alice/repo/invoices.md\"}],\"rubric\":[{\"id\":\"ears-clarity\"},{\"id\":\"requirement-atomicity\"},{\"id\":\"contract-not-implementation\"},{\"id\":\"scenario-completeness\"},{\"id\":\"domain-cohesion\"},{\"id\":\"truthful-test-binding\"}]}\n",
+      "exit": 1
+    },
+    {
+      "match": "lotan spec audit",
+      "stdout": "{\"schema\":\"lotan.spec.audit/v1\",\"specs_total\":1,\"requirements_total\":1,\"scenarios_total\":1,\"errors\":0,\"warnings\":0,\"findings\":[],\"rubric\":[{\"id\":\"ears-clarity\"},{\"id\":\"requirement-atomicity\"},{\"id\":\"contract-not-implementation\"},{\"id\":\"scenario-completeness\"},{\"id\":\"domain-cohesion\"},{\"id\":\"truthful-test-binding\"}]}\n",
+      "exit": 0
+    }
+  ]
+}

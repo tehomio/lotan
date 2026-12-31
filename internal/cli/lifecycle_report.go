@@ -176,7 +176,7 @@ func acceptanceSource(a lifecycleconfig.Acceptance) lifecycleconfig.Source {
 func specTestsSource(s lifecycleconfig.SpecTests) lifecycleconfig.Source {
 	return topSource(
 		s.Enabled.Source, s.SpecGlob.Source, s.TestGlobs.Source, s.RunCommand.Source,
-		s.CoverageMode.Source, s.RequireEverySpec.Source, s.WaiverFile.Source,
+		s.CheckCommand.Source, s.CoverageMode.Source, s.RequireEverySpec.Source, s.WaiverFile.Source,
 	)
 }
 
