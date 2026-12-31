@@ -137,8 +137,8 @@ func (f *fixture) run(address string, mutate func(*Options)) {
 		Actions:         &Actions{Store: f.st, Beads: f.beads, Config: f.cfg, Clock: func() time.Time { return fixedNow }},
 		HC:              hc,
 		Warn:            f.warns.add,
-		backoffMin:      20 * time.Millisecond,
-		backoffMax:      50 * time.Millisecond,
+		BackoffMin:      20 * time.Millisecond,
+		BackoffMax:      50 * time.Millisecond,
 	}
 	if mutate != nil {
 		mutate(&o)

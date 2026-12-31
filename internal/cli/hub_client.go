@@ -72,11 +72,13 @@ func startHubClient(cfg config.Config, hw *scheduler.HubWorker, fleet *fleetFoll
 			StateDir: cfg.StateDir, Host: host, ClientVersion: version,
 			RepoName: hubclient.RepoName(context.Background(), cfg.RepoRoot),
 		},
-		State:   src.Compose,
-		Actions: &hubclient.Actions{Store: st, Beads: bd, Config: cfg, Clock: events.Utcnow, ScreenReader: hubScreenReader(cfg)},
-		HC:      hc,
-		Warn:    hubWarn,
-		Token:   lazyHubToken(server.TokenFile, hubWarn),
+		State:      src.Compose,
+		Actions:    &hubclient.Actions{Store: st, Beads: bd, Config: cfg, Clock: events.Utcnow, ScreenReader: hubScreenReader(cfg)},
+		HC:         hc,
+		Warn:       hubWarn,
+		Token:      lazyHubToken(server.TokenFile, hubWarn),
+		BackoffMin: hubBackoffMin,
+		BackoffMax: hubBackoffMax,
 	}
 	if server.AutoStart {
 		o.OnUnreachable = starter.AutoStart

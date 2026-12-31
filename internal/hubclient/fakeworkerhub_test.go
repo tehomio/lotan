@@ -205,8 +205,8 @@ func runWorkerClient(t *testing.T, address string, w Worker, stateDir string, wa
 		},
 		Worker:     w,
 		Warn:       warns.add,
-		backoffMin: 20 * time.Millisecond,
-		backoffMax: 50 * time.Millisecond,
+		BackoffMin: 20 * time.Millisecond,
+		BackoffMax: 50 * time.Millisecond,
 	}
 	for _, fn := range opts {
 		fn(&o)
