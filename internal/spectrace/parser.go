@@ -9,6 +9,7 @@ package spectrace
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -63,18 +64,20 @@ type testScan struct {
 
 // scanTestFile reads one test file's bindings. Go files are parsed so only
 // real comments count; anything else is scanned line by line.
-func scanTestFile(file string, src []byte) testScan {
+func scanTestFile(file string, src []byte) (testScan, error) {
 	if strings.HasSuffix(file, ".go") {
 		return scanGo(file, src)
 	}
 	var s testScan
-	s.scanLines(file, 1, string(src))
-	return s
+	if err := s.scanLines(file, 1, string(src)); err != nil {
+		return testScan{}, err
+	}
+	return s, nil
 }
 
 // scanLines scans text starting at line first for annotations, tracking
 // /* */ and <!-- --> block comments so their continuation lines count.
-func (s *testScan) scanLines(file string, first int, text string) {
+func (s *testScan) scanLines(file string, first int, text string) error {
 	sc := bufio.NewScanner(strings.NewReader(text))
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	closer := "" // the open block comment's terminator
@@ -97,6 +100,10 @@ func (s *testScan) scanLines(file string, first int, text string) {
 		}
 		s.annotate(file, line, m[1], value)
 	}
+	if err := sc.Err(); err != nil {
+		return fmt.Errorf("scan %s: %w", file, err)
+	}
+	return nil
 }
 
 // blockState is the block-comment terminator still open after line, given
@@ -154,18 +161,20 @@ func (s *testScan) review(file string, line int, id, marker string) {
 
 // scanGo reads a Go file's comments for annotations and, in a test file, its
 // Register(t, Scenario{SpecRefs: ...}) literals.
-func scanGo(file string, src []byte) testScan {
+func scanGo(file string, src []byte) (testScan, error) {
 	var s testScan
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, file, src, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
 		s.Problems = append(s.Problems, problem{Rule: RuleParse, File: file, Message: err.Error()})
-		return s
+		return s, nil
 	}
 	for _, cg := range f.Comments {
 		for _, c := range cg.List {
 			line := fset.Position(c.Pos()).Line
-			s.scanLines(file, line, c.Text)
+			if err := s.scanLines(file, line, c.Text); err != nil {
+				return testScan{}, err
+			}
 			lines := bytes.Split([]byte(c.Text), []byte("\n"))
 			for i, l := range lines {
 				for _, m := range itauditAck.FindAllSubmatch(l, -1) {
@@ -177,7 +186,7 @@ func scanGo(file string, src []byte) testScan {
 	if strings.HasSuffix(file, "_test.go") {
 		s.scanRegister(fset, f, file)
 	}
-	return s
+	return s, nil
 }
 
 // scanRegister binds the SpecRefs of every Register(t, Scenario{...}) or
