@@ -245,8 +245,10 @@ type Runner struct {
 
 	// triageWoken holds the questions this runner has queued a triage wake
 	// for; triageFailed those whose wake could not be delivered (by key).
-	triageWoken  map[string]bool
-	triageFailed map[string]bool
+	triageWoken            map[string]bool
+	triageFailed           map[string]bool
+	autoAnswerAttempted    map[string]bool
+	autoAnswerRunRuleCount map[string]int
 
 	// pushedQuestions holds Hub-pushed worker-question payloads as fallbacks
 	// when PendingQuestions misses or fails for that client (by prompt key).
@@ -323,10 +325,12 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		flowLast:    map[string]time.Time{},
 		deployRerun: map[string]bool{},
 
-		promptLaunchErrLogged: map[string]bool{},
-		triageWoken:           map[string]bool{},
-		triageFailed:          map[string]bool{},
-		pushedQuestions:       map[string]pushedQuestion{},
+		promptLaunchErrLogged:  map[string]bool{},
+		triageWoken:            map[string]bool{},
+		triageFailed:           map[string]bool{},
+		autoAnswerAttempted:    map[string]bool{},
+		autoAnswerRunRuleCount: map[string]int{},
+		pushedQuestions:        map[string]pushedQuestion{},
 	}, nil
 }
 
