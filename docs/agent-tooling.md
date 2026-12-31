@@ -399,3 +399,12 @@ the audit (with `-diff-base <previous tag>`), profiles Tier-1 durations
 against the budget, inspects quarantines and reports `retire`, `consolidate`
 or `fix` candidates without editing anything. The `sdet` and `test-verifier`
 personas cover the per-PR side in the Build review gates.
+
+On an opt-in weekly and post-minor-release cadence, operators can run the
+read-only `lotan-agent-army-performance-review` skill
+(`.lotan/skills/lotan-agent-army-performance-review.md`, hidden from model
+invocation) to audit monitoring personas, operator load, alerting hygiene, and
+the three mechanical tuning thresholds (rubber-stamp consolidation, noisy
+`sev1` demotion, and dead-monitor detection) as recommendations only. See
+[Agent-army performance review cadence (opt-in)](./scheduler-enterprise.md#agent-army-performance-review-cadence-opt-in)
+for `[supervisor.plugins.performance_review]` reminder wiring.

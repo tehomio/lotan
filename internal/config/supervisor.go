@@ -164,6 +164,67 @@ type SupervisorRuntime struct {
 	// ([[supervisor.runtime.mcp_servers]]). A layer that sets any replaces the
 	// whole list of earlier layers.
 	MCPServers []SupervisorMCPServer `toml:"mcp_servers"`
+	// Digest configures [supervisor.runtime.digest]: batching non-urgent
+	// sev2/sev3 maintenance alerts into a single daily ops digest summary.
+	Digest SupervisorDigest `toml:"digest"`
+}
+
+// SupervisorDigest is the [supervisor.runtime.digest] table: policy for
+// routing non-urgent sev2/sev3 maintenance alerts (e.g. HostRebootRequired,
+// non-destructive terraform_drift, renovate holds, low-priority DevOps
+// regressions) into a single daily ops digest summary instead of individual
+// needs_decision interruptions. Sev1 escalations, active worker questions
+// (question flow), and destructive or production approvals always remain
+// immediate escalations.
+type SupervisorDigest struct {
+	// Enabled turns daily digest batching on (default true).
+	Enabled bool `toml:"enabled"`
+	// IntervalMinutes is the cadence between digest flushes, 1..10080
+	// (default 1440 = daily).
+	IntervalMinutes int `toml:"interval_minutes"`
+	// Flows lists flow names whose non-urgent sev2/sev3 wakes are eligible
+	// for digest batching (default ["renovate", "devops"]).
+	Flows StringList `toml:"flows"`
+	// Kinds lists wake kinds eligible for digest batching (exact match or
+	// trailing "*" prefix wildcard, e.g. "renovate-*").
+	Kinds StringList `toml:"kinds"`
+	// AlertPatterns lists case-insensitive substrings matched against alert
+	// target, alert key/name, title or summary for non-urgent maintenance
+	// alerts.
+	AlertPatterns StringList `toml:"alert_patterns"`
+}
+
+// DefaultDigestIntervalMinutes is the default [supervisor.runtime.digest]
+// interval_minutes (24 hours = daily).
+const DefaultDigestIntervalMinutes = 1440
+
+// DefaultSupervisorDigest returns the built-in [supervisor.runtime.digest]
+// defaults: enabled, daily (1440m) cadence, and non-urgent maintenance flows,
+// kinds and alert patterns.
+func DefaultSupervisorDigest() SupervisorDigest {
+	return SupervisorDigest{
+		Enabled:         true,
+		IntervalMinutes: DefaultDigestIntervalMinutes,
+		Flows:           StringList{"renovate", "devops"},
+		Kinds: StringList{
+			"renovate-*",
+			"alert-recurring-noise",
+			"terraform_drift",
+			"terraform-drift",
+			"ci-latency-regression",
+			"test-latency-regression",
+			"flaky-test-waste",
+			"cache-hit-collapse",
+			"factory-velocity-regression",
+			"slo-budget-breach",
+		},
+		AlertPatterns: StringList{
+			"HostRebootRequired",
+			"terraform_drift",
+			"terraform-drift",
+			"renovate hold",
+		},
+	}
 }
 
 // Transports of a [[supervisor.runtime.mcp_servers]] entry.
@@ -418,6 +479,7 @@ func DefaultSupervisorRuntime() SupervisorRuntime {
 		QuestionTriageTimeoutSeconds: 240,
 		TriageMaxQueueWaitSeconds:    600,
 		TriageExtendSeconds:          180,
+		Digest:                       DefaultSupervisorDigest(),
 	}
 }
 
@@ -1014,7 +1076,56 @@ func validateSupervisorRuntime(r SupervisorRuntime) error {
 	if r.TriageExtendSeconds < 30 || r.TriageExtendSeconds > 1800 {
 		return errors.New("supervisor.runtime.triage_extend_seconds must be an integer from 30 to 1800")
 	}
-	return validateSupervisorMCPServers(r.MCPServers)
+	if err := validateSupervisorMCPServers(r.MCPServers); err != nil {
+		return err
+	}
+	return validateSupervisorDigest(r.Digest)
+}
+
+const (
+	maxSupervisorDigestEntries      = 64
+	minSupervisorDigestPatternBytes = 3
+	maxSupervisorDigestPatternBytes = 256
+)
+
+var (
+	digestFlowPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
+	digestKindPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,62}\*?$`)
+)
+
+// validateSupervisorDigest refuses out-of-bounds or malformed
+// [supervisor.runtime.digest] values, naming the dotted key and never echoing
+// the value.
+func validateSupervisorDigest(d SupervisorDigest) error {
+	if d.IntervalMinutes < 1 || d.IntervalMinutes > 10080 {
+		return errors.New("supervisor.runtime.digest.interval_minutes must be an integer from 1 to 10080")
+	}
+	if len(d.Flows) > maxSupervisorDigestEntries {
+		return fmt.Errorf("supervisor.runtime.digest.flows must list at most %d entries", maxSupervisorDigestEntries)
+	}
+	for _, f := range d.Flows {
+		if !digestFlowPattern.MatchString(f) {
+			return errors.New("supervisor.runtime.digest.flows entries must be valid flow names without whitespace or control characters")
+		}
+	}
+	if len(d.Kinds) > maxSupervisorDigestEntries {
+		return fmt.Errorf("supervisor.runtime.digest.kinds must list at most %d entries", maxSupervisorDigestEntries)
+	}
+	for _, k := range d.Kinds {
+		if !digestKindPattern.MatchString(k) {
+			return errors.New("supervisor.runtime.digest.kinds entries must be valid wake kinds (optional trailing *) without whitespace or control characters")
+		}
+	}
+	if len(d.AlertPatterns) > maxSupervisorDigestEntries {
+		return fmt.Errorf("supervisor.runtime.digest.alert_patterns must list at most %d entries", maxSupervisorDigestEntries)
+	}
+	for _, p := range d.AlertPatterns {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" || hasControl(p) || len(trimmed) < minSupervisorDigestPatternBytes || len(p) > maxSupervisorDigestPatternBytes {
+			return fmt.Errorf("supervisor.runtime.digest.alert_patterns entries must be %d to %d bytes without control characters", minSupervisorDigestPatternBytes, maxSupervisorDigestPatternBytes)
+		}
+	}
+	return nil
 }
 
 // maxSupervisorMCPServers bounds [[supervisor.runtime.mcp_servers]].

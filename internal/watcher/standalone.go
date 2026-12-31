@@ -377,6 +377,9 @@ func (e *StandaloneEngine) runCheck(
 	if sev == "" {
 		sev = SeveritySev3
 	}
+	if probeErr == nil && status != string(StatusOK) {
+		sev = ClassifySeverity(sev, probeRes.Evidence, evJSON)
+	}
 	summary = ScrubSummary(summary, secrets...)
 	evJSON, _ = ScrubEvidence(evJSON, secrets...)
 	durMS := time.Since(started).Milliseconds()

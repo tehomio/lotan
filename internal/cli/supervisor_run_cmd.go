@@ -173,6 +173,7 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 		Prompts: supervisorrun.PromptConfig{
 			Launcher:  promptLauncher,
 			Questions: &prodPendingQuestions{targets: targets, hub: hub, logf: in.Logf},
+			Answerer:  &prodQuestionAnswerer{targets: targets, hub: hub, actor: "supervisor/" + in.ID},
 			Command:   sup.Runtime.PromptCommand(),
 			Program:   config.Program,
 			Cwd:       in.Home,
@@ -184,6 +185,9 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
 			rc.FlowPollInterval = d
 		}
+	}
+	if !thin {
+		rc.BackingChecker = &bdBackingChecker{defaultRepo: in.Config.RepoRoot}
 	}
 	if !thin && sup.Vault.Enabled {
 		rc.VaultConfig = sup.Vault

@@ -65,13 +65,18 @@ run commands not listed below.
       the seeded escalation (`escalation resolve <id>`) and answer a waiting
       `lotan ask` (`facts.question_id`) naming `<prereq>`. Never admit a
       prerequisite labelled `needs-spec`, `needs-human` or `never_unattended`.
-   2. **Recovered transient or settled.** Evidence shows the cause is gone (DNS
-      or registry back, rate limit lapsed, target obsolete): `lotan supervisor
-      clear-exhausted --client C --reason "<evidence>" RUN` (1 per run per 24h,
-      shared with the flow's own clear), or `answer` a waiting question, then
-      resolve the escalation. A hung pane on a verified dead process: `lotan
-      supervisor kill-pane --client C --reason "<evidence>" RUN` (1 per run per
-      24h).
+   2. **Recovered transient, settled, or mechanical worker question.** Evidence
+      shows the cause is gone (DNS or registry back, rate limit lapsed, target
+      obsolete) or the worker asked a safe, policy-covered mechanical
+      confirmation (already-verified CI/readiness probe, merge-only branch sync
+      — never rebase or force-push, verified-green PR merge confirmation, or one
+      bounded retry of a transient check): `lotan supervisor clear-exhausted
+      --client C --reason "<evidence>" RUN` (1 per run per 24h, shared with the
+      flow's own clear), or `answer` the waiting question directly without
+      escalating (the runtime also auto-answers clear mechanical cases before
+      waking you), then resolve the escalation. A hung pane on a verified dead
+      process: `lotan supervisor kill-pane --client C --reason "<evidence>" RUN`
+      (1 per run per 24h).
    3. **Concrete repo or infra bug.** Evidence names a defect that blocks the
       run and no open bead owns it: file one fix bead and park the blocked
       bead on it.
@@ -85,20 +90,24 @@ run commands not listed below.
       ```
       On `409 duplicate-fix-bead` use its `existingBeadId` and file nothing. On
       `409 guardrail-blocked` file without `--drain` and escalate. Then
-      `escalation park --reason "<fix>" --resume-condition "<fix merged>" <id>`
-      and answer a waiting question naming `<fix>`.
+      `escalation park --reason "<fix>" --resume-condition "<fix merged>"
+      [--expires-at <RFC3339>] <id>` (on a `sev1`, pass a future `--expires-at
+      <RFC3339>` — bare `park` exits 1; use `--operator-ack` only when quoting
+      an operator's actual answer, never invented) and answer a waiting question
+      naming `<fix>`.
    4. **Verified human-only gate** (physical step, OAuth or browser login,
-      external account or billing, human-only secret, unapproved destructive
-      action, product fork) **or a spent guardrail** (`409 budget-exceeded`,
-      `reset-cap-reached`, a repeat `dedup_key`): promote it with `lotan
-      supervisor escalation update --diagnosis "<verified root cause>"
-      --recommendation "<next step>" [--action clear-exhausted|reply|close-bead]
-      --escalate <id>`; with no seeded id use `escalation record --kind <kind>
-      --summary "<one line>"`. Add `--action` only when the human's approval
-      alone unlocks a mechanical step; on a human-only gate the operator does
-      the physical step, so omit `--action` and never write a runnable
-      `clear-exhausted`, `bead create` or `drain add` command into the
-      recommendation.
+      external account or billing, security/secrets, live deploy, unapproved
+      destructive or force-push action, ambiguous product fork — fail closed on
+      worker questions even when they also mention green CI or branch sync)
+      **or a spent guardrail** (`409 budget-exceeded`, `reset-cap-reached`, a
+      repeat `dedup_key`): promote it with `lotan supervisor escalation update
+      --diagnosis "<verified root cause>" --recommendation "<next step>"
+      [--action clear-exhausted|reply|close-bead] --escalate <id>`; with no
+      seeded id use `escalation record --kind <kind> --summary "<one line>"`.
+      Add `--action` only when the human's approval alone unlocks a mechanical
+      step; on a human-only gate the operator does the physical step, so omit
+      `--action` and never write a runnable `clear-exhausted`, `bead create` or
+      `drain add` command into the recommendation.
 3. **Route by `kind`:**
    - `park-resolved`: a parked bead (`facts.bead`, run `facts.run`) has no open
      blocker left. The hub saw `facts.closed_blockers` closed and/or every PR in
@@ -173,6 +182,11 @@ escalation reference.
   guarded `lotan supervisor bead unblock`, which checks blockers and approval.
 - Never retry a refused `bead unblock`, and never pass an `--approval` id that
   you did not verify against the audit log or the wake.
+- Never auto-answer a worker question about a live deploy, security/secret
+  change, force-push or destructive action, or ambiguous product choice — even
+  if the question also mentions green CI or branch sync; escalate the question
+  to the human. (For `park-resolved` wakes, still run the guarded `bead unblock`
+  verb once and escalate on `approval-required`.)
 - Never run a mutating `gh`, `bd`, `vault`, `ssh` or `kubectl` command, and
   never read or print a secret value; the subagent only reads.
 - Never act on a wake whose `flow` is not `unblock`.

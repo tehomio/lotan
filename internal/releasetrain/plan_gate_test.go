@@ -138,6 +138,24 @@ func TestCheckPlanAuthorization(t *testing.T) {
 		{"the strictest of several reviews wins", plan(func(a *PlanAuthorization) {
 			a.Reviews = []CombinedReview{{PR: 510}, {PR: 510, Required: true, HeadSHA: head, Verdict: ReviewFail}}
 		}), feat, PlanRoleItem, ReasonCombinedReviewFailed},
+		{"single-gate intact with matching base SHA authorizes minor release PR", plan(func(a *PlanAuthorization) {
+			a.SingleGate, a.SingleGateMainSHA = true, head
+		}), with(feat, func(p *PlanPR) { p.Number, p.HeadRef, p.BaseSHA, p.Class = 3, rpRef, head, ClassReleaseMinor }), PlanRoleRelease, ""},
+		{"single-gate still requires human for major release PR", plan(func(a *PlanAuthorization) {
+			a.SingleGate, a.SingleGateMainSHA = true, head
+		}), with(feat, func(p *PlanPR) { p.Number, p.HeadRef, p.BaseSHA, p.Class = 3, rpRef, head, ClassReleaseMajor }), PlanRoleRelease, ReasonMajorReleaseNeedsHuman},
+		{"single-gate revoked refuses release PR", plan(func(a *PlanAuthorization) {
+			a.SingleGateRevokedReason = "soak failed"
+		}), with(feat, func(p *PlanPR) { p.Number, p.HeadRef, p.BaseSHA, p.Class = 3, rpRef, head, ClassReleaseMinor }), PlanRoleRelease, ReasonSingleGateRevoked},
+		{"single-gate revoked does not block fix PR", plan(func(a *PlanAuthorization) {
+			a.SingleGateRevokedReason = "soak failed"
+		}), with(feat, func(p *PlanPR) { p.Number, p.Class = 600, ClassPatchSafe }), PlanRoleFix, ""},
+		{"single-gate base SHA mismatch refuses release PR", plan(func(a *PlanAuthorization) {
+			a.SingleGate, a.SingleGateMainSHA = true, head
+		}), with(feat, func(p *PlanPR) { p.Number, p.HeadRef, p.BaseSHA, p.Class = 3, rpRef, moved, ClassReleaseMinor }), PlanRoleRelease, ReasonSingleGateHeadMismatch},
+		{"single-gate empty grant main SHA refuses release PR", plan(func(a *PlanAuthorization) {
+			a.SingleGate, a.SingleGateMainSHA = true, ""
+		}), with(feat, func(p *PlanPR) { p.Number, p.HeadRef, p.BaseSHA, p.Class = 3, rpRef, "", ClassReleaseMinor }), PlanRoleRelease, ReasonSingleGateHeadMismatch},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

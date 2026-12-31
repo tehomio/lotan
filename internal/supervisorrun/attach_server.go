@@ -316,6 +316,9 @@ type Dispatcher struct {
 	Store *Store
 	// Feed, when set, records operator messages in the transcript.
 	Feed *Feed
+	// Clock, when set, supplies the current time for escalation park expiry
+	// validation.
+	Clock Clock
 }
 
 func (d *Dispatcher) send(ctx context.Context, in Input) error {
@@ -463,15 +466,22 @@ func escalationAnswerInput(id, answer, actor, role string) string {
 
 // ParkEscalation parks open escalation id out of the active queue. It writes
 // the store directly and sends the runner no input, so parking costs no LLM
-// turn.
+// turn. Parking a sev1 escalation without an explicit expiry or operator
+// acknowledgement is refused with ErrEscalationRefused.
 func (d *Dispatcher) ParkEscalation(ctx context.Context, id, reason, resumeCondition string) error {
+	return d.ParkEscalationWithOptions(ctx, id, reason, resumeCondition, ParkOptions{})
+}
+
+// ParkEscalationWithOptions parks open escalation id out of the active queue
+// with optional sev1 parking policy metadata (explicit expiry or operator ack).
+func (d *Dispatcher) ParkEscalationWithOptions(ctx context.Context, id, reason, resumeCondition string, opts ParkOptions) error {
 	if strings.TrimSpace(id) == "" {
 		return fmt.Errorf("%w: escalation id is required", ErrInvalidCommand)
 	}
 	if d.Store == nil {
 		return errors.New("supervisorrun: no runtime store to park escalations in")
 	}
-	_, err := NewEscalationStore(d.Store, nil).Park(ctx, id, reason, resumeCondition)
+	_, err := NewEscalationStore(d.Store, d.Clock).ParkWithOptions(ctx, id, reason, resumeCondition, opts)
 	return err
 }
 

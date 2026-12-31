@@ -2,6 +2,7 @@ package supervisorflows
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,6 +46,10 @@ const (
 	// FactBlocking is a bool: the condition blocks everything else (a stuck
 	// release or deploy).
 	FactBlocking = "blocking"
+	// FactStorageFault is a bool: the alert was classified as a storage or
+	// backup fault, persisted so reclassification keeps sev1 with data and
+	// redundancy at risk.
+	FactStorageFault = "storage_fault"
 	// FactAlertSeverity is the alert provider's severity word.
 	FactAlertSeverity = "alert_severity"
 	// FactAlertState is the alert's state: firing, resolved, ok, ...
@@ -100,24 +105,148 @@ var sev1AlertSeverities = []string{"critical", "emergency", "alert", "fatal", "d
 // resolvedAlertStates are the alert states that mean the alert is over.
 var resolvedAlertStates = []string{"resolved", "ok", "inactive"}
 
+// storageFaultRE and storageCapacityRE tell a pool or disk integrity fault
+// from a capacity warning, which risks neither redundancy nor data. Named
+// storage/backup alert families (ProxmoxSmart*, TruenasPoolUnhealthy /
+// TrueNASPoolUnhealthy, TruenasScrubErrors / TrueNASScrubErrors,
+// TruenasCriticalAlerts / TrueNASCriticalAlerts, PbsBackupStale,
+// PbsVerifyFailed) and any alert naming storage or backups (storageThingRE)
+// together with a fault (storageWrongRE) are always sev1 regardless of
+// severity word or accompanying capacity text. Else a paging alert is a fault
+// on any storageFaultRE word unless it speaks of capacity. Alert names such as
+// ProxmoxSMARTSelfTestFailed, TrueNASCriticalAlerts or pbs_backup_stale are
+// split into words first.
+var (
+	namedStorageAlertRE = regexp.MustCompile(`(?i)\b(proxmox\s+smart|true\s*nas\s+(?:pool\s+unhealthy|scrub\s+errors?|critical\s+alerts?)|pbs\s+(?:backup\s+stale|verify\s+failed))\b`)
+	storageFaultRE      = regexp.MustCompile(`(?i)\b(pools?|zpool|vdevs?|disks?|drives?|scsi\d*|sata|nvme|smart|raid\w*|degraded|resilver\w*|faulted|unavail\w*|checksum)\b`)
+	storageThingRE      = regexp.MustCompile(`(?i)\b(pools?|zpool|vdevs?|disks?|drives?|scsi\d*|sata|nvme|smart|raid\w*|sectors?|scrub\w*|resilver\w*|backups?|pbs)\b`)
+	storageWrongRE      = regexp.MustCompile(`(?i)\b(errors?|fail\w*|degraded|faulted|unavail\w*|offline|removed|checksum|corrupt\w*|reallocated|uncorrectable|stale|missing|overdue|unhealthy|too\s+old|(?:did\s+)?not\s+run|didn'?t\s+run|missed)\b`)
+	storageCapacityRE   = regexp.MustCompile(`(?i)\b(space|usage|capacity|inodes?|quota)\b|\d\s*%`)
+	camelBoundaryRE     = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+	acronymBoundaryRE   = regexp.MustCompile(`([A-Z])([A-Z][a-z])`)
+)
+
+// IsStorageBackupFault reports whether texts describe a SMART/disk/ZFS/PBS
+// storage or backup fault that puts redundancy or data at risk (sev1)
+// regardless of the alert's label severity word. When pages is true (a
+// paging severity word), any non-capacity storage fault word also matches.
+func IsStorageBackupFault(pages bool, texts ...string) bool {
+	text := strings.ReplaceAll(strings.Join(texts, "\n"), "_", " ")
+	text = acronymBoundaryRE.ReplaceAllString(camelBoundaryRE.ReplaceAllString(text, "$1 $2"), "$1 $2")
+	if namedStorageAlertRE.MatchString(text) {
+		return true
+	}
+	if storageThingRE.MatchString(text) && storageWrongRE.MatchString(text) {
+		return true
+	}
+	return pages && !storageCapacityRE.MatchString(text) && storageFaultRE.MatchString(text)
+}
+
+// HasRedundancyOrDataAtRisk reports whether any at_risk entry contains the
+// whole word "redundancy" or "data" (splitting on non-letters, case-insensitive).
+// Compound values such as "redundancy/data", "data,redundancy", or "data_loss"
+// match, while unrelated words such as "metadata" or "database" do not.
+func HasRedundancyOrDataAtRisk(atRisk []string) bool {
+	for _, s := range atRisk {
+		for _, tok := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+			return r < 'a' || r > 'z'
+		}) {
+			if tok == AtRiskRedundancy || tok == AtRiskData {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// alertCauseKey returns the alert key portion of an "alert:<source>|<key>"
+// cause, stripping the source name so a source named "backup" or "pbs" never
+// leaks into storage-fault classification.
+func alertCauseKey(cause string) string {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(cause), "alert:")
+	if !ok {
+		return ""
+	}
+	_, key, ok := strings.Cut(rest, "|")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(key)
+}
+
+// isAlertWake reports whether a wake represents an alert (rather than a chore,
+// deploy, worker question, or alert-source health/poll wake). Storage/backup
+// sev1 promotion applies only to alert wakes.
+func isAlertWake(flow, kind string, facts map[string]any) bool {
+	normKind := normWord(kind)
+	if normKind == AlertsWakeSourceDown || normKind == AlertsWakeMCPPoll {
+		return false
+	}
+	if normWord(flow) == AlertsFlowName || normKind == AlertsWakeNewAlert || normKind == AlertsWakeRecurringNoise {
+		return true
+	}
+	if len(facts) == 0 {
+		return false
+	}
+	return factString(facts, FactAlertKey) != "" ||
+		factString(facts, FactAlertSeverity) != "" ||
+		factString(facts, FactAlertState) != "" ||
+		strings.HasPrefix(factString(facts, FactCause), "alert:")
+}
+
+// IsStorageBackupFaultWake reports whether the flow, kind and facts represent
+// an alert wake classified as a storage or backup fault (including an alert
+// record that has already persisted FactStorageFault).
+func IsStorageBackupFaultWake(flow, kind string, facts map[string]any) bool {
+	if !isAlertWake(flow, kind, facts) || strings.HasPrefix(kind, "renovate-") || kind == WakeApprovalDecided {
+		return false
+	}
+	if sf, _ := facts[FactStorageFault].(bool); sf {
+		return true
+	}
+	alertSev := normWord(factString(facts, FactAlertSeverity))
+	return isStorageBackupFaultFacts(facts, slices.Contains(sev1AlertSeverities, alertSev))
+}
+
+func isStorageBackupFaultFacts(facts map[string]any, pages bool) bool {
+	if len(facts) == 0 {
+		return false
+	}
+	if IsStorageBackupFault(pages, factString(facts, "title"), factString(facts, "body")) {
+		return true
+	}
+	for _, id := range []string{
+		factString(facts, "alertname"),
+		factString(facts, "alert_name"),
+		factString(facts, FactAlertKey),
+		alertCauseKey(factString(facts, FactCause)),
+	} {
+		if id != "" && IsStorageBackupFault(pages, id) {
+			return true
+		}
+	}
+	return false
+}
+
 // Classify derives an escalation's severity from its facts, not from the flow
 // alone, and returns what is at risk and the impact sentence (FactImpact).
 // Rules, first match wins:
 //
 //  1. alert state resolved, ok or inactive: sev3;
-//  2. at risk includes production, data, redundancy or security: sev1;
-//  3. at risk includes release and the condition is blocking: sev1;
-//  4. alert severity critical, emergency, alert, fatal, disaster, page, p1 or
+//  2. alert wake naming a storage or backup fault: sev1 with data and
+//     redundancy unioned into at risk;
+//  3. at risk includes production, data, redundancy or security: sev1;
+//  4. at risk includes release and the condition is blocking: sev1;
+//  5. alert severity critical, emergency, alert, fatal, disaster, page, p1 or
 //     sev1 (any other state): sev1, and at risk defaults to production;
-//  5. kind renovate-*, approval-decided or alert-recurring-noise: sev3;
-//  6. otherwise sev2, including every WakeApproval.
+//  6. kind renovate-*, approval-decided or alert-recurring-noise: sev3;
+//  7. otherwise sev2, including every WakeApproval.
 //
-// The flow name alone never gives sev1, so flow is accepted only for symmetry
-// with Subject and Cause and for future per-flow tables. The returned AtRisk
-// is normalized (lower-case, sorted, no repeats) and never nil-versus-empty
-// significant.
+// The flow name alone never gives sev1; flow and kind are used to distinguish
+// alert wakes from non-alert wakes (chores, deploys, questions) for rule 2.
+// The returned AtRisk is normalized (lower-case, sorted, no repeats) and never
+// nil-versus-empty significant.
 func Classify(flow, kind string, wake WakeSeverity, facts map[string]any) (sev Severity, atRisk []string, impact string) {
-	_ = flow
 	atRisk = factStrings(facts[FactAtRisk])
 	impact = strings.TrimSpace(factString(facts, FactImpact))
 	state := normWord(factString(facts, FactAlertState))
@@ -127,7 +256,10 @@ func Classify(flow, kind string, wake WakeSeverity, facts map[string]any) (sev S
 	switch {
 	case slices.Contains(resolvedAlertStates, state):
 		return Sev3, atRisk, impact
-	case hasAny(atRisk, sev1Classes):
+	case IsStorageBackupFaultWake(flow, kind, facts):
+		atRisk = factStrings(append(slices.Clone(atRisk), AtRiskData, AtRiskRedundancy))
+		return Sev1, atRisk, impact
+	case hasAny(atRisk, sev1Classes) || HasRedundancyOrDataAtRisk(atRisk):
 		return Sev1, atRisk, impact
 	case slices.Contains(atRisk, AtRiskRelease) && blocking:
 		return Sev1, atRisk, impact

@@ -407,6 +407,21 @@ A plan SHALL declare for every item whether settings must ship with it, and SHAL
 - **WHEN** a planned pull request gains a database migration after approval
 - **THEN** the hub does not merge it and opens a new approval card showing the change
 
+#### Scenario: Single-gate plan approval authorizes a controlled run end to end
+
+- **WHEN** `[repos."<id>".release_control]` sets `approval_mode = "single_gate"` and a person approves the release plan card (`relplan-*`) for a non-major release on the plan's first controlled run
+- **THEN** the hub persists an attempt-1 `approval_grant` bound to the control digest and the planned-PR and main head SHAs pinned when the grant binds (when the run attaches after plan approval, not at card-click time; if the default-branch tip cannot be read at bind, no grant is created and the run falls back to `per_step`), advances the expected main SHA only to each of the run's own merge results, and automatically authorizes `relctl-*`, `relprom-*`, and non-major `release-pr-merge` without opening extra approval cards, recording grant provenance in `hub_action_audit` (an unpinned `relplan-*` approval auto-binds only contents limited to the plan's listed items with no companions, operator steps, host settings, early host group, or `needs-human` / `claim-replication-halted` labels, falling back to `per_step` binding — eligible patch-plan binding without a grant, or an explicit `relctl-*` card — otherwise; any second or later controlled run of the same plan takes `per_step` with no grant)
+
+#### Scenario: Single-gate mode still gates major Release Please pull requests on a person
+
+- **WHEN** a controlled run holds an intact `single_gate` grant and the Release Please pull request is classified as a major release
+- **THEN** the hub does not auto-merge it and opens an explicit human `release-pr-merge` card
+
+#### Scenario: Single-gate grant fails closed on SHA drift, RC failure, soak breach, or digest mutation
+
+- **WHEN** a controlled run with `approval_mode = "single_gate"` encounters an RC qualification failure, a soak breach, any new commit on a planned PR after the grant binds (including run-made fix commits) or on the default branch invalidating the pinned bind tip or the run's own merge result (checked before each of the run's own merges, during main CI, and before promotion or release-PR merge), a planned PR gaining a guarded label (`needs-human` or `claim-replication-halted`) after bind before merging, a control digest mutation, or a rejected approval card (`relctl-*`, `relprom-*`, or `release-pr-merge`)
+- **THEN** the hub atomically revokes the grant (`succeeded -> cancelled`), audits `release_run.grant_revoked`, requires explicit human approval cards for all subsequent gates including every Release Please pull request for the plan (even when `release_pr_merge = "auto"`), and never binds via `single_gate` on any later run of that plan (whether an earlier run was cancelled, failed, or completed, with or without a grant)
+
 ### Requirement: The release control document is attached to a plan through the hub
 
 `lotan-server` SHALL accept a release plan's `lotan.release.control/v1` document at `POST /api/v1/repos/{repoId}/release-plans/{planId}/control` from the supervisor or a person, within the token's repositories and obeying the release owner. It SHALL decode strictly, validate against the trusted configuration, audit every outcome as `release_run.attach` and never answer with database error text. A plan SHALL have at most one live run, which its first document creates in `preparing`.

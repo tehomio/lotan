@@ -8,12 +8,15 @@ disable-model-invocation: true
 
 <when-to-use>
 
-Use when an operator asks for a periodic or post-rollout self-evaluation of
-Lotan's monitoring personas (`devops`, `qa` / `defects`, `sre` / `watcher`,
+Use on an opt-in **weekly (every 7 days)** or **post-minor-release** cadence
+(or whenever an operator requests a periodic or post-rollout self-evaluation)
+of Lotan's monitoring personas (`devops`, `qa` / `defects`, `sre` / `watcher`,
 `alerts`, `security`, and core supervisor flows `closeout`, `unblock`,
 `renovate`, `deploy`, `vault`, `host_hygiene`), their effectiveness against
 declared intent, operator action load and response latency, or alerting
-hygiene.
+hygiene. Operators opt in to automated reminders via the local
+`[supervisor.plugins.performance_review]` custom plugin or host timer; the
+review itself is always read-only and recommendations-only.
 
 Do not use for live alert triage (`lotan-supervisor-alerts`), draining or
 unblocking beads (`lotan-drain`), pre-PR code review (`lotan-hygiene-review`),
@@ -122,7 +125,32 @@ files.
      auto-reconciling resolved alerts and answered escalations, normalizing
      source fingerprints, and silencing self-inflicted worker noise.
 
-5. **Redact secrets and emit the report.**
+5. **Evaluate the three mechanical tuning thresholds (recommendations only).**
+   Apply these deterministic checks to the gathered evidence and mark each
+   `triggered`, `clear`, or `n/a` (never apply any change during the review):
+   - **Rubber-stamp card consolidation (`>= 10` approvals, `0%` rejections over
+     14d):** check `approval.decide` audit entries (overall and per card
+     prefix/flow). When a card class or flow records at least 10 approvals with
+     0% rejections over the 14-day window (or the effective observed window if
+     shorter or capped at 1000 entries — label the window honestly), flag it as
+     a **rubber-stamp consolidation candidate** (e.g., collapse multi-step cards
+     into a single gate or raise autonomy).
+   - **Noisy `sev1` demotion (`> 50%` false-positive / self-resolving rate):**
+     for each flow/kind that emitted `sev1` escalations (combining open
+     escalations and `recently_closed`, labeled with the 24h / 32-entry bound),
+     compute the share that were false positives or self-resolved without
+     operator intervention. When that rate exceeds 50%, recommend **demoting
+     that alert/wake class out of `sev1`** (e.g., to `sev2` or a batched
+     digest).
+   - **Dead-monitor detection (`> 7d` shipped with `0` data points):** for each
+     monitoring persona/flow that is shipped in the running version (excluding
+     `not yet released` personas, which stay `n/a`), compare its merge/ship
+     date against observed telemetry (`hasData: false`, `runs: 0`, `HTTP 501`
+     un-enabled, or 0 findings/beads). When shipped for more than 7 days with
+     0 data points, flag it as a **dead monitor** and recommend either enabling
+     it (citing any open enablement bead) or retiring it.
+
+6. **Redact secrets and emit the report.**
    - Verify zero raw tokens, keys, passwords, or credential strings appear
      anywhere in the report; cite bead/escalation IDs and redacted summaries
      only.
@@ -143,17 +171,23 @@ Emit one structured, evidence-backed review report containing:
    approval decision breakdown and approval rate, question autonomy ratio, and
    a per-flow latency table (closed count, median, min–max, open count, oldest
    open).
-4. **Alerting Hygiene & Prioritized Recommendations:** concrete `sev1`
-   calibration issues, noise/duplication findings, and 3–5 prioritized next
-   steps.
+4. **Alerting Hygiene, Mechanical Tuning Thresholds & Prioritized
+   Recommendations:** concrete `sev1` calibration issues, noise/duplication
+   findings, explicit status (`triggered` / `clear` / `n/a`) for all three
+   mechanical tuning thresholds (rubber-stamp consolidation `>=10` approvals /
+   `0%` rejections over 14d, noisy `sev1` demotion `>50%` false-positive /
+   self-resolving, dead-monitor detection `>7d` shipped with `0` data points)
+   with observed values and windows, and 3–5 prioritized next steps
+   (recommendations only).
 
 </outputs>
 
 <stop-conditions>
 
-- Strictly read-only: never edit or write repository files, drain or remove
-  beads, create/update/close beads, approve/reject cards, resolve/park
-  escalations, or change cluster/supervisor configuration.
+- Strictly read-only: never edit or write repository files, cadence/reminder
+  state files, or configs; never drain or remove beads, create/update/close
+  beads, approve/reject cards, resolve/park escalations, or apply tuning
+  threshold recommendations.
 - Never evaluate a persona that has not yet been released or deployed; state
   its merge/version status and mark it `n/a`.
 - Never swallow CLI or hub errors or fabricate missing metrics: relay exact

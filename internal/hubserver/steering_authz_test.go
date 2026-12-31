@@ -54,6 +54,73 @@ func TestEscalationAnswerCarriesTheAnswerersActorAndRole(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestEscalationParkRelayExpiryAndOperatorAck(t *testing.T) {
+	h := startOIDCHub(t, "", Options{StaleAfter: 72 * time.Hour})
+	hub, closeHub, err := dialAs(h.base, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeHub)
+	sup := newFakeSupervisor(t, h.srv, hub, supHello("S1"), ackAll)
+	op := h.session(hostA, ada)
+	parkURL := "/api/v1/supervisors/S1/escalations/e1/park"
+	adminHdr := map[string]string{"Authorization": "Bearer " + testToken}
+
+	assertNoRelay := func(label string) {
+		t.Helper()
+		select {
+		case cmd := <-sup.commands:
+			t.Fatalf("%s unexpectedly relayed command: %v", label, cmd)
+		default:
+		}
+	}
+
+	// Valid expiresAt with non-UTC offset is normalized to UTC and relayed with empty operator_ack.
+	futureOffset := h.srv.auth.now().Add(4 * time.Hour).In(time.FixedZone("UTC+2", 2*3600))
+	wantUTC := futureOffset.UTC().Format(time.RFC3339)
+	if r, b := h.call(http.MethodPost, hostA, parkURL, `{"reason":"parts","expiresAt":"`+futureOffset.Format(time.RFC3339)+`"}`, as(op, hostA)); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("park valid expiresAt = %d %s, want 204", r.StatusCode, b)
+	}
+	if pk := recv(t, sup.commands).GetEscalationPark(); pk.GetExpiresAt() != wantUTC || pk.GetOperatorAck() != "" || pk.GetReason() != "parts" {
+		t.Fatalf("relayed park = %v, want expiresAt=%q operatorAck=\"\" reason=\"parts\"", pk, wantUTC)
+	}
+
+	// Malformed or non-future expiresAt returns 400 without relaying.
+	past := h.srv.auth.now().Add(-time.Minute).Format(time.RFC3339)
+	for _, body := range []string{
+		`{"expiresAt":"not-a-time"}`,
+		`{"expiresAt":"` + past + `"}`,
+	} {
+		if r, b := h.call(http.MethodPost, hostA, parkURL, body, as(op, hostA)); r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("park bad expiresAt %s = %d %s, want 400", body, r.StatusCode, b)
+		}
+		assertNoRelay("bad expiresAt " + body)
+	}
+
+	// Client-sent operatorAck is rejected by strict protojson with 400 and never relayed.
+	if r, b := h.call(http.MethodPost, hostA, parkURL, `{"operatorAck":"spoofed"}`, as(op, hostA)); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("park client-sent operatorAck = %d %s, want 400", r.StatusCode, b)
+	}
+	assertNoRelay("client-sent operatorAck")
+
+	// acknowledge:true under OIDC operator relays operator_ack == "oidc:ada".
+	if r, b := h.call(http.MethodPost, hostA, parkURL, `{"acknowledge":true}`, as(op, hostA)); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("operator ack park = %d %s, want 204", r.StatusCode, b)
+	}
+	if pk := recv(t, sup.commands).GetEscalationPark(); pk.GetOperatorAck() != "oidc:ada" || pk.GetExpiresAt() != "" {
+		t.Fatalf("operator ack relayed park = %v, want operatorAck=\"oidc:ada\"", pk)
+	}
+
+	// acknowledge:true under admin token relays operator_ack == ActorAdminTokenFile.
+	if r, b := h.call(http.MethodPost, hostA, parkURL, `{"acknowledge":true}`, adminHdr); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("admin-token ack park = %d %s, want 204", r.StatusCode, b)
+	}
+	if pk := recv(t, sup.commands).GetEscalationPark(); pk.GetOperatorAck() != ActorAdminTokenFile {
+		t.Fatalf("admin-token ack relayed park = %v, want operatorAck=%q", pk, ActorAdminTokenFile)
+	}
+}
+
 // TestStaleSignInMustReauthenticateToSteerTheSupervisor pins that the admin
 // routes that instruct the supervisor or change what it acts on (messages,
 // control including self_release, release ownership, bead edits and an

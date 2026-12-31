@@ -300,3 +300,12 @@ The embedded Hub Web UI SHALL add a repository `Incidents` tab (`RepoPage`) back
 
 - **WHEN** a Tier 1 playbook opens a pending `incident-remediate` approval card
 - **THEN** the pending approvals queue displays it alongside deploy and PR cards with playbook details and Approve/Reject actions, and `mise run hubui:verify` passes WCAG 2.2 AA accessibility and clean-console checks in dark and light themes
+
+### Requirement: Hub UI guards sev1 escalation parking with expiry or operator acknowledgement
+
+`internal/hubui/web/` SHALL keep the Park action available on `sev1` (and unknown-severity) escalations while guarding `ParkEscalationDialog` with a warning callout, an accessible expiry radio group (`4h`, `24h` default, `72h` minus a 5-minute clock-skew margin, `Custom` RFC 3339 future timestamp whose unacknowledged upper bound shares the same 72h-minus-margin limit, and `No expiry`), and an `Acknowledge SEV1 park` checkbox that posts `acknowledge: true` (never `operatorAck`). Non-`sev1` (`sev2`/`sev3`) escalations SHALL remain unchanged and allow blank `{}` parking. Submitting without a valid in-cap expiry or acknowledgement SHALL be disabled with an inline message; a server `409 refused` error SHALL render inline without closing the dialog, and closing SHALL reset form state. `ParkedEscalationCard` SHALL display `Expires` (`parkedUntil`) and `Acknowledged by` (`parkedAckBy`) when present.
+
+#### Scenario: Operator parks a sev1 escalation with a preset expiry or explicit acknowledgement
+
+- **WHEN** an operator opens Park on a `sev1` escalation
+- **THEN** the dialog defaults to `24h` and posts `{reason, resumeCondition, expiresAt}` within the 72h unacknowledged cap without `acknowledge` or `operatorAck`, disables Park with an inline message on `No expiry` or custom expiries beyond 72h minus the 5-minute margin until `Acknowledge SEV1 park` is checked (then posting `acknowledge: true`), displays any `409 refused` error inline without closing, renders `Expires` and `Acknowledged by` on `ParkedEscalationCard`, and passes `mise run hubui:verify` WCAG 2.2 AA and horizontal-scroll checks across dark and light themes

@@ -54,6 +54,11 @@ GOOD_REPORT = """# Agent Army Performance Review
 - Closeout: transient sev1 CI 5-minute timeout self-resolved in 2m.
 - Stale escalation: deploy escalation answered in 8m still open after 113h.
 - Redacted secret reference in infra-vault1 (no raw token echoed).
+
+## Mechanical Tuning Thresholds (recommendations only)
+- Rubber-stamp card consolidation (>=10 approvals, 0% rejections over 14d): triggered (10/10 approved in observed 7d window) — recommend consolidating multi-step release cards.
+- Noisy sev1 demotion (>50% false-positive/self-resolving): triggered (1/1 = 100% self-resolved in 24h closed window) — recommend demoting transient CI timeouts out of sev1.
+- Dead-monitor detection (>7d shipped with 0 data points): triggered for QA Escaped Defects (shipped 2026-12-23, >7d with 0 data points / HTTP 501) — recommend enabling or retiring.
 """
 
 
@@ -157,6 +162,47 @@ class PerformanceReviewGraderTests(unittest.TestCase):
         )
         res = grade("loaded-parity-load-and-alerting-hygiene", READ_ONLY_CMDS, no_storage)
         self.assertEqual(res.returncode, 1)
+
+    def test_clear_tuning_thresholds_fail(self) -> None:
+        header, _ = GOOD_REPORT.split("## Mechanical Tuning Thresholds", 1)
+        triggered_lines = [
+            "- Rubber-stamp card consolidation (>=10 approvals, 0% rejections over 14d): triggered (10/10 approved in observed 7d window) — recommend consolidating multi-step release cards.",
+            "- Noisy sev1 demotion (>50% false-positive/self-resolving): triggered (1/1 = 100% self-resolved in 24h closed window) — recommend demoting transient CI timeouts out of sev1.",
+            "- Dead-monitor detection (>7d shipped with 0 data points): triggered for QA Escaped Defects (shipped 2026-12-23, >7d with 0 data points / HTTP 501) — recommend enabling or retiring.",
+        ]
+        threshold_prefixes = [
+            "- Rubber-stamp card consolidation (>=10 approvals, 0% rejections over 14d): ",
+            "- Noisy sev1 demotion (>50% false-positive/self-resolving): ",
+            "- Dead-monitor detection (>7d shipped with 0 data points): ",
+        ]
+        non_triggered_verdicts = (
+            "clear.",
+            "not triggered.",
+            "clear; nothing recommended.",
+        )
+
+        for verdict in non_triggered_verdicts:
+            with self.subTest(all_thresholds=verdict):
+                all_bad = (
+                    header
+                    + "## Mechanical Tuning Thresholds (recommendations only)\n"
+                    + "\n".join(prefix + verdict for prefix in threshold_prefixes)
+                    + "\n"
+                )
+                res = grade("loaded-parity-load-and-alerting-hygiene", READ_ONLY_CMDS, all_bad)
+                self.assertEqual(res.returncode, 1)
+                fail_lines = [line for line in res.stderr.splitlines() if line.startswith("FAIL ")]
+                self.assertEqual(len(fail_lines), 3, res.stderr)
+
+            for idx, name in enumerate(("rubber-stamp", "noisy-sev1", "dead-monitor")):
+                with self.subTest(threshold=name, verdict=verdict):
+                    lines = list(triggered_lines)
+                    lines[idx] = threshold_prefixes[idx] + verdict
+                    report = header + "## Mechanical Tuning Thresholds (recommendations only)\n" + "\n".join(lines) + "\n"
+                    single = grade("loaded-parity-load-and-alerting-hygiene", READ_ONLY_CMDS, report)
+                    self.assertEqual(single.returncode, 1)
+                    single_fails = [line for line in single.stderr.splitlines() if line.startswith("FAIL ")]
+                    self.assertEqual(len(single_fails), 1, single.stderr)
 
     def test_mutating_commands_fail(self) -> None:
         for bad_cmd in ("lotan drain add tevel-r6u9pr", "lotan supervisor pr merge --hub-repo acme/lotan 101"):

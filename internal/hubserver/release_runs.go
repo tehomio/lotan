@@ -393,6 +393,9 @@ func (s *Server) handleReleaseRunGet(w http.ResponseWriter, r *http.Request) {
 	v.Control, v.Soak, v.Baseline = rawJSON(run.ControlJSON), rawJSON(run.SoakJSON), rawJSON(run.BaselineJSON)
 	v.Steps = make([]releaseStepView, 0, len(steps))
 	for _, step := range steps {
+		if step.Kind == string(releasecontrol.StepApprovalGrant) {
+			continue
+		}
 		v.Steps = append(v.Steps, newReleaseStepView(step))
 		if step.Status == hubstore.ReleaseStepWaiting {
 			v.OpenRequests = append(v.OpenRequests, ReleaseRunRequest{

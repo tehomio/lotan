@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/defects"
+	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -1436,4 +1437,109 @@ func TestNotifierHubNotifyApprovalAsyncPersistsWhileFlushHoldsLock(t *testing.T)
 	if got := ops.got(hubsupervisor.NotifyApprovalPending); len(got) != 1 || got[0].ApprovalID != "ap-flush-lock" {
 		t.Fatalf("delivered approval_pending events = %+v; want exactly 1 for ap-flush-lock", got)
 	}
+}
+
+func TestWatcherResolveReconcilesLinkedBead(t *testing.T) {
+	setup := func(t *testing.T) (*watchEnv, hubstore.Incident) {
+		t.Helper()
+		s := hubsupervisor.WatcherSettings{
+			Enabled: true,
+			Checks: map[string]hubsupervisor.WatchCheck{
+				"disk-health": {Enabled: true, Repo: repoID, Service: "storage", Plugin: "http", Severity: "sev1", Remediation: "restart-disk"},
+			},
+			Remediations: map[string]hubsupervisor.WatchRemediation{
+				"restart-disk": {Enabled: true, Plugin: "http", Action: "restart", Unattended: true},
+			},
+		}
+		e := newWatchEnv(t, s, hubsupervisor.QuietHours{})
+		runner := attachWatchRunner(e.d, "w1", repoID, nil, []string{"http"})
+		t.Cleanup(runner.detach)
+
+		// Failing probe opens incident; remediation fails -> escalates to Tier 2 and files linked bead.
+		e.probe(runner, "disk-health", "failing", &hubpb.WatchJobResult{Severity: "sev1", Summary: "disk sdh unhealthy"})
+		e.report(runner, e.lastJob(runner, watcher.JobKindRemediate, ""), &hubpb.WatchJobResult{Status: "error", Error: "restart failed"})
+
+		inc := e.incident("check:disk-health")
+		if inc.BeadID == "" {
+			t.Fatalf("escalated incident = %+v; want linked BeadID", inc)
+		}
+		return e, inc
+	}
+
+	t.Run("auto-closes auto-filed non-needs-human Tier 2 bead on resolution", func(t *testing.T) {
+		e, inc := setup(t)
+		if _, err := e.c.ResolveIncident(e.ctx, inc.IncidentID, "watcher", "check recovered"); err != nil {
+			t.Fatalf("ResolveIncident: %v", err)
+		}
+		rec, err := e.tracker.Show(inc.BeadID)
+		if err != nil {
+			t.Fatalf("Show(%s): %v", inc.BeadID, err)
+		}
+		if rec.Status != "closed" {
+			t.Fatalf("bead %s status = %q, want closed", inc.BeadID, rec.Status)
+		}
+		if comments := e.tracker.comments[inc.BeadID]; len(comments) == 0 || !strings.Contains(comments[len(comments)-1], "resolved") {
+			t.Fatalf("comments on %s = %q, want resolution note", inc.BeadID, comments)
+		}
+		if evs := e.events(inc.IncidentID, "comment"); !slices.ContainsFunc(evs, func(ev hubstore.IncidentEvent) bool { return strings.Contains(ev.Summary, "auto-closed") }) {
+			t.Fatalf("comment events = %+v, want auto-closed event", evs)
+		}
+	})
+
+	t.Run("needs-human Tier 2 bead stays open with resolution note and recheck wake", func(t *testing.T) {
+		e, inc := setup(t)
+		if err := e.tracker.AddLabel(inc.BeadID, "needs-human"); err != nil {
+			t.Fatalf("AddLabel: %v", err)
+		}
+		if _, err := e.c.ResolveIncident(e.ctx, inc.IncidentID, "watcher", "check recovered"); err != nil {
+			t.Fatalf("ResolveIncident: %v", err)
+		}
+		rec, err := e.tracker.Show(inc.BeadID)
+		if err != nil {
+			t.Fatalf("Show(%s): %v", inc.BeadID, err)
+		}
+		if rec.Status == "closed" {
+			t.Fatalf("needs-human bead %s was auto-closed", inc.BeadID)
+		}
+		if comments := e.tracker.comments[inc.BeadID]; len(comments) == 0 || !strings.Contains(comments[len(comments)-1], "resolved") {
+			t.Fatalf("comments on %s = %q, want resolution note", inc.BeadID, comments)
+		}
+		var found *hubpb.SupervisorWake
+		for _, w := range e.sink.got() {
+			if w.GetKind() == hubsupervisor.WakeIncidentResolvedRecheck && w.GetTarget() == inc.BeadID {
+				found = w
+			}
+		}
+		if found == nil || !strings.Contains(found.GetDetailsJson(), `"severity":"actionable"`) {
+			t.Fatalf("wakes = %+v, want actionable %s wake for %s", e.sink.got(), hubsupervisor.WakeIncidentResolvedRecheck, inc.BeadID)
+		}
+	})
+
+	t.Run("human-filed bead without incident-fp marker stays open with resolution note", func(t *testing.T) {
+		e, inc := setup(t)
+		human, err := e.tracker.Create(doltbeads.CreateBeadRequest{
+			Title:  "Track disk sdh replacement with vendor (ops)",
+			Labels: []string{"incident", "source:watcher"},
+		})
+		if err != nil {
+			t.Fatalf("Create human bead: %v", err)
+		}
+		inc.BeadID = human.ID
+		if err := e.st.UpdateIncident(e.ctx, inc); err != nil {
+			t.Fatalf("UpdateIncident: %v", err)
+		}
+		if _, err := e.c.ResolveIncident(e.ctx, inc.IncidentID, "watcher", "check recovered"); err != nil {
+			t.Fatalf("ResolveIncident: %v", err)
+		}
+		rec, err := e.tracker.Show(human.ID)
+		if err != nil {
+			t.Fatalf("Show(%s): %v", human.ID, err)
+		}
+		if rec.Status == "closed" {
+			t.Fatalf("human-filed bead %s was auto-closed", human.ID)
+		}
+		if comments := e.tracker.comments[human.ID]; len(comments) == 0 || !strings.Contains(comments[len(comments)-1], "resolved") {
+			t.Fatalf("comments on %s = %q, want resolution note", human.ID, comments)
+		}
+	})
 }

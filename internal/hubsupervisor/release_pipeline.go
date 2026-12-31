@@ -58,11 +58,12 @@ const (
 	MaxRCCyclesCeiling = 2
 
 	// Audit actions of the manager.
-	AuditActionReleasePlanTransition = "release_plan.transition"
-	AuditActionReleasePlanStaging    = "release_plan.staging"
-	AuditActionReleaseQualFailed     = "release_qual.failed"
-	AuditActionReleasePromoSoak      = "release_promo.soak"
-	AuditActionReleasePromoSoakFail  = "release_promo.soak_failed"
+	AuditActionReleasePlanTransition   = "release_plan.transition"
+	AuditActionReleasePlanAutoApproved = "release_plan.auto_approved"
+	AuditActionReleasePlanStaging      = "release_plan.staging"
+	AuditActionReleaseQualFailed       = "release_qual.failed"
+	AuditActionReleasePromoSoak        = "release_promo.soak"
+	AuditActionReleasePromoSoakFail    = "release_promo.soak_failed"
 
 	// WaitingReleaseOwnerPrefix starts a plan's WaitingReason when the manager
 	// skips an automatic forward step because an admin owns the release. It is
@@ -883,18 +884,47 @@ func (r *plRun) qualified(p, next hubstore.ReleasePlan, q hubstore.ReleaseQualif
 		return
 	}
 	if r.m.controlled(r.repo) {
-		carried, err := r.m.Control.PromoteCarried(r.ctx, r.repo, p.PlanID, q.HeadSHA)
+		auth, err := r.m.Control.PromoteCarried(r.ctx, r.repo, p.PlanID, q.HeadSHA)
 		if err != nil {
 			r.fail("plan %s: reading the carried promote approval: %w", p.PlanID, err)
 			return
 		}
-		if carried {
+		if auth.Authorized {
 			if r.owner != nil {
 				r.recordWaitingOnOwner(p, next, releaseplan.EventQualificationRunning)
 				return
 			}
+			msg := "RC " + shortSHA(q.HeadSHA) + " qualified; the release run's promote approval carried over"
+			if auth.SingleGate {
+				if pending, lerr := r.m.Store.ListApprovals(r.ctx, hubstore.ApprovalFilter{
+					HubRepoID: p.HubRepoID, Kind: releaseplan.PromoteKind, Status: hubstore.ApprovalPending,
+				}); lerr == nil {
+					for _, a := range pending {
+						if a.TargetRef != p.PlanID {
+							continue
+						}
+						if werr := r.m.Store.WithdrawApproval(r.ctx, a.ApprovalID, r.m.actor(), "authorized by single_gate plan approval", r.now); werr == nil {
+							r.approvalsChanged = true
+						}
+					}
+				}
+				next.PromoteApprovalID = ""
+				msg = "RC " + shortSHA(q.HeadSHA) + " qualified; authorized by single_gate plan approval " + auth.PlanApprovalID
+			}
 			next.State = hubstore.ReleasePlanPromoting
-			r.transition(p, next, releaseplan.EventCarryPromote, "RC "+shortSHA(q.HeadSHA)+" qualified; the release run's promote approval carried over")
+			if r.transition(p, next, releaseplan.EventCarryPromote, msg) && auth.SingleGate {
+				r.audit(AuditActionReleasePlanAutoApproved, p.PlanID, hubstore.AuditOK, msg, map[string]any{
+					"approval_mode":     ReleaseApprovalModeSingleGate,
+					"auto_approved":     true,
+					"gate":              releaseplan.PromoteKind,
+					"grant_approval_id": auth.PlanApprovalID,
+					"approved_by":       auth.ApprovedBy,
+					"head_sha":          q.HeadSHA,
+				})
+				cmp.Or(r.m.Log, slog.Default()).Info("single-gate release promotion auto-approved",
+					"repo", r.repo.HubRepoID, "plan_id", p.PlanID,
+					"grant_approval_id", auth.PlanApprovalID, "approved_by", auth.ApprovedBy, "head_sha", q.HeadSHA)
+			}
 			return
 		}
 	}
@@ -1824,7 +1854,10 @@ var _ AttestationGate = (*ReleasePipelineManager)(nil)
 // (with Ring 0b staging when its plan requires it) or holds an admin waiver,
 // its plan is not frozen or cancelled, and, for a solo plan or a major
 // release, its release-promote card for effectiveSHA is approved (or an admin
-// promoted the promote-approval plan at effectiveSHA directly).
+// promoted the promote-approval plan at effectiveSHA directly). When consulting
+// Control.PromoteCarried under single_gate, it may persist a grant revocation
+// via evaluateSingleGate if live drift or an invalidating condition is
+// observed.
 func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubstore.Repo, pr ReleasePRCheck, class releasetrain.Classification, observedAt time.Time) (AttestationVerdict, error) {
 	pol := m.policy(repo)
 	if !pol.Enabled || !pol.RequireAttestationForReleasePR {
@@ -1923,10 +1956,13 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 		}
 	}
 	if !approved && plan != nil && promotionRequired && class != releasetrain.ClassReleaseMajor && m.controlled(repo) {
-		// A retried release run carries its promote approval to the new head.
-		if approved, err = m.Control.PromoteCarried(ctx, repo, plan.PlanID, effectiveSHA); err != nil {
+		// A retried release run carries its promote approval to the new head,
+		// or an intact single_gate plan approval authorizes promotion on attempt 1.
+		auth, err := m.Control.PromoteCarried(ctx, repo, plan.PlanID, effectiveSHA)
+		if err != nil {
 			return hold, fmt.Errorf("reading the carried promote approval: %w", err)
 		}
+		approved = auth.Authorized
 	}
 	var gate *releasetrain.ReadinessGate
 	if effectiveSHA != head {

@@ -39,6 +39,10 @@ const (
 	// recurring-noise threshold after its cooldown; the LLM re-triages and
 	// escalates it.
 	AlertsWakeRecurringNoise = "alert-recurring-noise"
+	// AlertsWakeResolvedRecheck: a tracked alert resolved while its linked bead
+	// carries needs-human; the flow posts a resolution note and wakes the LLM to
+	// recheck and close the bead if recovered, without auto-closing it.
+	AlertsWakeResolvedRecheck = "alert-resolved-recheck"
 	// AlertsWakeMCPPoll: a transport "mcp" source is due; Go does not speak
 	// MCP, so the LLM polls it on the flow's cadence.
 	AlertsWakeMCPPoll = "alerts-mcp-poll"
@@ -110,6 +114,14 @@ type AlertBeads interface {
 	OpenAlertBeads(ctx context.Context, repo, source string) ([]AlertBead, error)
 	// CommentBead appends a comment to bead id in the repository at repo.
 	CommentBead(ctx context.Context, repo, id, text string) error
+}
+
+// AlertBeadCloser is optionally implemented by AlertBeads backends that can
+// auto-close auto-filed alert beads (excluding needs-human beads) when their
+// alert resolves.
+type AlertBeadCloser interface {
+	// CloseBead closes bead id in the repository at repo with reason.
+	CloseBead(ctx context.Context, repo, id, reason string) error
 }
 
 // AlertsPoller polls one feed source from since; PollAlertsFeed is the default.
@@ -1052,6 +1064,18 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) (bool, error
 			if err := r.flow.Beads.CommentBead(ctx, repo, bead.ID, text); err != nil {
 				return false, fmt.Errorf("commenting resolution on %s: %w", bead.ID, err)
 			}
+			switch {
+			case isNeedsHumanAlertBead(bead.Labels):
+				r.wakes = append(r.wakes, r.resolvedRecheckWake(m, channel, repo, fp, key, bead, as))
+			case isAutoFiledAlertBead(bead, key):
+				if closer, ok := r.flow.Beads.(AlertBeadCloser); ok {
+					reason := fmt.Sprintf("[alert-watch] alert resolved: %s (%s)", Scrub(m.Title, alertsFieldBytes), as.LastSeen)
+					if err := closer.CloseBead(ctx, repo, bead.ID, reason); err != nil {
+						return false, fmt.Errorf("closing resolved alert bead %s: %w", bead.ID, err)
+					}
+					r.dropOpenBead(repo, bead.ID)
+				}
+			}
 		}
 		delete(r.ss.Alerts, key)
 		r.env.ClearCause(alertCause(r.name, key))
@@ -1226,6 +1250,65 @@ func (r *alertsRun) recurringNoiseWake(m AlertsFeedMessage, channel, repo, fp, k
 	}
 }
 
+// resolvedRecheckWake builds the actionable wake asking the supervisor to
+// recheck a needs-human bead whose tracked alert just resolved, so recovered
+// hardware or manual faults do not linger open without ever auto-closing a
+// needs-human bead. Setting FactAlertState to "resolved" keeps Classify at
+// sev3 so the wake never opens a new escalation.
+func (r *alertsRun) resolvedRecheckWake(m AlertsFeedMessage, channel, repo, fp, key string, bead *AlertBead, as *alertState) WakeException {
+	facts := map[string]any{
+		FactSource:        r.name,
+		"provider":        r.src.Provider,
+		"channel":         channel,
+		"channel_id":      m.ChannelID,
+		"message_id":      m.ID,
+		"timestamp":       m.Timestamp,
+		"fingerprint":     fp,
+		FactBead:          bead.ID,
+		"bead_label":      alertBeadLabelPrefix + key,
+		FactAlertSeverity: m.Severity,
+		FactAlertState:    "resolved",
+		FactCause:         alertCause(r.name, key),
+		FactAlertKey:      key,
+		"title":           m.Title,
+		"body":            m.Body,
+		"url":             m.URL,
+		"resolved_at":     as.LastSeen,
+	}
+	return WakeException{
+		Kind:     AlertsWakeResolvedRecheck,
+		Severity: WakeActionable,
+		Repo:     repo,
+		Target:   bead.ID,
+		Summary:  fmt.Sprintf("Alert %s on %s/%s resolved on needs-human bead %s; recheck and close if recovered", m.Title, r.name, channel, bead.ID),
+		Facts:    facts,
+		DedupKey: strings.Join([]string{AlertsFlowName, AlertsWakeResolvedRecheck, r.name, bead.ID, key, as.LastSeen}, "|"),
+	}
+}
+
+// dropOpenBead removes id from the per-run open-bead cache after auto-closing
+// it so a later firing alert in the same batch does not match the closed bead.
+func (r *alertsRun) dropOpenBead(repo, id string) {
+	open := r.beads[repo]
+	for i := range open {
+		if open[i].ID == id {
+			r.beads[repo] = slices.Delete(open, i, i+1)
+			return
+		}
+	}
+}
+
+func isNeedsHumanAlertBead(labels []string) bool {
+	return NeverUnattendedLabelToken(labels, []string{"needs-human"}) != ""
+}
+
+func isAutoFiledAlertBead(b *AlertBead, key string) bool {
+	if b == nil || key == "" {
+		return false
+	}
+	return slices.Contains(b.Labels, alertBeadLabelPrefix+key)
+}
+
 // addSeverityFacts stamps the facts Classify, Subject and Cause read: the
 // alert's cause and key, and what a storage or backup fault puts at risk. It
 // is fact-driven: a failing disk or pool, scrub errors, or a stale or failed
@@ -1242,6 +1325,7 @@ func addAlertSeverityFacts(facts map[string]any, source string, m AlertsFeedMess
 	// The alert's own words judge it, never its channel's name: any "error"
 	// alert in a channel such as alerts-backup is no storage fault.
 	if storageFault(alertPages(m.Severity), m.Title, m.Body) {
+		facts[FactStorageFault] = true
 		facts[FactAtRisk] = []string{AtRiskRedundancy, AtRiskData}
 		facts[FactImpact] = "Storage or backup fault (pool, disk, scrub or backup): redundancy or data may be at risk: " + Scrub(m.Title, alertsFieldBytes)
 	}
@@ -1325,32 +1409,8 @@ func alertPages(severity string) bool {
 	return slices.Contains(sev1AlertSeverities, normWord(severity))
 }
 
-// storageFaultRE and storageCapacityRE tell a pool or disk integrity fault
-// from a capacity warning, which risks neither redundancy nor data. Any alert
-// whatever its severity word is a fault when it names storage or backups
-// (storageThingRE) and something wrong with them (storageWrongRE): a failing
-// disk, an unhealthy pool, scrub errors, a stale, too old, missed or failed
-// backup or verification, or one that did not run. A named fault
-// wins over capacity words ("datastore 81% full"). Else a paging alert is a
-// fault on any storageFaultRE word unless it speaks of capacity. Alert names
-// such as ProxmoxSMARTSelfTestFailed or pbs_backup_stale are split into words
-// first.
-var (
-	storageFaultRE    = regexp.MustCompile(`(?i)\b(pools?|zpool|vdevs?|disks?|drives?|scsi\d*|sata|nvme|smart|raid\w*|degraded|resilver\w*|faulted|unavail\w*|checksum)\b`)
-	storageThingRE    = regexp.MustCompile(`(?i)\b(pools?|zpool|vdevs?|disks?|drives?|scsi\d*|sata|nvme|smart|raid\w*|sectors?|scrub\w*|resilver\w*|backups?|pbs)\b`)
-	storageWrongRE    = regexp.MustCompile(`(?i)\b(errors?|fail\w*|degraded|faulted|unavail\w*|offline|removed|checksum|corrupt\w*|reallocated|uncorrectable|stale|missing|overdue|unhealthy|too\s+old|(?:did\s+)?not\s+run|didn'?t\s+run|missed)\b`)
-	storageCapacityRE = regexp.MustCompile(`(?i)\b(space|usage|capacity|inodes?|quota)\b|\d\s*%`)
-	camelBoundaryRE   = regexp.MustCompile(`([a-z0-9])([A-Z])`)
-	acronymBoundaryRE = regexp.MustCompile(`([A-Z])([A-Z][a-z])`)
-)
-
 func storageFault(pages bool, texts ...string) bool {
-	text := strings.ReplaceAll(strings.Join(texts, "\n"), "_", " ")
-	text = acronymBoundaryRE.ReplaceAllString(camelBoundaryRE.ReplaceAllString(text, "$1 $2"), "$1 $2")
-	if storageThingRE.MatchString(text) && storageWrongRE.MatchString(text) {
-		return true
-	}
-	return pages && !storageCapacityRE.MatchString(text) && storageFaultRE.MatchString(text)
+	return IsStorageBackupFault(pages, texts...)
 }
 
 func (r *alertsRun) channelName(m AlertsFeedMessage) string {
@@ -1460,13 +1520,23 @@ func AlertBeadMatch(open []AlertBead, source string, m AlertsFeedMessage) *Alert
 	return matchAlertBead(open, alertKey(source, fp), m, fp)
 }
 
+var (
+	alertStatePrefixRE    = regexp.MustCompile(`(?i)^\s*\[(?:resolved|firing(?::\d+)?)\]\s*`)
+	alertResolvedPrefixRE = regexp.MustCompile(`(?i)^\s*\[resolved\]\s*`)
+)
+
+func stripAlertStatePrefix(s string) string {
+	return alertStatePrefixRE.ReplaceAllString(s, "")
+}
+
 // alertFingerprint is the stable dedup key of a message: its Fingerprint, else
-// the normalized source, channel and title.
+// the normalized source, channel and title (with any leading [FIRING]/[RESOLVED]
+// prefix stripped so firing and resolved messages share one key).
 func alertFingerprint(source string, m AlertsFeedMessage, channel string) string {
 	if m.Fingerprint != "" {
 		return m.Fingerprint
 	}
-	return strings.Join([]string{source, normalizeAlertText(channel), normalizeAlertText(m.Title)}, "|")
+	return strings.Join([]string{source, normalizeAlertText(channel), normalizeAlertText(stripAlertStatePrefix(m.Title))}, "|")
 }
 
 // alertKey is the short hash a bead's alert-fp:<key> label carries.
@@ -1479,31 +1549,77 @@ func normalizeAlertText(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
 }
 
-// matchAlertBead finds the open bead that covers the alert: one labelled
-// alert-fp:<key>, one naming the feed's own fingerprint or the key, or one
-// whose title or description carries the alert's title.
+func hasAlertFPLabel(labels []string) bool {
+	for _, l := range labels {
+		if strings.HasPrefix(l, alertBeadLabelPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchAlertBead finds the open bead that covers the alert in strict priority
+// order: first an exact alert-fp:<key> label, then an explicit key or feed
+// fingerprint mention in title/description, then a title match on beads not
+// already stamped with a different alert-fp: label. When a leading
+// [FIRING]/[RESOLVED] prefix was stripped, the stripped title matches only an
+// exact normalized bead title so short alert names never substring-match
+// unrelated bead text.
 func matchAlertBead(open []AlertBead, key string, m AlertsFeedMessage, fp string) *AlertBead {
-	title := normalizeAlertText(m.Title)
+	wantLabel := alertBeadLabelPrefix + key
+	for i := range open {
+		if slices.Contains(open[i].Labels, wantLabel) {
+			return &open[i]
+		}
+	}
+	normFP := ""
+	if m.Fingerprint != "" {
+		normFP = normalizeAlertText(fp)
+	}
 	for i := range open {
 		b := &open[i]
-		if slices.Contains(b.Labels, alertBeadLabelPrefix+key) {
+		text := normalizeAlertText(b.Title + "\n" + b.Description)
+		if strings.Contains(text, key) || (normFP != "" && strings.Contains(text, normFP)) {
 			return b
 		}
-		text := normalizeAlertText(b.Title + "\n" + b.Description)
-		switch {
-		case strings.Contains(text, key):
-			return b
-		case m.Fingerprint != "" && strings.Contains(text, normalizeAlertText(fp)):
-			return b
-		case title != "" && strings.Contains(text, title):
-			return b
+	}
+	rawTitle := normalizeAlertText(m.Title)
+	if rawTitle != "" {
+		for i := range open {
+			b := &open[i]
+			if hasAlertFPLabel(b.Labels) {
+				continue
+			}
+			text := normalizeAlertText(b.Title + "\n" + b.Description)
+			if strings.Contains(text, rawTitle) {
+				return b
+			}
+		}
+	}
+	strippedTitle := normalizeAlertText(stripAlertStatePrefix(m.Title))
+	if strippedTitle != "" && strippedTitle != rawTitle {
+		for i := range open {
+			b := &open[i]
+			if hasAlertFPLabel(b.Labels) {
+				continue
+			}
+			if normalizeAlertText(stripAlertStatePrefix(b.Title)) == strippedTitle {
+				return b
+			}
 		}
 	}
 	return nil
 }
 
 func alertResolved(m AlertsFeedMessage) bool {
-	return strings.EqualFold(strings.TrimSpace(m.State), "resolved")
+	if strings.EqualFold(strings.TrimSpace(m.State), "resolved") {
+		return true
+	}
+	// Chat/webhook relays sometimes omit state and prefix the title with [RESOLVED].
+	if strings.TrimSpace(m.State) == "" && alertResolvedPrefixRE.MatchString(m.Title) {
+		return true
+	}
+	return false
 }
 
 func alertURL(m AlertsFeedMessage) string {

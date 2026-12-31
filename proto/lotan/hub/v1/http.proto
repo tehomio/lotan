@@ -505,3 +505,18 @@ message RevokeSessionsResponse {
   // How many sessions were newly revoked (0 when already revoked).
   int32 revoked = 1;
 }
+
+// SupervisorEscalationParkRequest is the optional JSON body of
+// POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/park.
+message SupervisorEscalationParkRequest {
+  // Optional reason why the escalation is parked.
+  string reason = 1;
+  // Optional condition under which the escalation should be resumed.
+  string resume_condition = 2;
+  // Optional RFC 3339 future timestamp after which the park lapses and the
+  // escalation reopens as needs_decision.
+  string expires_at = 3;
+  // Whether the operator explicitly acknowledges parking a sev1 escalation;
+  // the hub derives operator_ack from the authenticated human principal.
+  bool acknowledge = 4;
+}

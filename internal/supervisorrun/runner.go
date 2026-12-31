@@ -162,6 +162,12 @@ type RunnerConfig struct {
 	// (see PromptConfig.Launcher).
 	Prompts PromptConfig
 
+	// BackingChecker, when set, checks whether an answered escalation's
+	// referenced approval card, deploy/release run, or bead has closed so the
+	// runner closes it automatically on reconcile ticks. Even when nil, the
+	// runner still reconciles against local RuntimeState.ResolvedApprovals.
+	BackingChecker BackingStateChecker
+
 	// Bootstrap builds the prompt that re-hydrates a new or restarted
 	// session from state; default DefaultBootstrapPrompt.
 	Bootstrap func(RuntimeState) string
@@ -239,8 +245,10 @@ type Runner struct {
 
 	// triageWoken holds the questions this runner has queued a triage wake
 	// for; triageFailed those whose wake could not be delivered (by key).
-	triageWoken  map[string]bool
-	triageFailed map[string]bool
+	triageWoken            map[string]bool
+	triageFailed           map[string]bool
+	autoAnswerAttempted    map[string]bool
+	autoAnswerRunRuleCount map[string]int
 
 	// pushedQuestions holds Hub-pushed worker-question payloads as fallbacks
 	// when PendingQuestions misses or fails for that client (by prompt key).
@@ -317,10 +325,12 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		flowLast:    map[string]time.Time{},
 		deployRerun: map[string]bool{},
 
-		promptLaunchErrLogged: map[string]bool{},
-		triageWoken:           map[string]bool{},
-		triageFailed:          map[string]bool{},
-		pushedQuestions:       map[string]pushedQuestion{},
+		promptLaunchErrLogged:  map[string]bool{},
+		triageWoken:            map[string]bool{},
+		triageFailed:           map[string]bool{},
+		autoAnswerAttempted:    map[string]bool{},
+		autoAnswerRunRuleCount: map[string]int{},
+		pushedQuestions:        map[string]pushedQuestion{},
 	}, nil
 }
 
@@ -376,6 +386,9 @@ func DefaultBootstrapPrompt(s RuntimeState) string {
 	if n := len(parkedIDs); n > 0 {
 		fmt.Fprintf(&b, "Parked escalations (%d): %s. Read them with `lotan supervisor escalation list --json`.\n", n, strings.Join(parkedIDs, ", "))
 	}
+	if n := len(s.DigestQueue); n > 0 {
+		fmt.Fprintf(&b, "Pending daily ops digest queue: %d non-urgent item(s) waiting for the next digest flush.\n", n)
+	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
@@ -425,10 +438,15 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	}
 
+	// Flush any due or stranded digest queue (for example after restarting with
+	// digest batching disabled) before building the bootstrap prompt so the
+	// prompt reflects the flushed escalation rather than a phantom pending flush.
+	r.reconcileDigest()
 	if err := r.startDriver(ctx); err != nil {
 		return err
 	}
 	r.reconcilePrompts(ctx)
+	r.reconcileAnswered(ctx)
 	if vaultC != nil && ctx.Err() == nil {
 		// Renew once at the start, not a whole interval later: a supervisor
 		// restarted more often than renew_interval_minutes would otherwise
@@ -480,6 +498,8 @@ func (r *Runner) Run(ctx context.Context) error {
 		case <-promptC:
 			r.reconcileTriage()
 			r.reconcilePrompts(ctx)
+			r.reconcileAnswered(ctx)
+			r.reconcileDigest()
 		case <-questionDeadlineC:
 			r.questionDeadlineTimer = nil
 			r.questionDeadlineAt = time.Time{}
@@ -513,6 +533,20 @@ func (r *Runner) vaultInterval() time.Duration {
 		return time.Duration(m) * time.Minute
 	}
 	return VaultRenewInterval
+}
+
+// reconcileAnswered closes open DispositionAnswered escalations whose
+// referenced approval card, deploy/release run, or bead has closed.
+func (r *Runner) reconcileAnswered(ctx context.Context) {
+	r.pass(ctx, func(c context.Context) {
+		closed, err := NewEscalationStore(r.cfg.Store, r.clock).ReconcileAnswered(c, r.cfg.BackingChecker)
+		if err != nil {
+			r.cfg.Logf("reconciling answered escalations: %v", err)
+		}
+		for _, rec := range closed {
+			r.cfg.Logf("answered escalation %s closed: %s", rec.ID, rec.CloseReason)
+		}
+	})
 }
 
 // renewVault runs one Vault renewal pass and raises its anomalies.
@@ -935,6 +969,15 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 // once instead of waiting for the next reconcile tick.
 func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeException) {
 	if e.Flow == supervisorflows.ReleaseRunFlowName && e.Kind == wakeKindReleaseState {
+		if snap, ok := releaseRunFromWake(e, r.clock.Now()); ok && isTerminalReleaseState(snap.State) {
+			var closed []EscalationRecord
+			r.update(func(s *RuntimeState) {
+				closed = closeAnsweredForRun(s, snap.RunID, snap.Repo, "release run "+snap.RunID+" "+snap.State, r.clock.Now())
+			})
+			for _, c := range closed {
+				r.cfg.Logf("release run %s %s: answered escalation %s closed", snap.RunID, snap.State, c.ID)
+			}
+		}
 		return
 	}
 	isWorkerQuestion := e.Flow == QuestionWakeFlow && e.Kind == QuestionWakeKind
@@ -962,6 +1005,22 @@ func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeExcepti
 		for _, c := range closed {
 			r.cfg.Logf("approval %s decided: escalation %s closed", e.Target, c.ID)
 		}
+	case !isWorkerQuestion && r.digestPolicy().ShouldBatch(e):
+		now := r.clock.Now()
+		var dres digestEnqueueResult
+		r.update(func(s *RuntimeState) { dres = enqueueDigestEntry(s, e, now) })
+		if dres.Quiet {
+			r.cfg.Logf("server flow %s: %s on an answered subject (escalation %s) did not get worse; kept quiet", e.Flow, e.Kind, dres.ID)
+		} else {
+			r.cfg.Logf("server flow %s: %s routed to daily ops digest (%d queued)", e.Flow, e.Kind, dres.Count)
+		}
+		if dres.Dropped > 0 {
+			r.cfg.Logf("digest: queue cap (%d) exceeded; dropped %d oldest item(s)", maxDigestEntries, dres.Dropped)
+		}
+		if dres.Count >= maxDigestEntries {
+			r.reconcileDigest()
+		}
+		return
 	case !isWorkerQuestion && seedsEscalation(e):
 		now := r.clock.Now()
 		deadline := r.triageSeedDeadline(e, now)

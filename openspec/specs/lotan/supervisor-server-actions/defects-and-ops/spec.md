@@ -73,12 +73,18 @@ When server-hosted flows and `release_train.watch` run concurrently in `lotan-se
 
 ### Requirement: Read-only diagnostic subagent alert triage and durable escalation recording
 
-The `lotan-supervisor` and `lotan-supervisor-alerts` skills SHALL delegate every `new-alert` and `alert-recurring-noise` wake (Grafana and GitHub CI/drift alerts) to an isolated read-only diagnostic subagent (`capable` tier) to gather live evidence before filing or updating a bead, and SHALL record or update a durable escalation (`lotan supervisor escalation`) for every `needs-human` alert bead, held-plan operator action, or `alert-recurring-noise` wake.
+The `lotan-supervisor` and `lotan-supervisor-alerts` skills SHALL delegate every `new-alert` and `alert-recurring-noise` wake (Grafana and GitHub CI/drift alerts) to an isolated read-only diagnostic subagent (`capable` tier) to gather live evidence before filing or updating a bead, and SHALL record or update a durable escalation (`lotan supervisor escalation`) for every `needs-human` alert bead, held-plan operator action, or `alert-recurring-noise` wake. When `[supervisor.runtime.digest]` batching is enabled, non-urgent `alert-recurring-noise` wakes SHALL instead be batched into `digest_queue` and recorded durably via the flushed `daily-ops-digest` escalation rather than opening an individual `needs_decision` escalation immediately.
 
 #### Scenario: Alert triage gathers live evidence read-only and escalates `needs-human` and recurring noise
 
 - **WHEN** a thin supervisor handles a `new-alert` for a held Terraform drift plan or an `alert-recurring-noise` wake
 - **THEN** it delegates read-only diagnosis before mutating beads, never runs local `bd`/`gh`/live mutations, and creates or updates a durable escalation record via `lotan supervisor escalation`
+
+#### Scenario: Non-urgent recurring noise is recorded durably via the daily ops digest when digest batching is enabled
+
+- **WHEN** `[supervisor.runtime.digest]` batching is enabled and a non-urgent `sev2`/`sev3` `alert-recurring-noise` wake arrives
+- **THEN** the supervisor runner batches the wake into `digest_queue` without opening an individual `needs_decision` escalation or waking the LLM immediately
+- **AND** when the digest flushes, it records a durable `daily-ops-digest` escalation summarizing the batched recurring-noise item
 
 ### Requirement: Canonical runtime defect ingestion with secret/PII redaction and taint framing
 
@@ -315,14 +321,33 @@ deploy that ran and failed, or failed its post-deploy check, SHALL raise
 SHALL name only the release (sev2). The server's Vault token needing a person
 to sign in again (`reauth-required`) and a rollback that left no verified
 runtime (`rollback-failed`) SHALL carry `at_risk` production and an impact
-(sev1); a closeout `release-failed` and a `release-soak-freeze` SHALL carry
-`at_risk` release and `blocking` (sev1). An alert naming a storage or backup
+(sev1); a closeout `release-failed` for a failed release run, failed Release
+Please PR CI, or CI hung past the 30-minute ceiling (`max(30m, wait)`) and a
+`release-soak-freeze` SHALL carry `at_risk` release and `blocking` (sev1),
+whereas a closeout `release-failed` for Release Please PR CI still in progress
+or unknown past the wait window (within that ceiling) SHALL carry only `at_risk`
+release without `blocking` (sev2, `triaging` on the hub path; only closeout's
+in-progress Release Please CI wait triages, while other `release-failed` wakes
+open untriaged). An alert wake naming a storage or backup
 fault (a failing disk or its SMART errors or self-test, a degraded pool, scrub
-errors, a stale or failed backup or backup verification, for example
-`ProxmoxSmartSectorErrors`, `TruenasScrubErrors`, `PbsBackupStale`,
-`PbsVerifyFailed`), judged on its title and body and never its channel's name,
-SHALL carry `at_risk` redundancy and data (sev1) whatever severity word it carries, a missing or unknown one included, so its actionable
-`new-alert` wake opens a card. With the defects flow hosted, a webhook alert
+errors, a stale or failed backup or backup verification, named families
+`ProxmoxSmart*`, `Truenas`/`TrueNAS` pool/scrub/critical alerts, `PbsBackupStale`,
+and `PbsVerifyFailed`, or `at_risk` `redundancy`/`data` tokens), judged on its
+name, title, body and `at_risk` tokens and never its source or channel name,
+SHALL carry `at_risk` redundancy and data (sev1) whatever severity word it
+carries, a missing or unknown one included, so its actionable `new-alert` wake
+opens a card; only alert wakes are promoted by storage/backup fault rules, and
+that sev1 verdict and `at_risk` `redundancy`/`data` persist across
+reclassification and updates. Parking a sev1 escalation SHALL require either a
+future expiry within 72 hours (reopening as `needs_decision` with `what_changed`
+`"park expired"` once elapsed) or an explicit operator acknowledgement (which
+also permits parking without an expiry or beyond 72 hours); without either,
+parking SHALL be refused (`ERROR_CODE_REFUSED` / HTTP `409`) leaving the
+escalation untouched. `SupervisorEscalationPark` SHALL carry optional
+`expires_at` and hub-derived `operator_ack` (set only by the hub from the
+authenticated human principal's name when the HTTP park request sets
+`acknowledge: true`; unknown fields such as a client-sent `operatorAck` and
+malformed or non-future `expiresAt` values SHALL be rejected with `400`). With the defects flow hosted, a webhook alert
 that is a sev1 SHALL still wake the supervisor with a sev1 alert wake, and its
 resolve SHALL close that card.
 
@@ -345,10 +370,22 @@ resolve SHALL close that card.
 - **THEN** each of them is, or stays, an open sev1 `needs_decision` escalation that counts as needs-you
 - **AND** the sev1 closes only when its alert resolves, its bead or pull request closes, or a later run of the same workflow passes
 
+#### Scenario: In-progress Release Please CI waits at sev2 until failure or the 30-minute hang ceiling
+
+- **WHEN** a closeout Release Please PR's CI is still running or unknown past `release_please_wait_minutes` but within `max(30m, wait)`
+- **THEN** closeout emits a non-blocking `release-failed` wake carrying `at_risk` release without `blocking` (sev2), which seeds `triaging` on the hub path and does not count as needs-you
+- **AND** if CI later fails or stays unfinished past `max(30m, wait)`, closeout emits a blocking `release-failed` wake with `at_risk` release and `blocking` (sev1) that upgrades the same PR subject to an open sev1 `needs_decision` escalation
+
 #### Scenario: Answer route validates like resolve and park
 
 - **WHEN** a caller posts to `.../escalations/{escalationId}/answer` with a blank or oversized text, or a malformed id
 - **THEN** the hub answers `400` or `413` without relaying, a scoped token that does not cover the supervisor gets `403`, and a valid answer is relayed and answered `204`
+
+#### Scenario: Parking a sev1 requires a future expiry or operator acknowledgement
+
+- **WHEN** a caller attempts to park an open sev1 escalation without a future expiry (at most 72 hours when unacknowledged) or an operator acknowledgement, including through the Hub park route (`SupervisorEscalationPark`)
+- **THEN** the park is refused (`ERROR_CODE_REFUSED` / HTTP `409`) and the escalation stays open as `needs_decision`
+- **AND** parking a sev1 with a future expiry within 72 hours succeeds and reopens as `needs_decision` with `what_changed` `"park expired"` once the expiry passes, while parking with an explicit operator acknowledgement (or `acknowledge: true` on the Hub park route, which derives `operator_ack` from the authenticated human principal) succeeds without an expiry or beyond 72 hours until unparked
 
 ### Requirement: Durable incident ledger (migration v15) and subscriber-based DefectsFlow integration
 

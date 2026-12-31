@@ -558,6 +558,7 @@ func TestPruneLevelAlertsClosesOnlyHubEscalations(t *testing.T) {
 // operator, even while an open child of its epic waits for a person.
 //
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/defects-and-ops/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-drift-reviewed: lotan-2lbf (closeout release-failed sev2/sev1 split leaves stale reconciler sev1/sev2 handling unchanged; new behavior pinned elsewhere)
 func TestStaleReconcilerNeverHidesASev1OnAMention(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)

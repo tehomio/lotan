@@ -309,3 +309,47 @@ func TestRunnerClientReconnectAndWatchJobExecution(t *testing.T) {
 	}
 	stopHub2()
 }
+
+func TestRunnerClientPromotesStorageFaultProbeToSev1(t *testing.T) {
+	t.Parallel()
+
+	reg := watcher.NewRegistry()
+	if err := reg.Register(&fakeProbePlugin{
+		name:   "pbs-probe",
+		status: watcher.StatusFailing,
+		result: &watcher.ProbeResult{
+			Status:   watcher.StatusFailing,
+			Severity: watcher.SeveritySev3,
+			Summary:  "backup stale",
+			Evidence: map[string]any{"alertname": "PbsBackupStale"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	client, err := watcher.NewRunnerClient(watcher.RunnerClientOptions{
+		Address:  "127.0.0.1:1",
+		RepoName: "tehomio/lotan",
+		Registry: reg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	spec, err := (watcher.JobSpec{Check: "pbs_backup", Service: "pbs"}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res := client.ExecuteWatchJob(context.Background(), &hubpb.WatchJob{
+		JobId:      "job-pbs-stale",
+		Kind:       watcher.JobKindProbe,
+		Plugin:     "pbs-probe",
+		TargetName: "pbs",
+		SpecJson:   spec,
+		Timeout:    "5s",
+	})
+	if res.GetJobId() != "job-pbs-stale" || res.GetSeverity() != string(watcher.SeveritySev1) {
+		t.Fatalf("probe result = %+v, want severity %q", res, watcher.SeveritySev1)
+	}
+}

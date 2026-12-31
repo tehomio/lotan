@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
@@ -45,7 +46,9 @@ var (
 )
 
 // JudgeableWakeKinds are the server wake kinds the supervisor LLM verifies
-// before the operator is paged.
+// before the operator is paged. Closeout's non-blocking Release Please CI-wait
+// variant of release-failed is handled separately in judgeableWake so actual
+// release failures (such as self_release's release-failed) open untriaged.
 var JudgeableWakeKinds = []string{
 	supervisorflows.WakeNonTransientExhaustion,
 	supervisorflows.WakeEpicWedged,
@@ -54,7 +57,27 @@ var JudgeableWakeKinds = []string{
 	"blocked-run",
 }
 
-func judgeableWake(kind string) bool { return slices.Contains(JudgeableWakeKinds, kind) }
+func judgeableWake(e supervisorflows.WakeException) bool {
+	if slices.Contains(JudgeableWakeKinds, e.Kind) {
+		return true
+	}
+	return isCloseoutPendingReleaseWake(e)
+}
+
+// isCloseoutPendingReleaseWake reports whether e is closeout's non-blocking
+// Release Please CI-wait variant of release-failed. Only this pending/unknown
+// CI-wait variant is triaged; actual release failures (including self_release's
+// release-failed and closeout's blocking failure/hang wakes) open untriaged.
+func isCloseoutPendingReleaseWake(e supervisorflows.WakeException) bool {
+	if e.Flow != supervisorflows.CloseoutFlowName || e.Kind != supervisorflows.WakeReleaseFailed {
+		return false
+	}
+	if blocking, _ := e.Facts[supervisorflows.FactBlocking].(bool); blocking {
+		return false
+	}
+	ci, _ := e.Facts["ci_state"].(string)
+	return ci == string(model.CiPending) || ci == string(model.CiUnknown)
+}
 
 // TriageTarget names what ExtendTriage extended.
 const (
@@ -164,7 +187,7 @@ func (r *Runner) triageExtend() time.Duration {
 // escalation for e, or zero when it must page at once: e is not judgeable,
 // it is sev1, triage is off, or the LLM is down.
 func (r *Runner) triageSeedDeadline(e supervisorflows.WakeException, now time.Time) time.Time {
-	if !judgeableWake(e.Kind) || supervisorflows.IsOwnerDecisionKind(e.Flow, e.Kind, wakeSuggestedAction(e)) || r.triageTimeout() <= 0 || !r.driverUp {
+	if !judgeableWake(e) || supervisorflows.IsOwnerDecisionKind(e.Flow, e.Kind, wakeSuggestedAction(e)) || r.triageTimeout() <= 0 || !r.driverUp {
 		return time.Time{}
 	}
 	if sev, _, _ := supervisorflows.Classify(e.Flow, e.Kind, e.Severity, e.Facts); sev == supervisorflows.Sev1 {
@@ -215,12 +238,21 @@ func (r *Runner) reconcileTriage() {
 	st := r.load()
 	now := r.clock.Now()
 	due := map[string]string{}
+	expiredPark := false
 	for _, e := range st.Escalations {
 		if reason := r.escalationTriageOver(e, now); reason != "" {
 			due[e.ID] = reason
 		}
+		if e.IsParked() && !e.ParkedUntil.IsZero() && !now.Before(e.ParkedUntil) {
+			expiredPark = true
+		}
 	}
 	r.failOpenTriage(due)
+	if expiredPark {
+		r.update(func(s *RuntimeState) {
+			reopenExpiredParks(s, now)
+		})
+	}
 }
 
 // escalationTriageOver returns why triaging escalation e must reach the

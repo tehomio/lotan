@@ -805,7 +805,7 @@ enabled = false
 max_rebase_rounds = 3             # 1..10
 max_fix_rounds = 3                # 0..10
 auto_close_research_epics = true
-release_please_wait_minutes = 5   # 1..30; counted from the first sight of the PR's current head
+release_please_wait_minutes = 5   # 1..30; counted from the first sight of the PR's current head (sev2 until 30m hang ceiling)
 
 [supervisor.deploy]
 enabled = false
@@ -1016,6 +1016,59 @@ config = { bucket = "prod" }          # freeform table, read by the skill
   key, so an untouched global key survives.
 - A custom plugin is `active` when it is enabled and has a `skill`.
 
+### Agent-army performance review cadence (opt-in)
+
+Operators can opt in to a **weekly (every 7 days)** and **post-minor-release**
+review using the existing `[supervisor.plugins.<name>]` custom-plugin surface —
+no new configuration keys or hub services are required. Because `skill` points
+at the strictly read-only `lotan-agent-army-performance-review` skill
+(`.lotan/skills/lotan-agent-army-performance-review.md`, hidden from model
+invocation), the supervisor itself runs the read-only review on each plugin wake
+(and at startup) and emits recommendations without mutating state:
+
+```toml
+# ~/.lotan/config.toml (local-only; opt-in)
+[supervisor.plugins.performance_review]
+enabled = true
+skill = "~/.lotan/user-assets/.lotan/skills/lotan-agent-army-performance-review.md"
+when = "weekly (every 7d) and after each minor release"
+notes = "read-only monitoring & operator-load audit; apply tuning thresholds as recommendations only"
+command = ["python3", "/home/<user>/.lotan/user-assets/.lotan/scripts/perf_review_cadence.py"]
+interval_seconds = 86400
+```
+
+- `command` is executed directly without a shell and does not expand `~` (only
+  `skill` expands `~`); inside a `tehomio/lotan` checkout,
+  `["python3", ".lotan/scripts/perf_review_cadence.py"]` also works because the
+  hook runs in `RepoRoot`. Operators can alternatively run the same script from
+  `cron` or a `systemd --user` timer.
+- **Read-only check & acknowledgement.** In default mode,
+  `perf_review_cadence.py` is strictly read-only: it checks `lotan --version`
+  (comparing `major.minor`) and an optional local state file
+  (`~/.lotan/supervisor/perf-review-last.json`, overridable via `--state-file`),
+  exiting `0` quietly when up to date and exiting `1` when `>= 7` days have
+  elapsed or a new minor release is running. Under
+  `[supervisor.plugins.performance_review]`, that non-zero wake triggers the
+  supervisor to run the read-only review skill (and standalone `cron` or
+  `systemd --user` timers receive a reminder pointing to
+  `/skill:lotan-agent-army-performance-review`). After reviewing the report, the
+  operator acknowledges it separately with
+  `python3 <path>/perf_review_cadence.py --record` (never invoked by the
+  read-only skill itself).
+- **Mechanical tuning thresholds (recommendations only).** Every review
+  evaluates three deterministic thresholds against live telemetry and reports
+  them as `triggered`, `clear`, or `n/a` without mutating beads, escalations,
+  approvals, or configuration:
+  1. **Rubber-stamp card consolidation:** `>= 10` approvals and `0%` rejections
+     over 14 days for a card class or flow → recommend collapsing multi-step
+     approval cards or raising autonomy.
+  2. **Noisy `sev1` demotion:** `> 50%` false-positive or self-resolving rate
+     on `sev1` escalations for a flow/kind → recommend demoting that alert/wake
+     class out of `sev1`.
+  3. **Dead-monitor detection:** `> 7` days shipped in the running version with
+     `0` data points (`hasData: false`, `runs: 0`, `HTTP 501`, or 0 events) →
+     recommend enabling/wiring (citing any open enablement bead) or retiring.
+
 ## Supervisor alert watch
 
 `[supervisor.alerts]` (local-only) lets a `lotan-supervisor` session poll alert
@@ -1053,15 +1106,19 @@ escalations only, never a sev1 (for example one the supervisor marked `at_risk` 
 silence is not a fix; the operator's answer to that open sev1 is kept, so it does not
 return as a fresh card.
 Every alert wake carries `facts.cause` (`alert:<source>|<key>`), `alert_severity` and
-`alert_state`. An alert that names a storage or backup fault carries `at_risk` `redundancy` and
+`alert_state`. An alert wake that names a storage or backup fault carries `at_risk` `redundancy` and
 `data`, which makes it a sev1 whatever its severity word (`warning`, none or an unknown one),
-judged on the alert's own title and body, never its channel's name: a
-paging alert naming a pool or disk fault, or any alert naming storage or a backup together with
-something wrong with it (errors, failed, degraded, faulted, stale, missing, ...), such as
-`ProxmoxSmartSectorErrors`, `ProxmoxSmartMediaErrors`, `ProxmoxSmartSelfTestFailed`,
-`TruenasScrubErrors`, `PbsBackupStale` or `PbsVerifyFailed` (an alert name, camel case with
-all-caps runs such as `ProxmoxSMARTSelfTestFailed` or snake case such as `pbs_backup_stale`, is
-split into words first). A named fault wins over capacity words in the same alert (`datastore 81%
+judged on the alert's own name, title, body and `at_risk` tokens (`redundancy`, `data`), never its
+source or channel name (and never applied to non-alert flows such as chores, deploys or worker
+questions): a paging alert naming a pool or disk fault, or any alert naming storage or a backup
+together with something wrong with it (errors, failed, degraded, faulted, stale, missing, ...), or any
+named SMART/ZFS/PBS fault family (`ProxmoxSmart*`, `TrueNASPoolUnhealthy`,
+`TrueNASScrubErrors`, `TrueNASCriticalAlerts`, `PbsBackupStale`, `PbsVerifyFailed`, including both
+`Truenas*` and `TrueNAS*` casing; camel case with all-caps runs such as
+`ProxmoxSMARTSelfTestFailed` or snake case such as `pbs_backup_stale` is split into words first).
+Watcher probes (`internal/watcher`) apply the same deterministic sev1 promotion from structured
+alert-name fields (evidence, labels, or breaches) and `at_risk` tokens, never from free-form check
+or service names or probe error text. A named fault wins over capacity words in the same alert (`datastore 81%
 full`); a capacity warning (space, usage, quota, a percentage) with no named fault is none. Its actionable `new-alert`
 wake still opens a card, as every sev1 wake does. With the defects flow hosted, a webhook alert goes
 to `DefectsFlow` instead of `AlertsFlow`; one that is a sev1 still wakes the supervisor with a sev1
@@ -1409,6 +1466,15 @@ command = "grafana-mcp"              # stdio: program; also args = [...], env = 
 env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }  # stdio: child variable = host variable name
 # type = "http" | "sse": url = "https://mcp.example.com/sse" (no user info),
 # headers_from = { Authorization = "HOST_MCP_AUTH" }  # header = host variable name
+
+[supervisor.runtime.digest]          # batch non-urgent sev2/sev3 maintenance alerts into a daily ops digest
+enabled = true                       # false restores individual escalations
+interval_minutes = 1440              # 1..10080 (default daily)
+flows = ["renovate", "devops"]       # flows eligible for digest batching
+kinds = ["renovate-*", "alert-recurring-noise", "terraform_drift", "terraform-drift",
+  "ci-latency-regression", "test-latency-regression", "flaky-test-waste",
+  "cache-hit-collapse", "factory-velocity-regression", "slo-budget-breach"]
+alert_patterns = ["HostRebootRequired", "terraform_drift", "terraform-drift", "renovate hold"]
 ```
 
 **Harnesses.** The default harness is `agy`: the runner starts `agy acp` and
@@ -1486,6 +1552,34 @@ entries with `args` and `env`, `http`/`sse` entries with `headers`), resolving
 `env_from` and `headers_from` from the supervisor's environment at each harness
 start; an unset host variable is left out, and every resolved value is
 redacted from the harness stderr the runner logs.
+
+**Daily ops digest batching.** `[supervisor.runtime.digest]` (enabled by default,
+daily 1440-minute cadence) routes matching non-urgent `sev2`/`sev3` maintenance
+escalations (such as `HostRebootRequired`, non-destructive `terraform_drift`,
+benign Renovate holds, and low-priority DevOps regressions) into
+`runtime-state.json` (`digest_queue`) instead of opening individual
+`needs_decision` escalations. Only wakes that would otherwise open operator
+`needs_decision` escalations are batched; actionable/autonomous wakes (such as
+alert diagnosis or bead filing) stay on their existing path, and
+`alert_patterns` (3–256 bytes each) apply only to the `alerts` flow. Once
+`interval_minutes` elapses from `max(last_digest_at, oldest queued item)`—or
+early when `digest_queue` reaches its 64-item cap, or once on startup/reconcile
+if digest batching is disabled with queued items remaining—the runner flushes
+the queue into a timestamped `daily-ops-digest` summary escalation (`sev2` or
+`sev3`, never `sev1`) and one framed LLM wake, and stamps `last_digest_at`. Any
+items evicted if a single burst exceeds the 64-item cap are counted in
+`digest_dropped`, logged, and surfaced in the digest summary. `sev1`
+escalations, active worker questions (`question` flow), owner-only decisions
+(`IsOwnerDecisionKind`), Renovate major merge approvals, guardrail hits
+(`never_unattended_hit`), and any wake whose summary, target, or facts
+(scanned to full `WakeException` depth, failing safe on deeper truncation,
+excluding echoed guardrail config lists such as `never_unattended`) indicate
+destructive changes/infra (`.tf`, `terraform/`, `destroy`/`replace`/`delete`
+tokens or positive numeric counts), secrets, or production (environment/stage
+fields or standalone `prod`/`production` words in summary/title) always
+escalate immediately and are never batched. Wakes on a subject already covered
+by an open escalation are skipped, and worsening a queued item to `sev1` or
+clearing its cause removes it from `digest_queue`.
 
 Validation refuses, naming the dotted key, any value out of these bounds and any
 unknown key under `[supervisor.runtime]`. The runtime state file is
@@ -1635,8 +1729,11 @@ verified (sev1), else nothing (sev2). A CVE or rotation approval names nothing
 (sev2): its card asks the person. The hub's Vault token
 needing a person (`reauth-required`) and a rollback that left no verified
 runtime (`rollback-failed`) put production at risk (sev1); a closeout
-`release-failed` and a `release-soak-freeze` name the release as `blocking`
-(sev1). A record an older binary wrote without a severity carries no facts:
+`release-failed` for a failed release run, failed Release Please PR CI, or CI
+hung past the 30-minute ceiling and a `release-soak-freeze` name the release as
+`blocking` (sev1), while Release Please PR CI still in progress or unknown past
+`release_please_wait_minutes` names only the release (sev2; `triaging` on the
+hub/server path, or a non-paging sev2 `needs_decision` in a local supervisor). A record an older binary wrote without a severity carries no facts:
 on load a `needs_decision` one that is not Renovate's stays sev1 until a write
 gives it facts. A sev1 wake opens its record at once, even an `actionable` one,
 and never as `triaging`. The record also carries `impact`, `at_risk`, a
@@ -1742,7 +1839,7 @@ stays: the harness, the attach socket, the hub bridge, the status collector
 reach the LLM as the same untrusted-data-framed exception prompt a local flow
 produced, and a non-actionable one also opens an escalation. A judgeable one
 (`non-transient-exhaustion`, `epic-wedged`, `branch-reset-exhausted`,
-`deploy-failed`, `blocked-run`) opens it `triaging` instead, hidden from the
+closeout's in-progress Release Please CI wait `release-failed`, `deploy-failed`, `blocked-run`) opens it `triaging` instead, hidden from the
 operator's `needs_decision` queue while the LLM verifies it (the wake line
 reads `[triaging escalation <id>]`). Its deadline starts as
 `triage_max_queue_wait_seconds` (600) after seeding and is re-anchored to
@@ -1988,15 +2085,20 @@ supervisor is needed:
 - `answer --text TEXT [--chore-bead BEAD_ID] ESCALATION_ID` records an
   operator's answer: the record turns `answered` and its subject stays quiet
   until its state gets worse (`--chore-bead` is kept with the answer as
-  metadata). When the record or its subject memory already carries a Hub
+  metadata). Answered escalations close automatically once their referenced
+  approval card, deploy/release run, or bead closes. When the record or its
+  subject memory already carries a Hub
   answerer and role, local `escalation answer` preserves that attribution and
   its `information only` mark; clearing an operator's `information only` mark
   requires an admin answer through the Hub.
 - `resolve [--reason TEXT] [--cause-gone] ESCALATION_ID` closes an open
   record into `recently_closed`; `--cause-gone` also forgets its subject's
   answer, so a recurrence is a new episode.
-- `park [--reason TEXT] [--resume-condition TEXT] [--json] ESCALATION_ID` parks an
-  open record without resolving it.
+- `park [--reason TEXT] [--resume-condition TEXT] [--expires-at RFC3339] [--operator-ack TEXT] [--json] ESCALATION_ID` parks an
+  open record without resolving it. Silently parking a `sev1` escalation is
+  refused unless either a future `--expires-at` timestamp (which auto-reopens
+  the escalation when it elapses, capped at 72 hours unless `--operator-ack` is
+  also supplied) or `--operator-ack` is supplied.
 - `unpark [--json] ESCALATION_ID` returns a parked record to `needs_decision`.
 
 Every text field the store writes (record, update, park) is passed through

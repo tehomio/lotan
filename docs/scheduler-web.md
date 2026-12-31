@@ -242,6 +242,7 @@ max_lease_abort_per_24h = 1  # 0..20
 #                                   require_attestation_for_release_pr, max_rc_cycles (1..2)
 # [repos."owner/repo".release_control]   # lotan-server >= 0.26.0 only; add after 0.26.0 is settled, remove before rollback < 0.26.0 (exit 2 on unknown keys)
 #                                   enabled (off by default; needs [release_pipeline] for the repo and a server forge),
+#                                   approval_mode ("per_step" default | "single_gate"),
 #                                   max_attempts (1..3, default 3), soak_minutes (15..1440, default 60),
 #                                   soak_minutes_high_risk (default 120, not below soak_minutes), gate_paths (globs),
 #                                   rollout_repo / rollout_file / rollout_marker (set together), rollout_branch,
@@ -1023,7 +1024,10 @@ The `WatcherCoordinator` runs every hub tick:
   or commented when still unfinished), carrying the forensic summary and the
   Tier 1 history. The incident becomes `escalated`, an `incident_escalated`
   notification goes out, and the supervisor gets an `incident-escalated`
-  wake.
+  wake. When the incident resolves, its linked bead is reconciled: auto-filed
+  beads without `needs-human` get a resolution note and are auto-closed;
+  `needs-human` beads stay open with a resolution note and an actionable
+  `incident-resolved-recheck` wake.
 - **Postmortem.** A root that resolves with a severity in `on_severities`,
   or with `recurrence_threshold` resolutions within `recurrence_window`,
   files or updates one `postmortem-fp:<key>` bead (`postmortem_bead_id`,
@@ -2155,12 +2159,12 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   `dedupKey`, `flow`, `kind`, `repo`, `target`, `summary`, `diagnosis`,
   `recommendation`, `suggestedAction`, `clientId`, `runId`, `beadId`,
   `createdAt`, `updatedAt`, `disposition`, `parkedReason`, `resumeCondition`,
-  `parkedAt`, `triageDeliveredAt`, `triageDeadlineAt`, `triageExtended`,
+  `parkedAt`, `parkedUntil`, `parkedAckBy`, `triageDeliveredAt`, `triageDeadlineAt`, `triageExtended`,
   `severity` (`sev1`, `sev2` or `sev3`), `impact`, `atRisk`, `subject`,
   `cause`, `whatChanged`, `answer`, `answeredAt`, `checkedAt` and the hub's
   `needsYou`), oldest first, and `recentlyClosed`: the escalations closed in
   the last 24 hours, newest first, with `closedAt` and `closeReason`. A judgeable server wake (`non-transient-exhaustion`,
-  `epic-wedged`, `branch-reset-exhausted`, `deploy-failed`, `blocked-run`)
+  `epic-wedged`, `branch-reset-exhausted`, closeout's in-progress Release Please CI wait `release-failed`, `deploy-failed`, `blocked-run`)
   opens its escalation `triaging` while the supervisor's LLM verifies it: the
   deadline is the queue backstop (`triage_max_queue_wait_seconds`, 600 s)
   until the wake is delivered, then `triage_timeout_seconds` (240 s) from
@@ -2183,10 +2187,18 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   escalation straight in the runtime's state, costing no model turn; 404
   `not-found` when the id is not open, 400 for a blank id or one over 128
   bytes), `POST .../escalations/{escalationId}/park` (optional JSON body
-  `{"reason","resumeCondition"}`, each at most 16 KiB, 413 `too-large` over the
-  limit; moves an open escalation to `disposition: "parked"` out of the active
-  queue; 404 `not-found` when the id is not open, 400 for a blank/overlong id
-  or invalid JSON), `POST .../escalations/{escalationId}/answer` (`{"text"}`, at most
+  `{"reason","resumeCondition","expiresAt","acknowledge"}`, `reason` and
+  `resumeCondition` each at most 16 KiB, 413 `too-large` over the limit;
+  `expiresAt` is an optional future RFC 3339 timestamp normalized to UTC;
+  `acknowledge: true` records the authenticated human principal's name as
+  `operator_ack` on the relayed command, and unknown fields such as a
+  client-sent `operatorAck` are rejected with 400; moves an open escalation to
+  `disposition: "parked"` out of the active queue; 404 `not-found` when the id
+  is not open, 400 `bad-request` for a blank/overlong id, invalid JSON,
+  malformed/non-future `expiresAt`, or a runtime `ErrInvalidEscalation` which
+  maps to `INVALID` (400) rather than 503, and 409 `refused` when parking a
+  `sev1` escalation without an in-cap future expiry — at most 72 hours
+  unacknowledged — or `acknowledge: true`), `POST .../escalations/{escalationId}/answer` (`{"text"}`, at most
   1 KiB, 413 `too-large` over the limit; marks an open escalation `answered`, quiet until its state gets worse, and
   forwards the text to the supervisor),
   `POST .../escalations/{escalationId}/unpark` (no body;
@@ -2358,11 +2370,19 @@ action disabled.
   *Clear exhaustion*, offered only for an exhausted run the hub state lists for
   a live client, confirms via `ConfirmDialog`, posts to
   `POST /api/v1/clients/{id}/clear-exhausted` and then closes the card; *Park*
-  posts optional `{"reason","resumeCondition"}` to
-  `POST .../escalations/{escalationId}/park`; *Dismiss* posts to
+  posts optional `{"reason","resumeCondition","expiresAt","acknowledge"}` to
+  `POST .../escalations/{escalationId}/park` — `sev2`/`sev3` escalations park
+  with optional reason and resume condition alone, while `sev1` (or
+  unknown-severity) escalations show a warning and require either a future
+  expiry within the 72-hour unacknowledged cap (presets `4h`, `24h` default,
+  `72h` minus a 5-minute clock-skew margin, or a custom RFC 3339 timestamp) or
+  checking **Acknowledge SEV1 park** (sending `acknowledge: true`, required for
+  `No expiry` or custom expiries beyond the cap), displaying any `409 refused`
+  error inline without closing; *Dismiss* posts to
   `POST .../escalations/{escalationId}/resolve`. **Parked** lists deferred
   escalations quietly below the actionable panels with their parked reason,
-  resume condition and parked age, offering *Unpark*
+  resume condition, parked age, expiry countdown (`parkedUntil`, when set) and
+  who acknowledged the park (`parkedAckBy`, when set), offering *Unpark*
   (`POST .../escalations/{escalationId}/unpark`) and *Dismiss*
   (`POST .../escalations/{escalationId}/resolve`).
 - **Terminals** (`/terminals`): per client, the hc machines' terminals with

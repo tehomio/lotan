@@ -114,6 +114,8 @@ const (
 	maxReleaseRuns = 32
 	// maxPendingWakes bounds RuntimeState.PendingWakes.
 	maxPendingWakes = 32
+	// maxDigestEntries bounds RuntimeState.DigestQueue.
+	maxDigestEntries = 64
 )
 
 // RuntimeState is the supervisor's externalized operational state
@@ -170,6 +172,37 @@ type RuntimeState struct {
 	// PendingWakes holds undelivered wakes so they survive session recycles and
 	// runner restarts; removed only after flushWakes succeeds.
 	PendingWakes []PendingWake `json:"pending_wakes,omitempty"`
+	// DigestQueue holds non-urgent sev2/sev3 maintenance items waiting for the
+	// next scheduled daily ops digest summary instead of opening individual
+	// needs_decision escalations. Older binaries ignore the field.
+	DigestQueue []DigestEntry `json:"digest_queue,omitempty"`
+	// DigestDropped counts queued digest items evicted because DigestQueue
+	// exceeded maxDigestEntries before a flush could run; surfaced on the next
+	// flush and then reset. Older binaries ignore the field.
+	DigestDropped int `json:"digest_dropped,omitempty"`
+	// LastDigestAt is the UTC timestamp of the most recent emitted daily ops
+	// digest summary. Older binaries ignore the field.
+	LastDigestAt time.Time `json:"last_digest_at,omitempty"`
+}
+
+// DigestEntry is one non-urgent sev2/sev3 maintenance alert queued for the
+// next daily ops digest summary.
+type DigestEntry struct {
+	ID            string                   `json:"id"`
+	DedupKey      string                   `json:"dedup_key,omitempty"`
+	Subject       string                   `json:"subject,omitempty"`
+	Cause         string                   `json:"cause,omitempty"`
+	Flow          string                   `json:"flow,omitempty"`
+	Kind          string                   `json:"kind"`
+	Repo          string                   `json:"repo,omitempty"`
+	Target        string                   `json:"target,omitempty"`
+	Summary       string                   `json:"summary"`
+	Severity      supervisorflows.Severity `json:"severity,omitempty"`
+	AlertSeverity string                   `json:"alert_severity,omitempty"`
+	BeadID        string                   `json:"bead_id,omitempty"`
+	Count         int                      `json:"count,omitempty"`
+	FirstSeenAt   time.Time                `json:"first_seen_at"`
+	LastSeenAt    time.Time                `json:"last_seen_at"`
 }
 
 // PendingWake is an undelivered wake persisted in runtime-state.json so it
@@ -268,6 +301,12 @@ type EscalationRecord struct {
 	ParkedReason    string    `json:"parked_reason,omitempty"`
 	ResumeCondition string    `json:"resume_condition,omitempty"`
 	ParkedAt        time.Time `json:"parked_at,omitempty"`
+	// ParkedUntil is an optional explicit expiry for a parked escalation
+	// (required, or ParkedAckBy, when parking a sev1 escalation).
+	ParkedUntil time.Time `json:"parked_until,omitempty"`
+	// ParkedAckBy records the operator acknowledgement authorizing parking a
+	// sev1 escalation.
+	ParkedAckBy string `json:"parked_ack_by,omitempty"`
 	// TriageDeliveredAt is when the triage wake reached the LLM; zero while
 	// it is queued. TriageDeadlineAt is when a triaging record fails open to
 	// needs_decision: the queue-starvation backstop until delivery, then the
@@ -283,10 +322,11 @@ type EscalationRecord struct {
 	// Impact says what is at risk; AtRisk lists the classes at risk.
 	Impact string   `json:"impact,omitempty"`
 	AtRisk []string `json:"at_risk,omitempty"`
-	// Blocking, AlertSeverity, AlertState and ConditionRank are the
-	// classification facts kept so an update or a later wake can re-derive
+	// Blocking, StorageFault, AlertSeverity, AlertState and ConditionRank are
+	// the classification facts kept so an update or a later wake can re-derive
 	// the severity and compare states (supervisorflows.Worse).
 	Blocking      bool   `json:"blocking,omitempty"`
+	StorageFault  bool   `json:"storage_fault,omitempty"`
 	AlertSeverity string `json:"alert_severity,omitempty"`
 	AlertState    string `json:"alert_state,omitempty"`
 	ConditionRank int    `json:"condition_rank,omitempty"`

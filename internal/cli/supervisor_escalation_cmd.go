@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -45,7 +46,7 @@ func supervisorEscalationUsage(w io.Writer) {
 		"         CLASSIFICATION: [--at-risk production|data|redundancy|security|release ...] [--impact TEXT] [--blocking] [--alert-severity WORD] [--alert-state WORD] [--condition-rank N] [--cause CAUSE]",
 		"       %[1]s supervisor escalation answer --text TEXT [--chore-bead BEAD_ID] [--json] ESCALATION_ID",
 		"       %[1]s supervisor escalation resolve [--reason TEXT] [--cause-gone] [--json] ESCALATION_ID",
-		"       %[1]s supervisor escalation park [--reason TEXT] [--resume-condition TEXT] [--json] ESCALATION_ID",
+		"       %[1]s supervisor escalation park [--reason TEXT] [--resume-condition TEXT] [--expires-at RFC3339] [--operator-ack TEXT] [--json] ESCALATION_ID",
 		"       %[1]s supervisor escalation unpark [--json] ESCALATION_ID",
 	}
 	// One format with indexed verbs: a line without %[1]s adds no EXTRA noise.
@@ -93,7 +94,7 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 	fset := newSubcommandFlags(supervisorSubcommand + " " + supervisorEscalationVerb + " " + verb)
 	fset.BoolVar(&asJSON, "json", opts.json, "print the versioned JSON document")
 	var f supervisorrun.EscalationFields
-	var disposition, severity, parkReason, resumeCondition, reason, answerText, choreBead string
+	var disposition, severity, parkReason, resumeCondition, parkExpiresAt, parkOperatorAck, reason, answerText, choreBead string
 	var escalate, causeGone bool
 	var conditionRank int
 	switch verb {
@@ -109,6 +110,8 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 	case "park":
 		fset.StringVar(&parkReason, "reason", "", "reason for parking")
 		fset.StringVar(&resumeCondition, "resume-condition", "", "condition to resume")
+		fset.StringVar(&parkExpiresAt, "expires-at", "", "explicit RFC3339 expiry timestamp (required, or --operator-ack, to park a sev1; capped at 72h without --operator-ack)")
+		fset.StringVar(&parkOperatorAck, "operator-ack", "", "operator acknowledgement authorizing parking a sev1 escalation")
 	case "record":
 		fset.StringVar(&f.Kind, "kind", "", "kind of exception (required)")
 		fset.StringVar(&f.Flow, "flow", "", "flow that raised it (optional)")
@@ -227,7 +230,16 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 	case "resolve":
 		rec, err = store.Resolve(ctx, id, reason, causeGone)
 	case "park":
-		rec, err = store.Park(ctx, id, parkReason, resumeCondition)
+		var parkOpts supervisorrun.ParkOptions
+		parkOpts.OperatorAck = parkOperatorAck
+		if strings.TrimSpace(parkExpiresAt) != "" {
+			ts, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(parkExpiresAt))
+			if parseErr != nil {
+				return refuseUsage(stderr, fmt.Sprintf("invalid --expires-at %q (want RFC3339 timestamp)", parkExpiresAt), supervisorEscalationUsage)
+			}
+			parkOpts.ExpiresAt = ts
+		}
+		rec, err = store.ParkWithOptions(ctx, id, parkReason, resumeCondition, parkOpts)
 	case "unpark":
 		rec, err = store.Unpark(ctx, id)
 	}
