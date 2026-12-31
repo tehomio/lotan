@@ -506,7 +506,16 @@ as `LOTAN_AGY_FAMILY`.
   (`internal/supervisorrun/answers.go`). The record, the memory, and
   `SupervisorEscalation` (`proto/lotan/hub/v1/hub.proto`) carry `answered_by`,
   `answer_role`, and `answer_information_only` (true for any role but admin).
-  That attribution survives a reopen and an unattributed re-answer. A later wake on that subject stays
+  That attribution survives a reopen and an unattributed re-answer. Parking
+  accepts `SupervisorEscalationParkRequest` (`proto/lotan/hub/v1/http.proto`)
+  with optional `expires_at` and `acknowledge` fields.
+  `handleSupervisorEscalationPark` (`internal/hubserver/api.go`) validates
+  `expires_at` as a future RFC 3339 timestamp and rejects invalid or past
+  values with `400`. When `acknowledge` is true, the hub stamps `operator_ack`
+  on `SupervisorEscalationPark` (`proto/lotan/hub/v1/hub.proto`) from the
+  authenticated human principal, never from the body. `SupervisorEscalation`
+  (`proto/lotan/hub/v1/hub.proto`) reports `parked_until` and `parked_ack_by`
+  for parked escalations. A later wake on that subject stays
   quiet unless `supervisorflows.Worse` says it got worse, which reopens it
   with `what_changed`; a parked escalation that gets worse reopens the same
   way. Getting worse never makes an escalation better in another way: it
@@ -2525,6 +2534,12 @@ unavailable instead of running the agent unsandboxed.
   and `lotan supervisor answer` refuses admin-only questions pre-relay and
   reopens the escalation (`EscalationStore.ReopenQuestionEscalation`) if the
   hub refuses the relay while the question stays pending.
+- `EscalationStore.ParkWithOptions` (`internal/supervisorrun/escalations.go`)
+  refuses (`ErrEscalationRefused` / `REFUSED`) parking a `sev1` escalation
+  without an `operator_ack` or a future expiry within
+  `MaxSev1UnackedParkDuration` (72 hours). `HubBridge`
+  (`internal/supervisorrun/hub_bridge.go`) maps `ErrInvalidEscalation` to
+  `ERROR_CODE_INVALID` (HTTP `400`).
 - `lotan-server serve` refuses to start on an `--oidc-config` that names an
   unknown key, holds an invalid value, or points at a missing or empty client
   secret file; the error names the key, never the secret. Loading never
