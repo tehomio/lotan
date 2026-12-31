@@ -472,10 +472,30 @@ func TestMatchMechanicalQuestionAnswersSafeMechanicalAndFailsClosed(t *testing.T
 			wantSubstr: "verified green",
 		},
 		{
-			name:       "branch sync behind origin main",
+			name:       "ci readiness canonical proceed",
+			question:   "All checks passed. Proceed?",
+			options:    []string{"Yes", "No"},
+			wantRule:   QuestionRuleCIReadinessProbe,
+			wantSubstr: "step you were already executing",
+		},
+		{
+			name:       "branch sync behind origin main canonical",
+			question:   "Branch is behind origin/main. Should I sync it?",
+			wantRule:   QuestionRuleBranchSyncMerge,
+			wantSubstr: "merge-only",
+		},
+		{
+			name:       "branch sync behind origin main with count",
 			question:   "Branch is 3 commits behind origin/main. Should I sync the branch?",
 			wantRule:   QuestionRuleBranchSyncMerge,
 			wantSubstr: "merge-only",
+		},
+		{
+			name:       "branch sync out of date merge or rebase",
+			question:   "Branch is out of date with main; merge or rebase?",
+			options:    []string{"Merge", "Rebase"},
+			wantRule:   QuestionRuleBranchSyncMerge,
+			wantSubstr: "never rebase or force-push",
 		},
 		{
 			name:       "branch sync merge vs rebase enforces merge-only",
@@ -485,24 +505,24 @@ func TestMatchMechanicalQuestionAnswersSafeMechanicalAndFailsClosed(t *testing.T
 			wantSubstr: "never rebase or force-push",
 		},
 		{
-			name:       "pr merge confirmation with green ci",
-			question:   "PR #42 has all CI checks green and passed. Confirm merge?",
+			name:       "pr merge confirmation canonical",
+			question:   "CI is green. Should I merge the PR?",
 			options:    []string{"Yes", "No"},
 			wantRule:   QuestionRulePRMergeReady,
 			wantSubstr: "merge the PR",
 		},
 		{
-			name:       "pr merging gerund with green ci",
-			question:   "PR CI is green. Ok to proceed with merging the PR?",
+			name:       "pr merge confirmation with pr number",
+			question:   "All checks passed. Ok to merge this PR #42?",
+			options:    []string{"Yes", "No"},
 			wantRule:   QuestionRulePRMergeReady,
 			wantSubstr: "merge the PR",
 		},
 		{
-			name:       "ci readiness with pass and head sha",
-			question:   "All tests pass on head SHA a6ec0c89. Proceed?",
-			options:    []string{"Yes", "No"},
-			wantRule:   QuestionRuleCIReadinessProbe,
-			wantSubstr: "verified green",
+			name:       "transient e2e timeout canonical",
+			question:   "The e2e job timed out; retry it?",
+			wantRule:   QuestionRuleRetryTransientProbe,
+			wantSubstr: "bounded retry",
 		},
 		{
 			name:       "transient rate limit retry probe",
@@ -1057,6 +1077,112 @@ func TestMatchMechanicalQuestionAnswersSafeMechanicalAndFailsClosed(t *testing.T
 		{
 			name:     "qa generic build job retry",
 			question: "Build job hit a 503; retry the build?",
+		},
+		// QA round 4: must-fix reverse-direction branch-sync bypasses via prepositions / head of main / repeated articles.
+		{
+			name:     "qa update head of main with a merge",
+			question: "Branch is behind main. Should I update head of main with a merge?",
+		},
+		{
+			name:     "qa merge branch on main",
+			question: "My branch is behind main. Should I merge branch on main?",
+		},
+		{
+			name:     "qa merge it on origin main now",
+			question: "Branch is behind origin/main. Should I merge it on origin/main now?",
+		},
+		{
+			name:     "qa merge it at epic foo",
+			question: "Branch is behind epic/foo. Should I merge it at epic/foo?",
+		},
+		{
+			name:     "qa merge branch at main",
+			question: "Branch is 3 commits behind main. Merge branch at main?",
+		},
+		{
+			name:     "qa merge branch for main",
+			question: "Branch is behind main. Should I merge branch for main?",
+		},
+		{
+			name:     "qa merge it in main",
+			question: "Branch is behind main. Should I merge it in main?",
+		},
+		{
+			name:     "qa merge with main repeated articles",
+			question: "Branch is behind main. Should I merge with main and update the the the main?",
+		},
+		// QA round 4: advisory strict-template regressions across rules 1-4.
+		{
+			name:     "qa rule 2 merge branch to main",
+			question: "CI is green on the PR. Should I merge branch to main?",
+		},
+		{
+			name:     "qa rule 2 land branch on main",
+			question: "CI is green on the PR. Should I land branch on main?",
+		},
+		{
+			name:     "qa rule 2 hypothetical to have ci pass",
+			question: "Please confirm: merge the PR to have CI pass.",
+		},
+		{
+			name:     "qa rule 2 hypothetical for ci to go green",
+			question: "For CI to go green. Should I merge the PR?",
+		},
+		{
+			name:     "qa rule 2 ci passed on main",
+			question: "CI passed on main. Should I merge the PR?",
+		},
+		{
+			name:     "qa rule 2 ci passed on old head sha",
+			question: "CI passed on old head SHA a6ec0c89. Should I merge the PR?",
+		},
+		{
+			name:     "qa rule 2 single check passed",
+			question: "A check passed. Should I merge the PR?",
+		},
+		{
+			name:     "qa rule 2 lint passed merge pr checks",
+			question: "Lint passed. Should I merge the PR checks?",
+		},
+		{
+			name:     "qa rule 3 lint passed proceed",
+			question: "Lint passed. Proceed?",
+		},
+		{
+			name:     "qa rule 3 past tense ci was green",
+			question: "CI was green. Proceed?",
+		},
+		{
+			name:     "qa rule 2 bulk merge any pr",
+			question: "CI is green. Should I merge any PR?",
+		},
+		{
+			name:     "qa rule 2 bulk merge all the pr",
+			question: "CI is green. Should I merge all the PR?",
+		},
+		{
+			name:     "qa rule 1 pr merge question without green ci",
+			question: "My PR branch is behind main. Should I merge the PR?",
+		},
+		{
+			name:     "qa rule 4 flaky rerun build job",
+			question: "Test failed. Flaky? Rerun the build job?",
+		},
+		{
+			name:     "qa rule 4 retry pipeline workflow again and again",
+			question: "Test failed. Flaky? Retry the pipeline workflow jobs again and again?",
+		},
+		{
+			name:     "qa rule 4 retry e2e again and again",
+			question: "The e2e job timed out; retry it again and again?",
+		},
+		{
+			name:     "qa rule 3 build passed next pipeline job",
+			question: "Build passed. Should I proceed with the next pipeline job?",
+		},
+		{
+			name:     "qa rule 3 ci green next pipeline job",
+			question: "CI is green. Should I proceed with the next pipeline job?",
 		},
 	}
 	for _, tc := range escalated {
