@@ -2652,6 +2652,14 @@ func condSpecStandardsSuite(t *testing.T, ctx context.Context, e *Env) {
 		t.Errorf("export-checker --check after export = %+v, want status ok", doc)
 	}
 
+	// coverage_mode = "diff" without an explicit --diff-base defaults to
+	// origin/main and fails closed when that ref does not exist.
+	missingRef := run(2, "python3", "scripts/spec_check.py", "--json")
+	if !strings.Contains(missingRef.Stderr, "origin/main") {
+		t.Errorf("python3 scripts/spec_check.py --json without origin/main stderr = %q, want origin/main error", missingRef.Stderr)
+	}
+	e.run(repo, "git", "update-ref", "refs/remotes/origin/main", "HEAD")
+
 	var standalone condSpecCheckDoc
 	decode(run(0, "python3", "scripts/spec_check.py", "--json"), "lotan.spec.check/v1", &standalone)
 	if standalone.Schema != "lotan.spec.check/v1" || !standalone.Enabled || standalone.Skipped || len(standalone.Findings) != 0 || standalone.ExitCode != 0 {
