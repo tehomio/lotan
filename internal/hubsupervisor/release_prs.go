@@ -713,7 +713,7 @@ func (r *prRun) verify(ctx context.Context, row hubstore.ReleasePR) error {
 			}
 		}
 	}
-	if !hasRun {
+	if wasFailed && !hasRun {
 		if viewer, ok := r.m.Forge.(releasePRViewForge); ok {
 			if tag := releasePRTag(row); tag != "" {
 				rel, err := viewer.ViewRelease(ctx, r.repo, tag)
