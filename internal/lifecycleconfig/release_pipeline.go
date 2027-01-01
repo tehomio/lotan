@@ -48,12 +48,13 @@ type ReleasePipeline struct {
 
 // StagingRequired returns the staging_required_for list a repository or user
 // layer set, for releaseplan.Candidate.StagingRequiredFor. It returns nil
-// when no layer above Core set the key: the Core value, even the empty list
+// when no layer above Core set the key (an unset Source counts as Core, so a
+// zero-value struct fails safe to the default): the Core value, even the empty list
 // in the core declaration, only means "omitted" and selects the built-in
 // default triggers. A non-nil empty list is an explicit staging_required_for
 // = [] and turns the staging gate off.
 func (p ReleasePipeline) StagingRequired() []string {
-	if p.StagingRequiredFor.Source == Core {
+	if p.StagingRequiredFor.Source == Core || p.StagingRequiredFor.Source == "" {
 		return nil
 	}
 	return append([]string{}, p.StagingRequiredFor.Value...)
