@@ -169,6 +169,10 @@ type Dispatcher struct {
 	// refreshing holds lease IDs with an in-flight lock-free Vault token
 	// refresh during LeaseRenew so concurrent renewals do not double-mint.
 	refreshing map[string]bool
+	// pendingElevation records deploy leases whose ElevateDeployLease arrived
+	// while a LeaseRenew Vault refresh was already in flight; the in-flight
+	// refresh drains it on completion.
+	pendingElevation map[string]bool
 	// wakeQueue holds acceptance escalation wakes; flushAcceptanceWakes
 	// emits them outside mu.
 	wakeQueue []supervisorflows.WakeException
@@ -207,7 +211,7 @@ func New(opts Options) (*Dispatcher, error) {
 	return &Dispatcher{
 		store: opts.Store, trackers: opts.Trackers, repos: opts.Repos, opts: opts, now: opts.Now, log: log,
 		wake: make(chan struct{}, 1), workers: map[string]*workerState{}, refusals: map[refusalKey]time.Time{},
-		refreshing: map[string]bool{},
+		refreshing: map[string]bool{}, pendingElevation: map[string]bool{},
 	}, nil
 }
 
@@ -465,6 +469,12 @@ func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, n
 	}
 	leased = append(leased, accepted...)
 	scopes, epicDrains := drainScopes(drains, ranks, unfinished, leased)
+	postMerge := make(map[string]struct{})
+	for _, sc := range scopes {
+		for id := range sc.Scope.PostMerge {
+			postMerge[id] = struct{}{}
+		}
+	}
 	sel := selection.SelectDrains(ready, scopes, selection.Options{
 		ExcludeIDs:    leased,
 		ProseBlockers: beads.ProseBlockers(ready, unfinished),
@@ -493,12 +503,8 @@ func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, n
 		if c.TargetDefaultBranch {
 			targetBranch = defaultBranch
 		}
-		workflow := c.Workflow
-		if workflow == "" {
-			workflow = defaultWorkflow
-		}
 		spec := leaseSpec{
-			BeadID: c.BeadID, Title: c.Title, Labels: c.Labels, Workflow: workflow,
+			BeadID: c.BeadID, Title: c.Title, Labels: c.Labels, Workflow: candidateWorkflow(c, postMerge),
 			TargetBranch: targetBranch, DrainEpic: drainEpic,
 		}
 		ok, err := d.leaseLocked(ctx, tr, hubRepoID, spec, w, now)
@@ -511,6 +517,23 @@ func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, n
 		}
 	}
 	return nil
+}
+
+// candidateWorkflow chooses the lease workflow for c. An explicit selection
+// workflow wins; otherwise deploy-labelled, post-merge-labelled, and
+// PostMergeSet beads run under events.WorkflowDeploy, and all others default
+// to defaultWorkflow.
+func candidateWorkflow(c selection.Candidate, postMerge map[string]struct{}) string {
+	if c.Workflow != "" {
+		return c.Workflow
+	}
+	if selection.IsDeployBead(c) || selection.IsPostMerge(c) {
+		return events.WorkflowDeploy
+	}
+	if _, ok := postMerge[c.BeadID]; ok {
+		return events.WorkflowDeploy
+	}
+	return defaultWorkflow
 }
 
 // freeSlots is the free slots of workers that take leases now.

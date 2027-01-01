@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 // vaultHarness is a harness whose dispatcher brokers Vault tokens for testRepo.
@@ -650,4 +652,427 @@ func TestVaultRefreshWorkerDetachDuringMintRevokesAccessorWithCanceledContext(t 
 	if msgs := h.take("w"); len(msgs) != 0 {
 		t.Fatalf("messages sent after detach = %v, want none", msgs)
 	}
+}
+
+// deployVaultHarness builds a harness with base ("worker-policy") and elevated
+// ("deploy-policy") Vault policies for testRepo.
+func deployVaultHarness(t *testing.T, basePolicy string, tweaks ...func(*Options)) (*harness, *fakeBroker) {
+	t.Helper()
+	b := &fakeBroker{
+		policies:         map[string]string{},
+		workflowPolicies: map[string]string{testRepo + "/" + events.WorkflowDeploy: "deploy-policy"},
+	}
+	if basePolicy != "" {
+		b.policies[testRepo] = basePolicy
+	}
+	h := newHarnessWith(t, DefaultReposConfig(), func(o *Options) {
+		o.VaultBroker = b
+		o.LeaseTTL = 2 * time.Hour
+		o.RenewInterval = time.Minute
+		for _, tw := range tweaks {
+			tw(o)
+		}
+	})
+	b.now = h.d.now
+	return h, b
+}
+
+func putDeployApproval(t *testing.T, h *harness, id, beadID, status, decidedBy, note string) {
+	t.Helper()
+	details := `{"bead":"` + beadID + `","commit":"abc1234"}`
+	if beadID == "" {
+		details = `{"adapter":"prod","commit":"abc1234"}`
+	}
+	if _, err := h.store.PutApproval(h.ctx, hubstore.Approval{
+		ApprovalID: id, HubRepoID: testRepo, Kind: supervisorflows.DeployCardKind,
+		TargetRef: "b-deploy", Summary: "Deploy", DetailsJSON: details, CreatedAt: h.d.now(),
+	}); err != nil {
+		t.Fatalf("PutApproval(%s): %v", id, err)
+	}
+	if status != hubstore.ApprovalPending {
+		if err := h.store.ResolveApproval(h.ctx, hubstore.ApprovalDecision{
+			ApprovalID: id, Status: status, DecidedBy: decidedBy, Note: note, Now: h.d.now(),
+		}); err != nil {
+			t.Fatalf("ResolveApproval(%s): %v", id, err)
+		}
+	}
+}
+
+func dispatchDeployBead(t *testing.T, h *harness, beadID string, ack bool) (*hubpb.DispatchLease, string) {
+	t.Helper()
+	ready(h, beads.Bead(beadID, "deploy work", beads.WithLabels([]string{"deploy"})))
+	h.repoWithDrains(hubstore.Drain{BeadID: beadID})
+	sess := h.connect("w", 1, linux())
+	h.tick()
+	got := h.leases("w")
+	if len(got) != 1 {
+		t.Fatalf("dispatch = %v, want one deploy lease", got)
+	}
+	if got[0].GetWorkflow() != events.WorkflowDeploy {
+		t.Fatalf("workflow = %q, want %q", got[0].GetWorkflow(), events.WorkflowDeploy)
+	}
+	if ack {
+		h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{
+			LeaseId: got[0].GetLeaseId(), FencingToken: got[0].GetFencingToken(), Accepted: true,
+		})
+	}
+	return got[0], sess
+}
+
+func TestDeployLeaseStartsUnapprovedAndElevatesOnApproval(t *testing.T) {
+	h, b := deployVaultHarness(t, "worker-policy")
+	l, _ := dispatchDeployBead(t, h, "b-deploy", true)
+
+	// Unapproved deploy lease starts with least-privilege base policy.
+	if got := l.GetVaultToken().GetToken(); got != "tok-1" {
+		t.Fatalf("initial token = %q, want tok-1", got)
+	}
+	v1, err := h.store.GetVaultLease(h.ctx, l.GetLeaseId())
+	if err != nil || v1.PolicyName != "worker-policy" {
+		t.Fatalf("initial vault lease = %+v, %v; want worker-policy", v1, err)
+	}
+
+	// Periodic LeaseRenew before approval refreshes under base policy, never elevating.
+	h.advance(45 * time.Minute)
+	// Simulate worker reconnect with a new SessionID to also prove elevation
+	// targets d.workers[WorkerClientID] across session changes.
+	sess2 := h.connect("w", 1, linux())
+	h.d.LeaseRenew(h.ctx, "w", sess2, &hubpb.LeaseRenew{LeaseIds: []string{l.GetLeaseId()}})
+	msgs := h.take("w")
+	if len(msgs) != 1 || msgs[0].GetLeaseRenewed().GetVaultToken().GetToken() != "tok-2" {
+		t.Fatalf("unapproved refresh = %v, want tok-2", msgs)
+	}
+	if v2, err := h.store.GetVaultLease(h.ctx, l.GetLeaseId()); err != nil || v2.PolicyName != "worker-policy" {
+		t.Fatalf("vault lease after unapproved refresh = %+v, %v; want worker-policy", v2, err)
+	}
+
+	// Approve deploy card and push elevation over the reconnected worker stream.
+	putDeployApproval(t, h, "appr-1", "b-deploy", hubstore.ApprovalApproved, "alice", "ship it")
+	if err := h.d.ElevateDeployLease(h.ctx, testRepo, "b-deploy"); err != nil {
+		t.Fatalf("ElevateDeployLease: %v", err)
+	}
+	msgs = h.take("w")
+	if len(msgs) != 1 {
+		t.Fatalf("elevation push messages = %v, want 1 unsolicited LeaseRenewed", msgs)
+	}
+	ren := msgs[0].GetLeaseRenewed()
+	if !ren.GetValid() || ren.GetVaultToken().GetToken() != "tok-3" {
+		t.Fatalf("elevation push = %v, want valid LeaseRenewed with tok-3", ren)
+	}
+	if v3, err := h.store.GetVaultLease(h.ctx, l.GetLeaseId()); err != nil || v3.PolicyName != "deploy-policy" {
+		t.Fatalf("vault lease after elevation = %+v, %v; want deploy-policy", v3, err)
+	}
+
+	// Completing the lease revokes all three accessors (base, refreshed, elevated).
+	h.d.LeaseReport(h.ctx, "w", sess2, &hubpb.LeaseReport{
+		LeaseId: l.GetLeaseId(), FencingToken: l.GetFencingToken(), Outcome: OutcomeCompleted,
+	})
+	rev := b.revokedAccessors()
+	slices.Sort(rev)
+	if !slices.Equal(rev, []string{"acc-1", "acc-2", "acc-3"}) {
+		t.Fatalf("revoked accessors = %v, want [acc-1 acc-2 acc-3]", rev)
+	}
+}
+
+func TestDeployLeasePlaceholderStartWithoutBasePolicy(t *testing.T) {
+	h, b := deployVaultHarness(t, "")
+	l, sess := dispatchDeployBead(t, h, "b-deploy", true)
+
+	vt := l.GetVaultToken()
+	if vt == nil || vt.GetToken() != "" || vt.GetAddress() != "https://vault.test" || vt.GetNamespace() != "ns" {
+		t.Fatalf("placeholder vault_token = %v, want tokenless endpoint placeholder", vt)
+	}
+	if _, err := h.store.GetVaultLease(h.ctx, l.GetLeaseId()); err == nil {
+		t.Fatal("placeholder start unexpectedly wrote a hub_vault_leases row")
+	}
+
+	// LeaseRenew before approval must not mint anything.
+	h.d.LeaseRenew(h.ctx, "w", sess, &hubpb.LeaseRenew{LeaseIds: []string{l.GetLeaseId()}})
+	msgs := h.take("w")
+	if len(msgs) != 1 || msgs[0].GetLeaseRenewed().GetVaultToken() != nil {
+		t.Fatalf("unapproved placeholder renew = %v, want no vault_token", msgs)
+	}
+
+	// After approval, LeaseRenew catches up from ErrVaultLeaseNotFound and mints deploy-policy.
+	putDeployApproval(t, h, "appr-ph", "b-deploy", hubstore.ApprovalApproved, "alice", "go")
+	h.d.LeaseRenew(h.ctx, "w", sess, &hubpb.LeaseRenew{LeaseIds: []string{l.GetLeaseId()}})
+	msgs = h.take("w")
+	if len(msgs) != 1 || msgs[0].GetLeaseRenewed().GetVaultToken().GetToken() != "tok-1" {
+		t.Fatalf("approved placeholder renew = %v, want tok-1", msgs)
+	}
+	if v, err := h.store.GetVaultLease(h.ctx, l.GetLeaseId()); err != nil || v.PolicyName != "deploy-policy" {
+		t.Fatalf("vault lease after placeholder elevation = %+v, %v; want deploy-policy", v, err)
+	}
+	h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{
+		LeaseId: l.GetLeaseId(), FencingToken: l.GetFencingToken(), Outcome: OutcomeCompleted,
+	})
+	if rev := b.revokedAccessors(); !slices.Equal(rev, []string{"acc-1"}) {
+		t.Fatalf("revoked = %v, want [acc-1]", rev)
+	}
+}
+
+func TestDeployLeaseApprovalGating(t *testing.T) {
+	t.Run("rejected card never elevates", func(t *testing.T) {
+		h, _ := deployVaultHarness(t, "worker-policy")
+		dispatchDeployBead(t, h, "b-deploy", true)
+		putDeployApproval(t, h, "appr-rej", "b-deploy", hubstore.ApprovalRejected, "alice", "no")
+		if err := h.d.ElevateDeployLease(h.ctx, testRepo, "b-deploy"); err != nil {
+			t.Fatal(err)
+		}
+		if msgs := h.take("w"); len(msgs) != 0 {
+			t.Fatalf("rejected card unexpectedly pushed %v", msgs)
+		}
+	})
+
+	t.Run("adapter card without DetailsJSON bead never matches TargetRef", func(t *testing.T) {
+		h, _ := deployVaultHarness(t, "worker-policy")
+		dispatchDeployBead(t, h, "b-deploy", true)
+		// TargetRef is "b-deploy", but DetailsJSON has no "bead" field.
+		putDeployApproval(t, h, "appr-adapter", "", hubstore.ApprovalApproved, "alice", "ok")
+		if err := h.d.ElevateDeployLease(h.ctx, testRepo, "b-deploy"); err != nil {
+			t.Fatal(err)
+		}
+		if msgs := h.take("w"); len(msgs) != 0 {
+			t.Fatalf("adapter-only card unexpectedly pushed %v", msgs)
+		}
+	})
+
+	t.Run("DeployHold blocks human approval until cleared", func(t *testing.T) {
+		h, _ := deployVaultHarness(t, "worker-policy")
+		dispatchDeployBead(t, h, "b-deploy", true)
+		putDeployApproval(t, h, "appr-human", "b-deploy", hubstore.ApprovalApproved, "alice", "ship")
+		if err := h.store.UpsertReleaseTrain(h.ctx, hubstore.ReleaseTrain{
+			HubRepoID: testRepo, DeployHold: true, UpdatedAt: h.d.now(), UpdatedBy: "ops",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.d.ElevateDeployLease(h.ctx, testRepo, "b-deploy"); err != nil {
+			t.Fatal(err)
+		}
+		if msgs := h.take("w"); len(msgs) != 0 {
+			t.Fatalf("DeployHold unexpectedly allowed elevation: %v", msgs)
+		}
+		// Clearing DeployHold allows elevation.
+		if err := h.store.UpsertReleaseTrain(h.ctx, hubstore.ReleaseTrain{
+			HubRepoID: testRepo, DeployHold: false, UpdatedAt: h.d.now(), UpdatedBy: "ops",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.d.ElevateDeployLease(h.ctx, testRepo, "b-deploy"); err != nil {
+			t.Fatal(err)
+		}
+		if msgs := h.take("w"); len(msgs) != 1 || msgs[0].GetLeaseRenewed().GetVaultToken().GetToken() != "tok-2" {
+			t.Fatalf("after clearing DeployHold = %v, want tok-2", msgs)
+		}
+	})
+
+	t.Run("blanket-settled elevates via LeaseRenew while active and fails closed when revoked or held", func(t *testing.T) {
+		h, _ := deployVaultHarness(t, "worker-policy")
+		l, sess := dispatchDeployBead(t, h, "b-deploy", true)
+		exp := h.d.now().Add(time.Hour)
+		if _, err := h.store.PutDeployAuth(h.ctx, hubstore.DeployAuth{
+			HubRepoID: testRepo, GrantID: "grant-1", GrantedBy: "alice",
+			GrantedAt: h.d.now(), ExpiresAt: &exp,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		blanketNote := "approved under blanket deploy authorization (grant grant-1 by alice)"
+		putDeployApproval(t, h, "appr-blanket", "b-deploy", hubstore.ApprovalApproved, "hubsupervisor", blanketNote)
+
+		// ReleaseHold blocks blanket-settled elevation.
+		if err := h.store.UpsertReleaseTrain(h.ctx, hubstore.ReleaseTrain{
+			HubRepoID: testRepo, ReleaseHold: true, UpdatedAt: h.d.now(), UpdatedBy: "ops",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		h.d.LeaseRenew(h.ctx, "w", sess, &hubpb.LeaseRenew{LeaseIds: []string{l.GetLeaseId()}})
+		if msgs := h.take("w"); len(msgs) != 1 || msgs[0].GetLeaseRenewed().GetVaultToken() != nil {
+			t.Fatalf("ReleaseHold unexpectedly allowed blanket elevation: %v", msgs)
+		}
+
+		// Clear ReleaseHold, then revoke grant after settlement: must NOT elevate.
+		if err := h.store.UpsertReleaseTrain(h.ctx, hubstore.ReleaseTrain{
+			HubRepoID: testRepo, ReleaseHold: false, UpdatedAt: h.d.now(), UpdatedBy: "ops",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := h.store.RevokeDeployAuth(h.ctx, testRepo, "ops", "revoked", h.d.now()); err != nil {
+			t.Fatal(err)
+		}
+		h.d.LeaseRenew(h.ctx, "w", sess, &hubpb.LeaseRenew{LeaseIds: []string{l.GetLeaseId()}})
+		if msgs := h.take("w"); len(msgs) != 1 || msgs[0].GetLeaseRenewed().GetVaultToken() != nil {
+			t.Fatalf("revoked blanket grant unexpectedly elevated: %v", msgs)
+		}
+
+		// Re-grant active blanket auth: LeaseRenew catches up immediately via policy mismatch.
+		if _, err := h.store.PutDeployAuth(h.ctx, hubstore.DeployAuth{
+			HubRepoID: testRepo, GrantID: "grant-2", GrantedBy: "alice",
+			GrantedAt: h.d.now(), ExpiresAt: &exp,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		h.d.LeaseRenew(h.ctx, "w", sess, &hubpb.LeaseRenew{LeaseIds: []string{l.GetLeaseId()}})
+		msgs := h.take("w")
+		if len(msgs) != 1 || msgs[0].GetLeaseRenewed().GetVaultToken().GetToken() != "tok-2" {
+			t.Fatalf("active blanket LeaseRenew catch-up = %v, want tok-2", msgs)
+		}
+		if v, err := h.store.GetVaultLease(h.ctx, l.GetLeaseId()); err != nil || v.PolicyName != "deploy-policy" {
+			t.Fatalf("vault lease after blanket catch-up = %+v, %v; want deploy-policy", v, err)
+		}
+	})
+
+	t.Run("pre-approved bead receives elevated policy at initial dispatch", func(t *testing.T) {
+		h, _ := deployVaultHarness(t, "worker-policy")
+		h.repoWithDrains(hubstore.Drain{BeadID: "b-deploy"})
+		putDeployApproval(t, h, "appr-pre", "b-deploy", hubstore.ApprovalApproved, "alice", "pre-approved")
+		ready(h, beads.Bead("b-deploy", "deploy work", beads.WithLabels([]string{"deploy"})))
+		h.connect("w", 1, linux())
+		h.tick()
+		got := h.leases("w")
+		if len(got) != 1 || got[0].GetVaultToken().GetToken() != "tok-1" {
+			t.Fatalf("pre-approved dispatch = %v, want tok-1", got)
+		}
+		if v, err := h.store.GetVaultLease(h.ctx, got[0].GetLeaseId()); err != nil || v.PolicyName != "deploy-policy" {
+			t.Fatalf("pre-approved vault lease = %+v, %v; want deploy-policy", v, err)
+		}
+	})
+}
+
+func TestDeployLeaseElevationEdgeCases(t *testing.T) {
+	t.Run("approval during LeasePendingAck elevates upon LeaseAck", func(t *testing.T) {
+		h, _ := deployVaultHarness(t, "worker-policy")
+		l, sess := dispatchDeployBead(t, h, "b-deploy", false)
+		putDeployApproval(t, h, "appr-pend", "b-deploy", hubstore.ApprovalApproved, "alice", "ok")
+		// ElevateDeployLease while PendingAck is a no-op; LeaseAck triggers elevation.
+		if err := h.d.ElevateDeployLease(h.ctx, testRepo, "b-deploy"); err != nil {
+			t.Fatal(err)
+		}
+		if msgs := h.take("w"); len(msgs) != 0 {
+			t.Fatalf("PendingAck unexpectedly pushed %v", msgs)
+		}
+		h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{
+			LeaseId: l.GetLeaseId(), FencingToken: l.GetFencingToken(), Accepted: true,
+		})
+		msgs := h.take("w")
+		if len(msgs) != 1 || msgs[0].GetLeaseRenewed().GetVaultToken().GetToken() != "tok-2" {
+			t.Fatalf("LeaseAck elevation = %v, want tok-2", msgs)
+		}
+	})
+
+	t.Run("approval after lease end is a safe no-op", func(t *testing.T) {
+		h, b := deployVaultHarness(t, "worker-policy")
+		l, sess := dispatchDeployBead(t, h, "b-deploy", true)
+		h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{
+			LeaseId: l.GetLeaseId(), FencingToken: l.GetFencingToken(), Outcome: OutcomeCompleted,
+		})
+		putDeployApproval(t, h, "appr-late", "b-deploy", hubstore.ApprovalApproved, "alice", "late")
+		if err := h.d.ElevateDeployLease(h.ctx, testRepo, "b-deploy"); err != nil {
+			t.Fatal(err)
+		}
+		if b.mintAttempts() != 1 || len(h.take("w")) != 0 {
+			t.Fatalf("late elevation minted (%d) or sent messages", b.mintAttempts())
+		}
+	})
+
+	t.Run("lease ending while elevation mint is in flight revokes unrecorded accessor", func(t *testing.T) {
+		h, b := deployVaultHarness(t, "worker-policy")
+		l, sess := dispatchDeployBead(t, h, "b-deploy", true)
+		putDeployApproval(t, h, "appr-race", "b-deploy", hubstore.ApprovalApproved, "alice", "go")
+
+		release := make(chan struct{})
+		entered := make(chan struct{})
+		b.set(func(b *fakeBroker) { b.mintGate, b.mintEntered = release, entered })
+
+		done := make(chan error, 1)
+		go func() { done <- h.d.ElevateDeployLease(h.ctx, testRepo, "b-deploy") }()
+		<-entered
+
+		h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{
+			LeaseId: l.GetLeaseId(), FencingToken: l.GetFencingToken(), Outcome: OutcomeCompleted,
+		})
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatalf("ElevateDeployLease: %v", err)
+		}
+		rev := b.revokedAccessors()
+		if !slices.Contains(rev, "acc-2") {
+			t.Fatalf("revoked = %v, want unrecorded acc-2 revoked", rev)
+		}
+		rows, err := h.store.ListVaultLeases(h.ctx, l.GetLeaseId())
+		if err != nil || len(rows) != 1 || rows[0].TokenAccessor != "acc-1" {
+			t.Fatalf("stored vault leases = %+v, %v; want only acc-1", rows, err)
+		}
+		if msgs := h.take("w"); len(msgs) != 0 {
+			t.Fatalf("ended lease unexpectedly received %v", msgs)
+		}
+	})
+
+	t.Run("approval during in-flight unapproved refresh revokes base token and mints elevated", func(t *testing.T) {
+		h, b := deployVaultHarness(t, "worker-policy")
+		l, sess := dispatchDeployBead(t, h, "b-deploy", true)
+		h.advance(45 * time.Minute)
+
+		release := make(chan struct{})
+		entered := make(chan struct{})
+		b.set(func(b *fakeBroker) { b.mintGate, b.mintEntered = release, entered })
+
+		renewDone := make(chan struct{})
+		go func() {
+			defer close(renewDone)
+			h.d.LeaseRenew(h.ctx, "w", sess, &hubpb.LeaseRenew{LeaseIds: []string{l.GetLeaseId()}})
+		}()
+		<-entered
+
+		// Approve and invoke ElevateDeployLease while LeaseRenew's base mint is in flight.
+		putDeployApproval(t, h, "appr-inflight", "b-deploy", hubstore.ApprovalApproved, "alice", "go")
+		if err := h.d.ElevateDeployLease(h.ctx, testRepo, "b-deploy"); err != nil {
+			t.Fatalf("ElevateDeployLease while refreshing: %v", err)
+		}
+		b.set(func(b *fakeBroker) { b.mintGate = nil })
+		close(release)
+		<-renewDone
+
+		msgs := h.take("w")
+		if len(msgs) != 1 || msgs[0].GetLeaseRenewed().GetVaultToken().GetToken() != "tok-3" {
+			t.Fatalf("in-flight refresh upgrade = %v, want tok-3 (elevated)", msgs)
+		}
+		if rev := b.revokedAccessors(); !slices.Contains(rev, "acc-2") {
+			t.Fatalf("revoked = %v, want superseded base acc-2 revoked", rev)
+		}
+		if v, err := h.store.GetVaultLease(h.ctx, l.GetLeaseId()); err != nil || v.PolicyName != "deploy-policy" {
+			t.Fatalf("stored vault lease = %+v, %v; want deploy-policy", v, err)
+		}
+	})
+
+	t.Run("dropped unsolicited elevation push recovers on LeaseRenew after cooldown", func(t *testing.T) {
+		h, _ := deployVaultHarness(t, "worker-policy")
+		l, sess := dispatchDeployBead(t, h, "b-deploy", true)
+		origExp := l.GetVaultToken().GetExpiresAt()
+
+		h.advance(5 * time.Second)
+		putDeployApproval(t, h, "appr-drop", "b-deploy", hubstore.ApprovalApproved, "alice", "go")
+		if err := h.d.ElevateDeployLease(h.ctx, testRepo, "b-deploy"); err != nil {
+			t.Fatal(err)
+		}
+		// Drop the unsolicited push (worker still reports origExp).
+		_ = h.take("w")
+
+		// Immediately (within cooldown): no storm mint.
+		h.d.LeaseRenew(h.ctx, "w", sess, &hubpb.LeaseRenew{
+			LeaseIds: []string{l.GetLeaseId()}, VaultTokenExpiresAt: map[string]string{l.GetLeaseId(): origExp},
+		})
+		if msgs := h.take("w"); len(msgs) != 1 || msgs[0].GetLeaseRenewed().GetVaultToken() != nil {
+			t.Fatalf("within cooldown = %v, want no re-mint", msgs)
+		}
+
+		// After cooldown (>= min(RenewInterval/2, 15s) = 15s): recovers with fresh elevated token.
+		h.advance(20 * time.Second)
+		h.d.LeaseRenew(h.ctx, "w", sess, &hubpb.LeaseRenew{
+			LeaseIds: []string{l.GetLeaseId()}, VaultTokenExpiresAt: map[string]string{l.GetLeaseId(): origExp},
+		})
+		msgs := h.take("w")
+		if len(msgs) != 1 || msgs[0].GetLeaseRenewed().GetVaultToken().GetToken() != "tok-3" {
+			t.Fatalf("after cooldown recovery = %v, want tok-3", msgs)
+		}
+	})
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/model"
@@ -1125,4 +1126,44 @@ func TestLeaseReportParkedEmitsParkedNeedsHumanWake(t *testing.T) {
 			t.Fatalf("emitted wakes = %+v, want none when park reason references a PR", got)
 		}
 	})
+}
+
+func TestDispatchAssignsDeployWorkflow(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	deployBead := beads.Bead("b-deploy", "deploy service", beads.WithLabels([]string{"deploy"}))
+	pm := beads.Bead("e-pm", "post-merge deploy", beads.WithLabels([]string{"post-merge"}))
+	dep := beads.Bead("e-dep", "blocked by post-merge", beads.WithField("dependencies", []beads.Dependency{
+		{IssueID: "e-dep", DependsOnID: "e-pm", Type: beads.BlockingDependency},
+	}))
+	after := beads.Bead("e-after", "ordinary post-integration bead")
+
+	h.tracker.ChildrenByParent["epic-1"] = []beads.Record{pm, dep, after}
+	ready(h, deployBead, pm, dep, after)
+	h.repoWithDrains(
+		hubstore.Drain{BeadID: "b-deploy", Kind: "bead"},
+		hubstore.Drain{BeadID: "epic-1", Kind: "epic"},
+	)
+	if err := h.store.SetDrainCloseout(h.ctx, testRepo, "epic-1", &model.EpicCloseout{
+		Epic: "epic-1", Stage: model.CloseoutPostMerge, PRNumber: 7,
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	h.connect("w", 4, linux())
+	h.tick()
+
+	got := map[string]string{}
+	for _, l := range h.leases("w") {
+		got[l.GetBeadId()] = l.GetWorkflow()
+	}
+	want := map[string]string{
+		"b-deploy": events.WorkflowDeploy,
+		"e-pm":     events.WorkflowDeploy,
+		"e-dep":    events.WorkflowDeploy,
+		"e-after":  events.WorkflowBuild,
+	}
+	for id, wf := range want {
+		if got[id] != wf {
+			t.Errorf("lease %s workflow = %q, want %q (all=%v)", id, got[id], wf, got)
+		}
+	}
 }

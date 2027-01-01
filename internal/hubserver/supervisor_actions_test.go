@@ -23,12 +23,14 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/doltbeads"
+	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubrotate"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/security"
@@ -3557,4 +3559,112 @@ func TestHandleDeployPostPreflightRecheck(t *testing.T) {
 		}
 		assertNoExecutionOrAttestation(t, vault, writer, runs)
 	})
+}
+
+type deployElevTestBroker struct {
+	minted atomic.Int32
+}
+
+func (b *deployElevTestBroker) PolicyFor(_, workflow string) string {
+	if workflow == events.WorkflowDeploy {
+		return "deploy-policy"
+	}
+	return "worker-policy"
+}
+
+func (b *deployElevTestBroker) Endpoint() (string, string) {
+	return "https://vault.test", "ns"
+}
+
+func (b *deployElevTestBroker) MintForLease(_ context.Context, _, hubRepoID, workflow string) (*hubvault.LeaseToken, error) {
+	n := b.minted.Add(1)
+	now := time.Now().UTC()
+	return &hubvault.LeaseToken{
+		Token:     fmt.Sprintf("tok-%d", n),
+		Accessor:  fmt.Sprintf("acc-%d", n),
+		Policy:    b.PolicyFor(hubRepoID, workflow),
+		Address:   "https://vault.test",
+		Namespace: "ns",
+		MintedAt:  now,
+		ExpiresAt: now.Add(time.Hour),
+	}, nil
+}
+
+func (b *deployElevTestBroker) RevokeAccessor(context.Context, string) error { return nil }
+
+func TestApprovalDecideTriggersDeployVaultElevation(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: actionRepo, DoltHost: "dolt", DoltDatabase: "db"}); err != nil {
+		t.Fatal(err)
+	}
+
+	tracker := beads.NewFake()
+	tracker.ReadyBeads = []beads.Record{beads.Bead("b-deploy", "deploy work", beads.WithLabels([]string{"deploy"}))}
+	broker := &deployElevTestBroker{}
+	disp, err := hubdispatch.New(hubdispatch.Options{
+		Store:       st,
+		Trackers:    func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+		Repos:       hubdispatch.DefaultReposConfig(),
+		VaultBroker: broker,
+	})
+	if err != nil {
+		t.Fatalf("hubdispatch.New: %v", err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: actionRepo, BeadID: "b-deploy", Kind: "bead", SetAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+
+	msgs := make(chan *hubpb.ConnectResponse, 8)
+	disp.Attach(hubdispatch.Worker{
+		ClientID: "w1", SessionID: "s1", HubRepoID: actionRepo,
+		Capabilities: &hubpb.WorkerCapabilities{Os: "linux", MaxSlots: 2},
+		Send: func(r *hubpb.ConnectResponse) error {
+			msgs <- r
+			return nil
+		},
+	})
+	disp.Capacity(ctx, "w1", "s1", &hubpb.WorkerCapacity{FreeSlots: 1})
+	if err := disp.Tick(ctx); err != nil {
+		t.Fatalf("disp.Tick: %v", err)
+	}
+	first := <-msgs
+	dl := first.GetDispatchLease()
+	if dl == nil || dl.GetWorkflow() != events.WorkflowDeploy || dl.GetVaultToken().GetToken() != "tok-1" {
+		t.Fatalf("initial dispatch = %v, want deploy lease with tok-1", first)
+	}
+	disp.LeaseAck(ctx, "w1", "s1", &hubpb.LeaseAck{
+		LeaseId: dl.GetLeaseId(), FencingToken: dl.GetFencingToken(), Accepted: true,
+	})
+
+	srv, base := startServer(t, Options{
+		AuthToken:         testToken,
+		Store:             st,
+		Dispatcher:        disp,
+		DeployCommitCheck: onDefaultBranch,
+	})
+
+	// Approving a deploy card with DetailsJSON.bead triggers async elevation.
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "c-approve", HubRepoID: actionRepo, Kind: approvalKindDeploy,
+		TargetRef: "b-deploy", Summary: "c-approve", DetailsJSON: `{"bead":"b-deploy","commit":"abc1234"}`, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("PutApproval(c-approve): %v", err)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/c-approve/decide", testToken, `{"decision":"approve","note":"ship"}`); code != http.StatusOK {
+		t.Fatalf("approve deploy card = %d %v, want 200", code, body)
+	}
+	srv.waitElevations()
+	select {
+	case msg := <-msgs:
+		ren := msg.GetLeaseRenewed()
+		if ren == nil || !ren.GetValid() || ren.GetVaultToken().GetToken() != "tok-2" {
+			t.Fatalf("elevation message = %v, want valid LeaseRenewed with tok-2", msg)
+		}
+	default:
+		t.Fatal("expected unsolicited LeaseRenewed with elevated deploy token")
+	}
+	if v, err := st.GetVaultLease(ctx, dl.GetLeaseId()); err != nil || v.PolicyName != "deploy-policy" {
+		t.Fatalf("stored vault lease = %+v, %v; want deploy-policy", v, err)
+	}
 }

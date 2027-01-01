@@ -326,6 +326,15 @@ type Server struct {
 	// supersedes a blanket-settled one, so concurrent refused retries open
 	// one fresh card; it is held only across the store list and put.
 	deployCardMu sync.Mutex
+	// elevWG tracks asynchronous deploy-lease Vault elevations spawned from
+	// approvalDecided; Serve drains it after srv.Shutdown.
+	elevWG sync.WaitGroup
+}
+
+// waitElevations blocks until all asynchronous deploy-lease Vault elevations
+// spawned by approvalDecided have completed. Used by unit tests.
+func (s *Server) waitElevations() {
+	s.elevWG.Wait()
 }
 
 // New builds a Server with an empty registry.
@@ -516,6 +525,7 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	select {
 	case err := <-errc:
 		s.grpc.Stop()
+		s.elevWG.Wait()
 		return err
 	case <-ctx.Done():
 	}
@@ -525,6 +535,7 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		_ = srv.Close()
 	}
+	s.elevWG.Wait()
 	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

@@ -183,6 +183,11 @@ func TestDeriveWorkflowAndLane(t *testing.T) {
 			workflow: WorkflowDeploy, lane: LaneNone,
 		},
 		{
+			name:     "a deploy claim is deploy with no lane even without deploy phase reports",
+			evs:      journal(claim(events.WorkflowDeploy)),
+			workflow: WorkflowDeploy, lane: LaneNone,
+		},
+		{
 			name: "a research claim is research",
 			evs: journal(claim("research"),
 				pos(1, "research.plan", "mol=R step=s1")),

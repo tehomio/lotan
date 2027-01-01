@@ -1258,20 +1258,21 @@ func (c *SupervisorConfig) applyVault(v vaultTable) error {
 		}
 	}
 	policies := map[string]string{}
-	for k, p := range v.WorkerPolicies {
-		if strings.TrimSpace(k) == "" {
+	seenKeys := map[string]string{}
+	for _, k := range slices.Sorted(maps.Keys(v.WorkerPolicies)) {
+		p := v.WorkerPolicies[k]
+		norm := strings.ToLower(strings.TrimSpace(k))
+		if norm == "" {
 			return errors.New("vault.worker_policies: a key (hub_repo_id or hub_repo_id/workflow) is empty")
 		}
 		if err := checkPolicyName("vault.worker_policies."+k, p); err != nil {
 			return err
 		}
-		// hub_repo_id is lowercase; the workflow part keeps its case.
-		repo, wf, hasWF := strings.Cut(k, "/")
-		k = strings.ToLower(repo)
-		if hasWF {
-			k += "/" + wf
+		if prev, dup := policies[norm]; dup && prev != p {
+			return fmt.Errorf("vault.worker_policies: keys %q and %q collide as %q with different policies (%q vs %q)", seenKeys[norm], k, norm, prev, p)
 		}
-		policies[k] = p
+		policies[norm] = p
+		seenKeys[norm] = k
 	}
 	if v.WorkerPolicy != "" {
 		if err := checkPolicyName("vault.worker_policy", v.WorkerPolicy); err != nil {
@@ -1281,10 +1282,14 @@ func (c *SupervisorConfig) applyVault(v vaultTable) error {
 	if v.WorkerPolicy != "" || len(policies) > 0 {
 		def := v.WorkerPolicy
 		c.WorkerPolicy = func(hubRepoID, workflow string) string {
-			if p, ok := policies[hubRepoID+"/"+workflow]; ok {
-				return p
+			repo := strings.ToLower(strings.TrimSpace(hubRepoID))
+			wf := strings.ToLower(strings.TrimSpace(workflow))
+			if wf != "" {
+				if p, ok := policies[repo+"/"+wf]; ok {
+					return p
+				}
 			}
-			if p, ok := policies[hubRepoID]; ok {
+			if p, ok := policies[repo]; ok {
 				return p
 			}
 			return def
