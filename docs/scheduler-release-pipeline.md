@@ -63,7 +63,7 @@ proto_files = ["proto/lotan/hub/v1/hub.proto"]
 | `proto` | a proto wire contract |
 | `security` | a security, auth, vault or deploy surface |
 
-Tokens are case-insensitive; an unknown token matches nothing. The list never changes the train kind, score or approvals. The hub does not read repository files: `lotan release plan` sends the resolved list as `stagingRequiredFor` (absent or `null` keeps the default, `[]` disables staging, and a candidate's own `stagingRequiredFor` overrides the plan-level one). The same list is applied by `lotan release plan --local` and the `release qualify` QA brief.
+Tokens are case-insensitive; an unknown token matches nothing. The list never changes the train kind, score or approvals. The hub does not read repository files: `lotan release plan` sends the resolved list as `stagingRequiredFor` (absent or `null` keeps the default, `[]` disables staging). It is one policy per plan, applied to every candidate, the aggregate and the migration-collision override of the plan. The same list is applied by `lotan release plan --local` and the `release qualify` QA brief.
 
 ### Local-Only CLI Defaults (`~/.lotan/config.toml`)
 

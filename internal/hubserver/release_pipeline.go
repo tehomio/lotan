@@ -486,9 +486,6 @@ type releasePlanCandidateRequest struct {
 	MainMigrationVersions []int                       `json:"mainMigrationVersions"`
 	BaseMigrationVersions []int                       `json:"baseMigrationVersions"`
 	RiskPaths             releasePlanRiskPathsRequest `json:"riskPaths"`
-	// StagingRequiredFor overrides the plan-level list for this candidate;
-	// absent (nil) inherits it.
-	StagingRequiredFor []string `json:"stagingRequiredFor"`
 }
 
 type releasePlanCreateRequest struct {
@@ -517,12 +514,14 @@ type releasePlanCreateRequest struct {
 	RiskPaths             releasePlanRiskPathsRequest `json:"riskPaths"`
 
 	// StagingRequiredFor is the repository's [release.pipeline]
-	// staging_required_for list as the client resolved it. Absent or null
-	// keeps the built-in default triggers; [] never requires staging.
+	// staging_required_for list as the client resolved it: one policy per
+	// plan, applied to every candidate, the aggregate and the collision
+	// override. Absent or null keeps the built-in default triggers; []
+	// never requires staging.
 	StagingRequiredFor []string `json:"stagingRequiredFor"`
 }
 
-func (c releasePlanCandidateRequest) toCandidate(fallbackMain []int, fallbackPaths releaseplan.RiskPaths, fallbackStaging []string) releaseplan.Candidate {
+func (c releasePlanCandidateRequest) toCandidate(fallbackMain []int, fallbackPaths releaseplan.RiskPaths, staging []string) releaseplan.Candidate {
 	mainVers := c.MainMigrationVersions
 	if len(mainVers) == 0 {
 		mainVers = fallbackMain
@@ -532,10 +531,6 @@ func (c releasePlanCandidateRequest) toCandidate(fallbackMain []int, fallbackPat
 		SoloTokens:     append(slices.Clone(fallbackPaths.SoloTokens), c.RiskPaths.SoloTokens...),
 		MigrationFiles: append(slices.Clone(fallbackPaths.MigrationFiles), c.RiskPaths.MigrationFiles...),
 		ProtoFiles:     append(slices.Clone(fallbackPaths.ProtoFiles), c.RiskPaths.ProtoFiles...),
-	}
-	staging := c.StagingRequiredFor
-	if staging == nil {
-		staging = fallbackStaging
 	}
 	return releaseplan.Candidate{
 		Title:                 c.Title,
@@ -608,9 +603,6 @@ func scorePlanRequest(body releasePlanCreateRequest) (releaseplan.RiskProfile, [
 		agg.Score += p.Score
 		agg.Reasons = append(agg.Reasons, p.Reasons...)
 		agg.SoloTriggers = append(agg.SoloTriggers, p.SoloTriggers...)
-		if p.RequiresStaging {
-			agg.RequiresStaging = true
-		}
 		if p.CollisionBlocked {
 			agg.CollisionBlocked = true
 		}
@@ -667,10 +659,8 @@ func scorePlanRequest(body releasePlanCreateRequest) (releaseplan.RiskProfile, [
 		agg.RequiresPlanApproval = true
 	}
 	// The batch may be solo (or hit a solo trigger) only in aggregate, so the
-	// plan-level list is applied to the aggregate as well as per candidate.
-	if releaseplan.StagingRequired(body.StagingRequiredFor, agg.TrainKind, agg.SoloTriggers, allFiles) {
-		agg.RequiresStaging = true
-	}
+	// same plan-level list is applied to the aggregate as well as per candidate.
+	agg.RequiresStaging = releaseplan.StagingRequired(body.StagingRequiredFor, agg.TrainKind, agg.SoloTriggers, allFiles)
 	return agg, collisions, rebase
 }
 
