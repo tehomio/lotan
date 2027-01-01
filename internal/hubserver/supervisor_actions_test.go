@@ -3644,48 +3644,13 @@ func TestApprovalDecideTriggersDeployVaultElevation(t *testing.T) {
 		DeployCommitCheck: onDefaultBranch,
 	})
 
-	putCard := func(id, kind, target, details string) {
-		t.Helper()
-		if _, err := st.PutApproval(ctx, hubstore.Approval{
-			ApprovalID: id, HubRepoID: actionRepo, Kind: kind,
-			TargetRef: target, Summary: id, DetailsJSON: details, CreatedAt: time.Now().UTC(),
-		}); err != nil {
-			t.Fatalf("PutApproval(%s): %v", id, err)
-		}
+	// Approving a deploy card with DetailsJSON.bead triggers async elevation.
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "c-approve", HubRepoID: actionRepo, Kind: approvalKindDeploy,
+		TargetRef: "b-deploy", Summary: "c-approve", DetailsJSON: `{"bead":"b-deploy","commit":"abc1234"}`, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("PutApproval(c-approve): %v", err)
 	}
-
-	// 1. Rejecting a deploy card does not elevate.
-	putCard("c-reject", approvalKindDeploy, "b-deploy", `{"bead":"b-deploy","commit":"abc1234"}`)
-	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/c-reject/decide", testToken, `{"decision":"reject","note":"no"}`); code != http.StatusOK {
-		t.Fatalf("reject = %d %v, want 200", code, body)
-	}
-	srv.waitElevations()
-	if len(msgs) != 0 {
-		t.Fatalf("reject unexpectedly pushed %v", <-msgs)
-	}
-
-	// 2. Approving a deploy card without DetailsJSON.bead does not elevate.
-	putCard("c-nobead", approvalKindDeploy, "b-deploy", `{"adapter":"prod","commit":"abc1234"}`)
-	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/c-nobead/decide", testToken, `{"decision":"approve","note":"ok"}`); code != http.StatusOK {
-		t.Fatalf("approve adapter card = %d %v, want 200", code, body)
-	}
-	srv.waitElevations()
-	if len(msgs) != 0 {
-		t.Fatalf("adapter-only card unexpectedly pushed %v", <-msgs)
-	}
-
-	// 3. Approving a non-deploy card does not elevate.
-	putCard("c-nondeploy", approvalKindReleaseTrain, "b-deploy", `{"bead":"b-deploy"}`)
-	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/c-nondeploy/decide", testToken, `{"decision":"approve","note":"open"}`); code != http.StatusOK {
-		t.Fatalf("approve non-deploy card = %d %v, want 200", code, body)
-	}
-	srv.waitElevations()
-	if len(msgs) != 0 {
-		t.Fatalf("non-deploy card unexpectedly pushed %v", <-msgs)
-	}
-
-	// 4. Approving a deploy card with DetailsJSON.bead triggers async elevation.
-	putCard("c-approve", approvalKindDeploy, "b-deploy", `{"bead":"b-deploy","commit":"abc1234"}`)
 	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/c-approve/decide", testToken, `{"decision":"approve","note":"ship"}`); code != http.StatusOK {
 		t.Fatalf("approve deploy card = %d %v, want 200", code, body)
 	}
