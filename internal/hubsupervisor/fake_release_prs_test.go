@@ -19,8 +19,9 @@ type fakeReleaseForge struct {
 	// open is what the PR list and the hydration return.
 	open []supervisorforge.PRSummary
 	// got answers GetPR by number (a merged PR carries its merge SHA).
-	got  map[int]fakeGotPR
-	runs map[string][]github.WorkflowRun
+	got      map[int]fakeGotPR
+	runs     map[string][]github.WorkflowRun
+	releases map[string]*supervisorforge.ReleaseView
 	// base is the base branch head.
 	base      string
 	mergeErr  error
@@ -132,6 +133,14 @@ func (f *fakeReleaseForge) MergePR(_ context.Context, _ hubstore.Repo, req hubcl
 func (f *fakeReleaseForge) WorkflowRunsForSHA(_ context.Context, _ hubstore.Repo, sha string) ([]github.WorkflowRun, error) {
 	f.calls = append(f.calls, "runs "+sha)
 	return f.runs[sha], nil
+}
+
+func (f *fakeReleaseForge) ViewRelease(_ context.Context, _ hubstore.Repo, tag string) (*supervisorforge.ReleaseView, error) {
+	f.calls = append(f.calls, "release "+tag)
+	if rel, ok := f.releases[tag]; ok {
+		return rel, nil
+	}
+	return nil, errors.New("not found")
 }
 
 func (f *fakeReleaseForge) count(call string) int {

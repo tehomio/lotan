@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1270,6 +1271,103 @@ func (r *rcRun) execPromote(s *rcStep) {
 
 // ---- 6. release PR, tag, assets and image ----
 
+// findTrackedReleasePR returns the hub_release_prs row tracked for this run's
+// release step, matching by recorded PR number, RC head SHA, or verified base
+// commit.
+func (r *rcRun) findTrackedReleasePR(s *rcStep) (hubstore.ReleasePR, bool, error) {
+	rows, err := r.c.o.Store.ListReleasePRs(r.ctx, hubstore.ReleasePRFilter{HubRepoID: r.repo.HubRepoID})
+	if err != nil {
+		return hubstore.ReleasePR{}, false, err
+	}
+	if s != nil && s.detail.ReleasePR > 0 {
+		if i := slices.IndexFunc(rows, func(row hubstore.ReleasePR) bool { return row.PRNumber == s.detail.ReleasePR }); i >= 0 {
+			return rows[i], true, nil
+		}
+	}
+	head := r.plan.RCHeadSHA
+	if i := slices.IndexFunc(rows, func(row hubstore.ReleasePR) bool {
+		return head != "" && strings.EqualFold(row.HeadSHA, head) && (r.plan.Component == "" || row.Component == r.plan.Component)
+	}); i >= 0 {
+		return rows[i], true, nil
+	}
+	if head != "" {
+		for _, row := range rows {
+			if !strings.EqualFold(row.BaseSHA, head) || (r.plan.Component != "" && row.Component != r.plan.Component) {
+				continue
+			}
+			ok, _, verr := hubserver.VerifyReleasePRBaseCommit(r.ctx, r.c.o.Forge, r.repo, row.PRNumber, cmp.Or(r.plan.Component, row.Component), row.BaseRef, row.BaseSHA, false)
+			if verr != nil {
+				return row, false, fmt.Errorf("verifying release PR #%d base commit: %w", row.PRNumber, verr)
+			}
+			if ok {
+				return row, true, nil
+			}
+		}
+	}
+	return hubstore.ReleasePR{}, false, nil
+}
+
+// reverifyMergedReleasePR re-checks the post-merge release workflow (or, when
+// no matching workflow run exists, the published release and assets) for a
+// merged ReleasePRFailed row. It returns outcome "released" after persisting
+// ReleasePRReleased and auditing AuditActionReleasePRReleased, "running" when a
+// rerun is in progress, or "failed" when the release is still failed.
+func (r *rcRun) reverifyMergedReleasePR(row hubstore.ReleasePR) (hubstore.ReleasePR, string, error) {
+	if row.MergeSHA == "" {
+		_, sha, merged, err := r.c.o.Forge.GetPR(r.ctx, r.repo, row.PRNumber)
+		if err != nil {
+			return row, "", err
+		}
+		if merged && sha != "" {
+			row.MergeSHA = sha
+		}
+	}
+	if row.MergeSHA != "" {
+		runs, err := r.c.o.Forge.WorkflowRunsForSHA(r.ctx, r.repo, row.MergeSHA)
+		if err != nil {
+			return row, "", err
+		}
+		if wfRun, ok := newestRun(runs, r.pol.releaseWorkflow()); ok {
+			if !strings.EqualFold(wfRun.Status, "completed") {
+				return row, "running", nil
+			}
+			if strings.EqualFold(wfRun.Conclusion, "success") {
+				row.State = hubstore.ReleasePRReleased
+				row.LastError = ""
+				row.ReleaseRunID = strconv.FormatInt(wfRun.DatabaseID, 10)
+				row.ReleaseRunURL = wfRun.URL
+				row.UpdatedAt = r.now
+				if err := r.c.o.Store.UpsertReleasePR(r.ctx, row); err != nil {
+					return row, "", err
+				}
+				r.audit(AuditActionReleasePRReleased, "#"+strconv.Itoa(row.PRNumber), hubstore.AuditOK, "release workflow succeeded",
+					map[string]any{"number": row.PRNumber, "run_url": wfRun.URL, "merge_sha": row.MergeSHA})
+				return row, "released", nil
+			}
+			return row, "failed", nil
+		}
+	}
+	version := strings.TrimPrefix(cmp.Or(row.Version, r.plan.TargetVersion), "v")
+	if version != "" {
+		tag := "v" + version
+		if row.Component != "" {
+			tag = row.Component + "-v" + version
+		}
+		if rel, err := r.c.o.Forge.ViewRelease(r.ctx, r.repo, tag); err == nil && rel != nil && !rel.Draft && len(rel.Assets) > 0 {
+			row.State = hubstore.ReleasePRReleased
+			row.LastError = ""
+			row.UpdatedAt = r.now
+			if err := r.c.o.Store.UpsertReleasePR(r.ctx, row); err != nil {
+				return row, "", err
+			}
+			r.audit(AuditActionReleasePRReleased, "#"+strconv.Itoa(row.PRNumber), hubstore.AuditOK, "published release and assets verified",
+				map[string]any{"number": row.PRNumber, "tag": tag, "merge_sha": row.MergeSHA})
+			return row, "released", nil
+		}
+	}
+	return row, "failed", nil
+}
+
 func (r *rcRun) execRelease(s *rcStep) {
 	rows, err := r.c.o.Store.ListReleasePRs(r.ctx, hubstore.ReleasePRFilter{HubRepoID: r.repo.HubRepoID})
 	if err != nil {
@@ -1280,6 +1378,9 @@ func (r *rcRun) execRelease(s *rcStep) {
 	i := slices.IndexFunc(rows, func(row hubstore.ReleasePR) bool {
 		return head != "" && strings.EqualFold(row.HeadSHA, head) && (r.plan.Component == "" || row.Component == r.plan.Component)
 	})
+	if i < 0 && s.detail.ReleasePR > 0 {
+		i = slices.IndexFunc(rows, func(row hubstore.ReleasePR) bool { return row.PRNumber == s.detail.ReleasePR })
+	}
 	if i < 0 && head != "" {
 		for idx, row := range rows {
 			if !strings.EqualFold(row.BaseSHA, head) || (r.plan.Component != "" && row.Component != r.plan.Component) {
@@ -1301,11 +1402,38 @@ func (r *rcRun) execRelease(s *rcStep) {
 		return
 	}
 	row := rows[i]
+	if row.PRNumber > 0 {
+		s.detail.ReleasePR = row.PRNumber
+	}
+	if row.MergeSHA != "" {
+		s.detail.HeadSHA = row.MergeSHA
+	}
 	switch row.State {
 	case hubstore.ReleasePRReleased:
 	case hubstore.ReleasePRFailed:
-		r.diagnose(s, fmt.Sprintf("release PR #%d failed: %s", row.PRNumber, row.LastError))
-		return
+		if row.MergedAt != nil {
+			updated, outcome, verr := r.reverifyMergedReleasePR(row)
+			if verr != nil {
+				r.wait(s, fmt.Sprintf("re-verifying release PR #%d workflow: %s", row.PRNumber, scrubError(verr)))
+				return
+			}
+			row = updated
+			if row.MergeSHA != "" {
+				s.detail.HeadSHA = row.MergeSHA
+			}
+			switch outcome {
+			case "released":
+			case "running":
+				r.wait(s, fmt.Sprintf("release PR #%d workflow rerun is in progress", row.PRNumber))
+				return
+			default:
+				r.diagnose(s, fmt.Sprintf("release PR #%d failed: %s", row.PRNumber, row.LastError))
+				return
+			}
+		} else {
+			r.diagnose(s, fmt.Sprintf("release PR #%d failed: %s", row.PRNumber, row.LastError))
+			return
+		}
 	default:
 		r.wait(s, fmt.Sprintf("release PR #%d is %s", row.PRNumber, row.State))
 		return

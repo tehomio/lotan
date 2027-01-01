@@ -1304,7 +1304,7 @@ func TestReleaseControlRerunFailedJobsBoundedAndConcurrent(t *testing.T) {
 		}
 
 		// Run in preparing (outside allowlist, no rollout merged) -> ErrReleaseRunState naming allowed states, no forge call.
-		if _, err := g2.c.RerunFailedJobs(ctx, attached.Run.RunID, 900, "flaky", supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunState) || !strings.Contains(err.Error(), "must be merging, qualifying, retrying, or needs_human") {
+		if _, err := g2.c.RerunFailedJobs(ctx, attached.Run.RunID, 900, "flaky", supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunState) || !strings.Contains(err.Error(), "must be merging, qualifying, releasing, retrying, or needs_human") {
 			t.Fatalf("preparing rerun: got %v, want ErrReleaseRunState naming allowed states", err)
 		}
 		if n := g2.f.count("rerun-failed-jobs "); n != 0 {
@@ -1648,4 +1648,193 @@ func TestReleaseControlSupervisorResumeSyncsRerunGreenQualification(t *testing.T
 	if q.Status != hubstore.ReleaseQualPassed {
 		t.Fatalf("qualification status = %s, want passed", q.Status)
 	}
+}
+
+func TestReleaseControlReleaseWorkflowTransientFailureRecovery(t *testing.T) {
+	ctx := context.Background()
+	const relMergeSHA = "7777777777777777777777777777777777777777"
+	const wfRunID int64 = 52928733335
+
+	setupFailedRelease := func(t *testing.T, maxAttempts int) (*rcRig, hubstore.ReleaseRun) {
+		t.Helper()
+		g := newRCRig(t, lotanControl)
+		g.pol.MaxAttempts = maxAttempts
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		merged := g.clk.now()
+		if err := g.st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+			HubRepoID: repoID, PRNumber: 77, HeadRef: "release-please--branches--main", HeadSHA: rcRelSHA,
+			Version: "0.16.0", State: hubstore.ReleasePRFailed, LastError: "release workflow release-please concluded failure",
+			MergeSHA: relMergeSHA, MergedAt: &merged, ReleaseRunID: "52928733335",
+			BumpKind: hubstore.ReleasePRBumpMinor, FirstSeenAt: merged, UpdatedAt: merged,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		g.f.setRuns(relMergeSHA, github.WorkflowRun{
+			DatabaseID: wfRunID, WorkflowName: "release-please", HeadSHA: relMergeSHA,
+			Status: "completed", Conclusion: "failure", RunAttempt: 1,
+			URL: "https://example.test/run/52928733335", CreatedAt: merged,
+		})
+		return g, run
+	}
+
+	t.Run("transient publish failure -> rerun -> ReleasePRReleased -> advances to rollout", func(t *testing.T) {
+		g, run := setupFailedRelease(t, 3)
+		// Controller reaches step 6, re-verifies workflow (still failed), and parks in retrying.
+		g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 20)
+
+		// Supervisor triggers rerun-failed-jobs for the failed release workflow run.
+		if _, err := g.c.RerunFailedJobs(ctx, run.RunID, wfRunID, "HTTP 408 upload timeout", supActor); err != nil {
+			t.Fatalf("RerunFailedJobs in retrying for release workflow: %v", err)
+		}
+		if n := g.f.count("rerun-failed-jobs " + repoID + " 52928733335"); n != 1 {
+			t.Fatalf("forge RerunFailedJobs calls = %d, want 1", n)
+		}
+
+		// While the rerun is in progress, supervisor resume is refused and retrying does not advance.
+		g.f.setRuns(relMergeSHA, github.WorkflowRun{
+			DatabaseID: wfRunID, WorkflowName: "release-please", HeadSHA: relMergeSHA,
+			Status: "in_progress", RunAttempt: 2, URL: "https://example.test/run/52928733335", CreatedAt: g.clk.now(),
+		})
+		if _, err := g.c.Resume(ctx, run.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunGateNotGreen) {
+			t.Fatalf("supervisor resume while release workflow in_progress: got %v, want ErrReleaseRunGateNotGreen", err)
+		}
+		g.tick(t)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRetrying {
+			t.Fatalf("state while rerun in_progress = %s, want retrying", got.State)
+		}
+
+		// Rerun attempt 2 succeeds: release_prs transitions ReleasePRFailed -> ReleasePRReleased
+		// and controller advances from retrying -> releasing -> rolling_out (and soaking).
+		greenRun := github.WorkflowRun{
+			DatabaseID: wfRunID, WorkflowName: "release-please", HeadSHA: relMergeSHA,
+			Status: "completed", Conclusion: "success", RunAttempt: 2,
+			URL: "https://example.test/run/52928733335", CreatedAt: g.clk.now(),
+		}
+		g.f.setRuns(relMergeSHA, greenRun)
+		prMgr := &hubsupervisor.ReleasePRManager{
+			Store: g.st,
+			Forge: &fakeReleaseForge{runs: map[string][]github.WorkflowRun{relMergeSHA: {greenRun}}},
+			Policy: func(hubstore.Repo) hubsupervisor.ReleaseRepoPolicy {
+				return hubsupervisor.ReleaseRepoPolicy{Mode: hubsupervisor.ReleaseModeReleasePlease, ReleasePRMerge: hubsupervisor.ReleasePRMergeAuto}
+			},
+			Now: g.clk.now,
+		}
+		if _, err := prMgr.Tick(ctx); err != nil {
+			t.Fatalf("release_prs tick: %v", err)
+		}
+		prRow, err := g.st.GetReleasePR(ctx, repoID, 77)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prRow.State != hubstore.ReleasePRReleased || prRow.LastError != "" {
+			t.Fatalf("release PR after rerun = %+v, want released with empty last_error", prRow)
+		}
+		if audits, _ := g.st.ListAudit(ctx, hubstore.AuditFilter{Action: hubsupervisor.AuditActionReleasePRReleased}); len(audits) != 1 {
+			t.Fatalf("release_pr.released audits = %d, want 1", len(audits))
+		}
+
+		// Next ticks auto-advance retrying -> releasing -> rolling_out -> soaking on attempt 1.
+		g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 20)
+		got := g.run(t, run.RunID)
+		if got.Attempt != 1 {
+			t.Fatalf("attempt after recovery = %d, want 1", got.Attempt)
+		}
+		steps := g.steps(t, run.RunID, 1)
+		if steps["release"].Status != hubstore.ReleaseStepSucceeded {
+			t.Fatalf("release step = %s, want succeeded", steps["release"].Status)
+		}
+		if steps["rollout"].Status != hubstore.ReleaseStepSucceeded {
+			t.Fatalf("rollout step = %s, want succeeded", steps["rollout"].Status)
+		}
+	})
+
+	t.Run("rerun-failed-jobs in releasing and execRelease direct re-verification", func(t *testing.T) {
+		g, run := setupFailedRelease(t, 3)
+		// Stop right when the run enters releasing (before execRelease fails it) by keeping the PR verifying_release first.
+		merged := g.clk.now()
+		if err := g.st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+			HubRepoID: repoID, PRNumber: 77, HeadRef: "release-please--branches--main", HeadSHA: rcRelSHA,
+			Version: "0.16.0", State: hubstore.ReleasePRVerifyingRelease,
+			MergeSHA: relMergeSHA, MergedAt: &merged, BumpKind: hubstore.ReleasePRBumpMinor, FirstSeenAt: merged, UpdatedAt: merged,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		g.until(t, run.RunID, hubstore.ReleaseRunReleasing, 20)
+
+		// Now mark the PR failed (simulating release_prs seeing attempt 1 fail) while run is still in releasing.
+		if err := g.st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+			HubRepoID: repoID, PRNumber: 77, HeadRef: "release-please--branches--main", HeadSHA: rcRelSHA,
+			Version: "0.16.0", State: hubstore.ReleasePRFailed, LastError: "release workflow release-please concluded failure",
+			MergeSHA: relMergeSHA, MergedAt: &merged, ReleaseRunID: "52928733335",
+			BumpKind: hubstore.ReleasePRBumpMinor, FirstSeenAt: merged, UpdatedAt: merged,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Supervisor can call RerunFailedJobs directly while run.State == releasing.
+		if _, err := g.c.RerunFailedJobs(ctx, run.RunID, wfRunID, "transient 408", supActor); err != nil {
+			t.Fatalf("RerunFailedJobs in releasing: %v", err)
+		}
+
+		// While rerun is in_progress, execRelease waits instead of diagnosing into retrying.
+		g.f.setRuns(relMergeSHA, github.WorkflowRun{
+			DatabaseID: wfRunID, WorkflowName: "release-please", HeadSHA: relMergeSHA,
+			Status: "in_progress", RunAttempt: 2, CreatedAt: merged,
+		})
+		g.tick(t)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunReleasing {
+			t.Fatalf("state while rerun in_progress in releasing = %s, want releasing", got.State)
+		}
+
+		// Once rerun succeeds, execRelease re-verifies directly even before release_prs ticks,
+		// transitions hub_release_prs to released, and advances to rollout.
+		g.f.setRuns(relMergeSHA, github.WorkflowRun{
+			DatabaseID: wfRunID, WorkflowName: "release-please", HeadSHA: relMergeSHA,
+			Status: "completed", Conclusion: "success", RunAttempt: 2,
+			URL: "https://example.test/run/52928733335", CreatedAt: merged,
+		})
+		g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 20)
+		prRow, err := g.st.GetReleasePR(ctx, repoID, 77)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prRow.State != hubstore.ReleasePRReleased {
+			t.Fatalf("release PR state = %s, want released", prRow.State)
+		}
+	})
+
+	t.Run("supervisor resume from needs_human and admin resume from retrying to releasing", func(t *testing.T) {
+		// max_attempts=1 parks failed release step in needs_human.
+		g1, run1 := setupFailedRelease(t, 1)
+		g1.until(t, run1.RunID, hubstore.ReleaseRunNeedsHuman, 20)
+		if _, err := g1.c.Resume(ctx, run1.RunID, false, supActor); !errors.Is(err, hubsupervisor.ErrReleaseRunGateNotGreen) {
+			t.Fatalf("supervisor resume while release workflow failed: got %v, want ErrReleaseRunGateNotGreen", err)
+		}
+		g1.f.setRuns(relMergeSHA, github.WorkflowRun{
+			DatabaseID: wfRunID, WorkflowName: "release-please", HeadSHA: relMergeSHA,
+			Status: "completed", Conclusion: "success", RunAttempt: 2,
+			URL: "https://example.test/run/52928733335", CreatedAt: g1.clk.now(),
+		})
+		if _, err := g1.c.Resume(ctx, run1.RunID, false, supActor); err != nil {
+			t.Fatalf("supervisor resume from needs_human to releasing: %v", err)
+		}
+		if got := g1.run(t, run1.RunID); got.State != hubstore.ReleaseRunReleasing {
+			t.Fatalf("state after supervisor resume = %s, want releasing", got.State)
+		}
+		g1.until(t, run1.RunID, hubstore.ReleaseRunSoaking, 20)
+
+		// Admin resume from retrying -> releasing marks fix succeeded.
+		g2, run2 := setupFailedRelease(t, 3)
+		g2.until(t, run2.RunID, hubstore.ReleaseRunRetrying, 20)
+		if _, err := g2.c.Resume(ctx, run2.RunID, false, adminActor); err != nil {
+			t.Fatalf("admin resume from retrying to releasing: %v", err)
+		}
+		if got := g2.run(t, run2.RunID); got.State != hubstore.ReleaseRunReleasing || got.Attempt != 1 {
+			t.Fatalf("after admin resume: state=%s attempt=%d, want releasing attempt 1", got.State, got.Attempt)
+		}
+		if st := g2.steps(t, run2.RunID, 1)["fix"]; st.Status != hubstore.ReleaseStepSucceeded {
+			t.Fatalf("fix step = %s, want succeeded", st.Status)
+		}
+	})
 }

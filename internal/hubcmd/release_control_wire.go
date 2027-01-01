@@ -144,6 +144,7 @@ func (c SupervisorConfig) releaseController(d releaseControlDeps) (*hubsuperviso
 		Policy: func(repo hubstore.Repo) hubsupervisor.ReleaseControlRepoPolicy {
 			p := c.ReleaseControlPolicy(repo)
 			if p.Enabled {
+				p.ReleaseWorkflow = c.ReleasePolicy(repo).WorkflowName
 				p.Soak = soak.sources(repo, p)
 			}
 			return p
