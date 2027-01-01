@@ -1375,3 +1375,92 @@ func TestHubWorkerRestoreLeasesRecoversVaultTokenFileAcrossRestart(t *testing.T)
 		}
 	})
 }
+
+func TestHubWorkerAcceptsDeployLeaseAndElevatesPlaceholderVaultToken(t *testing.T) {
+	const (
+		elevatedTok = "hvs.CAESIJ-elevated-deploy"
+		elevatedExp = "2026-12-01T15:00:00Z"
+		vaultAddr   = "https://vault.example:8200"
+		vaultNS     = "deploy-ns"
+	)
+
+	w, hw, _ := newWorkerWorld(t)
+	w.S.Lifecycle = lifecycleStub("merged-pr", nil)
+	leased := lease("lease-deploy", "tevel-h1")
+	leased.Workflow = events.WorkflowDeploy
+	leased.VaultToken = &hubpb.LeaseVaultToken{
+		Address:   vaultAddr,
+		Namespace: vaultNS,
+	}
+	hw.Lease(leased)
+	w.tick()
+
+	gotAcks := acks(hw.TakeOutbox())
+	if len(gotAcks) != 1 || !gotAcks[0].GetAccepted() || gotAcks[0].GetRunId() != "tevel-h1" {
+		t.Fatalf("acks = %v, want accepted deploy lease ack", gotAcks)
+	}
+
+	claimed := findEvent(w.journal("tevel-h1"), events.RunClaimed)
+	if claimed == nil {
+		t.Fatal("no run.claimed journalled for deploy lease")
+	}
+	if claimed.Data[events.RunClaimedWorkflowKey] != events.WorkflowDeploy {
+		t.Errorf("run.claimed workflow = %v, want %q", claimed.Data[events.RunClaimedWorkflowKey], events.WorkflowDeploy)
+	}
+	if gate, _ := claimed.Data[events.RunClaimedTerminalGateKey].(string); gate != "merged-pr" {
+		t.Errorf("run.claimed %s = %q, want %q", events.RunClaimedTerminalGateKey, gate, "merged-pr")
+	}
+
+	var spawnArgv []string
+	for _, spawn := range w.Zellij.Spawns {
+		if slices.Contains(spawn.Argv, "tevel-h1") {
+			spawnArgv = spawn.Argv
+		}
+	}
+	tokenPath := flagValue(spawnArgv, worker.FlagVaultTokenFile)
+	if tokenPath == "" ||
+		flagValue(spawnArgv, worker.FlagVaultAddr) != vaultAddr ||
+		flagValue(spawnArgv, worker.FlagVaultNamespace) != vaultNS {
+		t.Fatalf("spawn argv = %q, want vault token file, addr %q, namespace %q", spawnArgv, vaultAddr, vaultNS)
+	}
+	info, err := os.Lstat(tokenPath)
+	if err != nil {
+		t.Fatalf("stat placeholder token file: %v", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Errorf("placeholder token file mode = %v, want regular 0600", info.Mode())
+	}
+	if b, err := os.ReadFile(tokenPath); err != nil || len(b) != 0 {
+		t.Fatalf("placeholder token file = %q (%v), want empty", b, err)
+	}
+
+	// Simulate worker restart before approval/elevation arrives; restoreLeases
+	// must recover the empty placeholder token file so Renewed can elevate it.
+	restarted := NewHubWorker()
+	w.S.UseHubWorker(restarted)
+	w.tick()
+
+	restarted.Renewed(&hubpb.LeaseRenewed{
+		LeaseId:      "lease-deploy",
+		FencingToken: 3,
+		Valid:        true,
+		VaultToken: &hubpb.LeaseVaultToken{
+			Token:     elevatedTok,
+			Address:   vaultAddr,
+			Namespace: vaultNS,
+			ExpiresAt: elevatedExp,
+		},
+	})
+
+	if b, err := os.ReadFile(tokenPath); err != nil || string(b) != elevatedTok {
+		t.Fatalf("elevated token file = %q (%v), want %q", b, err, elevatedTok)
+	}
+	if got := restarted.VaultTokenExpiries(); len(got) != 1 || got["lease-deploy"] != elevatedExp {
+		t.Fatalf("VaultTokenExpiries after elevation = %v, want lease-deploy=%s", got, elevatedExp)
+	}
+	if errs := restarted.takeErrors(); len(errs) != 0 {
+		t.Errorf("unexpected hubWorker errors: %v", errs)
+	}
+	assertNoVaultRefreshTempFiles(t, filepath.Dir(tokenPath))
+	assertNoTokenBytesInState(t, w.S.Config.StateDir, tokenPath, elevatedTok)
+}

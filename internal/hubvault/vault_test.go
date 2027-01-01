@@ -400,3 +400,44 @@ func TestSweepOrphanedAccessorsRevokesAllRotatedAccessorsOnTerminalLeases(t *tes
 		t.Fatalf("revoked after retry sweep = %v, want acc-1 and acc-2 only (L2 is live)", v.revoked)
 	}
 }
+
+func TestBrokerPolicyForAndEndpoint(t *testing.T) {
+	var nilBroker *Broker
+	if got := nilBroker.PolicyFor("org/repo", "deploy"); got != "" {
+		t.Errorf("nil Broker.PolicyFor = %q, want empty", got)
+	}
+	if addr, ns := nilBroker.Endpoint(); addr != "" || ns != "" {
+		t.Errorf("nil Broker.Endpoint = (%q, %q), want empty", addr, ns)
+	}
+
+	emptyBroker := &Broker{}
+	if got := emptyBroker.PolicyFor("org/repo", "deploy"); got != "" {
+		t.Errorf("empty Broker.PolicyFor = %q, want empty", got)
+	}
+	if addr, ns := emptyBroker.Endpoint(); addr != "" || ns != "" {
+		t.Errorf("empty Broker.Endpoint = (%q, %q), want empty", addr, ns)
+	}
+
+	c, err := New(Config{Address: "https://vault.example:8200/", Namespace: " team ", Token: "s.tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &Broker{
+		Client: c,
+		Policy: func(repo, wf string) string {
+			if repo == "org/repo" && wf == "deploy" {
+				return "  p-deploy  "
+			}
+			return ""
+		},
+	}
+	if got := b.PolicyFor("org/repo", "deploy"); got != "p-deploy" {
+		t.Errorf("PolicyFor(org/repo, deploy) = %q, want p-deploy", got)
+	}
+	if got := b.PolicyFor("org/repo", "build"); got != "" {
+		t.Errorf("PolicyFor(org/repo, build) = %q, want empty", got)
+	}
+	if addr, ns := b.Endpoint(); addr != "https://vault.example:8200" || ns != "team" {
+		t.Errorf("Endpoint() = (%q, %q), want (https://vault.example:8200, team)", addr, ns)
+	}
+}

@@ -812,6 +812,9 @@ const (
 	// WorkflowAcceptance is the RunClaimedWorkflowKey value of a read-only epic
 	// acceptance run dispatched against an epic integration branch tip.
 	WorkflowAcceptance = "acceptance"
+	// WorkflowDeploy is the RunClaimedWorkflowKey value of a deploy or
+	// post-merge run.
+	WorkflowDeploy = "deploy"
 
 	// BeadClosedReasonKey is the additive run.bead_closed data key saying why
 	// the scheduler recorded the close. Informational: the fold reads none of it.

@@ -294,19 +294,22 @@ func topWorkflow(evs []events.Event, top string) string {
 }
 
 // deriveWorkflow returns the record workflow and its gap ("" for none). A
-// scheduler run (one carrying run.claimed) is research when its claim's
-// workflow key says so, deploy when its top-level invocation is a deploy
-// workflow, and build otherwise. A manual run takes its top-level workflow;
-// an unrecognized or missing one is recorded as build with the gap workflow,
-// the schema having no unknown workflow.
+// scheduler run (one carrying run.claimed) is research or deploy when its
+// claim's workflow key says so, deploy when its top-level invocation is a
+// deploy workflow, and build otherwise. A manual run takes its top-level
+// workflow; an unrecognized or missing one is recorded as build with the gap
+// workflow, the schema having no unknown workflow.
 func deriveWorkflow(evs []events.Event, top string) (string, string) {
 	topWF := topWorkflow(evs, top)
 	for _, e := range evs {
 		if e.Event != events.RunClaimed {
 			continue
 		}
-		if wf, _ := e.Data[events.RunClaimedWorkflowKey].(string); wf == events.WorkflowResearch {
+		switch wf, _ := e.Data[events.RunClaimedWorkflowKey].(string); wf {
+		case events.WorkflowResearch:
 			return WorkflowResearch, ""
+		case events.WorkflowDeploy:
+			return WorkflowDeploy, ""
 		}
 		if topWF == reportDeploy {
 			return WorkflowDeploy, ""
