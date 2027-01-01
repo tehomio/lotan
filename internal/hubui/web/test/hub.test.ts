@@ -4,12 +4,16 @@ import {
   activeQuestions,
   bucketEscalations,
   CHORE_OVERDUE_KIND,
+  clientRepoScope,
   exhaustedRunTarget,
   hubReducer,
   initialHubState,
+  isBuildClient,
   isEscalationNeedsDecision,
   isEscalationNeedsYou,
   isEscalationTriaging,
+  isWatcherRunner,
+  partitionClients,
   repoLabel,
   scopedClients,
   supervisorAttentionCount,
@@ -50,6 +54,40 @@ describe("repoLabel", () => {
     const a2 = client({ clientId: "cccc3333dddd", repoName: "tehomio/tevel", host: "host-a" });
     expect(repoLabel(a, [a, a2])).toBe("tehomio/tevel (host-a, aaaa1111)");
     expect(repoLabel(a2, [a, a2])).toBe("tehomio/tevel (host-a, cccc3333)");
+  });
+
+  it("does not disambiguate a lone build worker against a watcher-runner on the same repo", () => {
+    const worker = client({ clientId: "w1", repoName: "tehomio/tevel", host: "build-01", mode: "worker" });
+    const runner = client({ clientId: "wr1", repoName: "tehomio/tevel", host: "lotan-watcher-runner-0", mode: "watcher-runner", repoRoot: "" });
+
+    expect(repoLabel(worker, [worker, runner])).toBe("tehomio/tevel");
+    expect(clientRepoScope(runner)).toBe("tehomio/tevel");
+  });
+});
+
+describe("watcher-runner client separation", () => {
+  it("partitions build workers/standalone loops separately from watcher-runner clients", () => {
+    const standalone = client({ clientId: "s1", mode: "standalone" });
+    const worker = client({ clientId: "w1", mode: "worker", hubRepoId: "tehomio/tevel", freeSlots: 2 });
+    const runner = client({ clientId: "wr1", mode: "watcher-runner", repoName: "tehomio/tevel", freeSlots: 0 });
+
+    expect(isWatcherRunner(runner)).toBe(true);
+    expect(isBuildClient(runner)).toBe(false);
+    expect(isWatcherRunner(worker)).toBe(false);
+    expect(isBuildClient(worker)).toBe(true);
+    expect(isBuildClient(standalone)).toBe(true);
+
+    const { buildClients, watcherRunners } = partitionClients([standalone, worker, runner]);
+    expect(buildClients.map((c) => c.clientId)).toEqual(["s1", "w1"]);
+    expect(watcherRunners.map((c) => c.clientId)).toEqual(["wr1"]);
+  });
+
+  it("excludes watcher-runner clients from supervisor scopedClients", () => {
+    const worker = client({ clientId: "w1", repoName: "tehomio/tevel", mode: "worker" });
+    const runner = client({ clientId: "wr1", repoName: "tehomio/tevel", mode: "watcher-runner" });
+
+    expect(scopedClients({ clients: [worker, runner] }, ["tehomio/tevel"]).map((c) => c.clientId)).toEqual(["w1"]);
+    expect(scopedClients({ clients: [worker, runner] }, [], { includeStale: true }).map((c) => c.clientId)).toEqual(["w1"]);
   });
 });
 

@@ -5,7 +5,7 @@ import { Folder, Plus, Server, SquareTerminal, Tag, Trash2, OctagonX, PlugZap, C
 import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
-import { isLive, repoLabel, useHub } from "../hub";
+import { isBuildClient, isLive, repoLabel, useHub } from "../hub";
 import { Link, pathOf } from "../router";
 import { Button, buttonClass, cx, ErrorText, LoadError, Skeleton, useAction, useLoad } from "../ui";
 import { TerminalView } from "../TerminalView";
@@ -265,8 +265,9 @@ function ClientTerminals({ client, label, version }: { client: ClientInfo; label
 
 export function Terminals() {
   const { clients, terminalsVersion, hub } = useHub();
+  const buildClients = clients.filter(isBuildClient);
   // Live clients first: their terminals can be used.
-  const ordered = [...clients].sort((a, b) => Number(isLive(b)) - Number(isLive(a)));
+  const ordered = [...buildClients].sort((a, b) => Number(isLive(b)) - Number(isLive(a)));
   return (
     <>
       <header className="mb-4">
@@ -275,14 +276,19 @@ export function Terminals() {
           Every loop's terminals across its machines. Attach to work in one; killing or removing asks first.
         </p>
       </header>
-      {clients.length === 0 ? (
+      {buildClients.length === 0 ? (
         <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-line-strong bg-panel px-4 py-10 text-center">
           <SquareTerminal aria-hidden="true" className="size-6 text-subtle" />
           <p className="m-0 font-medium">{hub ? "No lotan loops are registered with this hub." : "Connecting…"}</p>
         </div>
       ) : (
         ordered.map((c) => (
-          <ClientTerminals key={c.clientId} client={c} label={repoLabel(c, clients)} version={terminalsVersion[c.clientId] ?? 0} />
+          <ClientTerminals
+            key={c.clientId}
+            client={c}
+            label={repoLabel(c, buildClients)}
+            version={terminalsVersion[c.clientId] ?? 0}
+          />
         ))
       )}
     </>

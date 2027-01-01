@@ -116,6 +116,26 @@ export const initialHubState: HubState = {
   reconnectVersion: 0,
 };
 
+/** Whether a registered client is a dedicated beadless watcher runner (`mode === "watcher-runner"`). */
+export const isWatcherRunner = (c: Pick<ClientInfo, "mode"> | undefined): boolean => c?.mode === "watcher-runner";
+
+/** Whether a registered client is a repository build worker or standalone loop (never a watcher runner). */
+export const isBuildClient = (c: Pick<ClientInfo, "mode"> | undefined): boolean => Boolean(c) && !isWatcherRunner(c);
+
+/** Partitions registered clients into repository build loops/workers and watcher runners. */
+export function partitionClients(clients: readonly ClientInfo[]): {
+  buildClients: ClientInfo[];
+  watcherRunners: ClientInfo[];
+} {
+  const buildClients: ClientInfo[] = [];
+  const watcherRunners: ClientInfo[] = [];
+  for (const c of clients) {
+    if (isWatcherRunner(c)) watcherRunners.push(c);
+    else buildClients.push(c);
+  }
+  return { buildClients, watcherRunners };
+}
+
 function baseRepoLabel(c: ClientInfo): string {
   const name = c.repoName?.trim();
   if (name) return name;
@@ -127,14 +147,21 @@ function baseRepoLabel(c: ClientInfo): string {
   return c.repoKey || c.clientId;
 }
 
+/** Repository scope label for a client (repoName -> repoRoot basename -> repoKey -> clientId), without host suffix. */
+export function clientRepoScope(c: ClientInfo): string {
+  return baseRepoLabel(c);
+}
+
 /**
  * Human-readable display label for a registered client:
  * repoName -> repoRoot basename -> repoKey/clientId, disambiguating collisions
- * by host (and short clientId suffix if two clients share label and host).
+ * among peers of the same role (build loops vs watcher runners) by host (and
+ * short clientId suffix if two peers share label and host).
  */
 export function repoLabel(client: ClientInfo, allClients: readonly ClientInfo[] = []): string {
   const base = baseRepoLabel(client);
-  const peers = allClients.filter((other) => baseRepoLabel(other) === base);
+  const runner = isWatcherRunner(client);
+  const peers = allClients.filter((other) => isWatcherRunner(other) === runner && baseRepoLabel(other) === base);
   if (peers.length <= 1) return base;
   const sameHost = peers.filter((other) => other.host === client.host);
   const shortId = client.clientId.slice(0, 8);
@@ -334,16 +361,18 @@ function clientRepoNames(c: ClientInfo): Set<string> {
 }
 
 /**
- * Clients belonging to a supervisor's managed repos. Only when the supervisor
- * declares no managed repos at all does it fall back to every client; a
- * non-empty managed set never leaks unmanaged repos.
+ * Repository build clients belonging to a supervisor's managed repos (watcher
+ * runners are excluded because they never hold bead leases, drains or worker
+ * questions). Only when the supervisor declares no managed repos at all does
+ * it fall back to every build client; a non-empty managed set never leaks
+ * unmanaged repos.
  */
 export function scopedClients(
   s: Pick<HubState, "clients">,
   managedRepos: readonly string[] = [],
   { includeStale = false }: { includeStale?: boolean } = {},
 ): ClientInfo[] {
-  const pool = includeStale ? s.clients : s.clients.filter((c) => isLive(c));
+  const pool = s.clients.filter((c) => isBuildClient(c) && (includeStale || isLive(c)));
   const managed = new Set((managedRepos ?? []).map(norm).filter(Boolean));
   if (managed.size === 0) return pool;
   return pool.filter((c) => [...clientRepoNames(c)].some((n) => managed.has(n)));

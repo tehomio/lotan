@@ -17,6 +17,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Radar,
   Search,
   SquareTerminal,
   Sun,
@@ -25,7 +26,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { isLive, repoLabel, supervisorAttentionCount, useHub } from "../hub";
+import { isLive, partitionClients, repoLabel, supervisorAttentionCount, useHub } from "../hub";
 import { Link, pathOf, usePath } from "../router";
 import { useTheme, type ThemeMode } from "../theme";
 import { Button, cx, Kbd, modKey, useAction } from "../ui";
@@ -144,18 +145,20 @@ function NavItem({ to, label, icon: Icon, active, collapsed, badge = 0, badgeLab
   );
 }
 
-function RepoSwitcher({ collapsed, path }: { collapsed: boolean; path: string }) {
+function RepoSwitcher({ collapsed, path, onNavigate }: { collapsed: boolean; path: string; onNavigate?: () => void }) {
   const { clients, states } = useHub();
   const [filter, setFilter] = useState("");
   const filterId = useId();
   const headingId = useId();
   const q = filter.trim().toLowerCase();
+  const { buildClients, watcherRunners } = useMemo(() => partitionClients(clients), [clients]);
+  const liveRunners = useMemo(() => watcherRunners.filter((c) => isLive(c)).length, [watcherRunners]);
   const repos = useMemo(
     () =>
-      clients
-        .map((c) => ({ c, label: repoLabel(c, clients) }))
+      buildClients
+        .map((c) => ({ c, label: repoLabel(c, buildClients) }))
         .filter(({ c, label }) => !q || [label, c.repoKey, c.host].some((v) => v?.toLowerCase().includes(q))),
-    [clients, q],
+    [buildClients, q],
   );
 
   return (
@@ -164,10 +167,10 @@ function RepoSwitcher({ collapsed, path }: { collapsed: boolean; path: string })
         <h2 id={headingId} className={cx("text-[0.6875rem] font-semibold tracking-wide text-muted uppercase", collapsed && "sr-only")}>
           Repositories
         </h2>
-        {!collapsed && <span className="text-[0.6875rem] text-muted tabular-nums">{clients.length}</span>}
+        {!collapsed && <span className="text-[0.6875rem] text-muted tabular-nums">{buildClients.length}</span>}
         {collapsed && <span aria-hidden="true" className="h-px w-6 bg-line" />}
       </div>
-      {!collapsed && clients.length > 0 && (
+      {!collapsed && buildClients.length > 0 && (
         <div className="px-1.5 pb-1.5">
           <label htmlFor={filterId} className="sr-only">
             Filter repositories
@@ -188,7 +191,7 @@ function RepoSwitcher({ collapsed, path }: { collapsed: boolean; path: string })
         </div>
       )}
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
-        {clients.length === 0 ? (
+        {buildClients.length === 0 ? (
           !collapsed && <p className="px-2.5 py-1 text-xs text-muted">No repositories registered yet.</p>
         ) : repos.length === 0 ? (
           <p role="status" className="px-2.5 py-1 text-xs text-muted">
@@ -245,6 +248,37 @@ function RepoSwitcher({ collapsed, path }: { collapsed: boolean; path: string })
           </ul>
         )}
       </div>
+      {watcherRunners.length > 0 && (
+        <div className={cx("shrink-0 border-t border-line px-1.5 py-1.5", collapsed && "px-2")}>
+          <Tip
+            label={`Watcher runners (${liveRunners}/${watcherRunners.length} live)`}
+            enabled={collapsed}
+          >
+            <Link
+              to="/#watcher-runners"
+              onClick={() => {
+                onNavigate?.();
+                if (path === "/" || path === "") {
+                  document.getElementById("watcher-runners")?.scrollIntoView?.();
+                }
+              }}
+              className={cx(
+                "relative flex h-8 items-center gap-2.5 rounded-md px-2.5 text-[0.8125rem] font-medium text-muted no-underline transition-colors hover:bg-hover hover:text-fg",
+                collapsed && "justify-center px-0",
+              )}
+            >
+              <Radar aria-hidden="true" className="size-4 shrink-0" />
+              <span className={collapsed ? "sr-only" : "min-w-0 flex-1 truncate"}>Watcher runners</span>
+              {!collapsed && (
+                <span className="text-[0.6875rem] text-muted tabular-nums">
+                  {liveRunners}/{watcherRunners.length}
+                </span>
+              )}
+              {collapsed && <span className="sr-only"> ({liveRunners} of {watcherRunners.length} live)</span>}
+            </Link>
+          </Tip>
+        </div>
+      )}
     </section>
   );
 }
@@ -409,7 +443,7 @@ function SidebarContent({
         </ul>
       </nav>
 
-      <RepoSwitcher collapsed={collapsed} path={path} />
+      <RepoSwitcher collapsed={collapsed} path={path} onNavigate={onClose} />
 
       <div className={cx("flex shrink-0 flex-col gap-0.5 border-t border-line p-1.5", collapsed && "items-center")}>
         <ThemeMenu collapsed={collapsed} />

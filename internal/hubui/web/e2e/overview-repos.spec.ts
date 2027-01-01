@@ -569,6 +569,88 @@ test.describe("overview", () => {
     await hub.emit(page, "clients", { clients: hub.clients.filter((c) => c.clientId !== "c03") });
     await expect(page.getByRole("link", { name: "tehomio/orchard" })).toHaveCount(0);
   });
+
+  test("separates watcher-runner clients from build workers into a dedicated Watcher runners section", async ({ page, hub }, testInfo) => {
+    fleet(hub);
+    hub.clients = [
+      ...hub.clients,
+      client({
+        clientId: "wr01",
+        repoName: "tehomio/tevel",
+        repoKey: "tehomio/tevel",
+        repoRoot: "",
+        host: "lotan-watcher-runner-7d9f8",
+        clientVersion: "0.25.0",
+        mode: "watcher-runner",
+        freeSlots: 0,
+        activeLeases: 0,
+        hubRepoId: "",
+        capabilities: { harnesses: [], providers: [], models: [], os: "linux", arch: "amd64", tags: ["in-cluster"], maxSlots: 0 },
+      }),
+      client({
+        clientId: "wr02",
+        repoName: HUB_REPO,
+        repoKey: HUB_REPO,
+        repoRoot: "",
+        host: "lotan-watcher-runner-old",
+        clientVersion: "0.24.0",
+        status: "CLIENT_STATUS_STALE",
+        lastSeen: before(7_200),
+        mode: "watcher-runner",
+        freeSlots: 0,
+        activeLeases: 0,
+        hubRepoId: "",
+      }),
+    ];
+    hub.on("GET", "/api/v1/watcher/runners", () => ({
+      json: {
+        runners: [
+          {
+            clientId: "wr01",
+            mode: "watcher-runner",
+            repoName: "tehomio/tevel",
+            host: "lotan-watcher-runner-7d9f8",
+            plugins: ["http", "k8s"],
+            tags: ["in-cluster", "prod-eu"],
+            maxConcurrent: 4,
+            activeJobs: 1,
+            connectedAt: before(3_600),
+          },
+        ],
+      },
+    }));
+
+    await page.goto("/");
+
+    // Fleet KPIs, Shared repo workers, and Registered loops still count only the 5 build loops (4 live).
+    const kpis = page.getByRole("region", { name: "Fleet summary" });
+    await expect(kpis.getByText("Live loops").locator("xpath=..")).toContainText("4/5");
+    const shared = page.getByRole("article", { name: new RegExp(HUB_REPO) });
+    await expect(shared.getByRole("heading", { name: "Workers (2)" })).toBeVisible();
+    await expect(shared.getByText("lotan-watcher-runner-old")).toHaveCount(0);
+
+    const loops = page.getByRole("region", { name: /^Registered loops/ });
+    await expect(loops.getByRole("heading", { name: /^Registered loops/ })).toContainText("5");
+    await expect(loops.getByRole("link", { name: "tehomio/tevel", exact: true })).toBeVisible();
+    await expect(loops.getByText("lotan-watcher-runner-7d9f8")).toHaveCount(0);
+
+    // Dedicated Watcher runners section renders both runners with host, status, repo scope, and capabilities.
+    const runners = page.locator("#watcher-runners");
+    await expect(runners.getByRole("heading", { name: /^Watcher runners/, level: 2 })).toContainText("2");
+    const liveCard = runners.getByRole("article", { name: "Watcher runner lotan-watcher-runner-7d9f8" });
+    await expect(liveCard.getByText("tehomio/tevel")).toBeVisible();
+    await expect(liveCard.getByText("in-cluster")).toBeVisible();
+    await expect(liveCard.getByText("prod-eu")).toBeVisible();
+    await expect(liveCard.getByText("http")).toBeVisible();
+    await expect(liveCard.getByText("1 active / 4 max")).toBeVisible();
+
+    const staleCard = runners.getByRole("article", { name: "Watcher runner lotan-watcher-runner-old" });
+    await expect(staleCard.getByRole("button", { name: "Forget lotan-watcher-runner-old" })).toBeVisible();
+
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "overview-watcher-runners");
+    await snap(page, testInfo, "overview-watcher-runners");
+  });
 });
 
 test.describe("repository", () => {

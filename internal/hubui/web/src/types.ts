@@ -22,6 +22,9 @@ export interface AuthMethods {
   capabilities: string[];
 }
 
+/** Registered client mode: repository build loops ("standalone" or "worker") vs beadless watcher runners. */
+export type ClientMode = "standalone" | "worker" | "watcher-runner";
+
 export interface ClientInfo {
   clientId: string;
   repoKey: string;
@@ -32,15 +35,15 @@ export interface ClientInfo {
   status: ClientStatus;
   registeredAt: string;
   lastSeen: string;
-  /** Dispatch mode: "standalone" (or empty) or "worker". */
-  mode?: string;
-  /** What a worker-mode loop can run; unset for a standalone client. */
+  /** Dispatch mode: "standalone" (or empty), "worker", or "watcher-runner". */
+  mode?: ClientMode | (string & {});
+  /** What a worker-mode loop (or runner, when populated) can run; unset for a standalone client. */
   capabilities?: WorkerCapabilities | null;
-  /** Worker-mode: slots the loop can take a lease on now. */
+  /** Worker-mode: slots the loop can take a lease on now (0 for standalone and watcher-runner clients). */
   freeSlots?: number;
-  /** Worker-mode: leases the loop holds now. */
+  /** Worker-mode: leases the loop holds now (0 for standalone and watcher-runner clients). */
   activeLeases?: number;
-  /** Canonical cross-host hub repository id; empty for a standalone client. */
+  /** Canonical cross-host hub repository id; empty for standalone and watcher-runner clients. */
   hubRepoId?: string;
 }
 
