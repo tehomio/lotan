@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/releasetrain"
@@ -55,6 +56,16 @@ const (
 	TriggerScore     = "score-threshold"
 )
 
+// Staging tokens of [release.pipeline].staging_required_for. Each token names
+// one trigger that forces a staging soak (Ring 0b); see StagingRequired.
+const (
+	StagingSolo      = "solo"
+	StagingMigration = "migration"
+	StagingUI        = "ui"
+	StagingProto     = "proto"
+	StagingSecurity  = "security"
+)
+
 // RiskPaths is the repository's data-only [release.pipeline.risk_paths] table.
 // Every entry extends, never replaces, the built-in defaults.
 type RiskPaths struct {
@@ -87,6 +98,11 @@ type Candidate struct {
 	MigrationsContent     []byte
 	MainMigrationVersions []int
 	RiskPaths             RiskPaths
+	// StagingRequiredFor is the repository's [release.pipeline]
+	// staging_required_for list. nil (omitted) keeps the built-in default, a
+	// solo train or a hub staging surface; a non-nil empty list never requires
+	// staging; otherwise only the listed tokens do (see StagingRequired).
+	StagingRequiredFor []string
 }
 
 // RiskProfile is the deterministic outcome of ScoreCandidate.
@@ -115,9 +131,11 @@ var (
 	surfacePrefixes = []string{
 		"internal/hubui/", ".lotan/skills/", ".lotan/personas/", ".lotan/workflows/", ".beads/formulas/",
 	}
+	// stagingPrefixes are the hub surfaces of the "ui" staging token. The
+	// migrations file is not listed: it is a migration trigger (and so a solo
+	// train) already.
 	stagingPrefixes = []string{
-		"internal/hubstore/migrations.go", "internal/hubserver/", "internal/hubui/",
-		"internal/hubcmd/", "internal/hubvault/",
+		"internal/hubserver/", "internal/hubui/", "internal/hubcmd/", "internal/hubvault/",
 	}
 	breakingTitle = regexp.MustCompile(`^[A-Za-z]+(\([^()\s]+\))?!:`)
 )
@@ -206,12 +224,62 @@ func ScoreCandidate(c Candidate) RiskProfile {
 		p.TrainKind = TrainBatchable
 		p.RequiresPlanApproval = true
 	}
-	p.RequiresStaging = p.TrainKind == TrainSolo ||
-		firstMatch(files, isStagingSurface) != ""
+	p.RequiresStaging = StagingRequired(c.StagingRequiredFor, p.TrainKind, p.SoloTriggers, files)
 	if len(p.Reasons) == 0 {
 		p.Reasons = append(p.Reasons, "no risk signals (+0)")
 	}
 	return p
+}
+
+// StagingRequired reports whether a change needs a staging soak under the
+// repository's staging_required_for list.
+//
+// A nil list (the key is omitted) keeps the built-in default: a solo train or
+// a staging surface. A non-nil empty list never requires staging. Otherwise
+// staging is required exactly when one listed token matches:
+//
+//   - "solo": the train kind is solo;
+//   - "migration": a database migration or migration version collision trigger;
+//   - "ui": a hub server, UI, command or vault surface, or a Dockerfile;
+//   - "proto": a proto wire contract trigger;
+//   - "security": a security, auth or deploy surface trigger.
+//
+// Unknown tokens match nothing. soloTriggers are the RiskProfile.SoloTriggers
+// and files the changed files of the change (normalized here).
+func StagingRequired(required []string, trainKind string, soloTriggers, files []string) bool {
+	files = normalizePaths(files)
+	ui := firstMatch(files, isStagingSurface) != ""
+	if required == nil {
+		return trainKind == TrainSolo || ui
+	}
+	has := func(triggers ...string) bool {
+		return slices.ContainsFunc(triggers, func(t string) bool { return slices.Contains(soloTriggers, t) })
+	}
+	for _, tok := range required {
+		switch strings.ToLower(strings.TrimSpace(tok)) {
+		case StagingSolo:
+			if trainKind == TrainSolo {
+				return true
+			}
+		case StagingMigration:
+			if has(TriggerMigration, TriggerCollision) {
+				return true
+			}
+		case StagingUI:
+			if ui {
+				return true
+			}
+		case StagingProto:
+			if has(TriggerProto) {
+				return true
+			}
+		case StagingSecurity:
+			if has(TriggerSecurity) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // IsRiskPath reports whether file is a risk path of rp: a database migration,

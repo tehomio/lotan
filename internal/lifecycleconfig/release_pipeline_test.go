@@ -98,6 +98,9 @@ max_rc_cycles = 1
 	if p.DeterministicTimeoutMinutes.Value != 20 || p.DeterministicTimeoutMinutes.Source != Core {
 		t.Fatalf("DeterministicTimeoutMinutes = %+v, want 20 from core", p.DeterministicTimeoutMinutes)
 	}
+	if got := p.StagingRequired(); len(got) != 2 || got[0] != "solo" || got[1] != "migration" {
+		t.Fatalf("StagingRequired = %v, want [solo migration] from repo", got)
+	}
 	if len(p.RiskPaths.SoloPrefixes.Value) != 1 || p.RiskPaths.SoloPrefixes.Value[0] != "proto/" || p.RiskPaths.SoloPrefixes.Source != Repo {
 		t.Fatalf("SoloPrefixes = %+v, want [proto/] from repo", p.RiskPaths.SoloPrefixes)
 	}
@@ -167,5 +170,63 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReleasePipelineStagingRequiredOmittedVersusEmpty(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	core := t.TempDir()
+	writeTestFile(t, filepath.Join(core, ".lotan/adapters/lifecycle.toml"), `
+[quality_gates]
+test = "go test ./..."
+lint = "go vet ./..."
+format = "gofmt -w ."
+
+[terminal_gate]
+default = "ready-pr"
+allowed = ["ready-pr"]
+
+[handoff]
+default = "branch"
+allowed = ["branch"]
+
+[security_trigger]
+tokens = []
+
+[[package_owners]]
+persona = "junior-engineer"
+engineer_tier = "junior"
+paths = []
+
+[release]
+mode = "none"
+allowed = ["none"]
+
+[release.pipeline]
+staging_required_for = []
+`)
+	for _, tc := range []struct {
+		name string
+		repo string
+		want []string // nil: omitted
+	}{
+		{"omitted everywhere above core", "", nil},
+		{"explicit empty in the repo layer", "[release.pipeline]\nstaging_required_for = []\n", []string{}},
+		{"explicit list in the repo layer", "[release.pipeline]\nstaging_required_for = [\"ui\"]\n", []string{"ui"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := t.TempDir()
+			if tc.repo != "" {
+				writeTestFile(t, filepath.Join(repo, ".agents/lifecycle.toml"), tc.repo)
+			}
+			p, err := ResolveReleasePipelineLayered(ResolveOptions{CoreRoot: core, RepoRoot: repo})
+			if err != nil {
+				t.Fatalf("ResolveReleasePipelineLayered: %v", err)
+			}
+			got := p.StagingRequired()
+			if (got == nil) != (tc.want == nil) || len(got) != len(tc.want) || (len(got) > 0 && got[0] != tc.want[0]) {
+				t.Fatalf("StagingRequired = %#v, want %#v", got, tc.want)
+			}
+		})
 	}
 }

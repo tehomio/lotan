@@ -274,7 +274,9 @@ func (h mirrorHistory) MergedBetween(ctx context.Context, repo hubstore.Repo, fr
 // releaseItemRisk scores the planned pull requests for the plan digest from
 // their files, titles and labels (releaseplan.ScoreCandidate), so a pull
 // request whose risk class rises or that gains a migration changes the
-// digest.
+// digest. Only the train kind and migration versions feed the digest, never
+// RequiresStaging, so the repository's staging_required_for list (which the
+// hub does not read; the CLI sends it with the plan) has no effect here.
 type releaseItemRisk struct{ forge *hubforge.Client }
 
 var _ hubsupervisor.ReleaseItemRisk = releaseItemRisk{}

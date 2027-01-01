@@ -486,6 +486,9 @@ type releasePlanCandidateRequest struct {
 	MainMigrationVersions []int                       `json:"mainMigrationVersions"`
 	BaseMigrationVersions []int                       `json:"baseMigrationVersions"`
 	RiskPaths             releasePlanRiskPathsRequest `json:"riskPaths"`
+	// StagingRequiredFor overrides the plan-level list for this candidate;
+	// absent (nil) inherits it.
+	StagingRequiredFor []string `json:"stagingRequiredFor"`
 }
 
 type releasePlanCreateRequest struct {
@@ -512,9 +515,14 @@ type releasePlanCreateRequest struct {
 	MigrationsContent     string                      `json:"migrationsContent"`
 	MainMigrationVersions []int                       `json:"mainMigrationVersions"`
 	RiskPaths             releasePlanRiskPathsRequest `json:"riskPaths"`
+
+	// StagingRequiredFor is the repository's [release.pipeline]
+	// staging_required_for list as the client resolved it. Absent or null
+	// keeps the built-in default triggers; [] never requires staging.
+	StagingRequiredFor []string `json:"stagingRequiredFor"`
 }
 
-func (c releasePlanCandidateRequest) toCandidate(fallbackMain []int, fallbackPaths releaseplan.RiskPaths) releaseplan.Candidate {
+func (c releasePlanCandidateRequest) toCandidate(fallbackMain []int, fallbackPaths releaseplan.RiskPaths, fallbackStaging []string) releaseplan.Candidate {
 	mainVers := c.MainMigrationVersions
 	if len(mainVers) == 0 {
 		mainVers = fallbackMain
@@ -524,6 +532,10 @@ func (c releasePlanCandidateRequest) toCandidate(fallbackMain []int, fallbackPat
 		SoloTokens:     append(slices.Clone(fallbackPaths.SoloTokens), c.RiskPaths.SoloTokens...),
 		MigrationFiles: append(slices.Clone(fallbackPaths.MigrationFiles), c.RiskPaths.MigrationFiles...),
 		ProtoFiles:     append(slices.Clone(fallbackPaths.ProtoFiles), c.RiskPaths.ProtoFiles...),
+	}
+	staging := c.StagingRequiredFor
+	if staging == nil {
+		staging = fallbackStaging
 	}
 	return releaseplan.Candidate{
 		Title:                 c.Title,
@@ -540,6 +552,7 @@ func (c releasePlanCandidateRequest) toCandidate(fallbackMain []int, fallbackPat
 		MigrationsContent:     []byte(c.MigrationsContent),
 		MainMigrationVersions: mainVers,
 		RiskPaths:             rp,
+		StagingRequiredFor:    staging,
 	}
 }
 
@@ -566,6 +579,7 @@ func scorePlanRequest(body releasePlanCreateRequest) (releaseplan.RiskProfile, [
 			MigrationsContent:     []byte(body.MigrationsContent),
 			MainMigrationVersions: body.MainMigrationVersions,
 			RiskPaths:             topPaths,
+			StagingRequiredFor:    body.StagingRequiredFor,
 		}
 		profile := releaseplan.ScoreCandidate(c)
 		var collisions []releaseplan.MigrationCollision
@@ -586,8 +600,10 @@ func scorePlanRequest(body releasePlanCreateRequest) (releaseplan.RiskProfile, [
 	allPatch := true
 	seenVersions := map[int]bool{}
 	var migCandidates []releaseplan.MigrationCandidate
+	var allFiles []string
 	for i, candReq := range body.Candidates {
-		c := candReq.toCandidate(body.MainMigrationVersions, topPaths)
+		c := candReq.toCandidate(body.MainMigrationVersions, topPaths, body.StagingRequiredFor)
+		allFiles = append(allFiles, c.ChangedFiles...)
 		p := releaseplan.ScoreCandidate(c)
 		agg.Score += p.Score
 		agg.Reasons = append(agg.Reasons, p.Reasons...)
@@ -644,12 +660,16 @@ func scorePlanRequest(body releasePlanCreateRequest) (releaseplan.RiskProfile, [
 	case len(agg.SoloTriggers) > 0:
 		agg.TrainKind = releaseplan.TrainSolo
 		agg.RequiresPlanApproval, agg.RequiresPromoteApproval = true, true
-		agg.RequiresStaging = true
 	case allPatch && agg.Score < batchPatchScoreCeiling:
 		agg.TrainKind = releaseplan.TrainPatch
 	default:
 		agg.TrainKind = releaseplan.TrainBatchable
 		agg.RequiresPlanApproval = true
+	}
+	// The batch may be solo (or hit a solo trigger) only in aggregate, so the
+	// plan-level list is applied to the aggregate as well as per candidate.
+	if releaseplan.StagingRequired(body.StagingRequiredFor, agg.TrainKind, agg.SoloTriggers, allFiles) {
+		agg.RequiresStaging = true
 	}
 	return agg, collisions, rebase
 }
@@ -720,7 +740,10 @@ func (s *Server) handleReleasePlanCreate(w http.ResponseWriter, r *http.Request)
 					})
 					profile.CollisionBlocked = true
 					profile.TrainKind = releaseplan.TrainSolo
-					profile.RequiresPlanApproval, profile.RequiresPromoteApproval, profile.RequiresStaging = true, true, true
+					profile.RequiresPlanApproval, profile.RequiresPromoteApproval = true, true
+					if releaseplan.StagingRequired(body.StagingRequiredFor, releaseplan.TrainSolo, []string{releaseplan.TriggerCollision}, nil) {
+						profile.RequiresStaging = true
+					}
 				}
 			}
 		}

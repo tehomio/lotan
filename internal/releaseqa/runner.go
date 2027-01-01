@@ -115,6 +115,10 @@ type Options struct {
 	// RiskProfile is the active ReleasePlan risk breakdown; computed from the
 	// diff when nil.
 	RiskProfile *releaseplan.RiskProfile
+	// StagingRequiredFor is the repository's [release.pipeline]
+	// staging_required_for list, applied when Run computes the risk profile
+	// itself (RiskProfile nil); nil keeps the built-in default triggers.
+	StagingRequiredFor []string
 	// AffectedSpecs overrides discovered OpenSpec files when non-empty.
 	AffectedSpecs []string
 	// PersonaFile overrides the resolved default qa-breaker persona path
@@ -192,8 +196,9 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	risk := opts.RiskProfile
 	if risk == nil {
 		scored := releaseplan.ScoreCandidate(releaseplan.Candidate{
-			ChangedFiles: changedFiles,
-			DiffLines:    diffLines,
+			ChangedFiles:       changedFiles,
+			DiffLines:          diffLines,
+			StagingRequiredFor: opts.StagingRequiredFor,
 		})
 		risk = &scored
 	}

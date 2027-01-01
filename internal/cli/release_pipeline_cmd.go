@@ -152,6 +152,9 @@ func runReleasePlanPropose(opts options, hubRepo, base, component, title, target
 			payload["archetype"] = d.Archetype
 			payload["changedFiles"] = d.ChangedFiles
 			payload["diffLines"] = d.DiffLines
+			if req := pipeline.StagingRequired(); req != nil {
+				payload["stagingRequiredFor"] = req
+			}
 			payload["title"] = title
 			if title == "" {
 				if subj, ok := runGit("-C", repoRoot, "log", "-1", "--format=%s", "HEAD"); ok {
@@ -304,6 +307,7 @@ func buildLocalReleasePlan(repoRoot, base, component, title string, pipeline lif
 		MigrationsContent:     headMigrations,
 		MainMigrationVersions: mainVersions,
 		RiskPaths:             riskPaths,
+		StagingRequiredFor:    pipeline.StagingRequired(),
 	})
 	if changedFiles == nil {
 		changedFiles = []string{}
@@ -608,6 +612,7 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 			RCEndpointURL:       validatedEndpoint,
 			RCProbeToken:        probeToken,
 			ReadinessOutputPath: readinessOut,
+			StagingRequiredFor:  pipeline.StagingRequired(),
 			Timeout:             agenticCap,
 			MaxCostUSD:          effMaxCost,
 			Prices:              l2Prices,

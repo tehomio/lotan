@@ -18,7 +18,7 @@ Every repository opts into one of three archetypes via data-only `[release.pipel
 
 - **`patch`** (score `< 20`, zero solo triggers, patch-safe): auto-admitted and auto-released after a passing RC qualification.
 - **`batchable`** (score `< 50`, zero solo triggers): requires `RoleAdmin` approval of `release-plan-approve` before opening the capability window, then auto-releases on green RC.
-- **`solo`** (score `>= 50` or any solo trigger: DB migration, `proto/`, security/auth/Vault/sandbox/deploy/update paths, cross-repo coupling, major/breaking change): requires both `release-plan-approve` AND `release-promote` approvals, and automatically triggers Ring 0b staging when touching server, migration, UI, deploy, or proto surfaces.
+- **`solo`** (score `>= 50` or any solo trigger: DB migration, `proto/`, security/auth/Vault/sandbox/deploy/update paths, cross-repo coupling, major/breaking change): requires both `release-plan-approve` AND `release-promote` approvals, and, by default, triggers Ring 0b staging (see [`staging_required_for`](#staging_required_for-tokens)).
 
 For Go repositories with `internal/hubstore/migrations.go`, `releaseplan.DetectMigrationVersions` parses `var migrations = []migration{...}` via `go/parser` + `go/ast` and refuses a duplicate migration version, a version main already has, or one two candidates both add with HTTP `409 migration-version-collision`. A gap is allowed: the hubstore runner applies each version by its own `schema_migrations` row, so a version may stay reserved for a change that lands later (for example `hub_deploy_auth` is v12 whether or not v11 exists yet) and that change may fill it after higher versions are live. While an active `solo` plan or in-flight RC is active, incompatible capability merges are refused with HTTP `409 release-plan-blocked`.
 
@@ -46,6 +46,24 @@ solo_tokens = ["auth", "vault", "sandbox", "migration", "deploy", "update"]
 migration_files = ["internal/hubstore/migrations.go"]
 proto_files = ["proto/lotan/hub/v1/hub.proto"]
 ```
+
+#### `staging_required_for` tokens
+
+`staging_required_for` decides `requires_staging` (Ring 0b) of a plan:
+
+- **Omitted** (no layer above Core sets it; the core value is only a marker for "omitted"): the built-in default applies. Staging is required for a `solo` train or when the change touches a hub surface (`internal/hubserver/`, `internal/hubui/`, `internal/hubcmd/`, `internal/hubvault/`) or a `Dockerfile`/`Dockerfile.*`.
+- **`[]`** set explicitly by a global, repo or home-local layer: staging is never required and no staging waiver is needed. `tehomio/lotan` has no staging environment and sets this.
+- **A non-empty list**: staging is required exactly when one listed token matches; nothing else requires it.
+
+| Token | Matches |
+| --- | --- |
+| `solo` | the train kind is `solo` (any solo trigger or a score `>= 50`) |
+| `migration` | a database migration or a migration version collision |
+| `ui` | a hub server, UI, command or vault surface, or a Dockerfile |
+| `proto` | a proto wire contract |
+| `security` | a security, auth, vault or deploy surface |
+
+Tokens are case-insensitive; an unknown token matches nothing. The list never changes the train kind, score or approvals. The hub does not read repository files: `lotan release plan` sends the resolved list as `stagingRequiredFor` (absent or `null` keeps the default, `[]` disables staging, and a candidate's own `stagingRequiredFor` overrides the plan-level one). The same list is applied by `lotan release plan --local` and the `release qualify` QA brief.
 
 ### Local-Only CLI Defaults (`~/.lotan/config.toml`)
 

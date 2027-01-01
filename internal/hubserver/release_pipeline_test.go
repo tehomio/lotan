@@ -4053,3 +4053,31 @@ func TestReleasePipelineBaseCommitQualificationMergeGate(t *testing.T) {
 		}
 	})
 }
+
+func TestScorePlanRequestStagingRequiredFor(t *testing.T) {
+	const solo = `"title":"feat!: x","changedFiles":["internal/hubserver/health.go"]`
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"omitted keeps the default", `{` + solo + `}`, true},
+		{"null keeps the default", `{` + solo + `,"stagingRequiredFor":null}`, true},
+		{"empty list disables staging", `{` + solo + `,"stagingRequiredFor":[]}`, false},
+		{"empty list disables staging per candidate", `{"stagingRequiredFor":[],"candidates":[{` + solo + `}]}`, false},
+		{"candidate list overrides the plan list", `{"stagingRequiredFor":[],"candidates":[{` + solo + `,"stagingRequiredFor":["ui"]}]}`, true},
+		{"selective token, no match", `{` + solo + `,"stagingRequiredFor":["migration"]}`, false},
+		{"selective token, match", `{"stagingRequiredFor":["solo"],"candidates":[{` + solo + `}]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body releasePlanCreateRequest
+			if err := json.Unmarshal([]byte(tc.body), &body); err != nil {
+				t.Fatal(err)
+			}
+			profile, _, _ := scorePlanRequest(body)
+			if profile.RequiresStaging != tc.want {
+				t.Fatalf("RequiresStaging = %v, want %v (train=%s)", profile.RequiresStaging, tc.want, profile.TrainKind)
+			}
+		})
+	}
+}
