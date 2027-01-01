@@ -7,7 +7,7 @@
 // alongside the pending PR and deploy cards.
 import { BookOpen, ExternalLink } from "lucide-react";
 import type { ReactNode } from "react";
-import { isLive, useHub } from "../hub";
+import { isBuildClient, isLive, useHub } from "../hub";
 import { Link, pathOf } from "../router";
 import { Pill, safePRUrl, type Tone } from "../screens/Dependencies";
 import { cx } from "../ui";
@@ -54,7 +54,9 @@ export function RunbookRef({ value, className }: { value: string; className?: st
 /** A link to the Incidents tab of a registered client on hubRepoId (a live one first), when there is one. */
 export function IncidentsLink({ hubRepoId, children }: { hubRepoId: string; children?: ReactNode }) {
   const { clients } = useHub();
-  const c = clients.find((x) => x.hubRepoId === hubRepoId && isLive(x)) ?? clients.find((x) => x.hubRepoId === hubRepoId);
+  const c =
+    clients.find((x) => isBuildClient(x) && x.hubRepoId === hubRepoId && isLive(x)) ??
+    clients.find((x) => isBuildClient(x) && x.hubRepoId === hubRepoId);
   if (!c) return null;
   return (
     <Link to={pathOf("repos", c.clientId, "incidents")} className="text-xs underline">

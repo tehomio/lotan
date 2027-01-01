@@ -13,13 +13,14 @@ import {
   MessageSquare,
   Monitor,
   Moon,
+  Radar,
   Search,
   SquareTerminal,
   Sun,
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useState, type KeyboardEvent } from "react";
-import { isLive, isSupervisorDegraded, isSupervisorLive, repoLabel, useHub } from "../hub";
+import { clientRepoScope, isLive, isSupervisorDegraded, isSupervisorLive, partitionClients, repoLabel, useHub } from "../hub";
 import { navigate, pathOf } from "../router";
 import { REPO_TABS } from "../screens/RepoPage";
 import { setThemeMode } from "../theme";
@@ -72,8 +73,9 @@ function usePaletteItems(onSignOut: () => void): PaletteItem[] {
       { id: "nav-terminals", group: "Go to", label: "Terminals", icon: SquareTerminal, run: go("/terminals") },
       { id: "nav-tokens", group: "Go to", label: "Tokens", icon: KeyRound, run: go("/tokens") },
     ];
-    for (const c of clients) {
-      const label = repoLabel(c, clients);
+    const { buildClients, watcherRunners } = partitionClients(clients);
+    for (const c of buildClients) {
+      const label = repoLabel(c, buildClients);
       const hint = [c.repoKey !== label ? c.repoKey : "", c.host, isLive(c) ? "" : "stale"].filter(Boolean).join(" · ");
       items.push({
         id: `repo-${c.clientId}`,
@@ -95,6 +97,22 @@ function usePaletteItems(onSignOut: () => void): PaletteItem[] {
           run: go(pathOf("repos", c.clientId, key)),
         });
       }
+    }
+    for (const r of watcherRunners) {
+      const label = r.host || r.clientId;
+      const scope = clientRepoScope(r);
+      const hint = [scope, isLive(r) ? "" : "stale"].filter(Boolean).join(" · ");
+      items.push({
+        id: `runner-${r.clientId}`,
+        group: "Watcher runners",
+        label,
+        hint,
+        icon: Radar,
+        run: () => {
+          navigate("/#watcher-runners");
+          document.getElementById("watcher-runners")?.scrollIntoView?.();
+        },
+      });
     }
     for (const s of supervisors) {
       const label = s.host || s.supervisorId;

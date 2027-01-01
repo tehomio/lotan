@@ -9,6 +9,7 @@ import {
   Check,
   CircleAlert,
   MessageCircleQuestion,
+  Radar,
   Server,
   ShieldAlert,
   Siren,
@@ -23,11 +24,15 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { DeployAuthPanel } from "../components/DeployAuthPanel";
 import { DecisionNeededBadge, isEscalationSev1, NeedsYouFacts, Sev1Badge } from "../components/EscalationFacts";
 import {
+  clientRepoScope,
+  isBuildClient,
   isEscalationNeedsYou,
   isLive,
   isSupervisorAdminToken,
   isSupervisorDegraded,
   isSupervisorLive,
+  isWatcherRunner,
+  partitionClients,
   repoLabel,
   supervisorAttentionCount,
   useHub,
@@ -43,6 +48,7 @@ import type {
   RepoState,
   SupervisorEscalation,
   SupervisorInfo,
+  WatcherRunnerView,
   WorkerCapabilities,
 } from "../types";
 
@@ -87,6 +93,7 @@ const ROW_LIST = "m-0 list-none divide-y divide-line rounded-lg border border-li
 
 /** A screen section: an h2 with an optional count and trailing actions. */
 function Block({
+  id: sectionId,
   title,
   count,
   hot,
@@ -94,6 +101,7 @@ function Block({
   actions,
   children,
 }: {
+  id?: string;
   title: string;
   count?: number;
   /** Paints a non-zero count as waiting on the operator. */
@@ -102,12 +110,12 @@ function Block({
   actions?: ReactNode;
   children: ReactNode;
 }) {
-  const id = useId();
+  const headingId = useId();
   return (
-    <section aria-labelledby={id} className="mt-8 first:mt-0">
+    <section id={sectionId} aria-labelledby={headingId} className="mt-8 scroll-mt-4 first:mt-0">
       <div className="mb-3 flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
         <div className="min-w-0">
-          <h2 id={id} className="m-0 flex items-center gap-2 text-base font-semibold">
+          <h2 id={headingId} className="m-0 flex items-center gap-2 text-base font-semibold">
             {title}
             {count !== undefined && (
               <span
@@ -129,7 +137,7 @@ function Block({
   );
 }
 
-/** Totals over live clients' latest state. */
+/** Totals over live repository build clients' latest state (never watcher runners). */
 function fleetTotals(clients: ClientInfo[], states: Record<string, RepoState>) {
   let running = 0;
   let attention = 0;
@@ -137,7 +145,7 @@ function fleetTotals(clients: ClientInfo[], states: Record<string, RepoState>) {
   let approvals = 0;
   let busyRepos = 0;
   for (const c of clients) {
-    if (!isLive(c)) continue;
+    if (!isBuildClient(c) || !isLive(c)) continue;
     const fleet = states[c.clientId]?.board?.fleet;
     if (!fleet) continue;
     running += fleet.inProgress.length;
@@ -192,8 +200,9 @@ function Kpi({
 
 function KpiStrip() {
   const { clients, supervisors, states } = useHub();
-  const live = clients.filter((c) => isLive(c)).length;
-  const t = fleetTotals(clients, states);
+  const { buildClients } = partitionClients(clients);
+  const live = buildClients.filter((c) => isLive(c)).length;
+  const t = fleetTotals(buildClients, states);
   const liveSups = supervisors.filter((s) => isSupervisorLive(s)).length;
   const degradedSups = supervisors.filter((s) => isSupervisorDegraded(s)).length;
   const supApprovals = supervisors.reduce((n, s) => n + (s.pendingApprovals ?? 0), 0);
@@ -224,10 +233,10 @@ function KpiStrip() {
         value={
           <>
             {live}
-            <span className="text-base font-medium text-muted">/{clients.length}</span>
+            <span className="text-base font-medium text-muted">/{buildClients.length}</span>
           </>
         }
-        hint={clients.length - live > 0 ? `${clients.length - live} stale` : "all connected"}
+        hint={buildClients.length - live > 0 ? `${buildClients.length - live} stale` : "all connected"}
       />
       <Kpi
         label="Active runs"
@@ -567,9 +576,10 @@ export function ForgetClient({
       title={`Forget ${label}?`}
       description={
         <>
-          The hub drops this stale loop on <strong className="text-fg">{client.host || "its host"}</strong> (
-          <span className="font-mono">{client.clientId}</span>) and its last pushed state. If the loop reconnects
-          later, it registers again.
+          The hub drops this {isWatcherRunner(client) ? "stale watcher runner" : "stale loop"} on{" "}
+          <strong className="text-fg">{client.host || "its host"}</strong> (
+          <span className="font-mono">{client.clientId}</span>)
+          {isWatcherRunner(client) ? "." : " and its last pushed state."} If it reconnects later, it registers again.
         </>
       }
       confirmLabel="Forget client"
@@ -660,12 +670,13 @@ function Capabilities({ caps }: { caps: WorkerCapabilities | null | undefined })
   );
 }
 
-/** Worker-mode loops attached for one hub repository, with free slots. */
+/** Worker-mode loops attached for one hub repository, with free slots (never watcher runners). */
 export function WorkerList({ workers }: { workers: ClientInfo[] }) {
-  if (workers.length === 0) return <p className="m-0 text-[0.8125rem] text-muted">No worker is attached.</p>;
+  const buildWorkers = workers.filter(isBuildClient);
+  if (buildWorkers.length === 0) return <p className="m-0 text-[0.8125rem] text-muted">No worker is attached.</p>;
   return (
     <ul className={ROW_LIST}>
-      {workers.map((w) => (
+      {buildWorkers.map((w) => (
         <li key={w.clientId} className="flex flex-col gap-1.5 px-3 py-2.5">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <Link to={pathOf("repos", w.clientId)} className="font-medium">
@@ -794,7 +805,7 @@ function SharedRepoPanel({
             )}
           </div>
           <div className="min-w-0">
-            <h4 className={SUBHEAD}>Workers ({workers.length})</h4>
+            <h4 className={SUBHEAD}>Workers ({workers.filter(isBuildClient).length})</h4>
             <WorkerList workers={workers} />
           </div>
         </div>
@@ -883,10 +894,174 @@ function SharedRepos({ shared, error, loading, reload }: SharedLoad) {
             repo={r}
             drains={shared.drains[r.hubRepoId] ?? []}
             leases={shared.leases.filter((l) => l.hubRepoId === r.hubRepoId)}
-            workers={clients.filter((c) => c.mode === "worker" && c.hubRepoId === r.hubRepoId)}
+            workers={clients.filter((c) => isBuildClient(c) && c.mode === "worker" && c.hubRepoId === r.hubRepoId)}
             clientsById={clientsById}
             reload={() => void reload()}
           />
+        ))}
+      </div>
+    </Block>
+  );
+}
+
+/** Best-effort runtime metadata from GET /api/v1/watcher/runners (plugins, tags, active jobs). */
+function useWatcherRunnersRuntime(runnerKey: string) {
+  const { reconnectVersion } = useHub();
+  const [byId, setById] = useState<Record<string, WatcherRunnerView>>({});
+  useEffect(() => {
+    if (!runnerKey) {
+      setById({});
+      return;
+    }
+    const ac = new AbortController();
+    void api
+      .watcherRunners(ac.signal)
+      .then((res) => {
+        const next: Record<string, WatcherRunnerView> = {};
+        for (const r of res.runners ?? []) next[r.clientId] = r;
+        setById(next);
+      })
+      .catch(() => {
+        // Enrichment is optional: ClientInfo already supplies host, status, repo scope and any capabilities.
+      });
+    return () => ac.abort();
+  }, [runnerKey, reconnectVersion]);
+  return byId;
+}
+
+/** Collects display badges for a watcher runner from ClientInfo capabilities and live runner metadata. */
+function runnerCapabilityBadges(runner: ClientInfo, runtime?: WatcherRunnerView): [string, string][] {
+  const caps = runner.capabilities;
+  const platform = caps ? [caps.os, caps.arch].filter(Boolean).join("/") : "";
+  const seenTags = new Set<string>();
+  const tags: string[] = [];
+  for (const t of [...(caps?.tags ?? []), ...(runtime?.tags ?? [])]) {
+    if (t && !seenTags.has(t)) {
+      seenTags.add(t);
+      tags.push(t);
+    }
+  }
+  const groups: [string, string[]][] = [
+    ["plugin", runtime?.plugins ?? []],
+    ["harness", caps?.harnesses ?? []],
+    ["provider", caps?.providers ?? []],
+    ["model", caps?.models ?? []],
+    ["platform", platform ? [platform] : []],
+    ["tag", tags],
+  ];
+  return groups.flatMap(([kind, values]) => values.map((v): [string, string] => [kind, v]));
+}
+
+export function WatcherRunnerCard({
+  runner,
+  runtime,
+}: {
+  runner: ClientInfo;
+  runtime?: WatcherRunnerView;
+}) {
+  const live = isLive(runner);
+  const title = runner.host || runner.clientId;
+  const scope = clientRepoScope(runner);
+  const badges = runnerCapabilityBadges(runner, runtime);
+  return (
+    <article
+      aria-label={`Watcher runner ${title}`}
+      className="flex min-w-0 flex-col gap-2 rounded-lg border border-line bg-panel p-4"
+    >
+      <header className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="min-w-0 truncate text-[0.9375rem] font-semibold" title={runner.clientId}>
+            {title}
+          </span>
+          <LivePill live={live} />
+          <Pill tone="neutral">
+            <Radar aria-hidden="true" className="size-3" />
+            watcher-runner
+          </Pill>
+        </div>
+        {!live && <ForgetClient client={runner} label={title} />}
+      </header>
+      <dl className="m-0 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+        <div className="flex min-w-0 gap-1">
+          <dt>Repo</dt>
+          <dd className="m-0 min-w-0 font-mono break-all text-fg">{scope}</dd>
+        </div>
+        {runner.clientVersion && (
+          <div className="flex min-w-0 gap-1">
+            <dt>Version</dt>
+            <dd className="m-0 text-fg">{runner.clientVersion}</dd>
+          </div>
+        )}
+        {runtime && (
+          <div className="flex min-w-0 gap-1">
+            <dt>Jobs</dt>
+            <dd className="m-0 text-fg tabular-nums">
+              {runtime.activeJobs} active{runtime.maxConcurrent ? ` / ${runtime.maxConcurrent} max` : ""}
+            </dd>
+          </div>
+        )}
+        {runner.lastSeen && (
+          <div className="flex gap-1">
+            <dt>Seen</dt>
+            <dd className="m-0 text-fg">
+              <Ago iso={runner.lastSeen} />
+            </dd>
+          </div>
+        )}
+      </dl>
+      {runtime?.holdReason && (
+        <p className="m-0 flex items-start gap-1.5 text-xs text-warn">
+          <TriangleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+          <span className="min-w-0 break-words">Hold: {runtime.holdReason}</span>
+        </p>
+      )}
+      {badges.length > 0 && (
+        <ul aria-label="Runner capabilities" className="m-0 flex list-none flex-wrap gap-1 p-0">
+          {badges.map(([kind, v]) => (
+            <li
+              key={`${kind}:${v}`}
+              title={kind}
+              className="rounded-full border border-line bg-elevated px-2 text-[0.75rem] leading-5 text-fg"
+            >
+              {v}
+            </li>
+          ))}
+        </ul>
+      )}
+    </article>
+  );
+}
+
+/** Dedicated section for mode="watcher-runner" clients, kept separate from repository build workers. */
+function WatcherRunners({ runners }: { runners: ClientInfo[] }) {
+  const runnerKey = runners.map((r) => `${r.clientId}:${r.status}`).join(",");
+  const runtimeById = useWatcherRunnersRuntime(runnerKey);
+  const scrolledRef = useRef(false);
+  useEffect(() => {
+    if (runners.length === 0 || scrolledRef.current) return;
+    if (window.location.hash !== "#watcher-runners") return;
+    const el = document.getElementById("watcher-runners");
+    if (!el) return;
+    scrolledRef.current = true;
+    el.scrollIntoView?.();
+  }, [runners.length]);
+
+  if (runners.length === 0) return null;
+  const stale = runners.filter((r) => !isLive(r)).length;
+  return (
+    <Block
+      id="watcher-runners"
+      title="Watcher runners"
+      count={runners.length}
+      description={
+        stale > 0
+          ? `Dedicated watch-job runners (no bead leases). ${stale} stale ${stale === 1 ? "runner" : "runners"}; forget the ones that are gone.`
+          : "Dedicated watch-job runners (no bead leases)."
+      }
+    >
+      <div className={CARD_GRID}>
+        {runners.map((r) => (
+          <WatcherRunnerCard key={r.clientId} runner={r} runtime={runtimeById[r.clientId]} />
         ))}
       </div>
     </Block>
@@ -899,6 +1074,7 @@ export function Overview() {
   const { clients, supervisors, states } = useHub();
   const sharedLoad = useSharedRepos();
   const sharedDrains = sharedLoad.shared?.drains;
+  const { buildClients, watcherRunners } = partitionClients(clients);
   // A worker-mode card's drain count comes from its hub repository's shared drains.
   const sharedDrainCount = (c: ClientInfo) => {
     if (c.mode !== "worker" || !c.hubRepoId) return undefined;
@@ -906,14 +1082,20 @@ export function Overview() {
     return list ? activeHubDrains(list) : null;
   };
   const clientsById = new Map(clients.map((c) => [c.clientId, c]));
-  const stale = clients.filter((c) => !isLive(c)).length;
+  const stale = buildClients.filter((c) => !isLive(c)).length;
   return (
     <>
       <header className="mb-5">
         <h1 className="m-0">Overview</h1>
         <p className="m-0 mt-1 text-[0.8125rem] text-muted">
-          {clients.length} registered {clients.length === 1 ? "loop" : "loops"} · {supervisors.length}{" "}
+          {buildClients.length} registered {buildClients.length === 1 ? "loop" : "loops"} · {supervisors.length}{" "}
           {supervisors.length === 1 ? "supervisor" : "supervisors"}
+          {watcherRunners.length > 0 && (
+            <>
+              {" · "}
+              {watcherRunners.length} watcher {watcherRunners.length === 1 ? "runner" : "runners"}
+            </>
+          )}
         </p>
       </header>
       <KpiStrip />
@@ -939,14 +1121,14 @@ export function Overview() {
         <SharedRepos {...sharedLoad} />
         <Block
           title="Registered loops"
-          count={clients.length}
+          count={buildClients.length}
           description={
             stale > 0
               ? `${stale} stale ${stale === 1 ? "loop shows" : "loops show"} its last state read-only; forget the ones that are gone.`
               : undefined
           }
         >
-          {clients.length === 0 ? (
+          {buildClients.length === 0 ? (
             <div className="rounded-lg border border-dashed border-line-strong px-4 py-8 text-center">
               <p className="m-0 font-medium">No lotan loops are registered with this hub.</p>
               <p className="m-0 mt-1 text-[0.8125rem] text-muted">
@@ -955,11 +1137,11 @@ export function Overview() {
             </div>
           ) : (
             <div className={CARD_GRID}>
-              {clients.map((c) => (
+              {buildClients.map((c) => (
                 <RepoCard
                   key={c.clientId}
                   client={c}
-                  label={repoLabel(c, clients)}
+                  label={repoLabel(c, buildClients)}
                   state={states[c.clientId]}
                   sharedDrains={sharedDrainCount(c)}
                 />
@@ -967,6 +1149,7 @@ export function Overview() {
             </div>
           )}
         </Block>
+        <WatcherRunners runners={watcherRunners} />
       </div>
     </>
   );

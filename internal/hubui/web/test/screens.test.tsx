@@ -6,6 +6,7 @@ import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { Backlog } from "../src/screens/Backlog";
 import { Overview } from "../src/screens/Overview";
 import { RepoPage, type RepoTab } from "../src/screens/RepoPage";
+import { Terminals } from "../src/screens/Terminals";
 import { Ago } from "../src/ui";
 import { client, drain, ownerDecisionEscalation, replayEscalations, replaySupervisor, repoState, run, sev1Escalation, supervisor } from "./fixtures";
 import type { ClientInfo, ClientStatus, DrainView, RepoState } from "../src/types";
@@ -1012,6 +1013,207 @@ describe("Overview shared repositories", () => {
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText("app-done")).toBeNull();
+  });
+});
+
+describe("Watcher runner separation", () => {
+  const tevelRepo = {
+    hubRepoId: "tehomio/tevel",
+    repoName: "tehomio/tevel",
+    doltHost: "dolt",
+    doltPort: 3306,
+    doltDatabase: "tevel",
+    doltPrefix: "",
+    gitRemoteUrl: "",
+    defaultBranch: "main",
+    configOverride: false,
+    updatedAt: "2026-01-01T00:00:00Z",
+    tracker: { ok: true, error: "" },
+  };
+  const tevelWorker = client({
+    clientId: "w-tevel",
+    repoName: "tehomio/tevel",
+    repoKey: "tehomio/tevel",
+    repoRoot: "/work/tevel",
+    host: "build-01",
+    mode: "worker",
+    hubRepoId: "tehomio/tevel",
+    freeSlots: 2,
+    activeLeases: 1,
+    capabilities: { harnesses: ["claude"], providers: [], models: [], os: "linux", arch: "amd64", tags: ["gpu"], maxSlots: 3 },
+  });
+  const liveRunner = client({
+    clientId: "wr-tevel",
+    repoName: "tehomio/tevel",
+    repoKey: "tehomio/tevel",
+    repoRoot: "",
+    host: "lotan-watcher-runner-7d9f8",
+    clientVersion: "0.25.0",
+    mode: "watcher-runner",
+    freeSlots: 0,
+    activeLeases: 0,
+    hubRepoId: "",
+    capabilities: { harnesses: [], providers: [], models: [], os: "linux", arch: "amd64", tags: ["in-cluster"], maxSlots: 0 },
+  });
+  const staleRunner = client({
+    clientId: "wr-stale",
+    repoName: "tehomio/lotan",
+    repoKey: "tehomio/lotan",
+    repoRoot: "",
+    host: "lotan-watcher-runner-old",
+    clientVersion: "0.24.0",
+    status: "CLIENT_STATUS_STALE",
+    mode: "watcher-runner",
+    freeSlots: 0,
+    activeLeases: 0,
+    hubRepoId: "",
+  });
+
+  const mixedState = (over: Partial<HubState> = {}): HubState => ({
+    ...initialHubState,
+    connected: true,
+    hub: { serverVersion: "0.25.0", minVersion: "0.20.0", staleAfter: "30s" },
+    clients: [tevelWorker, liveRunner, staleRunner],
+    states: { "w-tevel": repoState() },
+    ...over,
+  });
+
+  it("separates watcher runners from KPIs, shared repo workers, and registered loops on Overview", async () => {
+    const fetchMock = stubFetch((url, method) => {
+      if (url === "/api/v1/repos") return json({ repos: [tevelRepo] });
+      if (url === "/api/v1/leases") return json({ leases: [] });
+      if (url === "/api/v1/repos/tehomio%2Ftevel/drains") return json({ hubRepoId: "tehomio/tevel", drains: [] });
+      if (url === "/api/v1/watcher/runners") {
+        return json({
+          runners: [
+            {
+              clientId: "wr-tevel",
+              mode: "watcher-runner",
+              repoName: "tehomio/tevel",
+              host: "lotan-watcher-runner-7d9f8",
+              plugins: ["http", "k8s"],
+              tags: ["in-cluster", "eu-west"],
+              maxConcurrent: 4,
+              activeJobs: 1,
+              connectedAt: "2026-01-01T00:00:00Z",
+            },
+          ],
+        });
+      }
+      if (url === "/api/v1/clients/wr-stale" && method === "DELETE") return new Response(null, { status: 204 });
+      return undefined;
+    });
+
+    render(
+      <HubContext.Provider value={mixedState()}>
+        <Overview />
+      </HubContext.Provider>,
+    );
+
+    // Header and Fleet summary KPI count only the 1 build loop, not the 2 watcher runners.
+    expect(screen.getByText(/1 registered loop · 0 supervisors · 2 watcher runners/)).toBeTruthy();
+    const kpis = screen.getByRole("region", { name: "Fleet summary" });
+    const liveLoops = within(kpis).getByText("Live loops").closest("div")!.querySelector("dd")!.textContent;
+    expect(liveLoops).toBe("1/1");
+
+    // Shared repository lists only the 1 build worker and its slot counts, never the watcher runner.
+    const sharedCard = await screen.findByRole("article", { name: /tehomio\/tevel/ });
+    expect(within(sharedCard).getByText("Workers (1)")).toBeTruthy();
+    expect(within(sharedCard).getByText("2 free / 3 · 1 leased")).toBeTruthy();
+    expect(within(sharedCard).queryByText("lotan-watcher-runner-7d9f8")).toBeNull();
+
+    // Registered loops shows only the lone tehomio/tevel build loop (clean label, no host disambiguation).
+    const loopsSection = screen.getByRole("heading", { name: /^Registered loops/ }).closest("section")!;
+    expect(within(loopsSection).getByRole("heading", { name: /^Registered loops/ }).textContent).toContain("1");
+    expect(within(loopsSection).getAllByRole("article")).toHaveLength(1);
+    expect(within(loopsSection).getByRole("link", { name: "tehomio/tevel" })).toBeTruthy();
+    expect(within(loopsSection).queryByText("lotan-watcher-runner-7d9f8")).toBeNull();
+
+    // Dedicated Watcher runners section renders both runners with host, status, repo scope, tags/capabilities and stale Forget.
+    const runnersSection = screen.getByRole("heading", { name: /^Watcher runners/ }).closest("section")!;
+    expect(within(runnersSection).getByRole("heading", { name: /^Watcher runners/ }).textContent).toContain("2");
+    const liveCard = within(runnersSection).getByRole("article", { name: "Watcher runner lotan-watcher-runner-7d9f8" });
+    expect(within(liveCard).getByText("live")).toBeTruthy();
+    expect(within(liveCard).getByText("tehomio/tevel")).toBeTruthy();
+    expect(within(liveCard).getByText("in-cluster")).toBeTruthy();
+    expect(within(liveCard).getByText("linux/amd64")).toBeTruthy();
+    expect(await within(liveCard).findByText("eu-west")).toBeTruthy();
+    expect(within(liveCard).getByText("http")).toBeTruthy();
+    expect(within(liveCard).getByText("1 active / 4 max")).toBeTruthy();
+    expect(within(liveCard).queryByRole("button", { name: /^Forget/ })).toBeNull();
+
+    const staleCard = within(runnersSection).getByRole("article", { name: "Watcher runner lotan-watcher-runner-old" });
+    expect(within(staleCard).getByText("stale")).toBeTruthy();
+    expect(within(staleCard).getByText("tehomio/lotan")).toBeTruthy();
+    fireEvent.click(within(staleCard).getByRole("button", { name: "Forget lotan-watcher-runner-old" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Forget lotan-watcher-runner-old?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Forget client" }));
+    await waitFor(() => expect(callsTo(fetchMock, "DELETE", "/api/v1/clients/wr-stale")).toHaveLength(1));
+  });
+
+  it("keeps watcher runners out of the Sidebar Repositories list and CommandPalette Repositories group", () => {
+    render(
+      <HubContext.Provider value={mixedState()}>
+        <AppShell onSignOut={async () => {}}>
+          <p>content</p>
+        </AppShell>
+      </HubContext.Provider>,
+    );
+
+    const sidebar = screen.getByRole("complementary", { name: "Sidebar" });
+    const repoSection = within(sidebar).getByRole("heading", { name: "Repositories" }).closest("section")!;
+    expect(within(repoSection).getAllByRole("link", { name: /tehomio\/tevel/ })).toHaveLength(1);
+    expect(within(repoSection).queryByText("lotan-watcher-runner-7d9f8")).toBeNull();
+    const runnerLink = within(sidebar).getByRole("link", { name: /Watcher runners/ });
+    expect(runnerLink.getAttribute("href")).toBe("/#watcher-runners");
+    expect(runnerLink.textContent).toContain("1/2");
+
+    cleanup();
+    render(
+      <HubContext.Provider value={mixedState()}>
+        <CommandPalette open onOpenChange={() => {}} onSignOut={() => {}} />
+      </HubContext.Provider>,
+    );
+
+    const repoGroup = screen.getByRole("group", { name: "Repositories" });
+    expect(within(repoGroup).getAllByRole("option")).toHaveLength(1);
+    expect(within(repoGroup).getByRole("option", { name: /tehomio\/tevel/ })).toBeTruthy();
+
+    const runnerGroup = screen.getByRole("group", { name: "Watcher runners" });
+    expect(within(runnerGroup).getAllByRole("option")).toHaveLength(2);
+    expect(within(runnerGroup).getByRole("option", { name: /lotan-watcher-runner-7d9f8/ })).toBeTruthy();
+  });
+
+  it("excludes watcher runners from Terminals and renders a dedicated info view on direct RepoPage navigation", () => {
+    const fetchMock = stubFetch((url) =>
+      url === "/api/v1/clients/w-tevel/terminals" ? json({ machines: [] }) : undefined,
+    );
+
+    render(
+      <HubContext.Provider value={mixedState()}>
+        <Terminals />
+      </HubContext.Provider>,
+    );
+
+    expect(screen.getByRole("heading", { name: "tehomio/tevel" })).toBeTruthy();
+    expect(screen.queryByText("lotan-watcher-runner-7d9f8")).toBeNull();
+    expect(callsTo(fetchMock, "GET", "/api/v1/clients/wr-tevel/terminals")).toHaveLength(0);
+
+    cleanup();
+    render(
+      <HubContext.Provider value={mixedState()}>
+        <RepoPage clientId="wr-tevel" tab="" />
+      </HubContext.Provider>,
+    );
+
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("lotan-watcher-runner-7d9f8");
+    expect(screen.getByText(/dedicated watcher runner scoped to/i)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "View all watcher runners on Overview" }).getAttribute("href")).toBe(
+      "/#watcher-runners",
+    );
+    expect(screen.getByRole("link", { name: "Open tehomio/tevel build loop" }).getAttribute("href")).toBe(
+      "/repos/w-tevel",
+    );
   });
 });
 

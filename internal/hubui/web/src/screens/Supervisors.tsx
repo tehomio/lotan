@@ -103,6 +103,7 @@ import {
   bucketEscalations,
   digestSize,
   exhaustedRunTarget,
+  isBuildClient,
   isLive,
   isSupervisorAdminToken,
   isSupervisorDegraded,
@@ -2968,7 +2969,9 @@ function TrainKindPill({ kind }: { kind: string }) {
 /** A link to the Releases tab of a registered client on hubRepoId, when there is one. */
 function ReleasesLink({ hubRepoId }: { hubRepoId: string }) {
   const { clients } = useHub();
-  const c = clients.find((x) => x.hubRepoId === hubRepoId && isLive(x)) ?? clients.find((x) => x.hubRepoId === hubRepoId);
+  const c =
+    clients.find((x) => isBuildClient(x) && x.hubRepoId === hubRepoId && isLive(x)) ??
+    clients.find((x) => isBuildClient(x) && x.hubRepoId === hubRepoId);
   if (!c) return null;
   return (
     <Link to={pathOf("repos", c.clientId, "releases")} className="text-xs underline">

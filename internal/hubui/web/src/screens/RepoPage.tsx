@@ -8,11 +8,11 @@
 // (the hub's shared drains) feeds the Closed & drains tab and its badge. The
 // read-only Defects tab and the Incidents tab (patrol checks, incidents and
 // their operator actions) load their own data only while open.
-import { Bot, ExternalLink, Network, TriangleAlert, User } from "lucide-react";
+import { Bot, ExternalLink, Network, Radar, TriangleAlert, User } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
-import { isLive, repoLabel, useHub } from "../hub";
+import { clientRepoScope, isBuildClient, isLive, isWatcherRunner, repoLabel, useHub } from "../hub";
 import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, LoadError, useAction, useLoad } from "../ui";
 import { DeployAuthPanel } from "../components/DeployAuthPanel";
@@ -833,6 +833,62 @@ function Meta({ client }: { client: ClientInfo }) {
   );
 }
 
+function WatcherRunnerClientView({ client }: { client: ClientInfo }) {
+  const { clients } = useHub();
+  const live = isLive(client);
+  const title = client.host || client.clientId;
+  const scope = clientRepoScope(client);
+  const normScope = scope.trim().toLowerCase();
+  const buildClients = clients.filter(isBuildClient);
+  const repoClient =
+    buildClients.find((c) => isLive(c) && clientRepoScope(c).trim().toLowerCase() === normScope) ??
+    buildClients.find((c) => clientRepoScope(c).trim().toLowerCase() === normScope);
+  return (
+    <>
+      <header className="mb-4">
+        <h1 title={client.clientId} className="m-0 flex flex-wrap items-center gap-2">
+          <span className="min-w-0 break-all">{title}</span>
+          <span
+            className={cx(
+              "inline-flex items-center gap-1 rounded-full border px-2 text-[0.6875rem] leading-[1.125rem] font-semibold",
+              live ? "border-ok/35 bg-ok-tint text-ok" : "border-line bg-neutral-tint text-muted",
+            )}
+          >
+            <span aria-hidden="true" className={cx("size-1.5 rounded-full", live ? "bg-ok" : "border border-current")} />
+            {live ? "live" : "stale"}
+          </span>
+          <span className="inline-flex items-center gap-1 rounded-full border border-line bg-neutral-tint px-2 text-[0.6875rem] leading-[1.125rem] font-semibold text-muted">
+            <Radar aria-hidden="true" className="size-3" />
+            watcher-runner
+          </span>
+        </h1>
+        <Meta client={client} />
+      </header>
+      {!live && (
+        <div
+          role="status"
+          className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-warn/45 bg-warn-tint px-3 py-2 text-[0.8125rem]"
+        >
+          <TriangleAlert aria-hidden="true" className="size-4 shrink-0 text-warn" />
+          <p className="m-0 min-w-0 flex-1 text-warn">This watcher runner is stale.</p>
+          <ForgetClient client={client} label={title} onForgotten={() => navigate("/")} />
+        </div>
+      )}
+      <div className="rounded-xl border border-line bg-panel p-4">
+        <p className="m-0 text-sm">
+          This client is a dedicated watcher runner scoped to <span className="font-mono font-medium">{scope}</span>,
+          not a repository build worker. It executes watch jobs only and never holds bead leases or pushes repository
+          board state.
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-4 text-[0.8125rem]">
+          <Link to="/#watcher-runners">View all watcher runners on Overview</Link>
+          {repoClient && <Link to={pathOf("repos", repoClient.clientId)}>Open {scope} build loop</Link>}
+        </div>
+      </div>
+    </>
+  );
+}
+
 export function RepoPage({ clientId, tab }: { clientId: string; tab: RepoTab }) {
   const { clients, hub } = useHub();
   const client = clients.find((c) => c.clientId === clientId);
@@ -840,6 +896,9 @@ export function RepoPage({ clientId, tab }: { clientId: string; tab: RepoTab }) 
     return (
       <p className="m-0 text-muted">{hub ? "This client is not registered with the hub." : "Connecting…"}</p>
     );
+  }
+  if (isWatcherRunner(client)) {
+    return <WatcherRunnerClientView client={client} />;
   }
   // Keyed by the hub repository so one repository's release train never shows on another's page.
   return <RepoView key={client.hubRepoId ?? ""} client={client} clientId={clientId} tab={tab} />;
