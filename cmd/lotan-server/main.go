@@ -5,6 +5,7 @@ package main
 
 import (
 	"os"
+	_ "time/tzdata"
 
 	"github.com/tehomio/lotan/internal/hubcmd"
 )
