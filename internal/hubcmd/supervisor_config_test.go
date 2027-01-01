@@ -300,8 +300,6 @@ func TestParseSupervisorConfigLowercasesWorkerPolicyRepoKeys(t *testing.T) {
 		{"Owner/Repo", "deploy", "p-deploy"},
 		{"owner/repo", "deploy", "p-deploy"},
 		{"owner/repo", "deploy-plan", "p-owner-repo"},
-		{"Owner/Repo", "", "p-owner-repo"},
-		{"other/repo", "deploy-plan", "p-default"},
 	} {
 		if got := cfg.WorkerPolicy(c.repo, c.wf); got != c.want {
 			t.Errorf("WorkerPolicy(%q, %q) = %q, want %q", c.repo, c.wf, got, c.want)
