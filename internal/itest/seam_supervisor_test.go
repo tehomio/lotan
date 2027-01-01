@@ -2114,8 +2114,9 @@ proto_files = ["proto/lotan/hub/v1/hub.proto"]
 		Schema string `json:"schema"`
 		Mode   string `json:"mode"`
 		Risk   *struct {
-			TrainKind string `json:"train_kind"`
-			Score     int    `json:"score"`
+			TrainKind       string `json:"train_kind"`
+			Score           int    `json:"score"`
+			RequiresStaging bool   `json:"requires_staging"`
 		} `json:"risk"`
 	}
 	res = w.lotan(w.Repo, "release", "plan", "--local", "--base", "origin/main", "--json")
@@ -2126,6 +2127,22 @@ proto_files = ["proto/lotan/hub/v1/hub.proto"]
 	if planDoc.Schema != "lotan.release.plan/v1" || planDoc.Mode != "local" || planDoc.Risk == nil || planDoc.Risk.TrainKind != "solo" {
 		t.Fatalf("release plan --local = %+v, want lotan.release.plan/v1 local solo", planDoc)
 	}
+	if !planDoc.Risk.RequiresStaging {
+		t.Fatalf("release plan --local under staging_required_for = [solo migration ui]: requires_staging = false, want true")
+	}
+
+	// An explicit empty staging_required_for never requires staging, even on the solo migration commit.
+	writeFile(t, lifecyclePath, strings.Replace(validLifecycle, `staging_required_for = ["solo", "migration", "ui"]`, "staging_required_for = []", 1), 0o644)
+	res = w.lotan(w.Repo, "release", "plan", "--local", "--base", "origin/main", "--json")
+	if res.Code != 0 {
+		t.Fatalf("lotan release plan --local --json (staging_required_for = []): exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	planDoc.Risk = nil
+	decodeJSON(t, "lotan release plan --local --json (staging_required_for = [])", res.Stdout, &planDoc)
+	if planDoc.Risk == nil || planDoc.Risk.TrainKind != "solo" || planDoc.Risk.RequiresStaging {
+		t.Fatalf("release plan --local under staging_required_for = []: risk = %+v, want solo with requires_staging=false", planDoc.Risk)
+	}
+	writeFile(t, lifecyclePath, validLifecycle, 0o644)
 
 	// An out-of-bounds [release.pipeline] cap fails validation closed naming the key.
 	writeFile(t, lifecyclePath, "[release.pipeline]\ndeterministic_timeout_minutes = 30\n", 0o644)

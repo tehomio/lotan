@@ -245,7 +245,7 @@ When a configuration layer (`config.toml` or `.agents/lotan.toml`) defines a lif
 
 ### Requirement: Committable data-only `[release.pipeline]` lifecycle table
 
-`.agents/lifecycle.toml` SHALL support an optional `[release.pipeline]` table layered `Core -> Global -> Repo -> HomeLocal` declaring `archetype` (`versioned-artifact`, `staged-monorepo`, or `continuous-gitops`), hard RC caps (`deterministic_timeout_minutes` `1..20`, `agentic_timeout_minutes` `1..15`, `max_rc_cycles` `1..2`), `staging_required_for`, `golden_dataset_dir`, Tier A/B bounds, and repo-relative `risk_paths`. It SHALL remain strictly data-only with zero commands, URLs, or secrets.
+`.agents/lifecycle.toml` SHALL support an optional `[release.pipeline]` table layered `Core -> Global -> Repo -> HomeLocal` declaring `archetype` (`versioned-artifact`, `staged-monorepo`, or `continuous-gitops`), hard RC caps (`deterministic_timeout_minutes` `1..20`, `agentic_timeout_minutes` `1..15`, `max_rc_cycles` `1..2`), `staging_required_for`, `golden_dataset_dir`, Tier A/B bounds, and repo-relative `risk_paths`. `staging_required_for` SHALL drive a plan's staging requirement: omitted keeps the built-in solo-train and hub-surface default, an explicit `[]` never requires staging, and a non-empty list requires it only for the listed tokens. It SHALL remain strictly data-only with zero commands, URLs, or secrets.
 
 #### Scenario: Invalid caps or unsafe risk paths in `[release.pipeline]` fail validation closed
 

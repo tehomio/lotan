@@ -42,6 +42,9 @@ archetype = "versioned-artifact"
 deterministic_timeout_minutes = 20
 agentic_timeout_minutes = 15
 max_rc_cycles = 2
+# Core value means "omitted": the built-in triggers (solo train or hub/Dockerfile surface) apply.
+# A repo, global or home-local layer sets `[]` to never require staging, or a token list
+# (solo, migration, ui, proto, security) to require it for exactly those triggers.
 staging_required_for = []
 golden_dataset_dir = ".agents/benchmarks/release-regression"
 tier_a_timeout_minutes = 5

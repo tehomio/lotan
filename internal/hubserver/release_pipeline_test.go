@@ -4053,3 +4053,65 @@ func TestReleasePipelineBaseCommitQualificationMergeGate(t *testing.T) {
 		}
 	})
 }
+
+func TestScorePlanRequestStagingRequiredFor(t *testing.T) {
+	const solo = `"title":"feat!: x","changedFiles":["internal/hubserver/health.go"]`
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"omitted keeps the default", `{` + solo + `}`, true},
+		{"null keeps the default", `{` + solo + `,"stagingRequiredFor":null}`, true},
+		{"empty list disables staging", `{` + solo + `,"stagingRequiredFor":[]}`, false},
+		{"empty list disables staging for every candidate", `{"stagingRequiredFor":[],"candidates":[{` + solo + `},{` + solo + `}]}`, false},
+		{"omitted list keeps the default for candidates", `{"candidates":[{` + solo + `}]}`, true},
+		{"selective token, no match", `{` + solo + `,"stagingRequiredFor":["migration"]}`, false},
+		{"selective token, match", `{"stagingRequiredFor":["solo"],"candidates":[{` + solo + `}]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body releasePlanCreateRequest
+			if err := json.Unmarshal([]byte(tc.body), &body); err != nil {
+				t.Fatal(err)
+			}
+			profile, _, _ := scorePlanRequest(body)
+			if profile.RequiresStaging != tc.want {
+				t.Fatalf("RequiresStaging = %v, want %v (train=%s)", profile.RequiresStaging, tc.want, profile.TrainKind)
+			}
+		})
+	}
+}
+
+// A plan that collides with another plan's claimed migration version is
+// forced solo; its staging requirement still follows the plan's list.
+func TestReleasePlanCrossPlanCollisionHonorsStagingRequiredFor(t *testing.T) {
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
+	sup := mint(t, st, "sup-collision-staging", RoleSupervisor, actionRepo)
+	mig := func(planID, staging string) string {
+		return jsonOf(t, map[string]any{
+			"planId": planID, "title": "feat(store): add table",
+			"changedFiles":          []string{"internal/cli/x.go"},
+			"migrationsContent":     sampleMigrationsV9,
+			"mainMigrationVersions": []int{1, 2},
+			"stagingRequiredFor":    json.RawMessage(staging),
+		})
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup, mig("plan-first", `[]`)); code != http.StatusCreated {
+		t.Fatalf("POST first plan = %d %v, want 201", code, body)
+	}
+	for _, tc := range []struct {
+		staging string
+		want    bool
+	}{{`[]`, false}, {`["ui"]`, false}, {`["migration"]`, true}, {`["solo"]`, true}, {`null`, true}} {
+		planID := "plan-second-" + strings.NewReplacer("[", "", "]", "", `"`, "", "null", "default").Replace(tc.staging)
+		if planID == "plan-second-" {
+			planID = "plan-second-empty"
+		}
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup, mig(planID, tc.staging))
+		if code != http.StatusCreated || body["trainKind"] != releaseplan.TrainSolo || body["requiresStaging"] != tc.want {
+			t.Fatalf("POST colliding plan with stagingRequiredFor=%s = %d %v, want 201 solo requiresStaging=%v", tc.staging, code, body, tc.want)
+		}
+	}
+}

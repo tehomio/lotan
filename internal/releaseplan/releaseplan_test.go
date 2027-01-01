@@ -476,3 +476,53 @@ func TestAdminUnfreezeLeavesAFrozenPlanOnlyForAPerson(t *testing.T) {
 		}
 	}
 }
+
+func TestScoreCandidateStagingRequiredFor(t *testing.T) {
+	const (
+		migrationFile = "internal/hubstore/migrations.go"
+		uiFile        = "internal/hubui/web/src/app.tsx"
+		dockerfile    = "deploy/Dockerfile.hub"
+		protoFile     = "proto/lotan/hub/v1/hub.proto"
+		authFile      = "internal/hubvault/keys.go"
+		plainFile     = "internal/cli/x.go"
+	)
+	tests := []struct {
+		name     string
+		required []string
+		title    string
+		files    []string
+		want     bool
+	}{
+		{"omitted keeps solo default", nil, "feat: x", []string{migrationFile}, true},
+		{"omitted keeps surface default", nil, "fix: x", []string{uiFile}, true},
+		{"omitted keeps Dockerfile default", nil, "fix: x", []string{dockerfile}, true},
+		{"omitted plain change needs none", nil, "fix: x", []string{plainFile}, false},
+		{"explicit empty disables solo", []string{}, "feat!: x", []string{migrationFile, protoFile}, false},
+		{"explicit empty disables surfaces", []string{}, "fix: x", []string{uiFile, dockerfile}, false},
+		{"solo matches a solo train", []string{"solo"}, "fix: x", []string{authFile}, true},
+		{"solo ignores a non-solo surface", []string{"solo"}, "fix: x", []string{uiFile}, false},
+		{"migration matches a migration", []string{"migration"}, "fix: x", []string{migrationFile}, true},
+		{"migration ignores other solo triggers", []string{"migration"}, "fix: x", []string{protoFile, authFile}, false},
+		{"ui matches a hub surface", []string{"ui"}, "fix: x", []string{uiFile}, true},
+		{"ui matches a Dockerfile", []string{"ui"}, "fix: x", []string{dockerfile}, true},
+		{"ui ignores a solo train", []string{"ui"}, "fix: x", []string{migrationFile}, false},
+		{"proto matches a wire contract", []string{"proto"}, "fix: x", []string{protoFile}, true},
+		{"security matches a security surface", []string{"security"}, "fix: x", []string{authFile}, true},
+		{"tokens are ORed", []string{"ui", "migration"}, "fix: x", []string{migrationFile}, true},
+		{"unknown tokens match nothing", []string{"nope"}, "feat!: x", []string{migrationFile, uiFile}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ScoreCandidate(Candidate{Title: tc.title, ChangedFiles: tc.files, StagingRequiredFor: tc.required})
+			if got.RequiresStaging != tc.want {
+				t.Fatalf("RequiresStaging = %v, want %v (train=%s triggers=%v)", got.RequiresStaging, tc.want, got.TrainKind, got.SoloTriggers)
+			}
+			// The staging list never changes the train, score or approvals.
+			base := ScoreCandidate(Candidate{Title: tc.title, ChangedFiles: tc.files})
+			got.RequiresStaging, base.RequiresStaging = false, false
+			if !reflect.DeepEqual(got, base) {
+				t.Fatalf("staging list changed the profile: %+v vs %+v", got, base)
+			}
+		})
+	}
+}
