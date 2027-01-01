@@ -14,14 +14,17 @@ import (
 // accessor "acc-1") for the repositories in policies and records every
 // revocation.
 type fakeBroker struct {
-	mu         sync.Mutex
-	policies   map[string]string // hub repo id -> policy; absent means none
-	minted     int
-	revoked    []string
-	failMint   bool
-	failRevoke bool
-	now        func() time.Time
-	mintCalls  int
+	mu               sync.Mutex
+	policies         map[string]string // hub repo id -> default policy; absent means none
+	workflowPolicies map[string]string // "<hubRepoID>/<workflow>" -> policy override
+	address          string            // defaults to "https://vault.test"
+	namespace        string            // defaults to "ns" when address is empty
+	minted           int
+	revoked          []string
+	failMint         bool
+	failRevoke       bool
+	now              func() time.Time
+	mintCalls        int
 	// mintGate, when set, blocks MintForLease until it is closed, after
 	// closing mintEntered (once) to say a mint has begun.
 	mintGate    chan struct{}
@@ -32,7 +35,33 @@ type fakeBroker struct {
 	revokeEntered chan struct{}
 }
 
-func (b *fakeBroker) MintForLease(_ context.Context, leaseID, hubRepoID, _ string) (*hubvault.LeaseToken, error) {
+var _ vaultPolicyInspector = (*fakeBroker)(nil)
+
+func (b *fakeBroker) policyForLocked(hubRepoID, workflow string) string {
+	if workflow != "" {
+		if p := b.workflowPolicies[hubRepoID+"/"+workflow]; p != "" {
+			return p
+		}
+	}
+	return b.policies[hubRepoID]
+}
+
+func (b *fakeBroker) PolicyFor(hubRepoID, workflow string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.policyForLocked(hubRepoID, workflow)
+}
+
+func (b *fakeBroker) Endpoint() (address, namespace string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.address != "" {
+		return b.address, b.namespace
+	}
+	return "https://vault.test", "ns"
+}
+
+func (b *fakeBroker) MintForLease(_ context.Context, leaseID, hubRepoID, workflow string) (*hubvault.LeaseToken, error) {
 	b.mu.Lock()
 	gate, entered := b.mintGate, b.mintEntered
 	b.mintEntered = nil
@@ -46,7 +75,7 @@ func (b *fakeBroker) MintForLease(_ context.Context, leaseID, hubRepoID, _ strin
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.mintCalls++
-	policy := b.policies[hubRepoID]
+	policy := b.policyForLocked(hubRepoID, workflow)
 	if policy == "" {
 		return nil, nil
 	}
@@ -55,9 +84,13 @@ func (b *fakeBroker) MintForLease(_ context.Context, leaseID, hubRepoID, _ strin
 	}
 	b.minted++
 	now := b.now()
+	addr, ns := b.address, b.namespace
+	if addr == "" {
+		addr, ns = "https://vault.test", "ns"
+	}
 	return &hubvault.LeaseToken{
 		Token: fmt.Sprintf("tok-%d", b.minted), Accessor: fmt.Sprintf("acc-%d", b.minted), Policy: policy,
-		Address: "https://vault.test", Namespace: "ns", MintedAt: now, ExpiresAt: now.Add(time.Hour),
+		Address: addr, Namespace: ns, MintedAt: now, ExpiresAt: now.Add(time.Hour),
 	}, nil
 }
 

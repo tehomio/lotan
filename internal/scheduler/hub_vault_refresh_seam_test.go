@@ -17,13 +17,16 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/hubclient"
+	"github.com/tehomio/lotan/internal/hubcmd"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/hubversion"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/worker"
 )
 
@@ -53,11 +56,12 @@ type seamVault struct {
 
 	mu         sync.Mutex
 	mints      int
+	policies   []string
 	revoked    []string
 	unexpected []string
 }
 
-func newSeamVault(t *testing.T, serverToken, wantNamespace, wantPolicy string, ttlSeconds int) *seamVault {
+func newSeamVault(t *testing.T, serverToken, wantNamespace string, ttlSeconds int, allowedPolicies ...string) *seamVault {
 	t.Helper()
 	v := &seamVault{}
 	v.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -86,14 +90,22 @@ func newSeamVault(t *testing.T, serverToken, wantNamespace, wantPolicy string, t
 				return
 			}
 			pols, _ := body["policies"].([]any)
-			if len(pols) != 1 || pols[0] != wantPolicy {
-				v.recordUnexpected(fmt.Sprintf("token/create policies=%v, want [%s]", body["policies"], wantPolicy))
+			polStr, _ := func() (string, bool) {
+				if len(pols) != 1 {
+					return "", false
+				}
+				s, ok := pols[0].(string)
+				return s, ok
+			}()
+			if polStr == "" || !slices.Contains(allowedPolicies, polStr) {
+				v.recordUnexpected(fmt.Sprintf("token/create policies=%v, want one of %v", body["policies"], allowedPolicies))
 				http.Error(w, `{"errors":["bad policy"]}`, http.StatusBadRequest)
 				return
 			}
 			v.mu.Lock()
 			v.mints++
 			n := v.mints
+			v.policies = append(v.policies, polStr)
 			v.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -137,6 +149,12 @@ func (v *seamVault) mintCount() int {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.mints
+}
+
+func (v *seamVault) mintedPolicies() []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.policies)
 }
 
 func (v *seamVault) revokedAccessors() []string {
@@ -198,7 +216,7 @@ func TestHubVaultTokenRefreshAndRevocationSeam(t *testing.T) {
 	clk := &seamClock{now: t0}
 
 	// 1. Real httptest Vault + real hubvault.Client + real hubvault.Broker.
-	vault := newSeamVault(t, serverToken, vaultNS, workerPolicy, int(tokenTTL/time.Second))
+	vault := newSeamVault(t, serverToken, vaultNS, int(tokenTTL/time.Second), workerPolicy)
 	vc, err := hubvault.New(hubvault.Config{
 		Address:   vault.server.URL,
 		Token:     serverToken,
@@ -463,4 +481,271 @@ func assertTokenFile(t *testing.T, path, want string) {
 	if string(b) != want {
 		t.Fatalf("%s holds %q, want %q", path, string(b), want)
 	}
+}
+
+// TestHubDeployApprovalVaultElevationAndRevocationSeam composes the real
+// deploy-elevation seam end to end: hubcmd.ParseSupervisorConfig ->
+// httptest Vault -> hubvault.Broker -> SQLite hubstore -> hubdispatch.Dispatcher
+// -> hubserver.Server (HTTP + gRPC) -> hubclient.Run -> scheduler.HubWorker.
+func TestHubDeployApprovalVaultElevationAndRevocationSeam(t *testing.T) {
+	const (
+		serverToken   = "hvs.seam-deploy-server-token"
+		vaultNS       = "team"
+		workerPolicy  = "lotan-worker"
+		deployPolicy  = "lotan-app-deploy"
+		hubRepoID     = "org/app"
+		beadID        = "tevel-deploy-seam"
+		token1        = "hvs.seam-token-1"
+		token2        = "hvs.seam-token-2"
+		tokenTTL      = 10 * time.Minute
+		leaseTTL      = 10 * time.Minute
+		renewInterval = time.Minute
+	)
+
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	clk := &seamClock{now: t0}
+
+	// 1. Real httptest Vault + real ParseSupervisorConfig + real hubvault.Broker.
+	vault := newSeamVault(t, serverToken, vaultNS, int(tokenTTL/time.Second), workerPolicy, deployPolicy)
+	tokenFile := filepath.Join(t.TempDir(), "server-vault-token")
+	if err := os.WriteFile(tokenFile, []byte(serverToken), 0o600); err != nil {
+		t.Fatalf("WriteFile(tokenFile): %v", err)
+	}
+	cfgDoc := fmt.Sprintf(`
+[vault]
+address = %q
+token_file = %q
+namespace = %q
+worker_policy = %q
+
+[vault.worker_policies]
+"Org/App/deploy" = %q
+`, vault.server.URL, tokenFile, vaultNS, workerPolicy, deployPolicy)
+	supCfg, err := hubcmd.ParseSupervisorConfig(cfgDoc)
+	if err != nil {
+		t.Fatalf("ParseSupervisorConfig: %v", err)
+	}
+	vc, err := hubvault.New(hubvault.Config{
+		Address:   vault.server.URL,
+		Token:     serverToken,
+		Namespace: vaultNS,
+		Now:       clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("hubvault.New: %v", err)
+	}
+	broker := &hubvault.Broker{
+		Client: vc,
+		Policy: supCfg.WorkerPolicy,
+		TTL:    tokenTTL,
+	}
+
+	// 2. Real SQLite hubstore + real hubdispatch.Dispatcher.
+	st, err := hubstore.Open(ctx, hubstore.Config{DSN: filepath.Join(t.TempDir(), "hub.sqlite")})
+	if err != nil {
+		t.Fatalf("hubstore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	hubTracker := beads.NewFake()
+	hubTracker.ReadyBeads = []beads.Record{
+		beads.Bead(beadID, "deploy seam work", beads.WithLabels([]string{"deploy"})),
+	}
+	disp, err := hubdispatch.New(hubdispatch.Options{
+		Store:         st,
+		Trackers:      func(hubstore.Repo) (beads.Client, error) { return hubTracker, nil },
+		Repos:         hubdispatch.DefaultReposConfig(),
+		LeaseTTL:      leaseTTL,
+		RenewInterval: renewInterval,
+		VaultBroker:   broker,
+		Now:           clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("hubdispatch.New: %v", err)
+	}
+
+	// 3. Real hubserver.Server (HTTP + gRPC) over loopback.
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	hubSrv := hubserver.New(hubserver.Options{
+		AllowUnauthenticated: true,
+		Store:                st,
+		Dispatcher:           disp,
+		DeployCommitCheck:    func(context.Context, hubstore.Repo, string) error { return nil },
+		HeartbeatInterval:    time.Minute,
+		StaleAfter:           time.Hour,
+	})
+	srvCtx, cancelSrv := context.WithCancel(ctx)
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- hubSrv.Serve(srvCtx, lis)
+	}()
+	t.Cleanup(func() {
+		cancelSrv()
+		if err := <-serveDone; err != nil {
+			t.Errorf("hubserver.Serve: %v", err)
+		}
+	})
+
+	// 4. Real scheduler.HubWorker + real hubclient.Run.
+	w, hw, _ := newWorkerWorld(t)
+	w.tick()
+
+	clientCtx, cancelClient := context.WithCancel(ctx)
+	clientDone := make(chan struct{})
+	go func() {
+		defer close(clientDone)
+		hubclient.Run(clientCtx, hubclient.Options{
+			Address: lis.Addr().String(),
+			Identity: &hubpb.RegisterRequest{
+				MachineId:     "seam-deploy-machine",
+				Host:          "seam-deploy-host",
+				RepoKey:       "seam-deploy-repo",
+				RepoName:      "Org/App",
+				StateDir:      w.S.Config.StateDir,
+				ClientVersion: hubversion.Min(),
+				Mode:          hubclient.ModeWorker,
+				Capabilities:  &hubpb.WorkerCapabilities{Harnesses: []string{"claude"}, Os: "linux", MaxSlots: 2},
+				Tracker:       &hubpb.RepoTrackerInfo{DoltHost: "dolt", DoltDatabase: "app"},
+			},
+			Worker:             hw,
+			LeaseRenewInterval: 20 * time.Millisecond,
+			Warn:               func(msg string) { t.Logf("hubclient warn: %s", msg) },
+		})
+	}()
+	t.Cleanup(func() {
+		cancelClient()
+		<-clientDone
+	})
+
+	waitForSeam(t, "worker repo registration", func() bool {
+		_, err := st.GetRepo(ctx, hubRepoID)
+		return err == nil
+	})
+	if err := st.PutDrain(ctx, hubstore.Drain{
+		HubRepoID: hubRepoID, BeadID: beadID, Kind: "bead", SetAt: clk.Now(),
+	}); err != nil {
+		t.Fatalf("PutDrain: %v", err)
+	}
+
+	// Stage 1: unapproved deploy bead dispatches with workflow="deploy" and base policy.
+	waitForSeam(t, "initial deploy lease dispatch and T1 mint", func() bool {
+		if err := disp.Tick(ctx); err != nil {
+			t.Fatalf("disp.Tick: %v", err)
+		}
+		return vault.mintCount() == 1
+	})
+
+	var spawnArgv []string
+	waitForSeam(t, "worker spawns deploy leased pane", func() bool {
+		w.tick()
+		for _, sp := range w.Zellij.Spawns {
+			if slices.Contains(sp.Argv, beadID) {
+				spawnArgv = sp.Argv
+				return true
+			}
+		}
+		return false
+	})
+	tokenPath := flagValue(spawnArgv, worker.FlagVaultTokenFile)
+	if tokenPath == "" {
+		t.Fatalf("spawn argv missing %s: %q", worker.FlagVaultTokenFile, spawnArgv)
+	}
+
+	var leaseID string
+	waitForSeam(t, "deploy lease active on hub", func() bool {
+		l, err := st.ActiveLease(ctx, hubRepoID, beadID)
+		if err != nil || l.State != hubstore.LeaseActive {
+			return false
+		}
+		if l.Workflow != events.WorkflowDeploy {
+			t.Fatalf("lease workflow = %q, want %q", l.Workflow, events.WorkflowDeploy)
+		}
+		leaseID = l.LeaseID
+		return true
+	})
+
+	assertTokenFile(t, tokenPath, token1)
+	if got := vault.mintedPolicies(); !slices.Equal(got, []string{workerPolicy}) {
+		t.Fatalf("initial Vault policies = %v, want [%s]", got, workerPolicy)
+	}
+
+	// Stage 2: LeaseRenew runs before approval -> stays on base policy (no elevation).
+	clk.Advance(time.Minute)
+	waitForSeam(t, "LeaseRenew extends lease without elevating", func() bool {
+		l, err := st.GetLease(ctx, leaseID)
+		return err == nil && l.ExpiresAt.After(t0.Add(leaseTTL))
+	})
+	assertTokenFile(t, tokenPath, token1)
+	if got := vault.mintCount(); got != 1 {
+		t.Fatalf("Vault mint count before approval = %d, want 1", got)
+	}
+
+	// Stage 3: approve deploy card via real HTTP API -> immediately elevates to deployPolicy.
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID:  "deploy-seam-card",
+		HubRepoID:   hubRepoID,
+		Kind:        supervisorflows.DeployCardKind,
+		TargetRef:   beadID,
+		Summary:     "Deploy " + beadID,
+		DetailsJSON: fmt.Sprintf(`{"bead":%q,"commit":"abc1234"}`, beadID),
+		CreatedAt:   clk.Now(),
+	}); err != nil {
+		t.Fatalf("PutApproval: %v", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		"http://"+lis.Addr().String()+"/api/v1/approvals/deploy-seam-card/decide",
+		strings.NewReader(`{"decision":"approve","note":"ship it"}`))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/v1/approvals/deploy-seam-card/decide: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST approve status = %d, want 200", resp.StatusCode)
+	}
+
+	wantT2Exp := clk.Now().Add(tokenTTL).UTC().Format(time.RFC3339)
+	waitForSeam(t, "unsolicited LeaseRenewed elevates token file to T2", func() bool {
+		b, err := os.ReadFile(tokenPath)
+		return err == nil && string(b) == token2 && hw.VaultTokenExpiries()[leaseID] == wantT2Exp
+	})
+	assertTokenFile(t, tokenPath, token2)
+	if got := vault.mintedPolicies(); !slices.Equal(got, []string{workerPolicy, deployPolicy}) {
+		t.Fatalf("Vault policies after approval = %v, want [%s %s]", got, workerPolicy, deployPolicy)
+	}
+
+	// Stage 4: complete lease -> token file removed and both accessors revoked.
+	w.Beads.WorkerCloses(beadID)
+	w.tick()
+	w.tick()
+
+	if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
+		t.Fatalf("token file survived lease completion: %v", err)
+	}
+	waitForSeam(t, "both base and elevated accessors revoked at Vault and in hub_vault_leases", func() bool {
+		rev := vault.revokedAccessors()
+		if !slices.Contains(rev, "acc-1") || !slices.Contains(rev, "acc-2") {
+			return false
+		}
+		rows, err := st.ListVaultLeases(ctx, leaseID)
+		if err != nil || len(rows) != 2 {
+			return false
+		}
+		return rows[0].RevokedAt != nil && rows[1].RevokedAt != nil
+	})
+	rev := vault.revokedAccessors()
+	slices.Sort(rev)
+	if !slices.Equal(rev, []string{"acc-1", "acc-2"}) {
+		t.Fatalf("revoked accessors = %v, want [acc-1 acc-2]", rev)
+	}
+	vault.assertClean(t)
 }
