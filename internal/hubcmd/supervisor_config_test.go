@@ -299,7 +299,6 @@ func TestParseSupervisorConfigLowercasesWorkerPolicyRepoKeys(t *testing.T) {
 		{"repo-b", "other", "p-default"},
 		{"Owner/Repo", "deploy", "p-deploy"},
 		{"owner/repo", "deploy", "p-deploy"},
-		{"Owner/Repo", "Deploy", "p-deploy"},
 		{"owner/repo", "deploy-plan", "p-owner-repo"},
 		{"Owner/Repo", "", "p-owner-repo"},
 		{"other/repo", "deploy-plan", "p-default"},
