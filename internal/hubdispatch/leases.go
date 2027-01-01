@@ -202,11 +202,20 @@ func (d *Dispatcher) Capacity(ctx context.Context, clientID, sessionID string, c
 // lease the worker no longer holds is answered with AbortLease.
 func (d *Dispatcher) LeaseAck(ctx context.Context, clientID, sessionID string, a *hubpb.LeaseAck) {
 	defer d.flushVaultRevokes(ctx) // after the unlock below
+	hubRepoID, beadID, elevate := d.leaseAckLocked(ctx, clientID, sessionID, a)
+	if elevate {
+		if err := d.ElevateDeployLease(ctx, hubRepoID, beadID); err != nil {
+			d.log.Warn("hub dispatch: elevating deploy lease on ack", "repo", hubRepoID, "bead", beadID, "err", err)
+		}
+	}
+}
+
+func (d *Dispatcher) leaseAckLocked(ctx context.Context, clientID, sessionID string, a *hubpb.LeaseAck) (string, string, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	w := d.worker(clientID, sessionID)
 	if w == nil {
-		return
+		return "", "", false
 	}
 	now := d.now()
 	l, err := d.store.GetLease(ctx, a.GetLeaseId())
@@ -214,14 +223,14 @@ func (d *Dispatcher) LeaseAck(ctx context.Context, clientID, sessionID string, a
 		if a.GetAccepted() {
 			d.abortLocked(w, a.GetLeaseId(), a.GetFencingToken(), reason)
 		}
-		return
+		return "", "", false
 	}
 	if err != nil {
 		d.log.Warn("hub dispatch: reading lease", "lease", a.GetLeaseId(), "err", err)
-		return
+		return "", "", false
 	}
 	if l.State != hubstore.LeasePendingAck {
-		return // a repeated ack of a lease already active
+		return "", "", false // a repeated ack of a lease already active
 	}
 	if a.GetAccepted() {
 		exp := now.Add(d.opts.LeaseTTL)
@@ -230,8 +239,24 @@ func (d *Dispatcher) LeaseAck(ctx context.Context, clientID, sessionID string, a
 			To: hubstore.LeaseActive, Now: now, ExpiresAt: &exp,
 		}); err != nil {
 			d.log.Warn("hub dispatch: activating lease", "lease", l.LeaseID, "err", err)
+			return "", "", false
 		}
-		return
+		if d.opts.VaultBroker != nil && l.Workflow == events.WorkflowDeploy &&
+			d.isDeployApprovedLocked(ctx, l.HubRepoID, l.BeadID, now) {
+			if insp, ok := d.opts.VaultBroker.(vaultPolicyInspector); ok {
+				wantPolicy := insp.PolicyFor(l.HubRepoID, events.WorkflowDeploy)
+				if wantPolicy != "" {
+					v, verr := d.store.GetVaultLease(ctx, l.LeaseID)
+					if errors.Is(verr, hubstore.ErrVaultLeaseNotFound) ||
+						(verr == nil && v.RevokedAt == nil && v.PolicyName != wantPolicy) {
+						return l.HubRepoID, l.BeadID, true
+					}
+				}
+			} else {
+				return l.HubRepoID, l.BeadID, true
+			}
+		}
+		return "", "", false
 	}
 	reason := "worker refused"
 	if r := strings.TrimSpace(a.GetReason()); r != "" {
@@ -239,10 +264,11 @@ func (d *Dispatcher) LeaseAck(ctx context.Context, clientID, sessionID string, a
 	}
 	if err := d.takeBackLocked(ctx, l, "", hubstore.LeaseReleased, reason, now, false); err != nil {
 		d.log.Warn("hub dispatch: releasing refused lease", "lease", l.LeaseID, "err", err)
-		return
+		return "", "", false
 	}
 	d.refusals[refusalKey{l.HubRepoID, l.BeadID, clientID}] = now
 	d.Wake()
+	return "", "", false
 }
 
 // LeaseRenew extends each named active lease the worker holds by a full TTL
@@ -295,13 +321,14 @@ func (d *Dispatcher) leaseRenewLocked(ctx context.Context, clientID, sessionID s
 				d.log.Warn("hub dispatch: renewing lease", "lease", id, "err", err)
 				continue
 			}
-			if d.shouldQueueVaultRefreshLocked(ctx, l.LeaseID, workerExpiries[l.LeaseID], now) {
+			if effectiveWF, ok := d.shouldQueueVaultRefreshLocked(ctx, l, workerExpiries[l.LeaseID], now); ok {
 				d.refreshing[l.LeaseID] = true
 				toRefresh = append(toRefresh, vaultRefreshCandidate{
-					clientID:  clientID,
-					sessionID: sessionID,
-					lease:     l,
-					expiresAt: expires,
+					clientID:          clientID,
+					sessionID:         sessionID,
+					lease:             l,
+					expiresAt:         expires,
+					effectiveWorkflow: effectiveWF,
 				})
 				continue
 			}

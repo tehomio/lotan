@@ -5090,6 +5090,17 @@ func (s *Server) approvalDecided(ctx context.Context, a hubstore.Approval) {
 	if json.Unmarshal([]byte(a.DetailsJSON), &card) == nil && card.Bead != "" {
 		facts["bead"] = card.Bead
 	}
+	if beadID := strings.TrimSpace(card.Bead); s.opts.Dispatcher != nil &&
+		a.Kind == approvalKindDeploy && a.Status == hubstore.ApprovalApproved && beadID != "" {
+		hubRepoID, approvalID := a.HubRepoID, a.ApprovalID
+		s.elevWG.Go(func() {
+			elevCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := s.opts.Dispatcher.ElevateDeployLease(elevCtx, hubRepoID, beadID); err != nil {
+				s.log.Warn("deploy lease vault elevation failed", "approval", approvalID, "repo", hubRepoID, "bead", beadID, "err", err)
+			}
+		})
+	}
 	details, _ := json.Marshal(facts)
 	wake := &hubpb.SupervisorWake{
 		Flow: a.Kind, Kind: supervisorflows.WakeApprovalDecided, HubRepoId: a.HubRepoID, Target: a.ApprovalID,

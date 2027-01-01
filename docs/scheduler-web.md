@@ -124,8 +124,9 @@ probe_ttl = "60s"            # optional; 5s..10m, default 60s
 seed_ttl = "60s"             # optional; 5s..10m, default 60s
 default_mount = "kv"         # default KV-v2 mount
 default_auth_mount = "kubernetes"        # default auth mount for reader_auth_role
-[vault.worker_policies]      # optional overrides: "<hub_repo_id>" or "<hub_repo_id>/<workflow>"
+[vault.worker_policies]      # optional overrides (case-insensitive): "<hub_repo_id>" or "<hub_repo_id>/<workflow>"
 "org/app" = "lotan-worker-app"
+# "org/app/deploy" = "lotan-app-deploy"  # approval-gated; minted only after the bead's deploy card is approved
 # [vault.secrets."<id>"]     # hybrid registry: repos, source ("mechanical"|"human"), mount, path,
 #                            # required_keys, reader_policy, reader_auth_role, reader_auth_mount,
 #                            # generator ("ssh-ed25519"|"random"|"uuid"|"password-hash") or [..keys.<k>]
@@ -882,7 +883,18 @@ pane's wrapper exports `VAULT_TOKEN_FILE` (that path), `VAULT_ADDR` and
 the lease stays active, the hub automatically mints a fresh non-renewable token
 before expiry during `LeaseRenew` (`LeaseRenewed.vault_token`), the worker
 atomically rewrites `<run dir>/vault-token-*` in place, and every minted
-accessor is revoked when the lease ends. The
+accessor is revoked when the lease ends. Deploy-labelled, `post-merge`-labelled,
+and `PostMergeSet` beads are leased with `workflow = "deploy"` (upgrade workers
+before upgrading the hub so workers accept the `"deploy"` workflow). Before the
+bead's deploy approval card is approved (or while `DeployHold` is set, or after
+a blanket grant expires or is revoked), a `"deploy"` lease resolves its Vault
+policy via `"deploy-plan"` (falling back to `"<owner>/<repo>"` or
+`worker_policy`, or staging an empty placeholder `vault-token-*` file with
+`VAULT_ADDR`/`VAULT_NAMESPACE` when only `"<owner>/<repo>/deploy"` is
+configured). Approving the bead's deploy card immediately pushes an elevated
+`"<owner>/<repo>/deploy"` token over `LeaseRenewed.vault_token` (blanket-settled
+approvals elevate on the next `LeaseRenew`), and every base, refreshed, and
+elevated accessor is revoked when the lease ends. The
 file is removed when the agent exits, when the lease ends or is aborted, and
 when the start fails, and any leftover is swept before the run is archived; a revived pane is not given one. A lease without a token
 changes nothing.
