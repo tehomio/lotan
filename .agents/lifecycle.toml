@@ -16,7 +16,9 @@ archetype = "versioned-artifact"
 deterministic_timeout_minutes = 20
 agentic_timeout_minutes = 15
 max_rc_cycles = 2
-staging_required_for = ["solo", "migration", "ui"]
+# tehomio/lotan has no staging environment: an explicit empty list never requires a staging soak
+# or a manual waiver (omitting the key would keep the built-in solo/surface triggers).
+staging_required_for = []
 golden_dataset_dir = ".agents/benchmarks/release-regression"
 tier_a_timeout_minutes = 5
 tier_b_max_tasks = 8
