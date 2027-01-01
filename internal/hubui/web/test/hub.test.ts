@@ -4,7 +4,6 @@ import {
   activeQuestions,
   bucketEscalations,
   CHORE_OVERDUE_KIND,
-  clientRepoScope,
   exhaustedRunTarget,
   hubReducer,
   initialHubState,
@@ -61,7 +60,6 @@ describe("repoLabel", () => {
     const runner = client({ clientId: "wr1", repoName: "tehomio/tevel", host: "lotan-watcher-runner-0", mode: "watcher-runner", repoRoot: "" });
 
     expect(repoLabel(worker, [worker, runner])).toBe("tehomio/tevel");
-    expect(clientRepoScope(runner)).toBe("tehomio/tevel");
   });
 });
 

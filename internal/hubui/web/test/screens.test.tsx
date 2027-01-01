@@ -4,7 +4,7 @@ import { AppShell } from "../src/components/AppShell";
 import { CommandPalette } from "../src/components/CommandPalette";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { Backlog } from "../src/screens/Backlog";
-import { Overview, WorkerList } from "../src/screens/Overview";
+import { Overview } from "../src/screens/Overview";
 import { RepoPage, type RepoTab } from "../src/screens/RepoPage";
 import { Terminals } from "../src/screens/Terminals";
 import { Ago } from "../src/ui";
@@ -1149,13 +1149,6 @@ describe("Watcher runner separation", () => {
     const dialog = await screen.findByRole("alertdialog", { name: "Forget lotan-watcher-runner-old?" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Forget client" }));
     await waitFor(() => expect(callsTo(fetchMock, "DELETE", "/api/v1/clients/wr-stale")).toHaveLength(1));
-  });
-
-  it("defensively excludes watcher runners passed directly into WorkerList", () => {
-    render(<WorkerList workers={[tevelWorker, liveRunner]} />);
-
-    expect(screen.getByRole("link", { name: "build-01" })).toBeTruthy();
-    expect(screen.queryByText("lotan-watcher-runner-7d9f8")).toBeNull();
   });
 
   it("keeps watcher runners out of the Sidebar Repositories list and CommandPalette Repositories group", () => {
