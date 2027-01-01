@@ -378,13 +378,28 @@ type Broker struct {
 	TTL time.Duration
 }
 
+// PolicyFor returns the trimmed worker Vault policy name for hubRepoID and
+// workflow, or "" when b or b.Policy is nil or no policy applies.
+func (b *Broker) PolicyFor(hubRepoID, workflow string) string {
+	if b == nil || b.Policy == nil {
+		return ""
+	}
+	return strings.TrimSpace(b.Policy(hubRepoID, workflow))
+}
+
+// Endpoint returns the Vault base URL and namespace for workers, or "", ""
+// when b or b.Client is nil.
+func (b *Broker) Endpoint() (address, namespace string) {
+	if b == nil || b.Client == nil {
+		return "", ""
+	}
+	return b.Address(), b.Namespace()
+}
+
 // MintForLease mints the lease's token, or returns (nil, nil) when no policy
 // is configured for it.
 func (b *Broker) MintForLease(ctx context.Context, leaseID, hubRepoID, workflow string) (*LeaseToken, error) {
-	if b.Policy == nil {
-		return nil, nil
-	}
-	policy := strings.TrimSpace(b.Policy(hubRepoID, workflow))
+	policy := b.PolicyFor(hubRepoID, workflow)
 	if policy == "" {
 		return nil, nil
 	}

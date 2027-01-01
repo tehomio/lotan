@@ -1093,6 +1093,8 @@ func leaseWorkflow(workflow string) (string, bool) {
 		return events.WorkflowResearch, true
 	case events.WorkflowAcceptance:
 		return events.WorkflowAcceptance, true
+	case events.WorkflowDeploy:
+		return events.WorkflowDeploy, true
 	}
 	return "", false
 }
@@ -1399,13 +1401,16 @@ func (v *paneVault) file() string {
 
 // writeLeaseVault stages the lease's brokered Vault token as a fresh, unique
 // 0600 file in the run's directory and returns how the pane's wrapper finds
-// it; nil, nil when the lease carries no token. The token is written nowhere
-// else: not to the journal, the report or any argv. The file is removed when
-// the wrapper's agent exits (worker.Options.VaultTokenFile), when the lease
-// ends or is aborted (removeLeaseVault), when the start fails and, for any
-// leftover, when the run's directory is archived (RemoveRunVaultFiles).
+// it; nil, nil when the lease carries neither a token nor a Vault address. A
+// tokenless placeholder carrying an address stages an empty 0600 file so a
+// later LeaseRenewed can atomically elevate the lease's token without
+// restarting the worker. The token is written nowhere else: not to the
+// journal, the report or any argv. The file is removed when the wrapper's
+// agent exits (worker.Options.VaultTokenFile), when the lease ends or is
+// aborted (removeLeaseVault), when the start fails and, for any leftover, when
+// the run's directory is archived (RemoveRunVaultFiles).
 func (s *Scheduler) writeLeaseVault(runID string, t *hubpb.LeaseVaultToken) (*paneVault, error) {
-	if t.GetToken() == "" {
+	if t == nil || (t.GetToken() == "" && t.GetAddress() == "") {
 		return nil, nil
 	}
 	dir := s.Config.RunDir(runID)

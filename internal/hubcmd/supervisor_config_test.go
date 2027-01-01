@@ -283,16 +283,35 @@ adapter = "k8s"
 
 func TestParseSupervisorConfigLowercasesWorkerPolicyRepoKeys(t *testing.T) {
 	cfg, err := ParseSupervisorConfig("[vault]\naddress = \"https://vault.example.com\"\ntoken_file = \"/tmp/t\"\n" +
-		"[vault.worker_policies]\n\"Repo-A\" = \"p-repo\"\n\"Repo-B/Build\" = \"p-wf\"\n")
+		"worker_policy = \"p-default\"\n" +
+		"[vault.worker_policies]\n" +
+		"\"Repo-A\" = \"p-repo\"\n" +
+		"\"Repo-B/Build\" = \"p-wf\"\n" +
+		"\"Owner/Repo\" = \"p-owner-repo\"\n" +
+		"\"Owner/Repo/deploy\" = \"p-deploy\"\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ repo, wf, want string }{
-		{"repo-a", "any", "p-repo"}, {"repo-b", "Build", "p-wf"}, {"repo-b", "other", ""},
+		{"repo-a", "any", "p-repo"},
+		{"repo-b", "Build", "p-wf"},
+		{"repo-b", "build", "p-wf"},
+		{"repo-b", "other", "p-default"},
+		{"Owner/Repo", "deploy", "p-deploy"},
+		{"owner/repo", "deploy", "p-deploy"},
+		{"owner/repo", "deploy-plan", "p-owner-repo"},
+		{"Owner/Repo", "", "p-owner-repo"},
+		{"other/repo", "deploy-plan", "p-default"},
 	} {
 		if got := cfg.WorkerPolicy(c.repo, c.wf); got != c.want {
 			t.Errorf("WorkerPolicy(%q, %q) = %q, want %q", c.repo, c.wf, got, c.want)
 		}
+	}
+
+	_, err = ParseSupervisorConfig("[vault]\naddress = \"https://vault.example.com\"\ntoken_file = \"/tmp/t\"\n" +
+		"[vault.worker_policies]\n\"Owner/Repo/deploy\" = \"p-one\"\n\"owner/repo/Deploy\" = \"p-two\"\n")
+	if err == nil || !strings.Contains(err.Error(), "collide") {
+		t.Fatalf("colliding case-variant keys error = %v, want collision error", err)
 	}
 }
 
