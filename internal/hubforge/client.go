@@ -2550,6 +2550,11 @@ func (a *PullRequestsAdapter) WorkflowRunsForSHA(ctx context.Context, repo hubst
 	return a.c.WorkflowRunsForSHA(ctx, repo, sha)
 }
 
+// ViewRelease reads the release tagged tag.
+func (a *PullRequestsAdapter) ViewRelease(ctx context.Context, repo hubstore.Repo, tag string) (*supervisorforge.ReleaseView, error) {
+	return a.c.ViewRelease(ctx, repo, tag)
+}
+
 // ClosePR closes pull request number, first posting comment when non-empty.
 func (a *PullRequestsAdapter) ClosePR(ctx context.Context, repo hubstore.Repo, number int, comment string) error {
 	return a.c.ClosePR(ctx, repo, number, comment)

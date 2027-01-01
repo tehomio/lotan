@@ -553,13 +553,18 @@ func TestRunStateMachineRecoveryResumeTransitions(t *testing.T) {
 	}{
 		{"supervisor resumes needs_human to merging", releasecontrol.StateNeedsHuman, releasecontrol.StateMerging, sup},
 		{"supervisor resumes needs_human to qualifying", releasecontrol.StateNeedsHuman, releasecontrol.StateQualifying, sup},
+		{"supervisor resumes needs_human to releasing", releasecontrol.StateNeedsHuman, releasecontrol.StateReleasing, sup},
 		{"admin resumes needs_human to merging", releasecontrol.StateNeedsHuman, releasecontrol.StateMerging, admin},
 		{"admin resumes needs_human to qualifying", releasecontrol.StateNeedsHuman, releasecontrol.StateQualifying, admin},
+		{"admin resumes needs_human to releasing", releasecontrol.StateNeedsHuman, releasecontrol.StateReleasing, admin},
 		{"hub resumes retrying to merging", releasecontrol.StateRetrying, releasecontrol.StateMerging, hub},
 		{"supervisor resumes retrying to merging", releasecontrol.StateRetrying, releasecontrol.StateMerging, sup},
 		{"admin resumes retrying to merging", releasecontrol.StateRetrying, releasecontrol.StateMerging, admin},
 		{"supervisor resumes retrying to qualifying", releasecontrol.StateRetrying, releasecontrol.StateQualifying, sup},
 		{"admin resumes retrying to qualifying", releasecontrol.StateRetrying, releasecontrol.StateQualifying, admin},
+		{"hub resumes retrying to releasing", releasecontrol.StateRetrying, releasecontrol.StateReleasing, hub},
+		{"supervisor resumes retrying to releasing", releasecontrol.StateRetrying, releasecontrol.StateReleasing, sup},
+		{"admin resumes retrying to releasing", releasecontrol.StateRetrying, releasecontrol.StateReleasing, admin},
 	}
 	for _, tt := range allowed {
 		t.Run(tt.name, func(t *testing.T) {
@@ -591,6 +596,7 @@ func TestRunStateMachineRecoveryResumeTransitions(t *testing.T) {
 	}{
 		{"hub cannot resume needs_human to merging", releasecontrol.StateNeedsHuman, releasecontrol.StateMerging, hub},
 		{"hub cannot resume needs_human to qualifying", releasecontrol.StateNeedsHuman, releasecontrol.StateQualifying, hub},
+		{"hub cannot resume needs_human to releasing", releasecontrol.StateNeedsHuman, releasecontrol.StateReleasing, hub},
 		{"hub cannot resume retrying to qualifying", releasecontrol.StateRetrying, releasecontrol.StateQualifying, hub},
 		{"supervisor cannot resume needs_human to soaking", releasecontrol.StateNeedsHuman, releasecontrol.StateSoaking, sup},
 		{"supervisor cannot resume needs_human to rolling_back", releasecontrol.StateNeedsHuman, releasecontrol.StateRollingBack, sup},

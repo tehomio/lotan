@@ -204,6 +204,95 @@ func TestReleasePRsVerificationFailsOnBadConclusionAndTimeout(t *testing.T) {
 	}
 }
 
+func TestReleasePRsReverifyMergedFailedAfterRerunAndPublishedRelease(t *testing.T) {
+	t.Run("workflow rerun succeeds", func(t *testing.T) {
+		ctx := context.Background()
+		st := newStore(t)
+		merged := rpStart
+		mergeSHA := rpSHA(51)
+		if err := st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+			HubRepoID: repoID, PRNumber: 976, HeadRef: "release-please--branches--main", HeadSHA: rpSHA(9),
+			Version: "0.30.0", State: hubstore.ReleasePRVerifyingRelease, MergeSHA: mergeSHA,
+			MergedAt: &merged, FirstSeenAt: rpStart,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		f := &fakeReleaseForge{
+			runs: map[string][]github.WorkflowRun{
+				mergeSHA: {{
+					DatabaseID: 52928733335, WorkflowName: "release-please", HeadSHA: mergeSHA,
+					Status: "completed", Conclusion: "failure", RunAttempt: 1,
+					URL: "https://example.test/run/52928733335", CreatedAt: rpStart,
+				}},
+			},
+		}
+		c := &clock{t: rpStart.Add(time.Minute)}
+		m := newReleaseManager(st, f, c, autoPolicy())
+
+		// Attempt 1 fails -> ReleasePRFailed with one wake and one failed audit.
+		if wakes := tick(t, m); len(wakes) != 1 || wakes[0].Kind != hubsupervisor.WakeReleasePRFailed {
+			t.Fatalf("attempt 1 wakes = %+v, want one release-pr-failed", wakes)
+		}
+		wantState(t, st, 976, hubstore.ReleasePRFailed)
+
+		// While still failed, re-ticking emits no duplicate wake or failed audit.
+		c.t = c.t.Add(2 * time.Minute)
+		if wakes := tick(t, m); len(wakes) != 0 {
+			t.Fatalf("repeat tick while failed woke again: %+v", wakes)
+		}
+		if audits, _ := st.ListAudit(ctx, hubstore.AuditFilter{Action: hubsupervisor.AuditActionReleasePRFailed}); len(audits) != 1 {
+			t.Fatalf("release_pr.failed audits = %d, want 1", len(audits))
+		}
+
+		// Workflow rerun attempt 2 succeeds -> transitions cleanly to ReleasePRReleased and emits AuditActionReleasePRReleased.
+		c.t = c.t.Add(2 * time.Minute)
+		f.runs[mergeSHA] = []github.WorkflowRun{{
+			DatabaseID: 52928733335, WorkflowName: "release-please", HeadSHA: mergeSHA,
+			Status: "completed", Conclusion: "success", RunAttempt: 2,
+			URL: "https://example.test/run/52928733335", CreatedAt: rpStart,
+		}}
+		if wakes := tick(t, m); len(wakes) != 0 {
+			t.Fatalf("recovery wakes = %+v, want none", wakes)
+		}
+		row := wantState(t, st, 976, hubstore.ReleasePRReleased)
+		if row.LastError != "" || row.ReleaseRunID != "52928733335" {
+			t.Fatalf("recovered row = %+v, want empty last_error and run id 52928733335", row)
+		}
+		if audits, _ := st.ListAudit(ctx, hubstore.AuditFilter{Action: hubsupervisor.AuditActionReleasePRReleased}); len(audits) != 1 {
+			t.Fatalf("release_pr.released audits = %+v, want 1", audits)
+		}
+	})
+
+	t.Run("published release with assets recovers when no workflow run exists", func(t *testing.T) {
+		ctx := context.Background()
+		st := newStore(t)
+		merged := rpStart
+		mergeSHA := rpSHA(52)
+		if err := st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+			HubRepoID: repoID, PRNumber: 666, HeadRef: "release-please--branches--main", HeadSHA: rpSHA(6),
+			Version: "0.2.9", State: hubstore.ReleasePRFailed, LastError: "release workflow timed out",
+			MergeSHA: mergeSHA, MergedAt: &merged, FirstSeenAt: rpStart,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		f := &fakeReleaseForge{
+			runs: map[string][]github.WorkflowRun{},
+			releases: map[string]*supervisorforge.ReleaseView{
+				"v0.2.9": {TagName: "v0.2.9", Draft: false, Assets: []supervisorforge.ReleaseAsset{{Name: "app.tar.gz"}}},
+			},
+		}
+		c := &clock{t: rpStart.Add(time.Hour)}
+		tick(t, newReleaseManager(st, f, c, autoPolicy()))
+		row := wantState(t, st, 666, hubstore.ReleasePRReleased)
+		if row.LastError != "" {
+			t.Fatalf("recovered row last_error = %q, want empty", row.LastError)
+		}
+		if audits, _ := st.ListAudit(ctx, hubstore.AuditFilter{Action: hubsupervisor.AuditActionReleasePRReleased}); len(audits) != 1 {
+			t.Fatalf("release_pr.released audits = %+v, want 1", audits)
+		}
+	})
+}
+
 func TestReleasePRsMajorAndHumanPolicyRaiseApprovalCards(t *testing.T) {
 	st := newStore(t)
 	f := &fakeReleaseForge{

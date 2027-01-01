@@ -450,9 +450,11 @@ func (r *prRun) notify() {
 }
 
 func (r *prRun) run(ctx context.Context) error {
-	// 1. Verify the releases of merged PRs first.
+	// 1. Verify the releases of merged PRs first, including merged rows that
+	// previously failed so a later successful workflow rerun or published
+	// release transitions them cleanly to released.
 	for _, row := range r.sortedRows() {
-		if row.State != hubstore.ReleasePRVerifyingRelease {
+		if !verifiableRelease(row) {
 			continue
 		}
 		if err := r.verify(ctx, row); err != nil {
@@ -556,6 +558,13 @@ func (r *prRun) inFlight(row hubstore.ReleasePR) bool {
 	return false
 }
 
+// verifiableRelease reports whether row is a merged release PR whose release
+// workflow (or published release) should be verified.
+func verifiableRelease(row hubstore.ReleasePR) bool {
+	return row.State == hubstore.ReleasePRVerifyingRelease ||
+		(row.State == hubstore.ReleasePRFailed && row.MergedAt != nil)
+}
+
 // reconcilable reports whether a row's PR might still merge or close behind
 // the manager's back.
 func reconcilable(row hubstore.ReleasePR) bool {
@@ -651,7 +660,23 @@ func (r *prRun) fail(ctx context.Context, row hubstore.ReleasePR, msg, dedupPart
 
 // ---- verification of merged releases ----
 
+type releasePRViewForge interface {
+	ViewRelease(ctx context.Context, repo hubstore.Repo, tag string) (*supervisorforge.ReleaseView, error)
+}
+
+func releasePRTag(row hubstore.ReleasePR) string {
+	version := strings.TrimPrefix(strings.TrimSpace(row.Version), "v")
+	if version == "" {
+		return ""
+	}
+	if row.Component != "" {
+		return row.Component + "-v" + version
+	}
+	return "v" + version
+}
+
 func (r *prRun) verify(ctx context.Context, row hubstore.ReleasePR) error {
+	wasFailed := row.State == hubstore.ReleasePRFailed
 	if row.MergeSHA == "" {
 		_, sha, merged, err := r.m.Forge.GetPR(ctx, r.repo, row.PRNumber)
 		if err != nil {
@@ -662,27 +687,52 @@ func (r *prRun) verify(ctx context.Context, row hubstore.ReleasePR) error {
 			r.put(ctx, row)
 		}
 	}
+	hasRun := false
 	if row.MergeSHA != "" {
 		runs, err := r.m.Forge.WorkflowRunsForSHA(ctx, r.repo, row.MergeSHA)
 		if err != nil {
 			return r.m.forgeError(err, r.now)
 		}
-		if run, ok := newestRun(runs, r.pol.workflow()); ok && strings.EqualFold(run.Status, "completed") {
-			row.ReleaseRunID = strconv.FormatInt(run.DatabaseID, 10)
-			row.ReleaseRunURL = run.URL
-			if strings.EqualFold(run.Conclusion, "success") {
-				row.State, row.LastError = hubstore.ReleasePRReleased, ""
-				if r.put(ctx, row) {
-					r.audit(ctx, AuditActionReleasePRReleased, row.PRNumber, hubstore.AuditOK, "release workflow succeeded",
-						map[string]any{"run_url": run.URL, "merge_sha": row.MergeSHA})
+		if run, ok := newestRun(runs, r.pol.workflow()); ok {
+			hasRun = true
+			if strings.EqualFold(run.Status, "completed") {
+				row.ReleaseRunID = strconv.FormatInt(run.DatabaseID, 10)
+				row.ReleaseRunURL = run.URL
+				if strings.EqualFold(run.Conclusion, "success") {
+					row.State, row.LastError = hubstore.ReleasePRReleased, ""
+					if r.put(ctx, row) {
+						r.audit(ctx, AuditActionReleasePRReleased, row.PRNumber, hubstore.AuditOK, "release workflow succeeded",
+							map[string]any{"run_url": run.URL, "merge_sha": row.MergeSHA})
+					}
+					return nil
+				}
+				if !wasFailed {
+					r.fail(ctx, row, "release workflow "+r.pol.workflow()+" concluded "+scrubText(run.Conclusion), "run-"+row.ReleaseRunID, true)
 				}
 				return nil
 			}
-			r.fail(ctx, row, "release workflow "+r.pol.workflow()+" concluded "+scrubText(run.Conclusion), "run-"+row.ReleaseRunID, true)
-			return nil
 		}
 	}
-	if row.MergedAt != nil && r.now.Sub(*row.MergedAt) >= r.pol.timeout() {
+	if !hasRun {
+		if viewer, ok := r.m.Forge.(releasePRViewForge); ok {
+			if tag := releasePRTag(row); tag != "" {
+				rel, err := viewer.ViewRelease(ctx, r.repo, tag)
+				if err != nil {
+					if rateLimit(err) != nil {
+						return r.m.forgeError(err, r.now)
+					}
+				} else if rel != nil && !rel.Draft && len(rel.Assets) > 0 {
+					row.State, row.LastError = hubstore.ReleasePRReleased, ""
+					if r.put(ctx, row) {
+						r.audit(ctx, AuditActionReleasePRReleased, row.PRNumber, hubstore.AuditOK, "published release and assets verified",
+							map[string]any{"tag": tag, "merge_sha": row.MergeSHA})
+					}
+					return nil
+				}
+			}
+		}
+	}
+	if !wasFailed && row.MergedAt != nil && r.now.Sub(*row.MergedAt) >= r.pol.timeout() {
 		r.fail(ctx, row, fmt.Sprintf("release workflow %s did not finish within %s", r.pol.workflow(), r.pol.timeout()), "timeout", true)
 	}
 	return nil

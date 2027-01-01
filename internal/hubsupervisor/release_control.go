@@ -208,6 +208,13 @@ type ReleaseControlRepoPolicy struct {
 	// Soak are the repository's soak signal readers and SoakConfig its thresholds.
 	Soak       releasesoak.Sources
 	SoakConfig releasesoak.Config
+	// ReleaseWorkflow is the post-merge release workflow name verified for
+	// step 6 ("" is DefaultReleaseWorkflowName).
+	ReleaseWorkflow string
+}
+
+func (p ReleaseControlRepoPolicy) releaseWorkflow() string {
+	return cmp.Or(p.ReleaseWorkflow, DefaultReleaseWorkflowName)
 }
 
 // EffectiveApprovalMode returns the configured approval mode, defaulting ""
@@ -271,6 +278,7 @@ type ReleaseControlStore interface {
 	UpsertReleaseQualification(ctx context.Context, q hubstore.ReleaseQualification) (hubstore.ReleaseQualification, error)
 	ListReleasePromotions(ctx context.Context, f hubstore.ReleasePromotionFilter) ([]hubstore.ReleasePromotion, error)
 	ListReleasePRs(ctx context.Context, f hubstore.ReleasePRFilter) ([]hubstore.ReleasePR, error)
+	UpsertReleasePR(ctx context.Context, pr hubstore.ReleasePR) error
 	AppendAudit(ctx context.Context, e hubstore.AuditEntry) (hubstore.AuditEntry, error)
 }
 

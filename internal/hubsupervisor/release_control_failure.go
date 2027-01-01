@@ -112,6 +112,7 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 			Target: s.detail.Target, Reviews: s.detail.Reviews, Requests: s.detail.Requests, Merged: s.detail.Merged,
 			ItemPRs: s.detail.ItemPRs, LastMerge: s.detail.LastMerge,
 			HeadSHA: s.detail.HeadSHA, Reruns: s.detail.Reruns, RerunRunID: s.detail.RerunRunID,
+			ReleasePR:       s.detail.ReleasePR,
 			RolloutRepo:     s.detail.RolloutRepo,
 			RolloutMergeSHA: s.detail.RolloutMergeSHA, SupersededMergeSHA: s.detail.SupersededMergeSHA,
 			RolloutMergeMethod: s.detail.RolloutMergeMethod,
@@ -949,6 +950,9 @@ func (r *rcRun) retrying() {
 	if r.tryAutoAdvanceMainCI(steps, f) {
 		return
 	}
+	if r.tryAutoAdvanceRelease(steps, f) {
+		return
+	}
 	r.closeHeldFluxPRs()
 	label := ReleaseFixLabelPrefix + r.run.RunID
 	open, err := r.c.o.Forge.ListOpenPRs(r.ctx, r.repo, nil, []string{label})
@@ -1082,6 +1086,57 @@ func (r *rcRun) tryAutoAdvanceMainCI(steps []rcStep, f *rcStep) bool {
 	next := r.run
 	next.State = hubstore.ReleaseRunMerging
 	if !r.saveRun(next, releasecontrol.EventResume, fmt.Sprintf("main_ci at %s is green now", mc.detail.HeadSHA)) {
+		return false
+	}
+	r.walk()
+	return true
+}
+
+// tryAutoAdvanceRelease re-checks a failed post-merge release step while the
+// run is retrying. When the merged release PR is now released (or its release
+// workflow on the merge commit succeeded on rerun), and no rollout merged, no
+// admin owns the release, and no plan hold stands, it marks the fix step
+// succeeded, stamps ResumedAt on release, transitions retrying->releasing via
+// EventResume, and calls walk() so step 6 verifies the release and advances.
+func (r *rcRun) tryAutoAdvanceRelease(steps []rcStep, f *rcStep) bool {
+	if r.owner != nil || rolloutMerged(steps) {
+		return false
+	}
+	if f.detail.FailedStep != "" && f.detail.FailedStep != string(releasecontrol.StepRelease) {
+		return false
+	}
+	rel := findStep(steps, releasecontrol.StepRelease)
+	if rel == nil || rel.row.Status != hubstore.ReleaseStepFailed {
+		return false
+	}
+	if held, err := r.planHeld(false); err != nil || held != "" {
+		return false
+	}
+	row, ok, err := r.findTrackedReleasePR(rel)
+	if err != nil || !ok || row.MergedAt == nil {
+		return false
+	}
+	switch row.State {
+	case hubstore.ReleasePRReleased:
+	case hubstore.ReleasePRFailed:
+		_, outcome, verr := r.reverifyMergedReleasePR(row)
+		if verr != nil || outcome != "released" {
+			return false
+		}
+	default:
+		return false
+	}
+	f.row.Status, f.detail.Waiting = hubstore.ReleaseStepSucceeded, ""
+	if !r.putStep(f) {
+		return false
+	}
+	rel.detail.ResumedAt = new(r.now)
+	if !r.putStep(rel) {
+		return false
+	}
+	next := r.run
+	next.State = hubstore.ReleaseRunReleasing
+	if !r.saveRun(next, releasecontrol.EventResume, fmt.Sprintf("release PR #%d workflow succeeded", row.PRNumber)) {
 		return false
 	}
 	r.walk()

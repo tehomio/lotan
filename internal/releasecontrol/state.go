@@ -163,20 +163,22 @@ var RunTransitions = func() []RunTransition {
 	)
 	// A person resumes a run that needs a human at its stored step, into its
 	// failed rollback, or into retrying to start the next attempt. A supervisor
-	// may also resume into merging or qualifying once the failed gate is green.
+	// may also resume into merging, qualifying, or releasing once the failed
+	// gate is green.
 	for _, to := range append(slices.Clone(stepStates), StateRollingBack, StateRetrying) {
 		actors := adminOnly
-		if to == StateMerging || to == StateQualifying {
+		if to == StateMerging || to == StateQualifying || to == StateReleasing {
 			actors = adminOrSupervisor
 		}
 		out = append(out, RunTransition{From: StateNeedsHuman, Event: EventResume, To: to, Actors: actors, OwnerGated: true})
 	}
-	// While retrying after a failed main_ci or qualification gate, the hub (for
-	// main_ci), a supervisor, or an admin may resume into that gate once it is
-	// green.
+	// While retrying after a failed main_ci, qualification, or release gate,
+	// the hub (for main_ci and release), a supervisor, or an admin may resume
+	// into that gate once it is green.
 	out = append(out,
 		RunTransition{From: StateRetrying, Event: EventResume, To: StateMerging, Actors: hubSupervisorOrAdmin, OwnerGated: true},
 		RunTransition{From: StateRetrying, Event: EventResume, To: StateQualifying, Actors: adminOrSupervisor, OwnerGated: true},
+		RunTransition{From: StateRetrying, Event: EventResume, To: StateReleasing, Actors: hubSupervisorOrAdmin, OwnerGated: true},
 	)
 	out = append(out, runMany(append(slices.Clone(stepStates), StateRollingBack, StateFixing, StateRetrying, StateNeedsHuman), EventCancel, StateCancelled,
 		RunTransition{Actors: adminOnly, OwnerGated: true})...)
