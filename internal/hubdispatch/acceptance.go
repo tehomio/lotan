@@ -92,7 +92,7 @@ func (d *Dispatcher) dispatchAcceptanceLocked(
 		if dr.Kind != "epic" || slices.Contains(leased, dr.BeadID) {
 			continue
 		}
-		if dr.Closeout != nil && dr.Closeout.Stage == model.CloseoutPostMerge {
+		if integrationLanded(dr.Closeout) {
 			continue // integration already landed
 		}
 		rec, listed := index[dr.BeadID]
@@ -175,6 +175,26 @@ func (d *Dispatcher) dispatchAcceptanceLocked(
 		}
 	}
 	return accepted, tipPending, nil
+}
+
+// integrationLanded reports whether closeout already records a merged
+// integration PR (a non-empty MergeSHA or a post-integration closeout stage).
+func integrationLanded(c *model.EpicCloseout) bool {
+	if c == nil {
+		return false
+	}
+	if strings.TrimSpace(c.MergeSHA) != "" {
+		return true
+	}
+	switch c.Stage {
+	case model.CloseoutAwaitingReleasePR,
+		model.CloseoutAwaitingRelease,
+		model.CloseoutReleaseFailed,
+		model.CloseoutPostMerge:
+		return true
+	default:
+		return false
+	}
 }
 
 // finishedForAcceptance reports whether epic has nothing unfinished under it

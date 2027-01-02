@@ -15,6 +15,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
+	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
@@ -154,6 +155,69 @@ func TestFinishedOpenSpecEpicDispatchesOneAcceptanceLeasePinnedToTip(t *testing.
 	a.tick()
 	if got := a.leases("w2"); len(got) != 0 {
 		t.Fatalf("second tick leased %v, want nothing (one live acceptance lease)", got)
+	}
+}
+
+func TestPostIntegrationCloseoutSkipsAcceptanceDispatch(t *testing.T) {
+	cases := []struct {
+		name     string
+		closeout model.EpicCloseout
+		wantSkip bool
+	}{
+		{
+			name:     "release-failed without merge sha",
+			closeout: model.EpicCloseout{Epic: accEpic, Stage: model.CloseoutReleaseFailed},
+			wantSkip: true,
+		},
+		{
+			name:     "awaiting-release-pr",
+			closeout: model.EpicCloseout{Epic: accEpic, Stage: model.CloseoutAwaitingReleasePR},
+			wantSkip: true,
+		},
+		{
+			name:     "awaiting-release",
+			closeout: model.EpicCloseout{Epic: accEpic, Stage: model.CloseoutAwaitingRelease},
+			wantSkip: true,
+		},
+		{
+			name:     "post-merge",
+			closeout: model.EpicCloseout{Epic: accEpic, Stage: model.CloseoutPostMerge},
+			wantSkip: true,
+		},
+		{
+			name:     "non-empty merge sha regardless of stage",
+			closeout: model.EpicCloseout{Epic: accEpic, Stage: model.CloseoutPROpen, MergeSHA: " c7108f8b "},
+			wantSkip: true,
+		},
+		{
+			name:     "pr-open with whitespace merge sha still dispatches",
+			closeout: model.EpicCloseout{Epic: accEpic, Stage: model.CloseoutPROpen, MergeSHA: "   "},
+			wantSkip: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAccHarness(t, nil, "")
+			co := tc.closeout
+			if err := a.store.SetDrainCloseout(a.ctx, testRepo, accEpic, &co, 0); err != nil {
+				t.Fatal(err)
+			}
+			a.connect("w", 1, linux())
+			a.tick()
+			got := a.leases("w")
+			if tc.wantSkip {
+				if len(got) != 0 {
+					t.Fatalf("leases = %v, want acceptance skipped for closeout %+v", got, co)
+				}
+				if st := a.state(); st != nil {
+					t.Fatalf("acceptance_json = %+v, want untouched when skipped", st)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].GetBeadId() != accEpic || got[0].GetWorkflow() != events.WorkflowAcceptance {
+				t.Fatalf("leases = %v, want acceptance lease for closeout %+v", got, co)
+			}
+		})
 	}
 }
 
