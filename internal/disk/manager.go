@@ -487,7 +487,12 @@ func (m *Manager) executeReclaimOrder(
 		return cats, totalReclaimed, append(errs, ctx.Err())
 	}
 	cutoff := now.Add(-time.Duration(m.cfg.Disk.TmpMinAgeMinutes) * time.Minute)
-	tmpRep, tmpErr := (TmpFS{Root: m.tmpDir(), StatFS: m.statfs()}).PruneDetailed(ctx, cutoff, dryRun, false)
+	tmpRep, tmpErr := (TmpFS{
+		Root:      m.tmpDir(),
+		StatFS:    m.statfs(),
+		Emergency: emergency,
+		Now:       func() time.Time { return now },
+	}).PruneDetailed(ctx, cutoff, dryRun, false)
 	addReport(tmpRep, tmpErr)
 
 	// 7. Serialized Git maintenance.
