@@ -476,11 +476,16 @@ func TestQuestionWakeOrderedBeforeOtherPendingWakes(t *testing.T) {
 	g := newTriageRig(t)
 	g.prompt() // bootstrap stays active so wakes queue in r.pending
 
-	// Queue a non-question wake first.
+	// Queue a non-question wake first and wait for it to be recorded in
+	// PendingWakes before the worker question arrives.
 	if err := g.runner.Send(context.Background(), Input{Kind: InputControl, Action: "wake"}); err != nil {
 		t.Fatal(err)
 	}
-	g.sync()
+	eventually(t, "operator wake queued", func() bool {
+		return slices.ContainsFunc(g.state().PendingWakes, func(w PendingWake) bool {
+			return w.Source == "operator"
+		})
+	})
 
 	// Now a worker question arrives while the turn is still active.
 	g.src.set(nil, qt)
