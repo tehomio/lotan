@@ -1068,6 +1068,34 @@ func TestWorkflowRunsForSHAFailsClosed(t *testing.T) {
 	}
 }
 
+func TestWorkflowRunsForBranchKeepsOnlyThatBranchAndFailsClosed(t *testing.T) {
+	runner := &process.RecordingRunner{}
+	runner.Register([]string{"gh", "run", "list"}, `[
+		{"databaseId":10,"workflowName":"release-please","headSha":"`+runsSHA+`","headBranch":"main","event":"push","status":"completed","conclusion":"success","url":"https://x/10","createdAt":"2026-05-02T10:00:00Z"},
+		{"databaseId":9,"workflowName":"release-please","headSha":"`+runsOther+`","headBranch":"feat/other","event":"push","status":"completed","conclusion":"success","url":"https://x/9"},
+		{"databaseId":8,"workflowName":"release-please","headSha":"`+runsOther+`","headBranch":"main","event":"push","status":"completed","conclusion":"startup_failure","url":"https://x/8"}
+	]`, 0)
+	client := NewCLI(runner, "")
+
+	runs, ok := client.WorkflowRunsForBranch("main", 1)
+	if !ok || len(runs) != 1 || runs[0].DatabaseID != 10 {
+		t.Fatalf("WorkflowRunsForBranch = (%+v, %v), want only run 10 within limit 1", runs, ok)
+	}
+	call := runner.CallsMatching("gh")[0]
+	if !reflect.DeepEqual(call[:7], []string{"gh", "run", "list", "--branch", "main", "--limit", "1"}) {
+		t.Errorf("argv = %v, want --branch main --limit 1", call)
+	}
+	if runs, ok := client.WorkflowRunsForBranch("", 10); ok || runs != nil {
+		t.Errorf("empty branch = (%+v, %v), want (nil, false)", runs, ok)
+	}
+	if runs, ok := client.WorkflowRunsForBranch("main", 0); ok || runs != nil {
+		t.Errorf("zero limit = (%+v, %v), want (nil, false)", runs, ok)
+	}
+	if runs, ok := NewCLI(&errRunner{}, "").WorkflowRunsForBranch("main", 10); ok || runs != nil {
+		t.Errorf("runner error = (%+v, %v), want (nil, false)", runs, ok)
+	}
+}
+
 func TestPullRequestsForBaseDecodesRecords(t *testing.T) {
 	runner := &process.RecordingRunner{}
 	runner.Register([]string{"gh", "pr", "list"}, `[

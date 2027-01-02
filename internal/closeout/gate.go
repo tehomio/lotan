@@ -18,6 +18,7 @@
 package closeout
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,6 +85,10 @@ const ReleaseProbePending = 75
 // releasePRListLimit is how many pull requests into the default branch one
 // Release Please lookup reads.
 const releasePRListLimit = 30
+
+// releaseRunBranchLimit is how many recent workflow runs on the default branch
+// one superseded integration-merge run lookup reads.
+const releaseRunBranchLimit = 100
 
 // Facts is what a passed closeout gate knows that epic.closed and
 // CloseoutPostMerge carry.
@@ -388,9 +393,16 @@ func (c *Gate) releasePlease(next model.EpicCloseout, rel lifecycleconfig.Releas
 		return c.stage(next)
 	}
 	if !slices.Contains([]string{"success", "skipped", "neutral"}, run.Conclusion) {
-		next.Stage = model.CloseoutReleaseFailed
-		next.Detail = fmt.Sprintf("the %s workflow run %d on the integration merge concluded %s", wf, run.DatabaseID, run.Conclusion)
-		return c.stage(next)
+		superseded, ok := c.supersededReleasePleaseRun(wf, next.MergeSHA, run.DatabaseID)
+		if !ok {
+			return c.fail("cannot list the workflow runs on %s", c.DefaultBranch)
+		}
+		if superseded == nil {
+			next.Stage = model.CloseoutReleaseFailed
+			next.Detail = fmt.Sprintf("the %s workflow run %d on the integration merge concluded %s", wf, run.DatabaseID, run.Conclusion)
+			return c.stage(next)
+		}
+		next.ReleaseRunID, next.ReleaseRunURL = strconv.FormatInt(superseded.DatabaseID, 10), superseded.URL
 	}
 	prs, ok := c.Forge.PullRequestsForBase(c.DefaultBranch, "all", releasePRListLimit)
 	if !ok {
@@ -798,6 +810,42 @@ func newestRun(runs []github.WorkflowRun, name string) *github.WorkflowRun {
 	return newest
 }
 
+// supersededReleasePleaseRun checks whether a subsequent successful run of
+// workflow wf on a descendant commit of mergeSHA on c.DefaultBranch has
+// superseded a failed integration-merge run (for instance an un-rerunnable
+// startup_failure). Release Please on the default branch is cumulative, so a
+// later successful run on a descendant commit on c.Base covers mergeSHA.
+// ok is false when the branch's workflow runs could not be read.
+func (c *Gate) supersededReleasePleaseRun(wf, mergeSHA string, failedRunID int64) (*github.WorkflowRun, bool) {
+	runs, ok := c.Forge.WorkflowRunsForBranch(c.DefaultBranch, releaseRunBranchLimit)
+	if !ok {
+		return nil, false
+	}
+	var candidates []github.WorkflowRun
+	for _, r := range runs {
+		if r.WorkflowName != wf || r.HeadBranch != c.DefaultBranch {
+			continue
+		}
+		if r.Status != "completed" || r.Conclusion != "success" {
+			continue
+		}
+		if r.DatabaseID <= failedRunID || r.HeadSHA == "" {
+			continue
+		}
+		candidates = append(candidates, r)
+	}
+	slices.SortFunc(candidates, func(a, b github.WorkflowRun) int {
+		return cmp.Compare(b.DatabaseID, a.DatabaseID)
+	})
+	for i := range candidates {
+		sha := candidates[i].HeadSHA
+		if c.isAncestorQuiet(mergeSHA, sha) && c.isAncestorQuiet(sha, c.Base) {
+			return &candidates[i], true
+		}
+	}
+	return nil, true
+}
+
 // passed records what epic.closed and CloseoutPostMerge carry for a gate that
 // confirmed.
 func (c *Gate) passed(next model.EpicCloseout) {
@@ -947,6 +995,16 @@ func (c *Gate) isAncestor(ancestor, descendant string) (yes, answered bool) {
 	}
 	c.fail("cannot tell whether %s contains %s (exit %d): %v", descendant, ancestor, result.ReturnCode, err)
 	return false, false
+}
+
+// isAncestorQuiet reports whether ancestor is an ancestor of descendant,
+// returning false without failing the gate when git cannot resolve either
+// commit (for instance a run on a force-pushed or not-yet-fetched commit).
+func (c *Gate) isAncestorQuiet(ancestor, descendant string) bool {
+	result, err := c.runner().Run([]string{
+		worktrees.GitBin, "-C", c.Repo, "merge-base", "--is-ancestor", ancestor, descendant,
+	}, process.Options{NoCheck: true})
+	return err == nil && result.ReturnCode == 0
 }
 
 // releaseTag is the tag pointing at sha after fetching tags, or "".

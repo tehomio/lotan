@@ -1109,6 +1109,36 @@ func (c *Client) runsForSHA(ctx context.Context, ref repoRef, sha string, pages 
 	return runs, err
 }
 
+// runsForBranch reads up to limit Actions runs whose head branch is exactly
+// branch, newest first, bounded by workflowRunPages pages.
+func (c *Client) runsForBranch(ctx context.Context, ref repoRef, branch string, limit int) ([]runWire, error) {
+	pages := min(max((limit+perPage-1)/perPage, 1), workflowRunPages)
+	q := url.Values{"branch": {branch}, "per_page": {strconv.Itoa(min(limit, perPage))}}
+	var runs []runWire
+	err := c.pages(ctx, c.endpoint(c.repoPath(ref, "/actions/runs"), q), pages, func(body []byte) error {
+		var page struct {
+			Runs []runWire `json:"workflow_runs"`
+		}
+		if err := decode(body, &page); err != nil {
+			return err
+		}
+		for _, r := range page.Runs {
+			if r.HeadBranch != branch {
+				continue
+			}
+			if len(runs) >= limit {
+				return errStopPaging
+			}
+			runs = append(runs, r)
+		}
+		if len(runs) >= limit {
+			return errStopPaging
+		}
+		return nil
+	})
+	return runs, err
+}
+
 // workflowRunPages is how many pages of runs WorkflowRunsForSHA reads (400).
 const workflowRunPages = 4
 
@@ -2967,6 +2997,20 @@ func (f *forgeAdapter) WorkflowRunsForSHA(headSHA string) ([]github.WorkflowRun,
 		return nil, false
 	}
 	runs, err := f.c.runsForSHA(context.Background(), f.ref, headSHA, workflowRunPages)
+	if err != nil {
+		return nil, false
+	}
+	return toWorkflowRuns(runs), true
+}
+
+// WorkflowRunsForBranch is up to limit workflow runs whose head branch is
+// exactly branch, newest first; ok is false for a bad argument or a failed
+// read.
+func (f *forgeAdapter) WorkflowRunsForBranch(branch string, limit int) ([]github.WorkflowRun, bool) {
+	if branch == "" || limit <= 0 {
+		return nil, false
+	}
+	runs, err := f.c.runsForBranch(context.Background(), f.ref, branch, limit)
 	if err != nil {
 		return nil, false
 	}

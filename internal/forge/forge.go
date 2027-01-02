@@ -79,6 +79,10 @@ type Forge interface {
 	// WorkflowRunsForSHA returns every workflow run whose head commit is
 	// exactly headSHA. ok is false when the runs could not be read.
 	WorkflowRunsForSHA(headSHA string) (runs []github.WorkflowRun, ok bool)
+	// WorkflowRunsForBranch returns up to limit workflow runs whose head
+	// branch is exactly branch, newest first. ok is false when branch is
+	// empty, limit is not positive, or the runs could not be read.
+	WorkflowRunsForBranch(branch string, limit int) (runs []github.WorkflowRun, ok bool)
 	// PullRequestsForBase lists up to limit pull requests into base in state
 	// ("open", "closed", "merged" or "all"). ok is false when the list could
 	// not be read.

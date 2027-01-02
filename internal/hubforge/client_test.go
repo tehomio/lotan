@@ -1104,6 +1104,20 @@ func TestForgeForReadsPullRequestsAndCI(t *testing.T) {
 		t.Error("a non-hex sha was queried")
 	}
 
+	branchRuns, ok := f.WorkflowRunsForBranch("feat", 10)
+	if !ok || len(branchRuns) != 1 || branchRuns[0].DatabaseID != 1 || branchRuns[0].HeadBranch != "feat" {
+		t.Errorf("WorkflowRunsForBranch = %+v ok=%v, want only feat run 1", branchRuns, ok)
+	}
+	if mainRuns, ok := f.WorkflowRunsForBranch("main", 10); !ok || len(mainRuns) != 0 {
+		t.Errorf("WorkflowRunsForBranch(main) = %+v ok=%v, want empty and ok", mainRuns, ok)
+	}
+	if _, ok := f.WorkflowRunsForBranch("", 10); ok {
+		t.Error("an empty branch was accepted")
+	}
+	if _, ok := f.WorkflowRunsForBranch("main", 0); ok {
+		t.Error("a zero limit was accepted")
+	}
+
 	merged, ok := f.PullRequestsForBase("main", "merged", 10)
 	if !ok || len(merged) != 1 || merged[0].Number != 2 || merged[0].State != model.PrMerged || merged[0].MergeSHA != sha('m') || merged[0].MergedAt.IsZero() {
 		t.Errorf("merged = %+v ok=%v", merged, ok)
@@ -1135,6 +1149,9 @@ func TestForgeReadsDegradeOnFailure(t *testing.T) {
 	}
 	if _, ok := f.WorkflowRunsForSHA(sha('a')); ok {
 		t.Error("WorkflowRunsForSHA of a failed read is ok")
+	}
+	if _, ok := f.WorkflowRunsForBranch("main", 10); ok {
+		t.Error("WorkflowRunsForBranch of a failed read is ok")
 	}
 	if _, ok := f.PullRequestsForBase("main", "open", 5); ok {
 		t.Error("PullRequestsForBase of a failed read is ok")
