@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.31.0](https://github.com/tehomio/lotan/compare/v0.30.0...v0.31.0) (2027-01-02)
+
+
+### Features
+
+* **hubui:** separate watcher-runner clients from build workers ([#1016](https://github.com/tehomio/lotan/issues/1016)) ([f251b0b](https://github.com/tehomio/lotan/commit/f251b0b196aad91edce4ad103d92d2cf6350d1c1))
+
+
+### Bug Fixes
+
+* **closeout:** reconcile stale epic release-failed stage on main success ([#1017](https://github.com/tehomio/lotan/issues/1017)) ([b2badc9](https://github.com/tehomio/lotan/commit/b2badc9bf22c2bf589b0568f146820da083999e8))
+* **disk:** prune dead pytest-* sessions and handle uv lock contention ([#1019](https://github.com/tehomio/lotan/issues/1019)) ([3902a92](https://github.com/tehomio/lotan/commit/3902a92295aa882a657a4c229bbe8656292e15ad))
+* **hubdispatch:** skip acceptance dispatch for merged epic closeouts ([#1018](https://github.com/tehomio/lotan/issues/1018)) ([272d1c3](https://github.com/tehomio/lotan/commit/272d1c3e916447b6e4f4cb251dd84a2f69340102))
+* **hubdispatch:** wire deploy leases and approval-scoped Vault elevation ([#1015](https://github.com/tehomio/lotan/issues/1015)) ([1eb9d77](https://github.com/tehomio/lotan/commit/1eb9d77cb8bb44650b741ff9c3c3e08200cfcb90))
+* **hubsupervisor:** re-verify merged failed release PRs after rerun ([#1013](https://github.com/tehomio/lotan/issues/1013)) ([4ab5f97](https://github.com/tehomio/lotan/commit/4ab5f977a125cba6c58ecc3b47dafe756cecf179))
+* **lotan-server:** embed time/tzdata for IANA timezones in minimal images ([#1011](https://github.com/tehomio/lotan/issues/1011)) ([49da1dd](https://github.com/tehomio/lotan/commit/49da1ddfb511a4b4174534a154ea7d07d48a5b63))
+* **releaseplan:** honor [release.pipeline].staging_required_for ([#1014](https://github.com/tehomio/lotan/issues/1014)) ([0363a9f](https://github.com/tehomio/lotan/commit/0363a9f007f6e691cb2be259f165345377f47f03))
+* **supervisorrun:** wait for queued wake before settling in triage test ([#1020](https://github.com/tehomio/lotan/issues/1020)) ([6f05ae7](https://github.com/tehomio/lotan/commit/6f05ae70a811938707dd189a2b90e1c9239c4b67))
+
 ## [0.30.0](https://github.com/tehomio/lotan/compare/v0.29.0...v0.30.0) (2026-12-31)
 
 
