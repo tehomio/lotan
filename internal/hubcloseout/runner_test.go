@@ -859,3 +859,92 @@ func TestRunnerBacksOffOnForgeRateLimit(t *testing.T) {
 		t.Fatalf("CloseoutFails = %d, want 0", d.CloseoutFails)
 	}
 }
+
+func TestEpicCloseoutReconcilesStaleReleaseFailedOnLaterMainSuccess(t *testing.T) {
+	h := newHub(t)
+	h.release.Value = "release-please"
+	h.release.WorkflowName.Value = "release-please"
+
+	// Open the integration PR on pass 1, then merge it on main and delete the
+	// head branch, as GitHub does.
+	h.tick()
+	mergeSHA := h.merge()
+	git(h.t, h.work, "push", "origin", "--delete", branch)
+	pr := h.forge.ByBranch[branch]
+	pr.State = model.PrMerged
+	pr.MergeSHA = mergeSHA
+	h.forge.ByBranch[branch] = pr
+
+	// Pass 2: release-please on the integration merge concludes startup_failure
+	// (un-rerunnable on GitHub). Drain persists stage="release-failed".
+	failedRun := github.WorkflowRun{
+		DatabaseID: 500, WorkflowName: "release-please", HeadSHA: mergeSHA, HeadBranch: "main",
+		Status: "completed", Conclusion: "startup_failure", URL: "https://github.com/org/repo/actions/runs/500",
+	}
+	h.forge.RunsBySHA = map[string][]github.WorkflowRun{mergeSHA: {failedRun}}
+	h.forge.RunsByBranch = map[string][]github.WorkflowRun{"main": {failedRun}}
+	h.tick()
+	c := h.drain().Closeout
+	if c == nil || c.Stage != model.CloseoutReleaseFailed || c.ReleaseRunID != "500" {
+		t.Fatalf("after startup_failure: closeout = %+v, want release-failed on run 500", c)
+	}
+
+	// Pass 3: a later commit lands on main (real git descendant of mergeSHA),
+	// and a subsequent release-please run on it succeeds and opens a Release
+	// Please PR. The stale release-failed stage advances to awaiting-release-pr.
+	git(h.t, h.work, "checkout", "main")
+	if err := os.WriteFile(filepath.Join(h.work, "followup.txt"), []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(h.t, h.work, "add", "followup.txt")
+	git(h.t, h.work, "commit", "-m", "fix: unblock actions")
+	git(h.t, h.work, "push", "origin", "main")
+	laterSHA := git(h.t, h.work, "rev-parse", "HEAD")
+
+	laterRun := github.WorkflowRun{
+		DatabaseID: 600, WorkflowName: "release-please", HeadSHA: laterSHA, HeadBranch: "main",
+		Status: "completed", Conclusion: "success", URL: "https://github.com/org/repo/actions/runs/600",
+	}
+	h.forge.RunsByBranch["main"] = []github.WorkflowRun{laterRun, failedRun}
+	h.forge.Pulls = []github.PullRequestRef{{
+		Number: 42, URL: "https://github.com/org/repo/pull/42", State: model.PrOpen,
+		HeadRefName: "release-please--branches--main", BaseRefName: "main", HeadSHA: laterSHA,
+		Title: "chore(main): release 1.2.0",
+	}}
+	h.tick()
+	c = h.drain().Closeout
+	if c == nil || c.Stage != model.CloseoutAwaitingReleasePR || c.ReleasePRNumber != 42 || c.ReleaseRunID != "600" || c.Detail != "" {
+		t.Fatalf("after later main success with open RP PR: closeout = %+v, want awaiting-release-pr #42 run 600", c)
+	}
+
+	// Pass 4: the Release Please PR merges on main and its release-please run
+	// succeeds. The epic closes and the drain is removed.
+	if err := os.WriteFile(filepath.Join(h.work, "CHANGELOG.md"), []byte("# 1.2.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(h.t, h.work, "add", "CHANGELOG.md")
+	git(h.t, h.work, "commit", "-m", "chore(main): release 1.2.0")
+	git(h.t, h.work, "push", "origin", "main")
+	rpMergeSHA := git(h.t, h.work, "rev-parse", "HEAD")
+
+	h.forge.Pulls = []github.PullRequestRef{{
+		Number: 42, URL: "https://github.com/org/repo/pull/42", State: model.PrMerged,
+		HeadRefName: "release-please--branches--main", BaseRefName: "main", MergeSHA: rpMergeSHA,
+		MergedAt: h.now,
+	}}
+	h.forge.RunsBySHA[rpMergeSHA] = []github.WorkflowRun{{
+		DatabaseID: 700, WorkflowName: "release-please", HeadSHA: rpMergeSHA, HeadBranch: "main",
+		Status: "completed", Conclusion: "success", URL: "https://github.com/org/repo/actions/runs/700",
+	}}
+	h.tick()
+	ds, err := h.store.ListDrains(context.Background(), repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ds) != 0 {
+		t.Fatalf("drains after release PR merged = %+v, want empty (epic closed)", ds)
+	}
+	if !slices.Contains(h.beads.Closed, epic) {
+		t.Fatalf("closed = %v, want %s closed", h.beads.Closed, epic)
+	}
+}

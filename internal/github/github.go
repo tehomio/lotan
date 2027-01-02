@@ -135,6 +135,11 @@ type Client interface {
 	// failure, bad output, or a headSHA that is not a commit id): the caller
 	// must fail closed and retry, never mistake an outage for "no runs".
 	WorkflowRunsForSHA(headSHA string) (runs []WorkflowRun, ok bool)
+	// WorkflowRunsForBranch returns up to limit Actions runs whose head branch
+	// is exactly branch, newest first. ok is false when branch is empty, limit
+	// is not positive, or the runs could not be read; the caller must fail
+	// closed.
+	WorkflowRunsForBranch(branch string, limit int) (runs []WorkflowRun, ok bool)
 	// PullRequestsForBase lists up to limit pull requests into base in state
 	// ("open", "closed", "merged" or "all"). ok is false when the list could
 	// not be read; the caller must fail closed.
@@ -721,14 +726,46 @@ func (c *CLI) WorkflowRunsForSHA(headSHA string) ([]WorkflowRun, bool) {
 		if w.HeadSha != headSHA {
 			continue
 		}
-		created, _ := time.Parse(time.RFC3339, w.CreatedAt)
-		runs = append(runs, WorkflowRun{
-			DatabaseID: w.DatabaseID, WorkflowName: w.WorkflowName, HeadSHA: w.HeadSha,
-			HeadBranch: w.HeadBranch, Event: w.Event, Status: w.Status,
-			Conclusion: w.Conclusion, URL: w.URL, CreatedAt: created,
-		})
+		runs = append(runs, decodeWorkflowRun(w))
 	}
 	return runs, true
+}
+
+// WorkflowRunsForBranch runs:
+//
+//	gh run list --branch <branch> --limit <limit> --json <runListFields>
+//
+// and keeps the runs whose headBranch is exactly branch, up to limit. ok is
+// false when branch is empty, limit is not positive, gh fails, or the output
+// is not exactly one JSON array of well-typed run objects.
+func (c *CLI) WorkflowRunsForBranch(branch string, limit int) ([]WorkflowRun, bool) {
+	if branch == "" || limit <= 0 {
+		return nil, false
+	}
+	var wire []workflowRunWire
+	if !c.strictList([]string{"run", "list", "--branch", branch, "--limit", strconv.Itoa(limit), "--json", runListFields}, &wire) {
+		return nil, false
+	}
+	runs := []WorkflowRun{}
+	for _, w := range wire {
+		if w.HeadBranch != branch {
+			continue
+		}
+		if len(runs) >= limit {
+			break
+		}
+		runs = append(runs, decodeWorkflowRun(w))
+	}
+	return runs, true
+}
+
+func decodeWorkflowRun(w workflowRunWire) WorkflowRun {
+	created, _ := time.Parse(time.RFC3339, w.CreatedAt)
+	return WorkflowRun{
+		DatabaseID: w.DatabaseID, WorkflowName: w.WorkflowName, HeadSHA: w.HeadSha,
+		HeadBranch: w.HeadBranch, Event: w.Event, Status: w.Status,
+		Conclusion: w.Conclusion, URL: w.URL, CreatedAt: created,
+	}
 }
 
 // PullRequestsForBase runs:

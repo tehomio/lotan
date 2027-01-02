@@ -392,3 +392,202 @@ func TestGateMatchesReleasePleasePRsByChangedComponent(t *testing.T) {
 		})
 	}
 }
+
+func TestGateReconcilesReleaseFailedOnSupersededMainRun(t *testing.T) {
+	const (
+		mergeSHA  = "epic-merge-sha"
+		laterSHA  = "later-main-sha"
+		failedID  = 100
+		laterID   = 200
+		laterURL  = "https://github.com/org/repo/actions/runs/200"
+		failedURL = "https://github.com/org/repo/actions/runs/100"
+	)
+	failedRun := github.WorkflowRun{
+		DatabaseID: failedID, WorkflowName: "release-please", HeadSHA: mergeSHA, HeadBranch: "main",
+		Status: "completed", Conclusion: "startup_failure", URL: failedURL,
+	}
+	laterSuccess := github.WorkflowRun{
+		DatabaseID: laterID, WorkflowName: "release-please", HeadSHA: laterSHA, HeadBranch: "main",
+		Status: "completed", Conclusion: "success", URL: laterURL,
+	}
+
+	runner := &process.RecordingRunner{}
+	runner.Register([]string{"git", "-C", "/repo", "ls-remote"}, "", 2)
+	runner.Register([]string{"git", "-C", "/repo", "diff-tree"}, "", 128)
+	runner.Register([]string{"git", "-C", "/repo", "show"}, "", 128)
+	sink := &recordSink{}
+	g := Gate{
+		Rec: beads.Record{ID: "lotan-e1", Title: "Epic"},
+		Prev: model.EpicCloseout{
+			Epic: "lotan-e1", Stage: model.CloseoutReleaseFailed, MergeSHA: mergeSHA,
+			PRNumber: 7, ReleaseRunID: strconv.Itoa(failedID), ReleaseRunURL: failedURL,
+			Detail: "the release-please workflow run 100 on the integration merge concluded startup_failure",
+		},
+		Active: true,
+		Forge: &forge.Fake{
+			RunsBySHA:    map[string][]github.WorkflowRun{mergeSHA: {failedRun}},
+			RunsByBranch: map[string][]github.WorkflowRun{"main": {laterSuccess, failedRun}},
+			Pulls:        []github.PullRequestRef{rpRef(30, "", model.PrOpen, 0)},
+		},
+		Runner:        runner,
+		Repo:          "/repo",
+		Base:          "origin/main",
+		Remote:        "origin",
+		Head:          "epic/lotan-e1",
+		DefaultBranch: "main",
+		ResolveRelease: func([]string) (lifecycleconfig.Release, error) {
+			var rel lifecycleconfig.Release
+			rel.Value = releaseModeReleasePlease
+			return rel, nil
+		},
+		Sink: sink,
+	}
+
+	hold, _, err := g.Run()
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if !hold {
+		t.Fatalf("hold = false, want true (errors=%v holds=%v)", sink.errors, sink.holds)
+	}
+	if len(sink.upserts) != 1 {
+		t.Fatalf("upserts = %+v, want one", sink.upserts)
+	}
+	got := sink.upserts[0]
+	if got.Stage != model.CloseoutAwaitingReleasePR || got.ReleasePRNumber != 30 ||
+		got.ReleaseRunID != strconv.Itoa(laterID) || got.ReleaseRunURL != laterURL || got.Detail != "" {
+		t.Fatalf("upserted closeout = %+v, want stage=%s pr=30 run=%d url=%q empty detail",
+			got, model.CloseoutAwaitingReleasePR, laterID, laterURL)
+	}
+}
+
+func TestGateKeepsReleaseFailedWhenNotSuperseded(t *testing.T) {
+	const (
+		mergeSHA  = "epic-merge-sha"
+		otherSHA  = "other-commit-sha"
+		failedID  = 100
+		failedURL = "https://github.com/org/repo/actions/runs/100"
+	)
+	failedRun := github.WorkflowRun{
+		DatabaseID: failedID, WorkflowName: "release-please", HeadSHA: mergeSHA, HeadBranch: "main",
+		Status: "completed", Conclusion: "startup_failure", URL: failedURL,
+	}
+
+	tests := []struct {
+		name           string
+		branchRuns     []github.WorkflowRun
+		branchRunsDown bool
+		ancestorExit   int // exit code for merge-base --is-ancestor mergeSHA otherSHA
+		onBaseExit     int // exit code for merge-base --is-ancestor otherSHA origin/main
+		wantErr        bool
+	}{
+		{
+			name:       "no later run on default branch",
+			branchRuns: []github.WorkflowRun{failedRun},
+		},
+		{
+			name: "later run is not on a descendant of mergeSHA",
+			branchRuns: []github.WorkflowRun{{
+				DatabaseID: 200, WorkflowName: "release-please", HeadSHA: otherSHA, HeadBranch: "main",
+				Status: "completed", Conclusion: "success",
+			}},
+			ancestorExit: 1,
+		},
+		{
+			name: "later run head is not on default branch ref",
+			branchRuns: []github.WorkflowRun{{
+				DatabaseID: 200, WorkflowName: "release-please", HeadSHA: otherSHA, HeadBranch: "main",
+				Status: "completed", Conclusion: "success",
+			}},
+			onBaseExit: 1,
+		},
+		{
+			name: "later run headBranch is not default branch",
+			branchRuns: []github.WorkflowRun{{
+				DatabaseID: 200, WorkflowName: "release-please", HeadSHA: otherSHA, HeadBranch: "feat/other",
+				Status: "completed", Conclusion: "success",
+			}},
+		},
+		{
+			name: "later run on descendant concluded skipped rather than success",
+			branchRuns: []github.WorkflowRun{{
+				DatabaseID: 200, WorkflowName: "release-please", HeadSHA: otherSHA, HeadBranch: "main",
+				Status: "completed", Conclusion: "skipped",
+			}},
+		},
+		{
+			name: "later run on descendant is for a different workflow",
+			branchRuns: []github.WorkflowRun{{
+				DatabaseID: 200, WorkflowName: "ci", HeadSHA: otherSHA, HeadBranch: "main",
+				Status: "completed", Conclusion: "success",
+			}},
+		},
+		{
+			name:           "branch runs read failure holds with error without advancing",
+			branchRunsDown: true,
+			wantErr:        true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runner := &process.RecordingRunner{}
+			runner.Register([]string{"git", "-C", "/repo", "ls-remote"}, "", 2)
+			if tt.ancestorExit != 0 {
+				runner.Register([]string{"git", "-C", "/repo", "merge-base", "--is-ancestor", mergeSHA, otherSHA}, "", tt.ancestorExit)
+			}
+			if tt.onBaseExit != 0 {
+				runner.Register([]string{"git", "-C", "/repo", "merge-base", "--is-ancestor", otherSHA, "origin/main"}, "", tt.onBaseExit)
+			}
+			sink := &recordSink{}
+			g := Gate{
+				Rec: beads.Record{ID: "lotan-e1", Title: "Epic"},
+				Prev: model.EpicCloseout{
+					Epic: "lotan-e1", Stage: model.CloseoutReleaseFailed, MergeSHA: mergeSHA,
+					PRNumber: 7, ReleaseMode: releaseModeReleasePlease,
+					ReleaseRunID: strconv.Itoa(failedID), ReleaseRunURL: failedURL,
+					Detail: "the release-please workflow run 100 on the integration merge concluded startup_failure",
+				},
+				Active: true,
+				Forge: &forge.Fake{
+					RunsBySHA:      map[string][]github.WorkflowRun{mergeSHA: {failedRun}},
+					RunsByBranch:   map[string][]github.WorkflowRun{"main": tt.branchRuns},
+					BranchRunsDown: tt.branchRunsDown,
+					Pulls:          []github.PullRequestRef{rpRef(30, "", model.PrOpen, 0)},
+				},
+				Runner:        runner,
+				Repo:          "/repo",
+				Base:          "origin/main",
+				Remote:        "origin",
+				Head:          "epic/lotan-e1",
+				DefaultBranch: "main",
+				ResolveRelease: func([]string) (lifecycleconfig.Release, error) {
+					var rel lifecycleconfig.Release
+					rel.Value = releaseModeReleasePlease
+					return rel, nil
+				},
+				Sink: sink,
+			}
+
+			hold, _, err := g.Run()
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			if !hold || len(sink.passed) != 0 {
+				t.Fatalf("hold=%v passed=%+v, want held and not passed", hold, sink.passed)
+			}
+			if tt.wantErr {
+				if len(sink.errors) == 0 {
+					t.Fatalf("expected error on branch runs read failure, got none")
+				}
+				return
+			}
+			if len(sink.upserts) != 0 {
+				t.Fatalf("expected stale release-failed closeout to remain unchanged, got upserts=%+v", sink.upserts)
+			}
+			if len(sink.holds) != 1 || !strings.Contains(sink.holds[0], string(model.CloseoutReleaseFailed)) {
+				t.Fatalf("holds = %v, want release-failed hold", sink.holds)
+			}
+		})
+	}
+}

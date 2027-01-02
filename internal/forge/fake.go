@@ -39,7 +39,11 @@ type Fake struct {
 	CI map[string]model.CiState
 	// RunsBySHA scripts WorkflowRunsForSHA by head SHA; RunsDown reports ok=false.
 	RunsBySHA map[string][]github.WorkflowRun
-	RunsDown  bool
+	// RunsByBranch scripts WorkflowRunsForBranch by branch name; RunsDown
+	// and BranchRunsDown report ok=false.
+	RunsByBranch   map[string][]github.WorkflowRun
+	RunsDown       bool
+	BranchRunsDown bool
 	// Pulls scripts PullRequestsForBase; PullsDown reports ok=false.
 	Pulls     []github.PullRequestRef
 	PullsDown bool
@@ -142,6 +146,20 @@ func (f *Fake) WorkflowRunsForSHA(headSHA string) ([]github.WorkflowRun, bool) {
 		return nil, false
 	}
 	return append([]github.WorkflowRun{}, f.RunsBySHA[headSHA]...), true
+}
+
+// WorkflowRunsForBranch returns up to limit scripted runs for branch, or
+// (nil, false) when RunsDown or BranchRunsDown is set or the query is
+// malformed.
+func (f *Fake) WorkflowRunsForBranch(branch string, limit int) ([]github.WorkflowRun, bool) {
+	if f.RunsDown || f.BranchRunsDown || branch == "" || limit <= 0 {
+		return nil, false
+	}
+	src := f.RunsByBranch[branch]
+	if len(src) > limit {
+		src = src[:limit]
+	}
+	return append([]github.WorkflowRun{}, src...), true
 }
 
 // PullRequestsForBase returns the scripted Pulls into base in state ("all"

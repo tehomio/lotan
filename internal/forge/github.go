@@ -440,6 +440,14 @@ func (g *GitHub) WorkflowRunsForSHA(headSHA string) ([]github.WorkflowRun, bool)
 	return g.client.WorkflowRunsForSHA(headSHA)
 }
 
+// WorkflowRunsForBranch delegates to the client.
+func (g *GitHub) WorkflowRunsForBranch(branch string, limit int) ([]github.WorkflowRun, bool) {
+	if g.client == nil {
+		return nil, false
+	}
+	return g.client.WorkflowRunsForBranch(branch, limit)
+}
+
 // PullRequestsForBase delegates to the client.
 func (g *GitHub) PullRequestsForBase(base, state string, limit int) ([]github.PullRequestRef, bool) {
 	if g.client == nil {
