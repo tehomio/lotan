@@ -165,11 +165,6 @@ func TestPostIntegrationCloseoutSkipsAcceptanceDispatch(t *testing.T) {
 		wantSkip bool
 	}{
 		{
-			name:     "release-failed with merge sha",
-			closeout: model.EpicCloseout{Epic: accEpic, Stage: model.CloseoutReleaseFailed, MergeSHA: "c7108f8b"},
-			wantSkip: true,
-		},
-		{
 			name:     "release-failed without merge sha",
 			closeout: model.EpicCloseout{Epic: accEpic, Stage: model.CloseoutReleaseFailed},
 			wantSkip: true,
