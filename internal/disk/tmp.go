@@ -227,8 +227,8 @@ const (
 // the entire container is dead (no live child locks, no open handles, every
 // entry older than cutoff) the whole container is pruned as one item.
 // Otherwise it descends one level and prunes individual dead pytest-* session
-// subdirectories (and their matching .lock siblings) while preserving active,
-// locked, open, or symlinked entries.
+// subdirectories (cleaning up any sibling .lock file as well) while preserving
+// active, locked, open, or symlinked entries.
 func (t TmpFS) prunePytestContainer(
 	ctx context.Context,
 	containerPath string,
@@ -259,9 +259,9 @@ func (t TmpFS) prunePytestContainer(
 	}
 
 	type childSession struct {
-		dir      string
-		lockPath string
-		lock     pytestLockStatus
+		dir         string
+		siblingLock string
+		lock        pytestLockStatus
 	}
 	var sessions []childSession
 	anyLiveLock := false
@@ -273,15 +273,14 @@ func (t TmpFS) prunePytestContainer(
 			continue
 		}
 		childDir := filepath.Join(containerPath, ce.Name())
-		lockPath := childDir + ".lock"
-		lockStatus := inspectPytestLock(lockPath, rootDev, uid)
+		lockStatus, siblingLock := inspectPytestSessionLock(childDir, rootDev, uid)
 		if lockStatus == pytestLockLive {
 			anyLiveLock = true
 		}
 		sessions = append(sessions, childSession{
-			dir:      childDir,
-			lockPath: lockPath,
-			lock:     lockStatus,
+			dir:         childDir,
+			siblingLock: siblingLock,
+			lock:        lockStatus,
 		})
 	}
 
@@ -334,10 +333,9 @@ func (t TmpFS) prunePytestContainer(
 
 	emergencyCutoff := t.now().Add(-emergencyPytestSessionMinAge)
 	type candidate struct {
-		dir      string
-		lockPath string
-		hasLock  bool
-		size     int64
+		dir         string
+		siblingLock string
+		size        int64
 	}
 	var candidates []candidate
 	var candidateDirs []string
@@ -360,10 +358,9 @@ func (t TmpFS) prunePytestContainer(
 			continue
 		}
 		candidates = append(candidates, candidate{
-			dir:      s.dir,
-			lockPath: s.lockPath,
-			hasLock:  s.lock != pytestLockNone,
-			size:     sz,
+			dir:         s.dir,
+			siblingLock: s.siblingLock,
+			size:        sz,
 		})
 		candidateDirs = append(candidateDirs, s.dir)
 	}
@@ -387,8 +384,8 @@ func (t TmpFS) prunePytestContainer(
 			if err := os.RemoveAll(c.dir); err != nil {
 				return err
 			}
-			if c.hasLock {
-				removeOwnedSameDevFile(c.lockPath, rootDev, uid)
+			if c.siblingLock != "" {
+				removeOwnedSameDevFile(c.siblingLock, rootDev, uid)
 			}
 		}
 		rep.ReclaimedBytes += c.size
@@ -397,9 +394,33 @@ func (t TmpFS) prunePytestContainer(
 	return nil
 }
 
-// inspectPytestLock inspects a pytest-<N>.lock sibling (which pytest creates as
-// a symlink to the owning PID on POSIX, or a regular file containing the PID).
-// Unknown or unreadable lock files fail closed as pytestLockLive.
+// inspectPytestSessionLock checks a pytest-* session directory's lock file.
+// Real pytest writes `<childDir>/.lock` inside the session directory; a
+// sibling `<childDir>.lock` is also honored if present. Either lock failing
+// closed or reporting a live PID returns pytestLockLive.
+func inspectPytestSessionLock(childDir string, dev uint64, uid uint32) (pytestLockStatus, string) {
+	innerStatus := inspectPytestLock(filepath.Join(childDir, ".lock"), dev, uid)
+	sibPath := childDir + ".lock"
+	sibStatus := inspectPytestLock(sibPath, dev, uid)
+
+	siblingLock := ""
+	if sibStatus != pytestLockNone {
+		siblingLock = sibPath
+	}
+
+	if innerStatus == pytestLockLive || sibStatus == pytestLockLive {
+		return pytestLockLive, siblingLock
+	}
+	if innerStatus == pytestLockDead || sibStatus == pytestLockDead {
+		return pytestLockDead, siblingLock
+	}
+	return pytestLockNone, siblingLock
+}
+
+// inspectPytestLock inspects a pytest lock file (`<childDir>/.lock` or a
+// sibling `<childDir>.lock`), which pytest creates as a regular file containing
+// the owning PID or a symlink to the owning PID on POSIX. Unknown or unreadable
+// lock files fail closed as pytestLockLive.
 func inspectPytestLock(lockPath string, dev uint64, uid uint32) pytestLockStatus {
 	info, err := os.Lstat(lockPath)
 	if errors.Is(err, os.ErrNotExist) {

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // @spec-ref: openspec/specs/lotan/throttling/disk-and-hygiene/spec.md#Secondary state hygiene for Git maintenance, archives, benchmark DB, temp dirs, and hub mirrors
@@ -221,31 +223,38 @@ func TestTmpFSPrunesDeadPytestChildrenInsidePytestOfContainer(t *testing.T) {
 		if err := os.WriteFile(f, []byte("0123456789"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		for _, p := range []string{f, filepath.Join(dir, "sub"), dir} {
-			if err := os.Chtimes(p, mod, mod); err != nil {
-				t.Fatal(err)
-			}
-		}
-		lockPath := dir + ".lock"
+		lockPath := filepath.Join(dir, ".lock")
 		switch lockKind {
 		case "symlink":
 			if err := os.Symlink(lockContent, lockPath); err != nil {
+				t.Fatal(err)
+			}
+			tv := unix.NsecToTimeval(mod.UnixNano())
+			if err := unix.Lutimes(lockPath, []unix.Timeval{tv, tv}); err != nil {
 				t.Fatal(err)
 			}
 		case "file":
 			if err := os.WriteFile(lockPath, []byte(lockContent), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.Chtimes(lockPath, mod, mod); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, p := range []string{f, filepath.Join(dir, "sub"), dir} {
+			if err := os.Chtimes(p, mod, mod); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return dir
 	}
 
-	mkSession("pytest-100", old, "symlink", deadPID)
-	mkSession("pytest-101", old, "file", deadPID+"\n")
-	mkSession("pytest-102", old, "symlink", livePID)
-	openDir := mkSession("pytest-103", old, "symlink", deadPID)
-	mkSession("pytest-144", recent, "symlink", deadPID)
-	mkSession("pytest-145", veryFresh, "symlink", deadPID)
+	mkSession("pytest-100", old, "file", deadPID)
+	mkSession("pytest-101", old, "symlink", deadPID)
+	mkSession("pytest-102", old, "file", livePID)
+	openDir := mkSession("pytest-103", old, "file", deadPID)
+	mkSession("pytest-144", recent, "file", deadPID)
+	mkSession("pytest-145", veryFresh, "file", deadPID)
 
 	if err := os.Symlink("pytest-145", filepath.Join(container, "pytest-current")); err != nil {
 		t.Fatal(err)
@@ -279,10 +288,10 @@ func TestTmpFSPrunesDeadPytestChildrenInsidePytestOfContainer(t *testing.T) {
 		t.Errorf("dry-run removed pytest-100: %v", err)
 	}
 
-	// Normal pass prunes old dead sessions (pytest-100, pytest-101) and their
-	// .lock files, while protecting live-PID (pytest-102), open-handle
-	// (pytest-103 on Linux), recent (pytest-144), very fresh (pytest-145),
-	// and symlinks.
+	// Normal pass prunes old dead sessions (pytest-100, pytest-101) along with
+	// their inner .lock files, while protecting live-PID (pytest-102),
+	// open-handle (pytest-103 on Linux), recent (pytest-144), very fresh
+	// (pytest-145), and symlinks.
 	rep, err := tmp.PruneDetailed(context.Background(), cutoff, false, false)
 	if err != nil {
 		t.Fatalf("normal PruneDetailed: %v", err)
@@ -299,11 +308,9 @@ func TestTmpFSPrunesDeadPytestChildrenInsidePytestOfContainer(t *testing.T) {
 		}
 	}
 	checkExists("pytest-100", false)
-	checkExists("pytest-100.lock", false)
 	checkExists("pytest-101", false)
-	checkExists("pytest-101.lock", false)
 	checkExists("pytest-102", true)
-	checkExists("pytest-102.lock", true)
+	checkExists(filepath.Join("pytest-102", ".lock"), true)
 	checkExists("pytest-144", true)
 	checkExists("pytest-145", true)
 	checkExists("pytest-current", true)
@@ -332,9 +339,7 @@ func TestTmpFSPrunesDeadPytestChildrenInsidePytestOfContainer(t *testing.T) {
 		t.Errorf("emergency ItemsRemoved = %d, want %d", emergRep.ItemsRemoved, wantEmergRemoved)
 	}
 	checkExists("pytest-103", false)
-	checkExists("pytest-103.lock", false)
 	checkExists("pytest-144", false)
-	checkExists("pytest-144.lock", false)
 	checkExists("pytest-102", true)
 	checkExists("pytest-145", true)
 }

@@ -693,10 +693,9 @@ evicting aged (`>1h`) `archive-v*`, `wheels-v*`, and `simple-v*` entries—and
 each tick's entire disk hygiene pass is bounded to 30 seconds so no reclaim
 step can hold up hub lease acknowledgement. The `/tmp` sweep prunes dead
 top-level temp trees and descends one level into `pytest-of-*` containers to
-prune dead `pytest-*` session subdirectories (and their `.lock` siblings) whose
-owning PID is dead and which hold no open file handles, tightening the idle-age
-threshold for provably dead sessions under hard pressure. `~/.cargo` is left to
-Cargo outside the hard floor. Trimming is
+prune dead `pytest-*` session subdirectories whose `.lock` PID is dead and which
+hold no open file handles, tightening the idle-age threshold for provably dead
+sessions under hard pressure. `~/.cargo` is left to Cargo outside the hard floor. Trimming is
 serialized host-wide by `~/.lotan/disk-gc.lock`: a scheduled pass that finds it
 held skips, a manual or emergency pass waits. The artifact strip removes the
 gitignored `[worktree] artifact_dirs` (nested at any depth) from linked
