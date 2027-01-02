@@ -1077,13 +1077,17 @@ func TestWorkflowRunsForBranchKeepsOnlyThatBranchAndFailsClosed(t *testing.T) {
 	]`, 0)
 	client := NewCLI(runner, "")
 
-	runs, ok := client.WorkflowRunsForBranch("main", 1)
-	if !ok || len(runs) != 1 || runs[0].DatabaseID != 10 {
-		t.Fatalf("WorkflowRunsForBranch = (%+v, %v), want only run 10 within limit 1", runs, ok)
+	runs, ok := client.WorkflowRunsForBranch("main", 10)
+	if !ok || len(runs) != 2 || runs[0].DatabaseID != 10 || runs[1].DatabaseID != 8 {
+		t.Fatalf("WorkflowRunsForBranch = (%+v, %v), want runs [10, 8] for branch main", runs, ok)
 	}
 	call := runner.CallsMatching("gh")[0]
-	if !reflect.DeepEqual(call[:7], []string{"gh", "run", "list", "--branch", "main", "--limit", "1"}) {
-		t.Errorf("argv = %v, want --branch main --limit 1", call)
+	if !reflect.DeepEqual(call[:7], []string{"gh", "run", "list", "--branch", "main", "--limit", "10"}) {
+		t.Errorf("argv = %v, want --branch main --limit 10", call)
+	}
+	limited, ok := client.WorkflowRunsForBranch("main", 1)
+	if !ok || len(limited) != 1 || limited[0].DatabaseID != 10 {
+		t.Fatalf("WorkflowRunsForBranch(limit=1) = (%+v, %v), want only run 10", limited, ok)
 	}
 	if runs, ok := client.WorkflowRunsForBranch("", 10); ok || runs != nil {
 		t.Errorf("empty branch = (%+v, %v), want (nil, false)", runs, ok)

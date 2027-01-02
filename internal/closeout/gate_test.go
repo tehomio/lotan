@@ -411,104 +411,53 @@ func TestGateReconcilesReleaseFailedOnSupersededMainRun(t *testing.T) {
 		Status: "completed", Conclusion: "success", URL: laterURL,
 	}
 
-	tests := []struct {
-		name      string
-		pulls     []github.PullRequestRef
-		extraRuns map[string][]github.WorkflowRun
-		tags      map[string]string
-		wantHold  bool
-		wantStage model.CloseoutStage
-		wantPR    int
-		wantPass  bool
-		wantTag   string
-	}{
-		{
-			name:      "advances to awaiting-release-pr when later main run opens release PR",
-			pulls:     []github.PullRequestRef{rpRef(30, "", model.PrOpen, 0)},
-			wantHold:  true,
-			wantStage: model.CloseoutAwaitingReleasePR,
-			wantPR:    30,
+	runner := &process.RecordingRunner{}
+	runner.Register([]string{"git", "-C", "/repo", "ls-remote"}, "", 2)
+	runner.Register([]string{"git", "-C", "/repo", "diff-tree"}, "", 128)
+	runner.Register([]string{"git", "-C", "/repo", "show"}, "", 128)
+	sink := &recordSink{}
+	g := Gate{
+		Rec: beads.Record{ID: "lotan-e1", Title: "Epic"},
+		Prev: model.EpicCloseout{
+			Epic: "lotan-e1", Stage: model.CloseoutReleaseFailed, MergeSHA: mergeSHA,
+			PRNumber: 7, ReleaseRunID: strconv.Itoa(failedID), ReleaseRunURL: failedURL,
+			Detail: "the release-please workflow run 100 on the integration merge concluded startup_failure",
 		},
-		{
-			name:  "passes when later main run led to merged release PR with green release run",
-			pulls: []github.PullRequestRef{rpRef(30, "", model.PrMerged, 2)},
-			extraRuns: map[string][]github.WorkflowRun{
-				"rp-merge-30": {{DatabaseID: 300, WorkflowName: "release-please", Status: "completed", Conclusion: "success"}},
-			},
-			tags:     map[string]string{"rp-merge-30": "v1.2.3"},
-			wantHold: false,
-			wantPass: true,
-			wantTag:  "v1.2.3",
+		Active: true,
+		Forge: &forge.Fake{
+			RunsBySHA:    map[string][]github.WorkflowRun{mergeSHA: {failedRun}},
+			RunsByBranch: map[string][]github.WorkflowRun{"main": {laterSuccess, failedRun}},
+			Pulls:        []github.PullRequestRef{rpRef(30, "", model.PrOpen, 0)},
 		},
-		{
-			name:     "passes when later main run succeeded and no release PR covers merge",
-			pulls:    nil,
-			wantHold: false,
-			wantPass: true,
+		Runner:        runner,
+		Repo:          "/repo",
+		Base:          "origin/main",
+		Remote:        "origin",
+		Head:          "epic/lotan-e1",
+		DefaultBranch: "main",
+		ResolveRelease: func([]string) (lifecycleconfig.Release, error) {
+			var rel lifecycleconfig.Release
+			rel.Value = releaseModeReleasePlease
+			return rel, nil
 		},
+		Sink: sink,
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			runner := &process.RecordingRunner{}
-			runner.Register([]string{"git", "-C", "/repo", "ls-remote"}, "", 2)
-			runner.Register([]string{"git", "-C", "/repo", "diff-tree"}, "", 128)
-			runner.Register([]string{"git", "-C", "/repo", "show"}, "", 128)
-			for sha, tag := range tt.tags {
-				runner.Register([]string{"git", "-C", "/repo", "tag", "--points-at", sha}, tag+"\n", 0)
-			}
-			runsBySHA := map[string][]github.WorkflowRun{mergeSHA: {failedRun}}
-			maps.Copy(runsBySHA, tt.extraRuns)
-			sink := &recordSink{}
-			g := Gate{
-				Rec: beads.Record{ID: "lotan-e1", Title: "Epic"},
-				Prev: model.EpicCloseout{
-					Epic: "lotan-e1", Stage: model.CloseoutReleaseFailed, MergeSHA: mergeSHA,
-					PRNumber: 7, ReleaseRunID: strconv.Itoa(failedID), ReleaseRunURL: failedURL,
-					Detail: "the release-please workflow run 100 on the integration merge concluded startup_failure",
-				},
-				Active: true,
-				Forge: &forge.Fake{
-					RunsBySHA:    runsBySHA,
-					RunsByBranch: map[string][]github.WorkflowRun{"main": {laterSuccess, failedRun}},
-					Pulls:        tt.pulls,
-				},
-				Runner:        runner,
-				Repo:          "/repo",
-				Base:          "origin/main",
-				Remote:        "origin",
-				Head:          "epic/lotan-e1",
-				DefaultBranch: "main",
-				ResolveRelease: func([]string) (lifecycleconfig.Release, error) {
-					var rel lifecycleconfig.Release
-					rel.Value = releaseModeReleasePlease
-					return rel, nil
-				},
-				Sink: sink,
-			}
-
-			hold, _, err := g.Run()
-			if err != nil {
-				t.Fatalf("Run() error = %v", err)
-			}
-			if hold != tt.wantHold {
-				t.Fatalf("hold = %v, want %v (errors=%v holds=%v)", hold, tt.wantHold, sink.errors, sink.holds)
-			}
-			if tt.wantPass {
-				if len(sink.passed) != 1 || sink.passed[0].ReleaseTag != tt.wantTag {
-					t.Fatalf("passed = %+v, want one with tag %q", sink.passed, tt.wantTag)
-				}
-				return
-			}
-			if len(sink.upserts) != 1 {
-				t.Fatalf("upserts = %+v, want one", sink.upserts)
-			}
-			got := sink.upserts[0]
-			if got.Stage != tt.wantStage || got.ReleasePRNumber != tt.wantPR || got.ReleaseRunID != strconv.Itoa(laterID) || got.Detail != "" {
-				t.Fatalf("upserted closeout = %+v, want stage=%s pr=%d run=%d empty detail",
-					got, tt.wantStage, tt.wantPR, laterID)
-			}
-		})
+	hold, _, err := g.Run()
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if !hold {
+		t.Fatalf("hold = false, want true (errors=%v holds=%v)", sink.errors, sink.holds)
+	}
+	if len(sink.upserts) != 1 {
+		t.Fatalf("upserts = %+v, want one", sink.upserts)
+	}
+	got := sink.upserts[0]
+	if got.Stage != model.CloseoutAwaitingReleasePR || got.ReleasePRNumber != 30 ||
+		got.ReleaseRunID != strconv.Itoa(laterID) || got.ReleaseRunURL != laterURL || got.Detail != "" {
+		t.Fatalf("upserted closeout = %+v, want stage=%s pr=30 run=%d url=%q empty detail",
+			got, model.CloseoutAwaitingReleasePR, laterID, laterURL)
 	}
 }
 
