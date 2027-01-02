@@ -104,10 +104,16 @@ func pendingApproval(s RuntimeState, id string) bool {
 	return false
 }
 
-// sync returns once the orchestrator has handled every event emitted before
-// it, by round-tripping a context-stats event through the state file.
+// sync returns once the orchestrator has handled every input and driver event
+// emitted before it, by draining the runner's input channel and then
+// round-tripping a context-stats event through the state file.
 func (g *rig) sync() {
 	g.t.Helper()
+	if g.runner != nil {
+		eventually(g.t, "orchestrator inputs to drain", func() bool {
+			return len(g.runner.inputs) == 0
+		})
+	}
 	g.n++
 	want := 1000 + g.n
 	g.drv.events <- DriverEvent{Kind: EventContextStats, Context: &ContextMeter{EstimatedTokens: want}}
