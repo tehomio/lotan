@@ -687,10 +687,15 @@ floor (`uv cache prune`
 runs first with a short `UV_LOCK_TIMEOUT` and a hard per-command deadline, and
 is skipped when another process holds the `uv` cache lock so the age and size
 trim still runs). Emergency toolchain cleans (`go clean -cache`, `uv cache
-clean`, `npm cache clean --force`) carry per-command deadlines, and each tick's
-entire disk hygiene pass is bounded to 30 seconds so no reclaim step can hold
-up hub lease acknowledgement. `~/.cargo` is left to Cargo outside the hard
-floor. Trimming is
+clean`, `npm cache clean --force`) carry per-command deadlines—if `uv cache
+clean` hits a held `$UV_CACHE_DIR/.lock`, it falls back without error to
+evicting aged (`>1h`) `archive-v*`, `wheels-v*`, and `simple-v*` entries—and
+each tick's entire disk hygiene pass is bounded to 30 seconds so no reclaim
+step can hold up hub lease acknowledgement. The `/tmp` sweep prunes dead
+top-level temp trees and descends one level into `pytest-of-*` containers to
+prune dead `pytest-*` session subdirectories whose `.lock` PID is dead and which
+hold no open file handles, tightening the idle-age threshold for provably dead
+sessions under hard pressure. `~/.cargo` is left to Cargo outside the hard floor. Trimming is
 serialized host-wide by `~/.lotan/disk-gc.lock`: a scheduled pass that finds it
 held skips, a manual or emergency pass waits. The artifact strip removes the
 gitignored `[worktree] artifact_dirs` (nested at any depth) from linked

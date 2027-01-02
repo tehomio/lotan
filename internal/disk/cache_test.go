@@ -541,6 +541,75 @@ func TestTrimCachesBoundsStalledUVAndEmergencyCommands(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/disk-and-hygiene/spec.md#Proactive ambient toolchain cache bounding and emergency escalation
+func TestTrimCachesEmergencyUVCacheLockContentionFallsBackWithoutError(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	uvDir := filepath.Join(t.TempDir(), ".cache", "uv")
+
+	// Hold a real shared flock on .lock, as long-lived uvx processes do.
+	holdSharedLock(t, filepath.Join(uvDir, ".lock"))
+
+	oldArchive := filepath.Join(uvDir, "archive-v0", "old-pkg")
+	oldWheel := filepath.Join(uvDir, "wheels-v8", "old-whl")
+	freshArchive := filepath.Join(uvDir, "archive-v0", "fresh-pkg")
+	liveEnv := filepath.Join(uvDir, "environments-v2", "active-env")
+
+	writeSizedFile(t, filepath.Join(oldArchive, "a.whl"), 4000, now.Add(-3*time.Hour))
+	writeSizedFile(t, filepath.Join(oldWheel, "b.whl"), 3000, now.Add(-3*time.Hour))
+	writeSizedFile(t, filepath.Join(freshArchive, "c.whl"), 2000, now.Add(-15*time.Minute))
+	writeSizedFile(t, filepath.Join(liveEnv, "pyvenv.cfg"), 500, now.Add(-5*time.Hour))
+	for _, p := range []string{oldArchive, oldWheel} {
+		_ = os.Chtimes(p, now.Add(-3*time.Hour), now.Add(-3*time.Hour))
+	}
+	_ = os.Chtimes(freshArchive, now.Add(-15*time.Minute), now.Add(-15*time.Minute))
+	_ = os.Chtimes(liveEnv, now.Add(-5*time.Hour), now.Add(-5*time.Hour))
+
+	runner := &fakeCmdRunner{
+		available: map[string]bool{"uv": true},
+		runFn: func(_ context.Context, _ string, _ []string, name string, args ...string) ([]byte, []byte, error) {
+			if name != "uv" || !slices.Equal(args, []string{"cache", "clean"}) {
+				t.Fatalf("unexpected command: %s %v", name, args)
+			}
+			return nil, []byte("Cache is currently in-use, waiting for other uv processes to finish\nerror: Timeout (2s) when waiting for lock"), errors.New("exit status 2")
+		},
+	}
+
+	reports, err := TrimCaches(context.Background(), CacheOptions{
+		Paths:     CachePaths{UV: uvDir},
+		Disk:      config.DefaultDisk(),
+		Emergency: true,
+		Now:       now,
+		Runner:    runner,
+	})
+	if err != nil {
+		t.Fatalf("emergency TrimCaches returned error on held uv lock: %v", err)
+	}
+
+	var uvRep CategoryReport
+	for _, r := range reports {
+		if r.Category == CategoryUV {
+			uvRep = r
+		}
+	}
+	if uvRep.Error != "" {
+		t.Errorf("uv report Error = %q, want empty on lock-contention fallback", uvRep.Error)
+	}
+	if uvRep.ItemsRemoved != 2 || uvRep.ReclaimedBytes != 7000 {
+		t.Errorf("uv report = items:%d reclaimed:%d, want 2 and 7000", uvRep.ItemsRemoved, uvRep.ReclaimedBytes)
+	}
+
+	for _, gone := range []string{oldArchive, oldWheel} {
+		if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("expected aged uv entry %s to be evicted, err=%v", gone, err)
+		}
+	}
+	for _, keep := range []string{freshArchive, liveEnv} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Errorf("expected active/env uv entry %s to be preserved: %v", keep, err)
+		}
+	}
+}
+
 func TestDefaultCmdRunnerCancelsWithCatchableSIGTERM(t *testing.T) {
 	dir := t.TempDir()
 	readyPath := filepath.Join(dir, "ready")

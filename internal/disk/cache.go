@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/tehomio/lotan/internal/config"
 )
 
@@ -471,17 +473,32 @@ func trimUVCache(ctx context.Context, root string, capBytes int64, maxAge time.D
 	}
 
 	// Collect entries older than 1 hour under archive-v*, wheels-v*, simple-v*.
-	minAgeCutoff := now.Add(-minActiveEntryAge)
-	topEntries, err := os.ReadDir(root)
+	candidates, err := collectUVCandidates(ctx, root, now.Add(-minActiveEntryAge))
 	if err != nil {
 		rep.Error = err.Error()
 		return rep, fmt.Errorf("disk: uv readdir %s: %w", root, err)
 	}
+
+	evictedBytes, removed, err := evictCandidates(ctx, candidates, currentBytes, capBytes, maxAge, dryRun, now)
+	rep.ReclaimedBytes = pruneReclaimed + evictedBytes
+	rep.ItemsRemoved = removed
+	rep.BytesAfter = max(int64(0), beforeBytes-rep.ReclaimedBytes)
+	if err != nil {
+		rep.Error = err.Error()
+		return rep, fmt.Errorf("disk: uv trim: %w", err)
+	}
+	return rep, nil
+}
+
+func collectUVCandidates(ctx context.Context, root string, minAgeCutoff time.Time) ([]trimCandidate, error) {
+	topEntries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
 	var candidates []trimCandidate
 	for _, te := range topEntries {
 		if err := ctx.Err(); err != nil {
-			rep.Error = err.Error()
-			return rep, err
+			return nil, err
 		}
 		if te.Type()&fs.ModeSymlink != 0 || !te.IsDir() {
 			continue
@@ -499,8 +516,7 @@ func trimUVCache(ctx context.Context, root string, capBytes int64, maxAge time.D
 		}
 		for _, ch := range children {
 			if err := ctx.Err(); err != nil {
-				rep.Error = err.Error()
-				return rep, err
+				return nil, err
 			}
 			if ch.Type()&fs.ModeSymlink != 0 {
 				continue
@@ -518,16 +534,35 @@ func trimUVCache(ctx context.Context, root string, capBytes int64, maxAge time.D
 			})
 		}
 	}
+	return candidates, nil
+}
 
-	evictedBytes, removed, err := evictCandidates(ctx, candidates, currentBytes, capBytes, maxAge, dryRun, now)
-	rep.ReclaimedBytes = pruneReclaimed + evictedBytes
-	rep.ItemsRemoved = removed
-	rep.BytesAfter = max(int64(0), beforeBytes-rep.ReclaimedBytes)
-	if err != nil {
-		rep.Error = err.Error()
-		return rep, fmt.Errorf("disk: uv trim: %w", err)
+func isUVLockContention(root string, stderr []byte) bool {
+	lower := strings.ToLower(string(stderr))
+	if strings.Contains(lower, "waiting for lock") ||
+		strings.Contains(lower, "cache is currently in-use") {
+		return true
 	}
-	return rep, nil
+	return isUVCacheLockHeld(root)
+}
+
+func isUVCacheLockHeld(root string) bool {
+	lockPath := filepath.Join(root, ".lock")
+	info, err := os.Lstat(lockPath)
+	if err != nil || info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return false
+	}
+	f, err := os.OpenFile(lockPath, os.O_RDONLY, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	fd := int(f.Fd()) //nolint:gosec // file descriptor fits in int on Unix
+	if err := tryFlock(fd); err != nil {
+		return errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN)
+	}
+	_ = unix.Flock(fd, unix.LOCK_UN)
+	return false
 }
 
 func trimNPMCache(ctx context.Context, root string, capBytes int64, maxAge time.Duration, dryRun bool, now time.Time) (CategoryReport, error) {
@@ -669,7 +704,8 @@ func trimCachesEmergency(ctx context.Context, paths CachePaths, dryRun bool, now
 		return reports, errors.Join(errs...)
 	}
 
-	// 3. uv cache clean
+	// 3. uv cache clean (falling back to aged bucket eviction when another uv
+	// process holds a shared lock on $UV_CACHE_DIR/.lock).
 	uvRep := CategoryReport{Category: CategoryUV, Path: paths.UV}
 	if paths.UV != "" {
 		if sz, err := dirSizeRegular(ctx, paths.UV); err == nil {
@@ -679,7 +715,7 @@ func trimCachesEmergency(ctx context.Context, paths CachePaths, dryRun bool, now
 				uvRep.BytesAfter = 0
 			} else if _, lpErr := runner.LookPath("uv"); lpErr == nil {
 				cmdCtx, cancel := context.WithTimeout(ctx, uvCmdTimeout)
-				_, _, runErr := runner.Run(
+				_, stderr, runErr := runner.Run(
 					cmdCtx,
 					"",
 					[]string{
@@ -689,9 +725,46 @@ func trimCachesEmergency(ctx context.Context, paths CachePaths, dryRun bool, now
 					"uv", "cache", "clean",
 				)
 				cancel()
-				if runErr != nil {
-					uvRep.Error = runErr.Error()
-					errs = append(errs, fmt.Errorf("disk: emergency uv cache clean: %w", runErr))
+				if runErr != nil && ctx.Err() == nil && isUVLockContention(paths.UV, stderr) {
+					candidates, cErr := collectUVCandidates(ctx, paths.UV, now.Add(-minActiveEntryAge))
+					if cErr != nil {
+						uvRep.Error = cErr.Error()
+						errs = append(errs, fmt.Errorf("disk: emergency uv cache fallback: %w", cErr))
+						uvRep.BytesAfter = sz
+					} else {
+						sortCandidatesOldestFirst(candidates)
+						var reclaimed int64
+						var removed int
+						var evictErr error
+						for _, c := range candidates {
+							if err := ctx.Err(); err != nil {
+								evictErr = err
+								break
+							}
+							if err := removeCandidate(c); err != nil && !errors.Is(err, os.ErrNotExist) {
+								evictErr = err
+								break
+							}
+							reclaimed += c.size
+							removed++
+						}
+						uvRep.ReclaimedBytes = reclaimed
+						uvRep.ItemsRemoved = removed
+						uvRep.BytesAfter = max(int64(0), sz-reclaimed)
+						if evictErr != nil {
+							uvRep.Error = evictErr.Error()
+							errs = append(errs, fmt.Errorf("disk: emergency uv cache fallback: %w", evictErr))
+						}
+					}
+				} else if runErr != nil {
+					detail := strings.TrimSpace(string(stderr))
+					if detail != "" {
+						uvRep.Error = fmt.Sprintf("%v: %s", runErr, detail)
+						errs = append(errs, fmt.Errorf("disk: emergency uv cache clean: %w: %s", runErr, detail))
+					} else {
+						uvRep.Error = runErr.Error()
+						errs = append(errs, fmt.Errorf("disk: emergency uv cache clean: %w", runErr))
+					}
 					uvRep.BytesAfter = sz
 				} else {
 					after, _ := dirSizeRegular(ctx, paths.UV)
